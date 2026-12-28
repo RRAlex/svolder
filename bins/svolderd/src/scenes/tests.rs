@@ -32,10 +32,10 @@ use svolder_profiles::{ControlKind, EqMode, EqParam, Profile, Registry};
 use svolder_proto::{FunctionId, Message, Value};
 use tokio::sync::{mpsc, oneshot, watch};
 
-use crate::device::{Command, DeviceHandle, Feed, LiveInfo};
+use crate::device::{Command, DeviceHandle, Feed};
 use crate::handler::Daemon;
 use crate::host::HostMode;
-use crate::test_support::shown;
+use crate::test_support::{live_info, shown};
 use crate::writer::{Origin, Writer};
 
 /// The unit ids of the stand-in devices.
@@ -287,23 +287,7 @@ pub(crate) fn stand(profile: &str, name: &str, unit: &str, extra: &[(&str, i64)]
         writer: Writer::spawn(commands.clone(), feed_rx.clone()),
         commands,
         events,
-        info: Arc::new(std::sync::Mutex::new(LiveInfo {
-            signal: None,
-            unit: unit.into(),
-            product_id: 0,
-            product: None,
-            firmware: 0,
-            profile: String::new(),
-            connected: true,
-            stale: false,
-            next_attempt: None,
-            passphrase_note: None,
-            adapter_hint: None,
-            hint_epoch: 0,
-            refused: false,
-            history: Arc::default(),
-            ring: Arc::default(),
-        })),
+        info: Arc::new(std::sync::Mutex::new(live_info(unit))),
         feed: feed_rx,
     });
     Stand {

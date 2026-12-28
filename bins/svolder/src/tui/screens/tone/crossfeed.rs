@@ -6,6 +6,7 @@
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
+use ratatui::style::Style;
 use ratatui::symbols::Marker;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Axis, Chart, Dataset, GraphType, Paragraph};
@@ -57,7 +58,7 @@ impl Built {
     pub(in crate::tui::screens) fn put(
         &mut self,
         text: impl Into<String>,
-        style: ratatui::style::Style,
+        style: Style,
         hit: Option<Hit>,
     ) {
         let text = text.into();
@@ -69,23 +70,9 @@ impl Built {
         self.spans.push(Span::styled(text, style));
     }
 
-    /// The line, the cursor in front of it, and where the row stands out when `focused`.
-    pub(in crate::tui::screens) fn finish(
-        self,
-        focused: bool,
-        stale: bool,
-        theme: &Theme,
-        width: usize,
-    ) -> (Line<'static>, Vec<(usize, usize, Hit)>) {
-        let line = widgets::rows::with_cursor(Line::from(self.spans), focused, theme);
-        (row_style(line, focused, stale, theme, width), self.hits)
-    }
-}
-
-impl Built {
     /// The line with the cursor in front of it where `focused`, and no box over the row: the
     /// focus is drawn by the parts that took `switch::styles`' chosen style.
-    pub(in crate::tui::screens) fn finish_marked(
+    pub(in crate::tui::screens) fn finish(
         self,
         focused: bool,
         stale: bool,
@@ -97,8 +84,45 @@ impl Built {
     }
 }
 
-/// Draw two curves over `area`: a key line first, then the chart of `same` and `other` in dB
-/// against `hz`, over 20 Hz to 20 kHz.
+/// Draw `curves` over `area`, each its style and its points as the log10 of a frequency in Hz and
+/// a level in dB: `key`, the line that names them, then the chart over 20 Hz to 20 kHz and the
+/// levels of `range`.
+pub(super) fn draw_chart(
+    frame: &mut Frame,
+    area: Rect,
+    key: Vec<Span<'static>>,
+    curves: &[(Style, Vec<(f64, f64)>)],
+    range: [f64; 2],
+    theme: &Theme,
+) {
+    let mut line = vec![Span::raw(" ".repeat(CURSOR_WIDTH))];
+    line.extend(key);
+    let row = Rect { height: 1, ..area };
+    frame.render_widget(Paragraph::new(Line::from(line)), row);
+    let datasets = curves.iter().map(|(style, data)| {
+        Dataset::default()
+            .marker(Marker::Braille)
+            .graph_type(GraphType::Line)
+            .style(*style)
+            .data(data)
+    });
+    let axis = |bounds| {
+        Axis::default()
+            .bounds(bounds)
+            .style(theme.style(Role::Axis))
+    };
+    let chart = Chart::new(datasets.collect())
+        .x_axis(axis([20f64.log10(), 20_000f64.log10()]))
+        .y_axis(axis(range));
+    let under = Rect {
+        y: area.y + 1,
+        height: area.height.saturating_sub(1),
+        ..area
+    };
+    frame.render_widget(chart, under);
+}
+
+/// Draw what the same ear and the other ear hear over `area`, in dB against `hz`.
 pub(super) fn draw_curves(
     frame: &mut Frame,
     area: Rect,
@@ -106,45 +130,16 @@ pub(super) fn draw_curves(
     theme: &Theme,
 ) {
     let (same, other) = (theme.style(Role::CurveSum), theme.style(Role::SelectName));
-    let key = Line::from(vec![
-        Span::raw(" ".repeat(CURSOR_WIDTH)),
+    let key = vec![
         Span::styled("\u{2500} same ear  ", same),
         Span::styled("\u{2500} other ear", other),
-    ]);
-    frame.render_widget(Paragraph::new(key), Rect { height: 1, ..area });
+    ];
     let series = |db: &[f64]| -> Vec<(f64, f64)> {
         hz.iter()
             .zip(db)
             .map(|(hz, db)| (hz.log10(), db.clamp(CURVE_DB[0], CURVE_DB[1])))
             .collect()
     };
-    let (same_data, other_data) = (series(same_db), series(other_db));
-    let datasets = vec![
-        Dataset::default()
-            .marker(Marker::Braille)
-            .graph_type(GraphType::Line)
-            .style(other)
-            .data(&other_data),
-        Dataset::default()
-            .marker(Marker::Braille)
-            .graph_type(GraphType::Line)
-            .style(same)
-            .data(&same_data),
-    ];
-    let axis = theme.style(Role::Axis);
-    let chart = Chart::new(datasets)
-        .x_axis(
-            Axis::default()
-                .bounds([20f64.log10(), 20_000f64.log10()])
-                .style(axis),
-        )
-        .y_axis(Axis::default().bounds(CURVE_DB).style(axis));
-    frame.render_widget(
-        chart,
-        Rect {
-            y: area.y + 1,
-            height: area.height.saturating_sub(1),
-            ..area
-        },
-    );
+    let curves = [(other, series(other_db)), (same, series(same_db))];
+    draw_chart(frame, area, key, &curves, CURVE_DB, theme);
 }

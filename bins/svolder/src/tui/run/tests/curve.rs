@@ -48,21 +48,8 @@ async fn a_left_drag_on_the_curve_moves_the_devices_band() {
         mouse_at(MouseEventKind::Up(MouseButton::Left), to.0, to.1),
     ])
     .chain(quit_after(Duration::from_secs(2)));
-    let (recorder, _frames) = Recorder::new(SIZE.0, SIZE.1);
-    let mut terminal = Terminal::new(recorder).expect("a test terminal opens");
-    let mut mouse = SpyMouse::default();
 
-    let end = event_loop(LoopParts {
-        opener: &opener_over(never_opens()),
-        adder: &nothing_to_add(),
-        watching: watching(backend, app, None),
-        terminal: &mut terminal,
-        events: script,
-        mouse: &mut mouse,
-        title: &mut title(),
-        look: look(),
-    })
-    .await;
+    let (end, _) = looped(watching(backend, app, None), script).await;
 
     assert_eq!(end.code, 0, "{:?}", end.why);
     let app = &end.watching.app;
@@ -107,21 +94,8 @@ async fn a_right_drag_on_the_curve_widens_the_devices_band() {
     }
     events.push(mouse_at(MouseEventKind::Up(MouseButton::Right), x + 5, y));
     let script = stream::iter(events).chain(quit_after(Duration::from_secs(2)));
-    let (recorder, _frames) = Recorder::new(SIZE.0, SIZE.1);
-    let mut terminal = Terminal::new(recorder).expect("a test terminal opens");
-    let mut mouse = SpyMouse::default();
 
-    let end = event_loop(LoopParts {
-        opener: &opener_over(never_opens()),
-        adder: &nothing_to_add(),
-        watching: watching(backend, app, None),
-        terminal: &mut terminal,
-        events: script,
-        mouse: &mut mouse,
-        title: &mut title(),
-        look: look(),
-    })
-    .await;
+    let (end, _) = looped(watching(backend, app, None), script).await;
 
     assert_eq!(end.code, 0, "{:?}", end.why);
     assert_eq!(raw_of(&end.watching.app, q), Some(start - 5));
@@ -153,21 +127,8 @@ async fn a_drag_catches_up_with_the_pointer_once_the_device_answers() {
         ));
     }
     let script = stream::iter(events).chain(quit_after(Duration::from_secs(2)));
-    let (recorder, _frames) = Recorder::new(SIZE.0, SIZE.1);
-    let mut terminal = Terminal::new(recorder).expect("a test terminal opens");
-    let mut mouse = SpyMouse::default();
 
-    let end = event_loop(LoopParts {
-        opener: &opener_over(never_opens()),
-        adder: &nothing_to_add(),
-        watching: watching(backend, app, None),
-        terminal: &mut terminal,
-        events: script,
-        mouse: &mut mouse,
-        title: &mut title(),
-        look: look(),
-    })
-    .await;
+    let (end, _) = looped(watching(backend, app, None), script).await;
 
     assert_eq!(end.code, 0, "{:?}", end.why);
     // The quit question that ends the case drops the drag, writing nothing: whatever moved
@@ -208,21 +169,8 @@ async fn a_double_click_on_a_bands_gain_opens_the_line_on_it() {
     let script = stream::iter(vec![press(), press()])
         .chain(stream::iter(keys))
         .chain(quit_after(Duration::from_secs(2)));
-    let (recorder, frames) = Recorder::new(SIZE.0, SIZE.1);
-    let mut terminal = Terminal::new(recorder).expect("a test terminal opens");
-    let mut mouse = SpyMouse::default();
 
-    let end = event_loop(LoopParts {
-        opener: &opener_over(never_opens()),
-        adder: &nothing_to_add(),
-        watching: watching(backend, app, None),
-        terminal: &mut terminal,
-        events: script,
-        mouse: &mut mouse,
-        title: &mut title(),
-        look: look(),
-    })
-    .await;
+    let (end, frames) = looped(watching(backend, app, None), script).await;
 
     assert_eq!(end.code, 0, "{:?}", end.why);
     assert!(
@@ -265,21 +213,8 @@ async fn a_click_after_a_lost_release_lets_the_drag_go_where_it_was() {
         mouse_at(MouseEventKind::Up(MouseButton::Left), row_x, row_y),
     ])
     .chain(quit_after(Duration::from_secs(2)));
-    let (recorder, _frames) = Recorder::new(SIZE.0, SIZE.1);
-    let mut terminal = Terminal::new(recorder).expect("a test terminal opens");
-    let mut mouse = SpyMouse::default();
 
-    let end = event_loop(LoopParts {
-        opener: &opener_over(never_opens()),
-        adder: &nothing_to_add(),
-        watching: watching(backend, app, None),
-        terminal: &mut terminal,
-        events: script,
-        mouse: &mut mouse,
-        title: &mut title(),
-        look: look(),
-    })
-    .await;
+    let (end, _) = looped(watching(backend, app, None), script).await;
 
     assert_eq!(end.code, 0, "{:?}", end.why);
     let app = &end.watching.app;

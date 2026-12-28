@@ -18,21 +18,17 @@
 
 import { refusal } from './api.js';
 
-/** Every reason a call is refused with. The daemon's: `busy`, `not_listed`, `unreachable`, `taken`,
- * `bad_name`, `invalid`, `missing`, `not_found_yet`, `not_connected`, `read_only`, `file_busy`,
- * `stopping`, `internal`. The page's: `too_large` (a 413), `signed_out` (a guest, or a sign-in that
- * ended), `forbidden` (writes are off), `no_answer`, `no_target` (the call named no side) and
- * `failed` (any other refusal). */
-export const AUTOEQ_REFUSALS = Object.freeze([
-  'busy', 'not_listed', 'unreachable', 'taken', 'bad_name', 'invalid', 'missing', 'not_found_yet',
-  'not_connected', 'read_only', 'file_busy', 'stopping', 'internal', 'too_large', 'signed_out',
-  'forbidden', 'no_answer', 'no_target', 'failed',
-]);
+/** The daemon's reasons of a refusal. */
 const FROM_DAEMON = new Set([
   'busy', 'not_listed', 'unreachable', 'taken', 'bad_name', 'invalid', 'missing', 'not_found_yet',
   'not_connected', 'read_only', 'file_busy', 'stopping', 'internal',
 ]);
-const BY_STATUS = { 0: 'no_answer', 401: 'signed_out', 403: 'forbidden', 413: 'too_large' };
+/** Every reason a call is refused with: the daemon's, then the page's: `too_large` (a 413),
+ * `signed_out` (a guest, or a sign-in that ended), `forbidden` (writes are off), `no_answer`,
+ * `no_target` (the call named no side) and `failed` (any other refusal). */
+export const AUTOEQ_REFUSALS = Object.freeze([
+  ...FROM_DAEMON, 'too_large', 'signed_out', 'forbidden', 'no_answer', 'no_target', 'failed',
+]);
 
 /** What a refusal says when the daemon gave no words. */
 export const NOT_DONE = 'AutoEq did not answer.';
@@ -42,6 +38,7 @@ const NOT_NAMED = 'No side of the EQ is named.';
  * `createWrites`. */
 export function createAutoEqActions({ store, post, writes }) {
   const { turnedAway, target } = writes;
+  const { send, refused } = writes.reasoned(FROM_DAEMON, NOT_DONE);
 
   /** The daemon's name of the device at the URL segment `url`: the fleet's, else the segment
    * decoded. */
@@ -60,21 +57,6 @@ export function createAutoEqActions({ store, post, writes }) {
     if (options?.computer === true) return { side: 'computer' };
     const url = target(options);
     return url ? { side: 'device', device: nameOf(url) } : null;
-  }
-
-  /** One request to `path`: turned away, or posted and read as an answer. */
-  async function send(path, body, signal) {
-    const away = turnedAway();
-    if (away) return { ...away, reason: store.page().viewer?.guest ? 'signed_out' : 'forbidden' };
-    const answer = await post(path, body, signal ? { signal } : undefined);
-    if (answer.aborted) {
-      return { ok: false, aborted: true, status: 0, reason: 'no_answer', error: '' };
-    }
-    if (answer.status !== 401 && refusal(answer) === null) return { ok: true, ...answer };
-    const reason = FROM_DAEMON.has(answer.reason) ? answer.reason
-      : BY_STATUS[answer.status] ?? 'failed';
-    const error = typeof answer.error === 'string' && answer.error ? answer.error : NOT_DONE;
-    return { ok: false, status: answer.status, reason, error };
   }
 
   /** A call about a side: `build(side)` is the body, sent only when `options` name one. */
@@ -117,12 +99,7 @@ export function createAutoEqActions({ store, post, writes }) {
       const url = target(options);
       if (!url) return { ok: false, status: 0, reason: 'no_target', error: NOT_NAMED };
       const answer = await post(`api/v1/devices/${url}/presets`, { name, force: true });
-      if (answer.status === 401 || refusal(answer) !== null) {
-        const reason = FROM_DAEMON.has(answer.reason) ? answer.reason
-          : BY_STATUS[answer.status] ?? 'failed';
-        const error = typeof answer.error === 'string' && answer.error ? answer.error : NOT_DONE;
-        return { ok: false, status: answer.status, reason, error };
-      }
+      if (answer.status === 401 || refusal(answer) !== null) return refused(answer);
       // the page words the success itself, under the list: the answer's toast would say it twice
       if (answer.parts) store.applyParts(url, answer.parts);
       return { ok: true, ...answer };

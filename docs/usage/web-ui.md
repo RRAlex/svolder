@@ -438,7 +438,8 @@ of the dial, in the centre, on the readout (its number, unit and the line under 
 the ring does nothing, and a press that moves 6 px or more is a drag.
 
 Or drag round the dial, turn the mouse wheel over it, press − and + (a held button repeats after
-about 0.4 s, then every 70 ms), or focus it and use `←` `→` `↑` `↓` for one step, Page Up and Page
+about 0.4 s, then every 70 ms; before a device that takes its volume step by step, the Kara, a held +
+stays at most two steps ahead of it, so the volume stops soon after you let go), or focus it and use `←` `→` `↑` `↓` for one step, Page Up and Page
 Down for eight and Home for the lowest. A device with a silence step has a detent there: crossing
 between silence and the step above it takes four steps of travel, so a wheel or a drag does not fall
 into silence by accident. Mute is the button between − and +.
@@ -1181,14 +1182,14 @@ draws on canvases, so it follows the music only when svolderd can capture the co
   tap on the scene. On a phone held upright it slides up from the dash; held sideways it comes in from
   the right.
 - **Motion** is the theme's menu setting: *Full* draws at the screen's rate; *Calm* about ten a
-  second, with the road and the sky's events stopped; *Still* about one a second. With none chosen,
-  a system set for reduced motion starts on Calm. While the music is silent or the player is not
+  second, with the road and the sky's events stopped; *Still* about one a second. It starts on
+  Full, also on a system set for reduced motion. While the music is silent or the player is not
   playing, a phone draws at most 30 a second. Choosing Full lifts a phone's 30 a second cap at once and the
   scene steps down within about a second if the phone cannot keep up.
 - **It flashes with the music.** Void Garden is a party screen: on Full every peak, drop and eruption
   flashes at the music's rate, with no limit on how often (the other themes keep their gentler rule).
-  *Calm* has no flashes and gentle motion, *Still* is still, and a system set for reduced motion starts
-  on Calm.
+  *Calm* has no flashes and gentle motion, *Still* is still. The page starts on Full, also when the system asks
+  for reduced motion: a visualizer moves, and this setting is where you say how much.
 - **A slow phone.** The scene watches what it costs. If drawing is slow it gives up the wet road
   first, then draws at a lower density, then at most 30 a second, and brings them back in the other
   order once it has been comfortable for 10 seconds. A phone starts at 30 a second, comes up to at
@@ -1310,7 +1311,7 @@ dark only, and it needs WebGPU or WebGL2). Its controls stay out of the scene's 
   right, a strobe run that speeds up before a drop (4, 8, then 16 flashes a bar), a ring of light from the centre
   piece, a bar of light sweeping across, a camera flash that fades over a held frame, a crash zoom onto the
   centre piece and a barrel roll. A *rise* moment climbs out of the world to show everything below. Calm halves
-  these and takes the jerky ones away, and Still and reduced motion show none.
+  these and takes the jerky ones away, and Still shows none.
 - **The land.** Each world takes one of ten land types (plain, dunes, terraces, canyon, ice shelves,
   floating islands, blocks, wireframe, contour lines, a field of glyphs), and the song's sections slowly
   morph it (ridges, flooding, steps, a shift); the cliffs take a new colour of the palette each section.
@@ -1339,7 +1340,7 @@ dark only, and it needs WebGPU or WebGL2). Its controls stay out of the scene's 
   `lasers`, `searchlights`, `mirrorball`, `ledwall`. The objects go after the backdrop when the scene has to give up detail.
 - **The light rig.** On a downbeat, every few bars (more often in a drop, never in a break), one cue
   turns the sky's hue, swings the sun, turns the fog or steps the palette of the whole scene, quickly
-  and then it holds. Calm gives half the swing; Still and reduced motion hold the light at rest.
+  and then it holds. Calm gives half the swing; Still holds the light at rest.
 - **Audio features panel.** Ten features, each with a 24-segment bar and its peak hold, a three-digit
   figure and 18 seconds of history with marks at -15, -10 and -5 s, then the over and link lamps, the
   rate, the seed and Q. It takes its colours from the scene's palette; *Audio panel* in the menu
@@ -1353,8 +1354,8 @@ dark only, and it needs WebGPU or WebGL2). Its controls stay out of the scene's 
   Spread, Off), `S`, `N` and `E` are the explore keys; `T` opens the picker, `?` lists them all and
   Space plays and pauses. On the phone's sheet `Esc` closes it.
 - **The menu.** *Device controls…* opens the device's full controls (and the computer's, with the
-  `Device | This computer` switch). *Motion* is Full, Calm or Still (a system that asks for reduced
-  motion starts on Calm). *Audio panel* is Panel, Spread or Off. *Pin features panel* keeps the
+  `Device | This computer` switch). *Motion* is Full, Calm or Still (Full until you pick,
+  whatever the system's reduced-motion setting says). *Audio panel* is Panel, Spread or Off. *Pin features panel* keeps the
   panel from fading. *Detail* is Auto, High or Low. *Renderer* is Auto, WebGPU or WebGL2. *Slow start*,
   under Motion, is off by default; on, it gives a calmer first 20 minutes of music. Each is kept
   in the browser, and where the browser keeps nothing it stands until the page is closed.
@@ -1553,13 +1554,20 @@ refusal (the daemon's, a volume rule's, a configuration file that cannot be writ
 value that is not a number in its unit, a name a preset or a hop cannot have or a hop that cannot
 take that edit, and `204` for a write a newer one replaced. Every error body is `{"error":"…"}`.
 
+In the device's model (`model`, and the `volume` events of the stream) `volume` carries
+`walk_step_ms` for a device that goes to the level written step by step: how many milliseconds it
+takes for each, from its profile. It is absent for every other device; absent or 0 says that the
+volume is there at once.
+
 `POST api/v1/devices/DEVICE/volume` takes `{"raw", "from"?, "drag"?, "hold"?}`: `raw` is the
 device's step to go to.
 With `from`, the step the change was counted from, `raw - from` is a press up or down: `from` is the
 step the volume was at, or the one asked for just before, or for a press up during a climb the step
 it climbs to. If the volume has moved since, it goes no further than that press from where the volume
 is now, or from the target of a climb that is still on, and it is refused (`409`) while the device
-has not reported its volume since it connected. `drag` is a number the page picks for each drag and
+has not reported its volume since it connected. An answer of `{"landed":{…}}` has the step the volume
+ends at as `raw`, and as `reads` where it is as long as it is still on its way there (a Kara takes
+some seconds). `drag` is a number the page picks for each drag and
 sends with every step of it. With `"hold":true` nothing is written: `raw` is where the finger took
 hold, or came down to the volume, the step the page shows, and the steps of the drag are judged from
 there.

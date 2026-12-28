@@ -48,7 +48,6 @@ written there.
 Usage: python3 eq_library.py chromium|firefox"""
 import json
 import os
-import sys
 import time
 import urllib.error
 import urllib.request
@@ -57,6 +56,7 @@ import common
 import modal
 from modal import AT, BODY, POSTS, STATE, THEMES, check, load, poll
 from popups import DESK, PHONE, by_the_menu, centre, close_popup, el, ready, rects
+from tally import done
 
 browser = modal.browser
 DEVICE = 'Gungnir 2'
@@ -325,8 +325,9 @@ def case(b, d, fx, theme):
     press_on(b, '#' + pid('upload-save'), 1.0)
     saved = poll(lambda: 'Good file' in rows(d), 6.0)
     made.append('Good file')
+    said = poll(lambda: 'Saved' in (text_of(b, pid('upload-words')) or ''), 6.0)
     check(f'upload_reads_a_file_in_the_page {tag}: a good file is named after itself and saved',
-          name == 'Good file' and saved is True and 'Saved' in text_of(b, pid('upload-words')), [name, list(rows(d))])
+          name == 'Good file' and saved is True and said, [name, list(rows(d)), text_of(b, pid('upload-words'))])
 
     # ---- the layout ----
     press_on(b, '#' + f'popup-sound-pill-autoeq')
@@ -477,8 +478,7 @@ def main():
     finally:
         d.stop()
         fx.stop()
-    print(f'eq_library.py: {modal.passed} passed, {len(modal.fails)} failed')
-    sys.exit(1 if modal.fails else 0)
+    done('eq_library.py', timed=False)
 
 
 if __name__ == '__main__':

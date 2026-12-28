@@ -6,7 +6,7 @@
 
 import { SHEET } from '../words.js';
 import { button, chip } from './modes.js';
-import { esc } from './esc.js';
+import { esc } from '../../../core/html.js';
 
 /** The presets of `device`; nothing for a device with none. */
 export function presetBox(device, inert = false) {

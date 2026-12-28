@@ -182,6 +182,24 @@ fn add_hop_appends_and_refuses_a_taken_id() {
     );
 }
 
+/// A file written by hand may have blanks round a hop's id: the refusal names it without them.
+#[test]
+fn a_taken_id_is_named_without_the_blanks_round_it() {
+    let dir = temp_dir("config-writer");
+    let path = dir.join("config.toml");
+    for block in [
+        "name = \" HD 650 \"\nkind = \"headphones\"\n",
+        "device = \" HD 650 \"\n",
+    ] {
+        std::fs::write(&path, format!("[[hop]]\n{block}")).unwrap();
+        let err = Config::add_hop(&path, &declared(HopKind::Amp, "hd 650")).unwrap_err();
+        assert!(
+            matches!(&err, ConfigError::Taken { kind: "hop", name } if name == "HD 650"),
+            "{block:?}: {err:?}"
+        );
+    }
+}
+
 #[test]
 fn update_hop_keeps_its_place_and_its_comments() {
     let dir = temp_dir("config-writer");

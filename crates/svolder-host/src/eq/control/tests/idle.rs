@@ -46,21 +46,7 @@ fn runs(params: &FakeParams, config: &[(String, f64)]) {
 }
 
 fn controller(params: &FakeParams) -> EqControl {
-    EqControl::new(
-        Arc::new(FakeChain::new()),
-        Box::new(params.clone()),
-        Keep::Memory,
-    )
-}
-
-async fn looks(control: &mut EqControl, seconds: u64) {
-    for _ in 0..seconds * WATCH_EVERY {
-        control.tick().await;
-    }
-}
-
-fn pre_db(sent: &[(String, f64)]) -> Option<f64> {
-    value(sent, "lpre:Mult").map(|mult| 20.0 * mult.log10())
+    over(&FakeChain::new(), params, Keep::Memory)
 }
 
 fn last_pre_db(params: &FakeParams) -> f64 {
@@ -72,10 +58,8 @@ fn last_pre_db(params: &FakeParams) -> f64 {
 /// Crossfeed on, on a model whose stage takes a preamp of its own.
 fn on() -> CrossfeedEdit {
     CrossfeedEdit {
-        on: Some(true),
         model: Some("meier".to_string()),
-        done: true,
-        ..CrossfeedEdit::default()
+        ..xf(true)
     }
 }
 

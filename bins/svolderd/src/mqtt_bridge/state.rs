@@ -16,7 +16,7 @@ use std::sync::Arc;
 use svolder_mqtt::{Client, discovery, payload, topics};
 use tokio::time::Instant;
 
-use super::discovery::{config_body, fitting_presets};
+use super::discovery::{config_bodies, fitting_presets};
 use super::{BridgeTask, ConfigsFrom, METERS_EVERY, PublishedDevice, STATE_EVERY};
 use crate::device::Feed;
 
@@ -32,11 +32,7 @@ impl BridgeTask {
             return;
         }
         if unit == self.me.unit() {
-            if let Some(computer) = self.computer.as_mut() {
-                computer.dirty = true;
-                self.schedule_flush();
-            }
-            return;
+            return self.computer_changed();
         }
         let Some(published) = self.devices.get_mut(unit) else {
             return;
@@ -55,13 +51,21 @@ impl BridgeTask {
         self.schedule_flush();
     }
 
+    /// Mark the computer changed, as [`BridgeTask::changed`] marks a device.
+    pub(super) fn computer_changed(&mut self) {
+        if let Some(computer) = self.computer.as_mut() {
+            computer.dirty = true;
+            self.schedule_flush();
+        }
+    }
+
     /// Have the flush run within [`STATE_EVERY`] of the last one.
     pub(super) fn schedule_flush(&mut self) {
         let now = Instant::now();
         let due = self
             .last_flush
             .map_or(now, |last| (last + STATE_EVERY).max(now));
-        self.flush_at = Some(self.flush_at.map_or(due, |at| at.min(due)));
+        flush_by(&mut self.flush_at, due);
     }
 
     /// Publish every device that changed. A device whose meters moved sooner than
@@ -85,7 +89,7 @@ impl BridgeTask {
         self.publish_computer();
         for unit in units {
             if let Some(owed) = self.publish(&unit, now) {
-                self.flush_at = Some(self.flush_at.map_or(owed, |at| at.min(owed)));
+                flush_by(&mut self.flush_at, owed);
             }
         }
     }
@@ -134,20 +138,15 @@ impl BridgeTask {
                 firmware: feed.firmware,
                 computer: self.me.id(),
             };
-            let next: BTreeMap<String, String> = svolder_mqtt::discovery_configs(
+            let entries = svolder_mqtt::discovery_configs(
                 base,
                 &config.discovery_prefix,
                 profile,
                 &device,
                 config.commands,
                 &names,
-            )
-            .into_iter()
-            .map(|entry| {
-                let body = config_body(entry.payload, commands_off.as_deref());
-                (entry.topic, body)
-            })
-            .collect();
+            );
+            let next = config_bodies(entries, commands_off.as_deref());
             for (topic, body) in &next {
                 if published.configs.get(topic) != Some(body) {
                     client.announce(topic.clone(), body.clone());
@@ -205,6 +204,11 @@ impl BridgeTask {
         }
         None
     }
+}
+
+/// Have the flush run at `due`, or sooner when `flush_at` already says so.
+pub(super) fn flush_by(flush_at: &mut Option<Instant>, due: Instant) {
+    *flush_at = Some(flush_at.map_or(due, |at| at.min(due)));
 }
 
 /// Publish what changed among the diagnostics, as [`changed_diagnostics`] says.

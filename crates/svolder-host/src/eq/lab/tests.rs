@@ -1218,7 +1218,7 @@ struct CostRow {
 
 fn cost_row(label: String, settings: &crate::eq::crossfeed::CrossfeedSettings) -> CostRow {
     use crate::eq::crossfeed::Stage;
-    use crate::eq::manage::config_stage_cost_db;
+    use crate::eq::headroom::config_stage_cost_db;
     let at_48k = config_stage_cost_db(settings, 48_000);
     let mut row = CostRow {
         label,
@@ -1385,7 +1385,7 @@ fn the_evaluator_takes_the_worse_sample_of_a_delay_on_the_boundary() {
     assert!(got >= worse - 1e-9, "{got} under {worse}");
 }
 
-/// Seed 15327 (0.35.1's first fix, 20000 runs), shrunk: crossfeed is turned on, its line fails
+/// Seed 15327, shrunk: crossfeed is turned on, its line fails
 /// and so does the apply that would hold the stage in the config, so the start is undone; the
 /// session's repair then plays the line it was handed (the stage under its own preamp), and the
 /// next line must take the stage off again before the preamp rises.
@@ -1410,9 +1410,8 @@ fn a_crossfeed_start_that_fails_takes_back_the_line_it_handed_over() {
     );
 }
 
-/// Seed 12272 (fix 2's 20000 runs, the 8-rate list), shrunk: a curve the command line applied
-/// and two loads, then the sink moves to 352.8 kHz. The EQ must not say live while the chain
-/// plays silence.
+/// Seed 12272, shrunk: a curve the command line applied and two loads, then the sink moves to
+/// 352.8 kHz. The EQ must not say live while the chain plays silence.
 #[test]
 fn a_move_to_352_8_khz_never_plays_silence_while_live() {
     holds(
@@ -1516,7 +1515,7 @@ fn a_move_to_384_khz_never_plays_silence_while_live() {
 /// floor, never below it.
 #[test]
 fn a_curve_f32_cannot_hold_at_a_high_rate_is_measured_as_it_plays_or_refused() {
-    use crate::eq::manage::{check_playable, played_preamp};
+    use crate::eq::headroom::{check_playable, played_preamp};
     let shelf = Correction {
         preamp_db: 0.0,
         filters: vec![point(FilterKind::LowShelf, 21.5, 9.63, 1.91)],
@@ -1917,10 +1916,9 @@ fn a_save_writes_no_config_whose_points_do_not_play_at_its_rate() {
     );
 }
 
-/// Seed 174734 (found by 11.2's fresh range), shrunk: crossfeed on at 192 kHz, a drag, a command
-/// line apply whose state is read a moment later, an Add and a crossfeed change that keep the
-/// config, then the chain starts again from that config: it must play at or under unity, under
-/// both models of ids.
+/// Seed 174734, shrunk: crossfeed on at 192 kHz, a drag, a command line apply whose state is read
+/// a moment later, an Add and a crossfeed change that keep the config, then the chain starts again
+/// from that config: it must play at or under unity, under both models of ids.
 #[test]
 fn a_config_kept_after_a_command_line_apply_plays_under_unity_after_a_restart() {
     use FilterKind::*;
@@ -2859,11 +2857,10 @@ fn seed_1915_a_node_that_plays_a_stage_the_controller_forgot_never_plays_over_un
     );
 }
 
-/// Whole scene-profile seeds that found shapes in the 1000-run block of `make preamp-lab`: 1203,
-/// 1764 and 1915 are the forgotten stage (red on 1e6a3eab); the others (1040, 1141, 1154, 1358,
-/// 1505, 1616, 1773, 1912) are regression seeds for the stage-first line, and passed there; 2841,
-/// 4093 and 5867 (5000-run block) are the recall of a curve the sink's rate cannot play, which the
-/// look at that rate turns off (the scene rule skips them by that name; they failed the rule at d48d1107).
+/// Whole seeds of the scene profile: 1203, 1764 and 1915 are a stage the controller forgot; 1040,
+/// 1141, 1154, 1358, 1505, 1616, 1773 and 1912 are lines that send the stage first; 2841, 4093 and
+/// 5867 are the recall of a curve the sink's rate cannot play, which the look at that rate turns
+/// off (the scene rule skips them by that name).
 #[test]
 fn the_scene_seeds_that_found_a_forgotten_stage_hold() {
     for seed in [
@@ -2876,8 +2873,8 @@ fn the_scene_seeds_that_found_a_forgotten_stage_hold() {
 
 /// Seed 1697 of the ordinary profile, shrunk (no scene in it): a crossfeed turned on by hand while
 /// sends are refused, a rate change, a command-line apply that starts another node under the
-/// stage, then the daemon's lines over a stage it forgot. Red on 1e6a3eab (+2.843 dB part way
-/// through a line), the shape fix 5 closes.
+/// stage, then the daemon's lines over a stage it forgot. A line that changed the slots over that
+/// stage would play +2.843 dB part way through.
 #[test]
 fn seed_1697_shrunk_without_a_scene_never_plays_over_unity_part_way() {
     holds_both(

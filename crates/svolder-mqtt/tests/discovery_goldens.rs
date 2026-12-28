@@ -273,3 +273,48 @@ fn the_computer_has_the_tube_entities() {
         assert_golden(sorted_json(entries), golden);
     }
 }
+
+/// The computer's loudness: a switch and a strength number (a binary sensor and a sensor with
+/// commands off).
+#[test]
+fn the_computer_has_the_loudness_entities() {
+    let eq = svolder_host::eq::EqView {
+        loudness: Some(Default::default()),
+        ..Default::default()
+    };
+    for (commands, golden) in [
+        (true, "computer-loudness-commands.json"),
+        (false, "computer-loudness-read-only.json"),
+    ] {
+        let entries: Vec<_> = svolder_mqtt::computer::entries_of(
+            &Computer::new("Reframe"),
+            "svolder",
+            "homeassistant",
+            commands,
+            &eq,
+        )
+        .into_iter()
+        .filter(|e| e.topic.contains("computer_loudness"))
+        .collect();
+        assert_golden(sorted_json(entries), golden);
+    }
+}
+
+/// The computer's path sensor and PipeWire config sensor, the same with commands on and off.
+#[test]
+fn the_computer_has_the_path_and_config_entities() {
+    let eq = svolder_host::eq::EqView::default();
+    for commands in [true, false] {
+        let entries: Vec<_> = svolder_mqtt::computer::entries_of(
+            &Computer::new("Reframe"),
+            "svolder",
+            "homeassistant",
+            commands,
+            &eq,
+        )
+        .into_iter()
+        .filter(|e| e.topic.contains("computer_path") || e.topic.contains("computer_config"))
+        .collect();
+        assert_golden(sorted_json(entries), "computer-path.json");
+    }
+}

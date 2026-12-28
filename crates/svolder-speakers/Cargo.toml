@@ -12,10 +12,11 @@ publish.workspace = true
 rust-version.workspace = true
 
 [features]
-# The HTTP client (ureq, rustls) and the zip reader: the daemon's, nobody else's.
-net = ["dep:ureq", "dep:rustls", "dep:rustls-native-certs", "dep:zip"]
+# The HTTP client (ureq, over the agent of `svolder_autoeq::http`) and the zip reader: the
+# daemon's, nobody else's.
+net = ["dep:ureq", "dep:svolder-autoeq", "svolder-autoeq/net", "dep:zip"]
 # A loopback HTTP server (`svolder_autoeq::test_server`) for the fetch tests.
-test-server = ["net", "dep:svolder-autoeq", "svolder-autoeq/test-server"]
+test-server = ["net", "svolder-autoeq/test-server"]
 
 [dependencies]
 # SHA-256 of every source and converted file (a checksum, not a secret).
@@ -26,12 +27,11 @@ sofar.workspace = true
 thiserror.workspace = true
 toml.workspace = true
 ureq = { workspace = true, optional = true }
-rustls = { workspace = true, optional = true }
-rustls-native-certs = { workspace = true, optional = true }
 zip = { workspace = true, optional = true }
 svolder-autoeq = { workspace = true, optional = true }
 
 [dev-dependencies]
+rustls.workspace = true
 serde_json.workspace = true
 # The tests of the network side run in a plain `-p svolder-speakers` too.
 svolder-speakers = { path = ".", features = ["net", "test-server"] }

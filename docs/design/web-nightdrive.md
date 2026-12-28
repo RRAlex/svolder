@@ -333,12 +333,12 @@ daemon captures the computer's audio only for a page that is looked at.
 | `camera.js`, `axis.js`, `music.js`, `ridge.js`, `floor.js` | the camera, the one axis, the music's levels, the ridge's heights, the floor's rows (pure) |
 | `mood.js`, `look.js`, `embers.js`, `sky.js`, `motion.js`, `budget.js` | the ear, the look, the embers, the sky's events, the Motion levels, the frame budget (pure) |
 | `scene-wire.js` | the loop: reads the analysis, rolls the floor, makes the mood and draws the frame |
-| `draw/` | the canvases' drawing (`sky.js`, `road.js`, `heat.js`, `mood.js`, `events.js`, `tune.js`, `esc.js`, `palette.js`) and the markup of the HUD, the volume, the dash, the sheet's sections, the card (`hud.js`, `volume.js`, `dash.js`, `sheet.js`, `modes.js`, `bands.js`, `presets.js`, `slots.js`, `controls.js`, `facts.js`, `meters.js`, `gauges.js`, `card.js`) |
+| `draw/` | the canvases' drawing (`sky.js`, `road.js`, `heat.js`, `mood.js`, `events.js`, `tune.js`, `palette.js`) and the markup of the HUD, the volume, the dash, the sheet's sections (`hud.js`, `volume.js`, `dash.js`, `sheet.js`, `modes.js`, `bands.js`, `presets.js`, `slots.js`, `controls.js`, `facts.js`, `meters.js`, `gauges.js`) |
 | `tune.js`, `tune-wire.js` | the tone control on the mountains as numbers, and the hands on it |
 | `points-wire.js` | the computer's side: the points' table's hands (what the drawing reads of the computer is the core's `computer.view()`) |
 | `hud.js`, `hud-wire.js`, `dash-fade.js`, `rest.js` | the HUD's words, its fade, the dash's fade, the resting cursor |
-| `dash-wire.js`, `volume-keys.js`, `sheet-wire.js`, `bands-wire.js`, `presets-wire.js`, `controls-wire.js`, `facts-wire.js`, `card-wire.js`, `lists.js`, `ask.js` (the core's list and inline ask in Night drive's classes and words), `inert.js`, `place.js` (where knobs, counters, needles and the shaded zone stand, from `data-at`) | the hands: what a tap, a hold, a drag, a key, a list or a question does (the drag and the keys of a track are the core's `gestures.js`) |
-| `states.js`, `words.js` | how the page stands and the quiet line's words; the fixed words |
+| `dash-wire.js`, `volume-keys.js`, `sheet-wire.js`, `bands-wire.js`, `presets-wire.js`, `controls-wire.js`, `facts-wire.js`, `card-wire.js`, `lists.js`, `ask.js` (the core's list and inline ask in Night drive's classes and words), `place.js` (where knobs, counters, needles and the shaded zone stand, from `data-at`) | the hands: what a tap, a hold, a drag, a key, a list or a question does (the drag and the keys of a track are the core's `gestures.js`) |
+| `states.js`, `words.js` | what the scene shows of the page's mood (the moods, their words and the card are the core's `page-mood.js`); the fixed words |
 | `live.js` | the parts of the shown device each section shows; the store's events on the page, which sections are drawn again and which are held, are `core.freeze.createLive`'s |
 | `debug.js`, `debug-wire.js`, `stats.js` | the readout and the switches, the draws' times |
 | `driver.js`, `preview.js`, `style.css` | the test driver, the picker's picture, the tokens and every section |

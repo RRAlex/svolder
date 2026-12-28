@@ -35,6 +35,7 @@ use crate::wizard::{COMPUTER_ONLY, Effects, Prompt, Step, Takes, Wizard};
 
 use super::app::Screen;
 use super::boxes::tooltip::{self, Tooltip};
+use super::boxes::typing;
 use super::keys::{self, KeyContext};
 use super::mouse::{self, Hit, HitMap};
 use super::palette::detect_depth;
@@ -432,36 +433,6 @@ impl ShownStep {
         let last = self.prompt.choices.len().saturating_sub(1);
         let at = isize::try_from(self.choice).unwrap_or(0) + delta;
         self.choice = usize::try_from(at).unwrap_or(0).min(last);
-    }
-
-    /// Type `letter` where the cursor is.
-    fn insert(&mut self, letter: char) {
-        let at = self.byte_at(self.caret);
-        self.typed.insert(at, letter);
-        self.caret += 1;
-    }
-
-    /// Delete the character before the cursor.
-    fn erase(&mut self) {
-        if self.caret == 0 {
-            return;
-        }
-        let at = self.byte_at(self.caret - 1);
-        self.typed.remove(at);
-        self.caret -= 1;
-    }
-
-    /// Where character `at` of the typed line starts, in bytes.
-    fn byte_at(&self, at: usize) -> usize {
-        self.typed
-            .char_indices()
-            .nth(at)
-            .map_or(self.typed.len(), |(at, _)| at)
-    }
-
-    /// How many characters have been typed.
-    fn typed_len(&self) -> usize {
-        self.typed.chars().count()
     }
 }
 
@@ -886,15 +857,7 @@ fn press(view: &mut ShownStep, key: KeyEvent) -> Asked {
             }
             _ => {}
         },
-        true => match key.code {
-            KeyCode::Char(letter) => view.insert(letter),
-            KeyCode::Backspace => view.erase(),
-            KeyCode::Left => view.caret = view.caret.saturating_sub(1),
-            KeyCode::Right => view.caret = (view.caret + 1).min(view.typed_len()),
-            KeyCode::Home => view.caret = 0,
-            KeyCode::End => view.caret = view.typed_len(),
-            _ => {}
-        },
+        true => typing::key(&mut view.typed, &mut view.caret, key.code, usize::MAX),
     }
     Asked::Nothing
 }

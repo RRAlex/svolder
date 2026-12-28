@@ -34,19 +34,14 @@ case "${1:-}" in
 esac
 [ "${HOST_E2E_ONLY:-}" != bits ] || fail "HOST_E2E_ONLY=bits is not a mode: phase B alone is make host-e2e-bits" 2
 
-# The listing of the user's audio processes the before/after comparison reads.
-ME=$(id -un) || fail "cannot tell who runs this" 2
-[ -n "$ME" ] || fail "cannot tell who runs this" 2
-# By the program's own name, not its command line: another job's shell can carry a word like
-# SVOLDER_WIREPLUMBER= in its arguments.
-# Only the user's session services count: their cgroup is under user@UID.service/session.slice/. A fake
-# `pipewire` script some other job's test starts (comm `pipewire`) lives in that job's own cgroup.
-UID_NUM=$(id -u) || fail "cannot tell who runs this" 2
-audio_procs() {
-  local pid rest
-  ps -o pid=,comm=,args= -u "$ME" | awk '$2 ~ /^(pipewire|pipewire-pulse|wireplumber)$/' | while read -r pid rest; do
-    if grep -q "user@${UID_NUM}\.service/session\.slice/" "/proc/$pid/cgroup" 2>/dev/null; then echo "$pid $rest"; fi
-  done || true
+LABEL=host-e2e
+. "$HERE/session-guard.sh"
+# What this run may have started, by its command line.
+ours() {
+  case "$1" in
+    *pw-cat*|*pw-record*|*svolderd*|*host-eq.conf*|*bits.conf*|*dbus-daemon*|*pulse.conf*|*paplay*|*pactl*) return 0 ;;
+  esac
+  return 1
 }
 
 command -v pipewire >/dev/null && command -v pw-dump >/dev/null && command -v pw-cat >/dev/null \
@@ -79,10 +74,7 @@ if [ "$BITS_ONLY" = 0 ] && [ -z "${HOST_E2E_ONLY:-}" ]; then
   bash "$HERE/tube-load.sh" || fail "T0: the tube plugin's sandboxed load failed"
 fi
 
-BEFORE=$(audio_procs)
-[ -n "$BEFORE" ] || fail "cannot see your own PipeWire processes (is your session's PipeWire running?): the before and after comparison would prove nothing" 2
-echo "== your PipeWire and WirePlumber processes before:"
-echo "$BEFORE"
+list_before
 
 STARTED=
 PY=
@@ -102,30 +94,9 @@ cleanup() {
     echo "host-e2e: the logs and recordings of this failed run are in $kept"
   fi
   if [ -n "$STARTED" ]; then
-    # Anything still carrying this run's marker (a tone, a recorder, the daemon) is ours: end it
-    # before the launcher ends the server.
-    local d pid
-    for d in /proc/[0-9]*; do
-      pid=${d#/proc/}
-      [ "$pid" != "$$" ] || continue
-      if { tr '\0' '\n' <"$d/environ" | grep -qxF "SVPW_RUN=$SVPW_RUN"; } 2>/dev/null; then
-        case "$(tr '\0' ' ' <"$d/cmdline" 2>/dev/null)" in
-          *pw-cat*|*pw-record*|*svolderd*|*host-eq.conf*|*bits.conf*|*dbus-daemon*|*pulse.conf*|*paplay*|*pactl*) kill -TERM "$pid" 2>/dev/null ;;
-        esac
-      fi
-    done
-    bash "$LAUNCHER" stop || rc=1
+    stop_private || rc=1
   fi
-  local after; after=$(audio_procs)
-  echo "== your PipeWire and WirePlumber processes after:"
-  echo "$after"
-  if [ "$BEFORE" = "$after" ]; then
-    echo "host-e2e: your session's processes are unchanged"
-  else
-    echo "host-e2e: FAIL: the process lists differ" >&2
-    diff <(echo "$BEFORE") <(echo "$after") >&2
-    rc=1
-  fi
+  list_after || rc=1
   [ "$rc" = 0 ] && echo "host-e2e: every process it started is gone"
   exit "$rc"
 }
@@ -133,21 +104,7 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-# The run directory is made here and the trap armed before the launcher starts, so an interrupt at
-# any moment ends whatever was started (`launcher stop` on a directory with nothing in it just
-# removes it).
-. "$HERE/../tmp-base.sh"
-SVPW_RUN=$(SVOLDER_TMP_BASE=/tmp/svolder svtmp_dir pw) || fail "mktemp failed" 2
-export SVPW_RUN
-STARTED=1
-env_out=$(bash "$LAUNCHER" start) || fail "the private PipeWire did not start" 2
-eval "$env_out"
-# Refuse unless this is the launcher's environment, whatever else is set.
-case "${SVPW_RUN:-}" in /tmp/svolder/pw.??????) ;; *) fail "the launcher's environment is missing" 2 ;; esac
-[ "${XDG_RUNTIME_DIR:-}" = "$SVPW_RUN" ] && [ "${PIPEWIRE_RUNTIME_DIR:-}" = "$SVPW_RUN" ] \
-  && [ "${PIPEWIRE_REMOTE:-}" = svolder-e2e-0 ] || fail "the launcher's environment is missing" 2
-echo "== private instance: $SVPW_RUN"
-bash "$LAUNCHER" proof || fail "proof failed: nothing played" 2
+start_private
 echo "== while it runs (the private pair is added):"
 ps -o pid,args -u "$ME" | grep -E 'pipewire|wireplumber' | grep -v -E 'grep|host-e2e/run.sh'
 
@@ -157,37 +114,31 @@ BYPASS=0; [ "${HOST_E2E_BYPASS:-}" = 1 ] && BYPASS=1
 # HOST_E2E_ONLY=T runs the tube phases T1 to T5 alone, HOST_E2E_ONLY=L the loudness phases alone, HOST_E2E_ONLY=S the scenes phase alone, HOST_E2E_ONLY=P0 the proof of option D alone, HOST_E2E_ONLY=P the climb phases P1 to P5 alone, while they are being
 # worked on: it exits 3 and never prints a PASS line. Said here so a variable left in the environment cannot pass for the whole check unnoticed.
 [ -z "${HOST_E2E_ONLY:-}" ] || echo "host-e2e: HOST_E2E_ONLY=${HOST_E2E_ONLY} is set: a dev run of some phases, it will not report a pass" >&2
-# Phases B and C (bits.py) run first: its own PASS is this script's, and analyse.py's `host-e2e: PASS`
-# stays the last word of a full run. HOST_E2E_ONLY=L or S (a phase alone) skips it.
-if [ "${HOST_E2E_ONLY:-}" = T ]; then
-  timeout -k 20 "${HOST_E2E_TUBE_DEADLINE:-900}" python3 -I "$HERE/tube.py" &
+# Runs one phase script under its deadline, as a child the trap can end, and sets rc to its status.
+phase() {
+  local deadline=$1
+  shift
+  timeout -k 20 "$deadline" python3 -I "$@" &
   PY=$!
   wait "$PY"
   rc=$?
   PY=
+}
+# Phases B and C (bits.py) run first: its own PASS is this script's, and analyse.py's `host-e2e: PASS`
+# stays the last word of a full run. HOST_E2E_ONLY=L or S (a phase alone) skips it.
+if [ "${HOST_E2E_ONLY:-}" = T ]; then
+  phase "${HOST_E2E_TUBE_DEADLINE:-900}" "$HERE/tube.py"
   [ "$rc" != 0 ] || { echo "host-e2e: dev run (HOST_E2E_ONLY=T), the tube phases alone: not a pass of host-e2e" >&2; rc=3; }
   exit "$rc"
 fi
 if [ "${HOST_E2E_ONLY:-}" != L ] && [ "${HOST_E2E_ONLY:-}" != S ] && [ "${HOST_E2E_ONLY:-}" != P0 ] && [ "${HOST_E2E_ONLY:-}" != P ]; then
-  timeout -k 20 "${HOST_E2E_BITS_DEADLINE:-300}" python3 -I "$BITS" &
-  PY=$!
-  wait "$PY"
-  rc=$?
-  PY=
+  phase "${HOST_E2E_BITS_DEADLINE:-300}" "$BITS"
   [ "$rc" = 0 ] || exit "$rc"
   if [ "$BITS_ONLY" = 1 ]; then echo "host-e2e-bits: PASS"; exit 0; fi
   # Phases T1 to T5 (tube.py): the tube stage in the daemon's chain, before analyse.py so its PASS stays the last word.
-  timeout -k 20 "${HOST_E2E_TUBE_DEADLINE:-900}" python3 -I "$HERE/tube.py" &
-  PY=$!
-  wait "$PY"
-  rc=$?
-  PY=
+  phase "${HOST_E2E_TUBE_DEADLINE:-900}" "$HERE/tube.py"
   [ "$rc" = 0 ] || exit "$rc"
 fi
-HOST_E2E_BYPASS=$BYPASS timeout -k 20 "${HOST_E2E_DEADLINE:-600}" python3 -I "$ANALYSE" &
-PY=$!
-wait "$PY"
-rc=$?
-PY=
+HOST_E2E_BYPASS=$BYPASS phase "${HOST_E2E_DEADLINE:-600}" "$ANALYSE"
 [ "$rc" = 0 ] || exit "$rc"
 exit 0

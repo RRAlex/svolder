@@ -17,21 +17,9 @@ import {
 import { TURN_RATE, createMirror } from '../../../bins/svolderd/web/themes/voidgarden/worlds/mirror.js';
 import { debugOf } from '../../../bins/svolderd/web/themes/voidgarden/debug.js';
 import { IDENTITY, createWorldRuntime, moduleOf } from '../../../bins/svolderd/web/themes/voidgarden/worlds/index.js';
+import { cases, n } from './tally.mjs';
 
-let n = 0;
-const only = process.argv[2];
-const ok = (name, fn) => {
-  if (only && !name.includes(only)) return;
-  fn();
-  n++;
-  console.log('ok', name);
-};
-const okLater = async (name, fn) => {
-  if (only && !name.includes(only)) return;
-  await fn();
-  n++;
-  console.log('ok', name);
-};
+const { ok, okLater } = cases(process.argv[2]);
 const settle = () => new Promise((resolve) => { setImmediate(resolve); });
 const TAU = Math.PI * 2;
 const close = (a, b, why, eps = 1e-9) => assert.ok(Math.abs(a - b) < eps, `${why}: ${a} against ${b}`);

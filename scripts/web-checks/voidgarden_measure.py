@@ -34,13 +34,12 @@ import statistics
 import sys
 
 import common
+from tally import BOOT
 
 SIZE = sys.argv[1] if len(sys.argv) > 1 else '1920x1080'
 CASES = sys.argv[2:] or ['full', 'settle']
 GPU = ['--enable-gpu', '--ignore-gpu-blocklist', '--use-angle=gl']
 UNLIMITED = ['--disable-gpu-vsync', '--disable-frame-rate-limit']
-BOOT = """import(new URL('assets/core/boot.js', document.baseURI)).then(async (m) => {
-  await m.mounted; window.__core = m.core; return m.core.theme.id; })"""
 DRIVER = '__core.theme.driver'
 PERF = f"""(() => {{ const p = {DRIVER}.perf(); const cv = document.querySelector('#vg-scene');
   return {{ draws: p.draws, gpuMs: p.gpuMs, ms: p.ms, step: p.step, rungs: p.rungs, scale: p.scale,

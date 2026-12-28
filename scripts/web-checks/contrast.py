@@ -26,7 +26,17 @@ it from this run (Chromium). What the check cannot see: text drawn into a canvas
 smoke notes: no element holds it), an image's own pixels, forced-colours mode, a colour that changes on hover
 or by an animation between two samples.
 With WEB_CHECK_REPORT=<file> the palette report's numbers are written there as JSON (see palettes.py).
-Usage: python3 contrast.py chromium|firefox [--update-baseline]"""
+It runs once in each palette a theme offers (Signal's four: the first, Blueprint, keeps the tag
+`signal.dark`, the others are `signal.dark.<palette>`; the palette is the root's `data-palette`, which
+sweep_states.set_palette sets and keeps in the browser's setting). A palette's pair is held to the default
+palette's baseline pair and is never written to the baseline; the not-measurable count and the allowed gaps
+use the default palette's key. Each theme runs in a child process with its own browser and daemons
+(WEB_SWEEP_PAR limits how many at once); a visit fails when it does not reach a state it names. A planted
+fault in every run (a title in the popup's own colour) must be seen. It is in the full gate only.
+WEB_CHECK_THEMES=ember and WEB_CHECK_WHO=writer narrow a run; WEB_CHECK_PALETTE=<folder> writes the palette
+report (5.5-palettes.md and a swatch strip per theme and scheme in its folder p5-shots).
+Usage: python3 contrast.py chromium|firefox [--update-baseline]   (--self-test: the arithmetic and
+the verdict, no browser)"""
 import io
 import re
 import json
@@ -38,6 +48,8 @@ import common
 import modal
 import sweep_states as S
 from modal import check
+import tally
+from tally import done
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TEXT_MIN, LARGE_MIN, NON_TEXT_MIN = 4.5, 3.0, 3.0
@@ -883,7 +895,7 @@ def child(theme, out):
         rig.stop()
     with open(out, 'w') as f:
         json.dump({'pairs': run.pairs, 'unmeasured': run.unmeasured, 'palette': run.palette, 'rings': run.rings,
-                   'ground': run.ground, 'gaps': run.gaps, 'passed': modal.passed, 'fails': modal.fails}, f)
+                   'ground': run.ground, 'gaps': run.gaps, 'passed': tally.passed, 'fails': tally.fails}, f)
 
 
 def main():
@@ -913,8 +925,8 @@ def main():
         run.rings.update({k: tuple(v) for k, v in got['rings'].items()})
         run.ground.update(got['ground'])
         run.gaps.update({k: tuple(v) for k, v in got['gaps'].items()})
-        modal.passed += got['passed']
-        modal.fails.extend(got['fails'])
+        tally.passed += got['passed']
+        tally.fails.extend(got['fails'])
     if palette_dir:
         write_palette(run, palette_dir)
     report(run, update, time.time() - started)
@@ -960,7 +972,7 @@ def report(run, update, wall):
         for key in run.baseline:
             if key not in run.pairs:
                 print(f'  in the baseline and not seen now: {key}')
-    if update and modal.fails:
+    if update and tally.fails:
         print('contrast: the baseline was NOT written: a check failed (see FAIL lines above); fix that first')
     elif update:
         out = {'licence_1': 'SPDX-FileCopyrightText: 2026 the svolder authors',
@@ -971,8 +983,7 @@ def report(run, update, wall):
             json.dump(out, f, indent=1)
             f.write('\n')
         print(f'contrast: baseline written, {len(out) - 2} pairs')
-    print(f'contrast.py: {modal.passed} passed, {len(modal.fails)} failed')
-    sys.exit(1 if modal.fails else 0)
+    done('contrast.py', timed=False)
 
 
 if __name__ == '__main__':

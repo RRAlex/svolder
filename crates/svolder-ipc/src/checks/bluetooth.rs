@@ -5,7 +5,7 @@
 
 use super::{
     ADAPTERS, AdapterFacts, BLUETOOTH_SERVICE, BLUETOOTHD_PLUGINS, BluezFacts,
-    EXTENDED_ADVERTISING, Fix, Outcome, RfkillFacts, State, SystemdFacts, pass,
+    EXTENDED_ADVERTISING, Outcome, RfkillFacts, SystemdFacts, fail, note, pass, warn,
 };
 use crate::config::Config;
 
@@ -45,6 +45,10 @@ fn block_of(rfkill: &[RfkillFacts], name: &str) -> Option<Block> {
 /// each one claims services or connections svolder and the simulator need for themselves.
 pub(super) const NOPLUGIN: &str = "midi,vcp,micp,bass,csip,mcp,ccp";
 
+/// The command that starts the Bluetooth service, masked or not.
+const START_BLUETOOTH: &str =
+    "sudo systemctl unmask bluetooth && sudo systemctl enable --now bluetooth";
+
 /// Whether `org.bluez` answers at all, which every other Bluetooth fact depends on.
 ///
 /// A bus that was never asked is a warning, not a failure: nothing is known to be wrong with
@@ -52,41 +56,29 @@ pub(super) const NOPLUGIN: &str = "midi,vcp,micp,bass,csip,mcp,ccp";
 /// and group fixes under that would send a reader after a problem that may not exist.
 pub(super) fn bluetooth_service(bluez: &BluezFacts) -> Outcome {
     if let Some(why) = bluez.unreadable.as_deref() {
-        return Outcome {
-            check: BLUETOOTH_SERVICE,
-            state: State::Warn,
-            reason: format!("the Bluetooth service could not be read: {why}"),
-            fix: None,
-        };
+        return warn(
+            BLUETOOTH_SERVICE,
+            format!("the Bluetooth service could not be read: {why}"),
+        );
     }
     match &bluez.reachable {
         Ok(()) => pass(BLUETOOTH_SERVICE, "org.bluez answers on the system bus"),
-        Err(why) if not_on_the_bus(why) => Outcome {
-            check: BLUETOOTH_SERVICE,
-            state: State::Fail,
-            reason:
-                "BlueZ is not on the system bus: the bluetooth service is not running, or bluez is \
-                     not installed (install bluez, then start the service)"
-                    .into(),
-            fix: Some(Fix {
-                command: "sudo systemctl unmask bluetooth && sudo systemctl enable --now bluetooth".into(),
-                applies_itself: false,
-            }),
-        },
-        Err(why) => Outcome {
-            check: BLUETOOTH_SERVICE,
-            state: State::Fail,
-            reason: format!(
+        Err(why) if not_on_the_bus(why) => fail(
+            BLUETOOTH_SERVICE,
+            "BlueZ is not on the system bus: the bluetooth service is not running, or bluez is \
+             not installed (install bluez, then start the service)",
+        )
+        .fix_to_type(START_BLUETOOTH),
+        Err(why) => fail(
+            BLUETOOTH_SERVICE,
+            format!(
                 "org.bluez does not answer on the system D-Bus ({why}); it is not running, \
                  or this user may not talk to it"
             ),
-            fix: Some(Fix {
-                command: "sudo systemctl unmask bluetooth && sudo systemctl enable --now bluetooth — or add the user to the \
-                          bluetooth group and log in again"
-                    .into(),
-                applies_itself: false,
-            }),
-        },
+        )
+        .fix_to_type(format!(
+            "{START_BLUETOOTH} — or add the user to the bluetooth group and log in again"
+        )),
     }
 }
 
@@ -108,25 +100,19 @@ fn not_on_the_bus(why: &str) -> bool {
 
 /// The outcome for adapters `names` that are off while their radio is blocked.
 fn blocked_adapters(block: Block, names: &str, present: &str) -> Outcome {
-    let (what, fix) = match block {
-        Block::Soft => (
-            "blocked by rfkill (soft)",
-            Some(Fix {
-                command: "sudo rfkill unblock bluetooth".into(),
-                applies_itself: false,
-            }),
+    match block {
+        Block::Soft => warn(
+            ADAPTERS,
+            format!("{names} is blocked by rfkill (soft) ({present})"),
+        )
+        .fix_to_type("sudo rfkill unblock bluetooth"),
+        Block::Hard => warn(
+            ADAPTERS,
+            format!(
+                "{names} is hard-blocked by rfkill: a hardware switch or the firmware blocks it, \
+                 and no command lifts it ({present})"
+            ),
         ),
-        Block::Hard => (
-            "hard-blocked by rfkill: a hardware switch or the firmware blocks it, and no \
-             command lifts it",
-            None,
-        ),
-    };
-    Outcome {
-        check: ADAPTERS,
-        state: State::Warn,
-        reason: format!("{names} is {what} ({present})"),
-        fix,
     }
 }
 
@@ -137,28 +123,13 @@ pub(super) fn adapters(
     rfkill: &[RfkillFacts],
 ) -> Outcome {
     if let Some(why) = bluez.unreadable.as_deref() {
-        return Outcome {
-            check: ADAPTERS,
-            state: State::Warn,
-            reason: format!("the adapters could not be read: {why}"),
-            fix: None,
-        };
+        return warn(ADAPTERS, format!("the adapters could not be read: {why}"));
     }
     if bluez.reachable.is_err() {
-        return Outcome {
-            check: ADAPTERS,
-            state: State::Fail,
-            reason: "no adapter can be listed until org.bluez answers".into(),
-            fix: None,
-        };
+        return fail(ADAPTERS, "no adapter can be listed until org.bluez answers");
     }
     if bluez.adapters.is_empty() {
-        return Outcome {
-            check: ADAPTERS,
-            state: State::Fail,
-            reason: "no Bluetooth adapter is present".into(),
-            fix: None,
-        };
+        return fail(ADAPTERS, "no Bluetooth adapter is present");
     }
     let present = bluez
         .adapters
@@ -169,12 +140,6 @@ pub(super) fn adapters(
     let wanted = match config {
         Some(Ok(config)) => config.adapter.as_deref(),
         _ => None,
-    };
-    let power_on = || {
-        Some(Fix {
-            command: "bluetoothctl power on".into(),
-            applies_itself: false,
-        })
     };
     // What stands between the powered-off adapters in `off` and being on: nothing, so BlueZ is
     // asked (`bluetoothctl power on`), else the software blocks of their own switches, else only
@@ -187,16 +152,15 @@ pub(super) fn adapters(
             .collect::<Vec<_>>()
             .join(", ");
         if blocks.iter().any(Option::is_none) {
-            Outcome {
-                check: ADAPTERS,
-                state: State::Warn,
-                reason: if wanted.is_some() {
+            warn(
+                ADAPTERS,
+                if wanted.is_some() {
                     format!("{names} is present but powered off ({present})")
                 } else {
                     format!("no adapter is powered on (present: {present})")
                 },
-                fix: power_on(),
-            }
+            )
+            .fix_to_type("bluetoothctl power on")
         } else if blocks.contains(&Some(Block::Soft)) {
             blocked_adapters(Block::Soft, &names, &present)
         } else {
@@ -210,10 +174,9 @@ pub(super) fn adapters(
             .iter()
             .find(|a| a.name == name || a.address.eq_ignore_ascii_case(name))
         {
-            None => Outcome {
-                check: ADAPTERS,
-                state: State::Warn,
-                reason: format!(
+            None => warn(
+                ADAPTERS,
+                format!(
                     "the config names adapter {name:?}, which is not present ({})",
                     bluez
                         .adapters
@@ -222,15 +185,12 @@ pub(super) fn adapters(
                         .collect::<Vec<_>>()
                         .join(", ")
                 ),
-                fix: Some(Fix {
-                    command: format!(
-                        "set adapter = {:?} in config.toml, or clear the key to use the first \
-                         adapter",
-                        bluez.adapters[0].address
-                    ),
-                    applies_itself: false,
-                }),
-            },
+            )
+            .fix_to_type(format!(
+                "set adapter = {:?} in config.toml, or clear the key to use the first \
+                 adapter",
+                bluez.adapters[0].address
+            )),
             Some(adapter) if !adapter.powered => power_fix(&[adapter]),
             Some(adapter) => pass(
                 ADAPTERS,
@@ -251,20 +211,16 @@ pub(super) fn adapters(
 /// end-to-end script both need.
 pub(super) fn extended_advertising(bluez: &BluezFacts) -> Outcome {
     if let Some(why) = bluez.unreadable.as_deref() {
-        return Outcome {
-            check: EXTENDED_ADVERTISING,
-            state: State::Note,
-            reason: format!("the adapters could not be read: {why}"),
-            fix: None,
-        };
+        return note(
+            EXTENDED_ADVERTISING,
+            format!("the adapters could not be read: {why}"),
+        );
     }
     if bluez.reachable.is_err() {
-        return Outcome {
-            check: EXTENDED_ADVERTISING,
-            state: State::Note,
-            reason: "no adapter can be graded until org.bluez answers".into(),
-            fix: None,
-        };
+        return note(
+            EXTENDED_ADVERTISING,
+            "no adapter can be graded until org.bluez answers",
+        );
     }
     let extended = bluez
         .adapters
@@ -277,27 +233,23 @@ pub(super) fn extended_advertising(bluez: &BluezFacts) -> Outcome {
             format!("{extended} adapters advertise beyond 31 bytes"),
         );
     }
-    Outcome {
-        check: EXTENDED_ADVERTISING,
-        state: State::Warn,
-        reason: format!(
+    warn(
+        EXTENDED_ADVERTISING,
+        format!(
             "{extended} of {} adapters advertise beyond 31 bytes; the simulator and the \
              end-to-end run need two",
             bluez.adapters.len()
         ),
-        fix: None,
-    }
+    )
 }
 
 /// Whether bluetoothd leaves the plugins out that claim the same devices svolder wants.
 pub(super) fn bluetoothd_plugins(systemd: &SystemdFacts) -> Outcome {
     let Some(exec) = systemd.bluetoothd_exec_start.as_deref() else {
-        return Outcome {
-            check: BLUETOOTHD_PLUGINS,
-            state: State::Note,
-            reason: "systemd does not report bluetooth.service's ExecStart".into(),
-            fix: None,
-        };
+        return note(
+            BLUETOOTHD_PLUGINS,
+            "systemd does not report bluetooth.service's ExecStart",
+        );
     };
     let excluded: Vec<&str> = exec
         .split_whitespace()
@@ -322,19 +274,15 @@ pub(super) fn bluetoothd_plugins(systemd: &SystemdFacts) -> Outcome {
         .split_whitespace()
         .filter(|word| !word.starts_with("--noplugin="))
         .collect();
-    Outcome {
-        check: BLUETOOTHD_PLUGINS,
-        state: State::Warn,
-        reason: format!("bluetoothd loads {}", missing.join(", ")),
-        fix: Some(Fix {
-            command: format!(
-                "sudo install -d /etc/systemd/system/bluetooth.service.d && \
-                 printf '[Service]\\nExecStart=\\nExecStart={} --noplugin={NOPLUGIN}\\n' | \
-                 sudo tee /etc/systemd/system/bluetooth.service.d/noplugin.conf >/dev/null && \
-                 sudo systemctl daemon-reload && sudo systemctl restart bluetooth",
-                kept.join(" ")
-            ),
-            applies_itself: false,
-        }),
-    }
+    warn(
+        BLUETOOTHD_PLUGINS,
+        format!("bluetoothd loads {}", missing.join(", ")),
+    )
+    .fix_to_type(format!(
+        "sudo install -d /etc/systemd/system/bluetooth.service.d && \
+         printf '[Service]\\nExecStart=\\nExecStart={} --noplugin={NOPLUGIN}\\n' | \
+         sudo tee /etc/systemd/system/bluetooth.service.d/noplugin.conf >/dev/null && \
+         sudo systemctl daemon-reload && sudo systemctl restart bluetooth",
+        kept.join(" ")
+    ))
 }

@@ -8,6 +8,7 @@
 //! - [`cli`]: the command line's definition: every flag, verb and sub-verb clap parses.
 //! - [`clock`]: a moment as UTC text.
 //! - [`commands`]: what each verb does, one module per verb or family of verbs.
+//! - [`daemon_job`]: a long job of the daemon, from its start to its end.
 //! - [`env_vars`]: the `SVOLDER_*` environment variables in one table, and `svolder help env`.
 //! - [`mod@format`]: rendering one reading as a status line, a JSON object or a bare value.
 //! - [`front_door`]: what `svolder` with no verb does.
@@ -22,6 +23,10 @@
 //! - [`which`]: finding a program to run, by path or on `PATH`.
 //! - [`wizard`]: the guided first run, one state machine and the front ends that drive it.
 
+// The broker of the integration tests (`broker-tests`): named here, or Cargo takes it for unused.
+#[cfg(feature = "broker-tests")]
+use rumqttd as _;
+
 // Declared first, so its print macros reach every module below.
 #[macro_use]
 mod output;
@@ -31,6 +36,7 @@ mod backend;
 mod cli;
 mod clock;
 mod commands;
+mod daemon_job;
 mod env_vars;
 mod format;
 mod front_door;
@@ -76,15 +82,6 @@ pub fn registry() -> Result<svolder_profiles::Registry, String> {
 /// environment.
 fn monochrome(no_color: bool) -> bool {
     no_color || std::env::var_os("NO_COLOR").is_some()
-}
-
-/// What a verb that either worked or did not leaves with: nothing said on the way out, or the
-/// failure's own words and the code it earns.
-fn done(outcome: Result<(), Failure>) -> ExitCode {
-    match outcome {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(failure) => failure.report(),
-    }
 }
 
 /// Parse the command line, make the demo's daemon and environment when `tui --demo` asks for
@@ -145,23 +142,19 @@ fn main() -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    let code = match runtime.block_on(run(cli, socket)) {
-        Ok(code) => code,
-        Err(message) => {
-            eprintln!("svolder: {message}");
-            ExitCode::from(1)
-        }
-    };
+    let code = runtime
+        .block_on(run(cli, socket))
+        .unwrap_or_else(Failure::report);
     // The runtime's tasks are over before the daemon they talk to is stopped.
     drop(runtime);
     drop(demo);
     code
 }
 
-async fn run(cli: Cli, demo_socket: Option<PathBuf>) -> Result<ExitCode, String> {
+async fn run(cli: Cli, demo_socket: Option<PathBuf>) -> Result<ExitCode, Failure> {
     // `running` is the name `--no-start` sets for itself, not one a person can give.
     if cli.transport == backend::RUNNING {
-        return Ok(backend::unknown_transport(&cli.transport).report());
+        return Err(backend::unknown_transport(&cli.transport));
     }
     let g = Globals {
         transport: match cli.no_start {
@@ -177,7 +170,7 @@ async fn run(cli: Cli, demo_socket: Option<PathBuf>) -> Result<ExitCode, String>
         return front_door::front_door(&g).await;
     };
     match command {
-        Command::Setup => Ok(wizard::setup(&g, None).await),
+        Command::Setup => wizard::setup(&g, None).await,
         Command::Doctor { json, yes, dev } => {
             Ok(doctor::run(&g, doctor::DoctorOpts { json, yes, dev }).await)
         }
@@ -190,14 +183,16 @@ async fn run(cli: Cli, demo_socket: Option<PathBuf>) -> Result<ExitCode, String>
             web,
             ..
         } => match demo_socket {
-            Some(socket) => Ok(demo::run(
-                &g,
-                monochrome(no_color),
-                socket,
-                demo::Options { host, web },
-            )
-            .await),
-            None => Err("the demo was not started".to_string()),
+            Some(socket) => {
+                demo::run(
+                    &g,
+                    monochrome(no_color),
+                    socket,
+                    demo::Options { host, web },
+                )
+                .await
+            }
+            None => Err("the demo was not started".to_string().into()),
         },
         Command::Tui {
             no_color,
@@ -231,29 +226,31 @@ async fn run(cli: Cli, demo_socket: Option<PathBuf>) -> Result<ExitCode, String>
             json,
         } => device::set(&g, &key, &value, step, (no_wait, yes), json).await,
         Command::Watch { json } => device::watch(&g, json).await,
-        Command::Panel { json } => Ok(commands::panel::run(&g, json).await),
+        Command::Panel { json } => commands::panel::run(&g, json).await,
         Command::Eq { command } => device::eq(&g, command).await,
         Command::Preset { command } => device::preset(&g, command).await,
-        Command::Host { command } => Ok(host_eq::run(&g, command).await),
+        Command::Host { command } => host_eq::run(&g, command).await,
         Command::Devices { json } => device::devices(&g, json).await,
         Command::Add {
             udid,
             name,
             profile,
             passphrase,
-        } => Ok(device::add(
-            &g,
-            udid.as_deref(),
-            name.as_deref(),
-            profile.as_deref(),
-            &passphrase,
-        )
-        .await),
-        Command::Remove { name } => Ok(device::remove(&g, &name).await),
-        Command::Hops { json, command } => Ok(hops::run(&g, json, command).await),
+        } => {
+            device::add(
+                &g,
+                udid.as_deref(),
+                name.as_deref(),
+                profile.as_deref(),
+                &passphrase,
+            )
+            .await
+        }
+        Command::Remove { name } => device::remove(&g, &name).await,
+        Command::Hops { json, command } => hops::run(&g, json, command).await,
         Command::Passphrase { command } => device::passphrase(&g, command).await,
-        Command::Identify => Ok(identify::run(&g).await),
-        Command::Daemon(command) => Ok(daemon::run(&g, command).await),
+        Command::Identify => identify::run(&g).await,
+        Command::Daemon(command) => daemon::run(&g, command).await,
         Command::Inspect { json } => device::inspect(&g, json).await,
         Command::Capture {
             seconds,
@@ -278,10 +275,11 @@ async fn run(cli: Cli, demo_socket: Option<PathBuf>) -> Result<ExitCode, String>
             json,
         } => device::raw(&g, &id, &value_type, &value, no_wait, json).await,
         Command::Decode { hex, profile, json } => {
-            decode::run(&hex, profile.as_deref(), json).map(|()| ExitCode::SUCCESS)
+            decode::run(&hex, profile.as_deref(), json)?;
+            Ok(ExitCode::SUCCESS)
         }
         Command::Profiles { command } => profiles::run(command),
-        Command::Scene { json, command } => Ok(scene::run(&g, json, command).await),
+        Command::Scene { json, command } => scene::run(&g, json, command).await,
         Command::Mqtt { command } => mqtt::run(&g, command).await,
         Command::Mcp { command } => token::mcp(&g, command).await,
         Command::Web { qr, command } => web::run(&g, qr, command).await,

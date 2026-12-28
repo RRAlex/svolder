@@ -16,23 +16,27 @@ use std::process::ExitCode;
 
 use svolder_host::{Asound, PlayerMatch, PwDump, RouteFacts, fill_alsa, route};
 use svolder_ipc::host::{
-    DacFacts, DacStage, PathLine, SETUP_LIMIT, SetupCheck, computer_line, path_line, setup_check,
-    sink_is_dac,
+    DacFacts, PathLine, SETUP_LIMIT, SetupCheck, computer_line, path_line, setup_check, sink_is_dac,
 };
 use svolder_ipc::{CODE_COMPUTER_UNAVAILABLE, Client, Config, Request, Response};
 use svolder_profiles::Family;
 
-use super::host_crossfeed::Answer;
+use super::host_stage::Answer;
 use crate::backend::{ASK_WAIT, Globals, asks_a_daemon, launch};
+use crate::reach::ask_once;
 use crate::recovery::Failure;
 
 #[cfg(test)]
 mod tests;
 
 /// `svolder host check [--json] [--player NAME]`.
-pub(crate) async fn run(g: &Globals<'_>, json: bool, player: Option<String>) -> ExitCode {
+pub(crate) async fn run(
+    g: &Globals<'_>,
+    json: bool,
+    player: Option<String>,
+) -> Result<ExitCode, Failure> {
     let config = Config::load().ok();
-    match answer(
+    let said = answer(
         g,
         config.as_ref(),
         json,
@@ -40,14 +44,8 @@ pub(crate) async fn run(g: &Globals<'_>, json: bool, player: Option<String>) -> 
         PwDump::from_env(),
         &Asound::from_env(),
     )
-    .await
-    {
-        Ok(answer) => {
-            answer.out.iter().for_each(|line| println!("{line}"));
-            ExitCode::SUCCESS
-        }
-        Err(failure) => failure.report(),
-    }
+    .await?;
+    Ok(said.print())
 }
 
 /// What the check prints. A daemon that answers gives the DAC readings, and its route unless a
@@ -91,22 +89,14 @@ async fn daemon_socket(g: &Globals<'_>, config: Option<&Config>) -> Option<std::
 
 /// The route the daemon on `socket` shows; `None` when it shows none or does not answer in time.
 pub(super) async fn route_on(socket: &Path) -> Option<RouteFacts> {
-    tokio::time::timeout(ASK_WAIT, async {
-        let mut client = Client::connect(socket).await.ok()?;
-        match client.request(Request::Host).await.ok()? {
-            Response::Host(view) => view.route,
-            _ => None,
-        }
-    })
-    .await
-    .ok()
-    .flatten()
+    match ask_once(socket, Request::Host, ASK_WAIT).await? {
+        Response::Host(view) => view.route,
+        _ => None,
+    }
 }
 
 /// What each DAC the daemon holds reports of its end of the path: the devices whose profile is a
-/// DAC's, each with its readings. The device's own stage is not claimed while its link is down:
-/// the readings held then are from before the drop. Empty when the daemon does not answer in
-/// time or holds none.
+/// DAC's, each with its readings. Empty when the daemon does not answer in time or holds none.
 async fn dacs_on(socket: &Path) -> Vec<DacFacts> {
     let asked = tokio::time::timeout(ASK_WAIT, async {
         let registry = crate::registry().ok()?;
@@ -128,14 +118,10 @@ async fn dacs_on(socket: &Path) -> Vec<DacFacts> {
             let Ok(Response::Values { values, .. }) = client.request(ask).await else {
                 continue;
             };
-            let mut facts = DacFacts::read(profile, |id| {
+            dacs.push(DacFacts::of(profile, device.connected, |id| {
                 let raw = &values.iter().find(|v| v.id == id.to_string())?.raw;
                 raw.as_i64().or_else(|| raw.as_bool().map(i64::from))
-            });
-            if !device.connected {
-                facts.stage = DacStage::default();
-            }
-            dacs.push(facts);
+            }));
         }
         Some(dacs)
     })
@@ -185,13 +171,11 @@ pub(super) fn unreadable(off: bool) -> Failure {
             "Check that PipeWire runs and `pw-dump` works, then try again",
         ),
     };
-    Failure {
-        code: CODE_COMPUTER_UNAVAILABLE,
-        what: what.to_string(),
-        next: next.to_string(),
-        reason: None,
-        adapter_hint: None,
-    }
+    Failure::new(
+        CODE_COMPUTER_UNAVAILABLE,
+        what.to_string(),
+        next.to_string(),
+    )
 }
 
 /// The lines the check prints for `route`: the text, or with `json` one object. The path is the

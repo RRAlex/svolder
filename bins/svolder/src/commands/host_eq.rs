@@ -15,7 +15,7 @@ use std::process::ExitCode;
 use svolder_host::eq::{ApplyRequest, EqView, Host, HostEqState, Status};
 use svolder_ipc::{Client, Config, HostEqOp, Request, Response};
 
-use crate::backend::{ASK_WAIT, Globals, asks_a_daemon, launch};
+use crate::backend::{Globals, asks_a_daemon, launch};
 use crate::cli::{HostCommand, HostEqCommand};
 use crate::recovery::Failure;
 use crate::which;
@@ -26,7 +26,7 @@ use verbs::{host_apply, host_mode, host_preset, host_remove, host_status};
 pub(super) use verbs::{move_to_dac, serving_daemon};
 
 /// Carry out one of the `host` sub-commands.
-pub(crate) async fn run(g: &Globals<'_>, command: HostCommand) -> ExitCode {
+pub(crate) async fn run(g: &Globals<'_>, command: HostCommand) -> Result<ExitCode, Failure> {
     match command {
         HostCommand::Eq {
             command: HostEqCommand::Apply { target, sink, yes },
@@ -91,16 +91,7 @@ pub(crate) async fn served(g: &Globals<'_>, config: &Config) -> Option<(PathBuf,
 /// The computer EQ the daemon on `socket` shows; `None` when it shows none or does not answer
 /// in time.
 pub(super) async fn eq_view(socket: &Path) -> Option<EqView> {
-    tokio::time::timeout(ASK_WAIT, async {
-        let mut client = Client::connect(socket).await.ok()?;
-        match client.request(Request::Host).await.ok()? {
-            Response::Host(view) => view.eq,
-            _ => None,
-        }
-    })
-    .await
-    .ok()
-    .flatten()
+    super::host_stage::host_eq(socket).await.flatten()
 }
 
 /// Ask the daemon on `socket` to change the computer EQ: its refusal comes back in its words.
@@ -126,13 +117,11 @@ pub(super) async fn eq_op(socket: &Path, op: HostEqOp) -> Result<(), Failure> {
 /// The refusal of a one-shot command under the child manager: the chain would end with the
 /// command, so it is left to a program that keeps running.
 fn child_needs_a_daemon() -> Failure {
-    Failure {
-        code: 1,
-        what: "in a container the computer EQ runs with the daemon".to_string(),
-        next: "start svolderd, then try again".to_string(),
-        reason: None,
-        adapter_hint: None,
-    }
+    Failure::new(
+        1,
+        "in a container the computer EQ runs with the daemon",
+        "start svolderd, then try again",
+    )
 }
 
 /// `host`, or the refusal when it keeps its chain as a child of the program that applied it.

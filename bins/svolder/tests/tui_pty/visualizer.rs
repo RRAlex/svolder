@@ -7,10 +7,8 @@
 //! still, the arrows step the mode and the mode is written to the configuration, a terminal under
 //! 80 by 24 says so and comes back, and the capture runs only while the tab shows.
 
-use std::path::Path;
 use std::time::Duration;
 
-use crate::common::TempDir;
 use crate::harness::*;
 use crate::tap::*;
 
@@ -21,10 +19,9 @@ const CHUNK: usize = 960;
 /// The peak of the sine: -6 dBFS.
 const PEAK: f32 = 0.5;
 
-/// The folder of the fake programs. Dropping it stops the fake `pw-record` the program under
-/// test left running.
+/// The fake programs and their tone.
 pub struct Rig {
-    dir: TempDir,
+    recorder: FakeRecorder,
     /// Held while the rig lives: each case's own capture analyses a live tone in a debug build,
     /// which a dozen of them side by side starve of the time to keep its frames fresh.
     _one_at_a_time: std::sync::MutexGuard<'static, ()>,
@@ -38,7 +35,7 @@ impl Rig {
         let one_at_a_time = RIGS
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let dir = TempDir::new("visualizer-rig");
+        let recorder = FakeRecorder::new("visualizer-rig", "vis_sink", "Visualizer sink");
         let tone: Vec<u8> = (0..CHUNK)
             .flat_map(|frame| {
                 let phase = (frame % 48) as f32 / 48.0;
@@ -47,30 +44,9 @@ impl Rig {
             })
             .flatten()
             .collect();
-        std::fs::write(dir.join("sine.raw"), tone).expect("write the sine");
-        let wpctl = "#!/bin/sh\n\
-            case \"$1\" in\n\
-              get-volume) echo 'Volume: 0.54' ;;\n\
-              inspect) printf '  node.name = \"vis_sink\"\\n  node.description = \"Visualizer sink\"\\n  media.class = \"Audio/Sink\"\\n' ;;\n\
-              *) exit 1 ;;\n\
-            esac\n";
-        // The loop ends with its reader (a failed write ends `cat`) and with the folder.
-        let record = format!(
-            "#!/bin/sh\n\
-             echo $$ > '{dir}/record.pid'\n\
-             while [ -d '{dir}' ]; do\n\
-               cat '{dir}/sine.raw' || exit 0\n\
-               sleep 0.02\n\
-             done\n",
-            dir = dir.path().display()
-        );
-        for (name, text) in [("wpctl", wpctl.to_string()), ("pw-record", record)] {
-            let path = dir.join(name);
-            std::fs::write(&path, text).expect("write a fake program");
-            make_executable(&path);
-        }
+        std::fs::write(recorder.dir.join("sine.raw"), tone).expect("write the sine");
         Rig {
-            dir,
+            recorder,
             _one_at_a_time: one_at_a_time,
         }
     }
@@ -92,13 +68,8 @@ impl Rig {
         pictures: &str,
         env: &[(&str, &str)],
     ) -> Tui {
-        let wpctl = self.dir.join("wpctl");
-        let record = self.dir.join("pw-record");
-        let mut all = vec![
-            ("SVOLDER_HOST", "on"),
-            ("SVOLDER_WPCTL", wpctl.to_str().expect("a path")),
-            ("SVOLDER_PW_RECORD", record.to_str().expect("a path")),
-        ];
+        let host = self.recorder.env();
+        let mut all: Vec<(&str, &str)> = host.iter().map(|(k, v)| (*k, v.as_str())).collect();
         all.extend_from_slice(env);
         let tui = Tui::start_plain_with_env(
             cols,
@@ -117,42 +88,8 @@ impl Rig {
 
     /// The fake `pw-record`'s process id, once it has run.
     fn recording(&self) -> Option<u32> {
-        std::fs::read_to_string(self.dir.join("record.pid"))
-            .ok()?
-            .trim()
-            .parse()
-            .ok()
+        self.recorder.recording()
     }
-}
-
-impl Drop for Rig {
-    fn drop(&mut self) {
-        let folder = self.dir.path().display().to_string();
-        let ours = |pid: u32| {
-            std::fs::read(format!("/proc/{pid}/cmdline"))
-                .is_ok_and(|cmdline| String::from_utf8_lossy(&cmdline).contains(&folder))
-        };
-        // Only a process whose command line names this rig's folder is the one it started.
-        if let Some(pid) = self.recording().filter(|pid| ours(*pid)) {
-            let _ = std::process::Command::new("kill")
-                .arg(pid.to_string())
-                .status();
-        }
-    }
-}
-
-fn make_executable(path: &Path) {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
-}
-
-/// Whether a process is still running.
-fn alive(pid: u32) -> bool {
-    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
-        stat.split_whitespace()
-            .nth(2)
-            .is_none_or(|state| state != "Z")
-    })
 }
 
 /// The rows of `screen` that carry braille dots (the traces), as text.

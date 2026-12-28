@@ -1,7 +1,7 @@
 /* SPDX-FileCopyrightText: 2026 the svolder authors */
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 // Node harness for the settings of a device's page in the Devices popup (core/popups/devices/
-// wire.js with settings.js), on the real core over a jsdom page, every case with another device on
+// wire.js with settings.js and settings-wire.js), on the real core over a jsdom page, every case with another device on
 // show (A) than the one the page is about (B): the settings stand above the key graphs on a
 // device's page and not on the Overview; each control sends its write naming the page's device;
 // the place says it is saving while the answer is on its way; every refusal reads its words at its
@@ -12,6 +12,7 @@
 // sent; Remove… asks once (the safe answer has the focus), sends the removal naming the page's
 // device, and ends on the Overview with a line that says what was removed, the shown device's
 // removal and a rename after it included. Run: node core-device-wire.mjs
+import { cases, n } from './tally.mjs';
 process.env.TZ = 'UTC';
 const { default: assert } = await import('node:assert/strict');
 const { page } = await import('./dom.mjs');
@@ -23,14 +24,7 @@ const { READINGS_ID, READINGS_BODY_ID } = await import('../../../bins/svolderd/w
 const { REREAD_MS } = await import('../../../bins/svolderd/web/core/popups/devices/wire.js');
 const { DEVICE_REFUSALS } = await import('../../../bins/svolderd/web/core/device-config-actions.js');
 
-let n = 0;
-const wanted = process.env.WEB_CHECK_CASE ?? '';
-const ok = async (name, fn) => {
-  if (!name.includes(wanted)) return;
-  await fn();
-  n++;
-  console.log('ok', name);
-};
+const { okLater: ok } = cases(process.env.WEB_CHECK_CASE);
 console.warn = () => {};
 
 const NOW = Date.UTC(2026, 10, 11, 14, 30, 0);
@@ -603,7 +597,6 @@ await ok('a_code_typed_on_one_devices_page_is_not_carried_to_another_devices_pag
   r.window.close();
 });
 
-
 const REMOVE = settingId('remove', 'open');
 const answer = (r, kind) => r.$(REMOVE_ASK_ID).querySelector(`[data-answer="${kind}"]`);
 
@@ -869,7 +862,6 @@ await ok('the_ages_are_kept_by_the_cores_ticker_with_the_selectors_of_the_page',
   r.window.close();
 });
 
-
 /** A person opens or closes the All readings disclosure: the state, then the event a browser sends. */
 async function toggle(r, open) {
   const details = r.$(READINGS_ID);
@@ -941,7 +933,6 @@ await ok('the_readings_ages_are_kept_by_the_same_ticker_as_the_signals', async (
   r.window.close();
 });
 
-
 await ok('the_shown_devices_removal_answered_before_the_fleet_never_reopens_the_stream_on_it', async () => {
   const r = rig();
   await r.open('d-A');
@@ -958,7 +949,6 @@ await ok('the_shown_devices_removal_answered_before_the_fleet_never_reopens_the_
   assert.equal(r.core.model.shown(), 'B');
   r.window.close();
 });
-
 
 await ok('another_devices_event_does_not_start_the_pages_ages_again', async () => {
   const r = await withFacts();
@@ -984,7 +974,6 @@ await ok('another_devices_event_does_not_start_the_pages_ages_again', async () =
   r.window.close();
 });
 
-
 await ok('a_late_toggle_of_a_disclosure_drawn_away_does_not_open_another_devices_readings', async () => {
   const r = await withFacts();
   const old = r.$(READINGS_ID);
@@ -998,7 +987,6 @@ await ok('a_late_toggle_of_a_disclosure_drawn_away_does_not_open_another_devices
   r.window.close();
 });
 
-
 await ok('show_on_the_page_stands_on_the_names_line_and_the_shown_device_says_so_there', async () => {
   const r = rig();
   await r.open('d-B');
@@ -1011,7 +999,6 @@ await ok('show_on_the_page_stands_on_the_names_line_and_the_shown_device_says_so
   assert.equal(r.document.querySelector('.fpd-head .fpd-show').textContent, 'This is the device the page shows.');
   r.window.close();
 });
-
 
 await ok('a_fleet_event_during_the_quiet_show_releases_the_hold_and_a_device_added_later_is_followed', async () => {
   const r = rig();
@@ -1052,7 +1039,6 @@ await ok('a_second_removal_during_the_quiet_show_keeps_the_hold', async () => {
   await r.calm();
   r.window.close();
 });
-
 
 await ok('a_redraw_of_the_same_page_does_not_start_the_ages_again', async () => {
   const r = await withFacts();

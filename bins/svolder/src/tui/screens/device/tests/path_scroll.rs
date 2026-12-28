@@ -20,16 +20,9 @@ fn routed() -> App {
 
 /// One frame of `app` at `width` by `height`: its rows and what it put where.
 fn drawn(app: &App, width: u16, height: u16) -> (Vec<String>, HitMap) {
-    let mut terminal =
-        Terminal::new(TestBackend::new(width, height)).expect("a test terminal opens");
-    let mut hits = HitMap::default();
     let theme = Theme::new(false);
-    terminal
-        .draw(|f| {
-            render::draw(f, app, &theme, &mut hits);
-        })
-        .expect("the frame draws");
-    (text(terminal.backend().buffer()), hits)
+    let Drawn { buffer, hits, .. } = drawn_in(app, (width, height), &theme);
+    (text(&buffer), hits)
 }
 
 /// The Path row's lines of a frame: the row with its label and the lines below it that carry on

@@ -1,6 +1,8 @@
 /* SPDX-FileCopyrightText: 2026 the svolder authors */
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-// Node harness for effects.js's pure rules: stored, keep, pick. Run: node effects.mjs
+// Node harness for effects.js's rules: the stored level and what `keep` writes, which level the page
+// picks, the alpha of a background colour, the music's loudness and the glow that follows it.
+// Run: node effects.mjs
 import assert from 'node:assert/strict';
 import {
   KEY, LEVELS, MUSIC, backgroundAlpha, beat, glowLevel, keep, level, loudness, music, pick, stored,

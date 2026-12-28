@@ -18,13 +18,11 @@
 //! cannot be had, leaves a server in the failed state that `version` reports and a reload
 //! tries again. The token is never logged, printed or put in a status.
 //!
-//! - [`tools`]: the tools the server offers: four that read a device, three that change one and
-//!   `identify`, which asks it to show itself.
+//! - [`tools`]: the tools the server offers, for the devices, the computer's sound and the scenes.
 
 use std::convert::Infallible;
 use std::net::SocketAddr;
-use std::path::Path;
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
 use http_body_util::{BodyExt, Empty, Full, LengthLimitError, Limited};
 use hyper::body::{Bytes, Incoming};
@@ -34,18 +32,16 @@ use rmcp::transport::streamable_http_server::session::never::NeverSessionManager
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
 use svolder_ipc::McpStatus;
 use svolder_ipc::config::{McpAuth as AuthKind, McpConfig};
-use svolder_ipc::token::{self, Store, Token};
+use svolder_ipc::token::{self, Store};
 use tokio::net::TcpListener;
-use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use crate::activity::{Activity, Counted};
 use crate::fleet::Fleet;
 #[cfg(test)]
 use crate::http::bind;
-use crate::http::{self, HEADER_TIMEOUT, Serve, allowed_hosts, blocking, prepare};
-use crate::http_slot::{Refresher, Server};
-use crate::locks::{read, written};
+use crate::http::{self, HEADER_TIMEOUT, Serve, allowed_hosts};
+use crate::http_slot::{Key, Refresher, Running, Server, TokenAt, ready};
 use crate::log;
 
 pub mod tools;
@@ -72,48 +68,8 @@ pub trait McpAuth: Send + Sync + 'static {
     fn allows(&self, headers: &HeaderMap) -> bool;
 }
 
-/// A shared bearer token. It can be replaced while the server runs, so a rotated token takes
-/// effect on a reload without closing the port.
-pub struct TokenAuth {
-    token: RwLock<String>,
-    /// Where the token comes from and its tail, for the `version` reply.
-    info: RwLock<Option<svolder_ipc::TokenInfo>>,
-}
-
-impl TokenAuth {
-    /// An auth that accepts `Authorization: Bearer <token>`.
-    pub fn new(token: &str) -> Self {
-        TokenAuth {
-            token: RwLock::new(token.to_string()),
-            info: RwLock::new(None),
-        }
-    }
-
-    /// An auth that accepts `token`, remembering where it came from.
-    fn from_token(token: &Token) -> Self {
-        let auth = TokenAuth::new(token.value());
-        *written(&auth.info) = Some(token.info());
-        auth
-    }
-
-    /// Where the token comes from and its tail, never the token.
-    fn info(&self) -> Option<svolder_ipc::TokenInfo> {
-        read(&self.info).clone()
-    }
-
-    /// Accept `token` from now on, and no other.
-    fn replace(&self, token: &str) {
-        *written(&self.token) = token.to_string();
-    }
-
-    /// Accept `token` from now on, and no other, and say where it comes from.
-    fn replace_with(&self, token: &Token) {
-        self.replace(token.value());
-        *written(&self.info) = Some(token.info());
-    }
-}
-
-impl McpAuth for TokenAuth {
+/// The token as `Authorization: Bearer <token>`.
+impl McpAuth for Key {
     fn allows(&self, headers: &HeaderMap) -> bool {
         // Exactly one credential: with several, which one a proxy or this server reads first
         // would decide, and nothing legitimate sends more.
@@ -133,8 +89,7 @@ impl McpAuth for TokenAuth {
         if !scheme.eq_ignore_ascii_case("bearer") {
             return false;
         }
-        let expected = read(&self.token);
-        token::token_matches(&expected, given)
+        self.matches(given)
     }
 }
 
@@ -158,20 +113,9 @@ struct Wiring {
 /// The daemon's end of the MCP server `[mcp]` describes: serving, or failed to start.
 pub struct McpServer {
     config: McpConfig,
-    state: State,
-}
-
-enum State {
-    Serving(Serving),
-    Failed(String),
-}
-
-struct Serving {
-    addr: SocketAddr,
-    stop: CancellationToken,
-    task: JoinHandle<()>,
-    /// The token the server compares against, when `auth = "token"`, to replace on a reload.
-    token: Option<Arc<TokenAuth>>,
+    /// What serves, with the token the server compares against when `auth = "token"`, or why
+    /// nothing does.
+    state: Result<Running<Option<Arc<Key>>>, String>,
 }
 
 impl McpServer {
@@ -186,46 +130,21 @@ impl McpServer {
         floors: Arc<Floors>,
         activity: Activity,
     ) -> McpServer {
-        let wanted = config.clone();
-        let prepared = prepare(
-            config.listen,
-            config.auth == AuthKind::None,
-            move || match wanted.auth {
-                AuthKind::None => Ok(None),
-                AuthKind::Token => resolve(&wanted).map(Some),
-            },
-        )
-        .await;
-        let (token, listener) = match prepared {
-            Ok(prepared) => prepared,
-            Err(message) => return McpServer::failed(config, message),
-        };
-        let (auth, token): (Arc<dyn McpAuth>, Option<Arc<TokenAuth>>) = match token {
-            None => (Arc::new(NoAuth), None),
-            Some(token) => {
-                log::info(&format!(
-                    "mcp: the token comes from {}",
-                    token.source.describe()
-                ));
-                let auth = Arc::new(TokenAuth::from_token(&token));
-                (Arc::clone(&auth) as Arc<dyn McpAuth>, Some(auth))
-            }
-        };
-        match McpServer::launch(
-            config,
-            listener,
-            auth,
-            token,
-            Wiring {
+        let ready = ready("mcp", config.listen, token_at(config)).await;
+        let state = ready.and_then(|(token, listener)| {
+            let key = token.map(|token| Arc::new(Key::new(&token)));
+            let auth: Arc<dyn McpAuth> = match &key {
+                None => Arc::new(NoAuth),
+                Some(key) => Arc::clone(key) as Arc<dyn McpAuth>,
+            };
+            let wiring = Wiring {
                 fleet,
                 floors,
                 activity,
-            },
-            None,
-        ) {
-            Ok(server) => server,
-            Err(message) => McpServer::failed(config, message),
-        }
+            };
+            McpServer::launch(config, listener, auth, key, wiring, None)
+        });
+        McpServer::over(config, state)
     }
 
     /// Start the server with `auth` as its check: bind the address and spawn the accept loop.
@@ -233,9 +152,9 @@ impl McpServer {
     fn start_with(
         config: &McpConfig,
         auth: Arc<dyn McpAuth>,
-        token: Option<Arc<TokenAuth>>,
+        token: Option<Arc<Key>>,
     ) -> Result<McpServer, String> {
-        McpServer::start_with_fleet(config, auth, token, Arc::new(crate::fleet::Unavailable))
+        McpServer::start_counting(config, auth, token, Activity::default())
     }
 
     /// [`McpServer::start_with`] counting its clients in `activity`.
@@ -243,45 +162,17 @@ impl McpServer {
     fn start_counting(
         config: &McpConfig,
         auth: Arc<dyn McpAuth>,
-        token: Option<Arc<TokenAuth>>,
+        token: Option<Arc<Key>>,
         activity: Activity,
     ) -> Result<McpServer, String> {
         let listener = bind(config.listen).map_err(|e| e.to_string())?;
-        McpServer::launch(
-            config,
-            listener,
-            auth,
-            token,
-            Wiring {
-                fleet: Arc::new(crate::fleet::Unavailable),
-                floors: Arc::default(),
-                activity,
-            },
-            None,
-        )
-    }
-
-    /// [`McpServer::start_with`] over a fleet of the test's own.
-    #[cfg(test)]
-    fn start_with_fleet(
-        config: &McpConfig,
-        auth: Arc<dyn McpAuth>,
-        token: Option<Arc<TokenAuth>>,
-        fleet: Arc<dyn Fleet>,
-    ) -> Result<McpServer, String> {
-        let listener = bind(config.listen).map_err(|e| e.to_string())?;
-        McpServer::launch(
-            config,
-            listener,
-            auth,
-            token,
-            Wiring {
-                fleet,
-                floors: Arc::default(),
-                activity: Activity::default(),
-            },
-            None,
-        )
+        let wiring = Wiring {
+            fleet: Arc::new(crate::fleet::Unavailable),
+            floors: Arc::default(),
+            activity,
+        };
+        let state = McpServer::launch(config, listener, auth, token, wiring, None)?;
+        Ok(McpServer::over(config, Ok(state)))
     }
 
     /// Serve on `listener`. `inner` stands in for rmcp's service where a test wants to see
@@ -290,10 +181,10 @@ impl McpServer {
         config: &McpConfig,
         listener: TcpListener,
         auth: Arc<dyn McpAuth>,
-        token: Option<Arc<TokenAuth>>,
+        token: Option<Arc<Key>>,
         wiring: Wiring,
         inner: Option<Inner>,
-    ) -> Result<McpServer, String> {
+    ) -> Result<Running<Option<Arc<Key>>>, String> {
         let Wiring {
             fleet,
             floors,
@@ -315,25 +206,25 @@ impl McpServer {
             "mcp",
             activity,
         ));
-        let server = McpServer {
-            config: config.clone(),
-            state: State::Serving(Serving {
-                addr,
-                stop,
-                task,
-                token,
-            }),
-        };
-        log::info(&server.status().line());
-        Ok(server)
+        Ok(Running {
+            addr,
+            with: token,
+            stop,
+            task,
+        })
     }
 
-    fn failed(config: &McpConfig, message: String) -> McpServer {
+    /// The server on `config` that stands as `state` says, which the log says too.
+    fn over(config: &McpConfig, state: Result<Running<Option<Arc<Key>>>, String>) -> McpServer {
         let server = McpServer {
             config: config.clone(),
-            state: State::Failed(message),
+            state,
         };
-        log::error(&server.status().line());
+        let line = server.status().line();
+        match server.serving() {
+            true => log::info(&line),
+            false => log::error(&line),
+        }
         server
     }
 }
@@ -353,17 +244,17 @@ impl Server for McpServer {
     }
 
     fn serving(&self) -> bool {
-        matches!(self.state, State::Serving(_))
+        self.state.is_ok()
     }
 
     fn status(&self) -> McpStatus {
         match &self.state {
-            State::Serving(serving) => McpStatus::Listening {
-                listen: serving.addr,
+            Ok(running) => McpStatus::Listening {
+                listen: running.addr,
                 auth: self.config.auth,
                 writes: self.config.writes,
             },
-            State::Failed(error) => McpStatus::Failed {
+            Err(error) => McpStatus::Failed {
                 listen: self.config.listen,
                 error: error.clone(),
             },
@@ -373,49 +264,31 @@ impl Server for McpServer {
     /// Where the token the server compares against comes from, and its tail; none for a server
     /// with no token to compare or one that is not serving.
     fn token_info(&self) -> Option<svolder_ipc::TokenInfo> {
-        match &self.state {
-            State::Serving(Serving {
-                token: Some(auth), ..
-            }) => auth.info(),
-            _ => None,
-        }
+        self.state.as_ref().ok()?.with.as_ref()?.info()
     }
 
     /// What a reload that left the section as it was needs to read the token again, when this
     /// server has a token to replace: a rotated token takes effect at once.
     fn refresher(&self) -> Option<Refresher> {
-        match &self.state {
-            State::Serving(Serving {
-                token: Some(auth), ..
-            }) => {
-                let config = self.config.clone();
-                let auth = Arc::clone(auth);
-                Some(Refresher::new(async move {
-                    let token = blocking(move || resolve(&config)).await?;
-                    auth.replace_with(&token);
-                    Ok(())
-                }))
-            }
-            _ => None,
-        }
+        let key = Arc::clone(self.state.as_ref().ok()?.with.as_ref()?);
+        Some(Refresher::new(token_at(&self.config)?, move |token| {
+            key.set(token.value(), Some(token.info()));
+        }))
     }
 
-    /// Stop serving and close the port: connections in flight are dropped, and the listener is
-    /// gone when this returns.
     async fn stop(self) {
-        if let State::Serving(serving) = self.state {
-            serving.stop.cancel();
-            let _ = serving.task.await;
-            log::info("mcp: stopped");
+        if let Ok(running) = self.state {
+            running.stop("mcp").await;
         }
     }
 }
 
-/// The token for `config`, from the environment, the file the config names, or the generated
-/// file (created when missing).
-fn resolve(config: &McpConfig) -> Result<Token, String> {
-    token::resolve(Store::MCP, config.token_file.as_deref().map(Path::new))
-        .map_err(|e| e.to_string())
+/// Where the token for `config` is read; none with `auth = "none"`.
+fn token_at(config: &McpConfig) -> Option<TokenAt> {
+    (config.auth == AuthKind::Token).then(|| TokenAt {
+        store: Store::MCP,
+        file: config.token_file.clone(),
+    })
 }
 
 /// rmcp's service: stateless, JSON answers, a body cap, the `Host` allow-list for the address

@@ -3,9 +3,13 @@
 
 //! Shared fixtures for the crate's own unit tests.
 
+use std::sync::Arc;
 use std::time::Duration;
 
-use svolder_proto::UnitId;
+use svolder_profiles::{Profile, Registry};
+use svolder_proto::{Passphrase, UnitId};
+
+use crate::fake::FakeTransport;
 
 /// A hex string of pairs of digits into the bytes it spells.
 pub(crate) fn hex(s: &str) -> Vec<u8> {
@@ -18,6 +22,17 @@ pub(crate) fn hex(s: &str) -> Vec<u8> {
 /// A unit id out of its sixteen hex digits.
 pub(crate) fn unit(text: &str) -> UnitId {
     text.parse().expect("a valid unit id")
+}
+
+/// The built-in profile `name`.
+pub(crate) fn builtin(name: &str) -> Profile {
+    Registry::builtin().unwrap().get(name).unwrap().clone()
+}
+
+/// The fake device of `profile`, on firmware 3, which takes `code`.
+pub(crate) fn fake_of(profile: &Profile, code: Passphrase) -> Arc<FakeTransport> {
+    let unit = unit("0102030405060708");
+    Arc::new(FakeTransport::from_profile(profile, unit, 3, code))
 }
 
 /// A private `dbus-daemon` with nothing on it, ended with the test.

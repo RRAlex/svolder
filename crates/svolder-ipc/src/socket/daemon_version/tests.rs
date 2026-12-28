@@ -114,39 +114,21 @@ fn fake_daemon(reply: Option<Reply>) -> std::path::PathBuf {
 async fn a_version_reply_is_a_daemon_info_and_another_reply_is_nothing() {
     let socket = fake_daemon(Some(Reply::Response {
         id: 1,
-        response: Response::Version {
+        response: Response::Version(VersionInfo {
             version: "9.9.9".into(),
-            mqtt: None,
             mcp: Some(McpStatus::Off),
             log: Some("journal".into()),
             config: Some("/etc/svolder.toml".into()),
-            mcp_token: None,
-            web: None,
-            web_token: None,
-            features: Vec::new(),
-            config_changed: false,
-            config_missing: false,
-            adapter: None,
-            adapter_pinned: false,
-            activity: None,
-        },
+            ..VersionInfo::default()
+        }),
     }));
     assert_eq!(
         version_within(&socket, Duration::from_secs(3)).await,
         Some(DaemonInfo {
             version: "9.9.9".into(),
-            mqtt: None,
             mcp: Some(McpStatus::Off),
             config: Some("/etc/svolder.toml".into()),
-            mcp_token: None,
-            web: None,
-            web_token: None,
-            features: Vec::new(),
-            config_changed: false,
-            config_missing: false,
-            adapter: None,
-            adapter_pinned: false,
-            activity: None,
+            ..DaemonInfo::default()
         })
     );
     let _ = std::fs::remove_file(&socket);
@@ -175,22 +157,12 @@ async fn a_silent_daemon_is_given_up_on_after_the_wait() {
 async fn version_on_carries_the_log_with_the_info() {
     let socket = fake_daemon(Some(Reply::Response {
         id: 1,
-        response: Response::Version {
+        response: Response::Version(VersionInfo {
             version: "9.9.9".into(),
-            mqtt: None,
             mcp: Some(McpStatus::Off),
             log: Some("journal".into()),
-            config: None,
-            mcp_token: None,
-            web: None,
-            web_token: None,
-            features: Vec::new(),
-            config_changed: false,
-            config_missing: false,
-            adapter: None,
-            adapter_pinned: false,
-            activity: None,
-        },
+            ..VersionInfo::default()
+        }),
     }));
     let mut client = Client::connect(&socket).await.expect("connects");
     let reply = version_on(&mut client).await.expect("a version");
@@ -199,18 +171,8 @@ async fn version_on_carries_the_log_with_the_info() {
         VersionReply {
             info: DaemonInfo {
                 version: "9.9.9".into(),
-                mqtt: None,
                 mcp: Some(McpStatus::Off),
-                config: None,
-                mcp_token: None,
-                web: None,
-                web_token: None,
-                features: Vec::new(),
-                config_changed: false,
-                config_missing: false,
-                adapter: None,
-                adapter_pinned: false,
-                activity: None,
+                ..DaemonInfo::default()
             },
             log: Some("journal".into()),
         }
@@ -255,18 +217,7 @@ async fn version_on_names_a_lost_connection() {
 fn a_daemon_supports_what_it_lists() {
     let mut info = DaemonInfo {
         version: "0.32.7".into(),
-        mqtt: None,
-        mcp: None,
-        config: None,
-        mcp_token: None,
-        web: None,
-        web_token: None,
-        features: Vec::new(),
-        config_changed: false,
-        config_missing: false,
-        adapter: None,
-        adapter_pinned: false,
-        activity: None,
+        ..DaemonInfo::default()
     };
     assert!(!info.supports("reasons"));
     info.features = vec!["reasons".into()];

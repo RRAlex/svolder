@@ -5,11 +5,10 @@ use std::ffi::OsStr;
 use std::sync::Mutex;
 
 use svolder_ipc::checks::UnitFacts;
-use svolder_ipc::{Client, Request, Response};
+use svolder_ipc::{Client, Request, Response, VersionInfo};
 
 use super::*;
-use crate::backend::Globals;
-use crate::test_support::{daemons_on, install_script, short_dir};
+use crate::test_support::{daemons_on, globals, install_script, short_dir};
 
 /// The environment entry `name=value` as a child takes it.
 fn entry(name: &str, value: impl AsRef<OsStr>) -> (OsString, OsString) {
@@ -115,18 +114,6 @@ impl Host for TestHost {
     }
 }
 
-/// Everything a device verb needs, for a case that only cares about the transport and the
-/// socket.
-fn globals<'a>(transport: &'a str, socket: &'a str) -> Globals<'a> {
-    Globals {
-        transport,
-        adapter: None,
-        socket: Some(socket),
-        device: None,
-        verbose: false,
-    }
-}
-
 /// The `svolderd` this test drives: the one the workspace build leaves in the profile's
 /// directory of the target directory, the nearest folder above this test binary that holds
 /// one (the binary runs from the profile's deps folder, or with cargo's newer layout from a
@@ -222,7 +209,7 @@ async fn nothing_listening_and_no_systemd_autospawns_one_daemon_for_two_clients(
     let at = socket.to_string_lossy().into_owned();
     let config = Config::default();
 
-    let (one, two) = (globals("auto", &at), globals("auto", &at));
+    let (one, two) = (globals("auto", Some(&at)), globals("auto", Some(&at)));
     let (first, second) = tokio::join!(
         reach_on(&host, &one, &config),
         reach_on(&host, &two, &config),
@@ -261,7 +248,7 @@ async fn autospawn_off_falls_back_to_a_direct_session_and_transport_daemon_fails
     let mut config = Config::default();
     config.daemon.autospawn = false;
 
-    let reached = reach_on(&host, &globals("auto", &at), &config)
+    let reached = reach_on(&host, &globals("auto", Some(&at)), &config)
         .await
         .expect("a direct session");
     assert_eq!(
@@ -272,7 +259,7 @@ async fn autospawn_off_falls_back_to_a_direct_session_and_transport_daemon_fails
         "with autospawn off nothing was tried, so there is nothing to say about it"
     );
 
-    let failure = reach_on(&host, &globals("daemon", &at), &config)
+    let failure = reach_on(&host, &globals("daemon", Some(&at)), &config)
         .await
         .expect_err("--transport daemon insists on a daemon");
     assert_eq!(failure.code, Kind::NoDaemon.code());
@@ -306,7 +293,7 @@ async fn an_installed_socket_unit_is_started_rather_than_a_daemon_of_this_proces
         Some(socket.clone()),
     );
 
-    let reached = reach_on(&host, &globals("auto", &at), &Config::default())
+    let reached = reach_on(&host, &globals("auto", Some(&at)), &Config::default())
         .await
         .expect("the socket unit answers once it is started");
     assert_eq!(reached, Reached::Daemon(socket.clone()));
@@ -337,7 +324,7 @@ async fn running_starts_no_socket_unit_and_no_daemon() {
     );
     let failed = reach_on(
         &unit,
-        &globals(crate::backend::RUNNING, &at),
+        &globals(crate::backend::RUNNING, Some(&at)),
         &Config::default(),
     )
     .await
@@ -355,7 +342,7 @@ async fn running_starts_no_socket_unit_and_no_daemon() {
         let plain = TestHost::without_systemd(&root.0, Some(binary));
         let failed = reach_on(
             &plain,
-            &globals(crate::backend::RUNNING, &at),
+            &globals(crate::backend::RUNNING, Some(&at)),
             &Config::default(),
         )
         .await
@@ -384,7 +371,7 @@ async fn a_socket_unit_that_holds_the_path_is_never_raced_by_an_autospawn() {
         None,
     );
 
-    let reached = reach_on(&host, &globals("auto", &at), &Config::default())
+    let reached = reach_on(&host, &globals("auto", Some(&at)), &Config::default())
         .await
         .expect("a direct session");
     assert_eq!(
@@ -450,7 +437,7 @@ async fn a_daemon_that_answers_ends_the_chain_at_once() {
     );
 
     for transport in ["auto", "daemon"] {
-        let reached = reach_on(&host, &globals(transport, &at), &Config::default())
+        let reached = reach_on(&host, &globals(transport, Some(&at)), &Config::default())
             .await
             .expect("the daemon that is answering");
         assert_eq!(reached, Reached::Daemon(socket.clone()), "{transport}");
@@ -472,7 +459,7 @@ async fn a_probe_finds_the_daemon_that_is_there_and_starts_none() {
     let config = Config::default();
     assert!(config.daemon.autospawn);
 
-    assert_eq!(probe(&globals("auto", &at), &config).await, None);
+    assert_eq!(probe(&globals("auto", Some(&at)), &config).await, None);
     assert!(
         daemons_on(&socket).is_empty() && !socket.exists(),
         "a probe started something"
@@ -480,7 +467,7 @@ async fn a_probe_finds_the_daemon_that_is_there_and_starts_none() {
 
     let _listener = std::os::unix::net::UnixListener::bind(&socket).expect("bind the test socket");
     assert_eq!(
-        probe(&globals("auto", &at), &config).await,
+        probe(&globals("auto", Some(&at)), &config).await,
         Some(socket.clone())
     );
 }
@@ -496,7 +483,7 @@ async fn with_no_daemon_to_start_the_verb_still_runs_and_daemon_says_why_it_cann
 
     // The chain says nothing itself: it hands the fact back, with the log to read, for the
     // front end that asked to say in its own way.
-    let reached = reach_on(&host, &globals("auto", &at), &Config::default())
+    let reached = reach_on(&host, &globals("auto", Some(&at)), &Config::default())
         .await
         .expect("a direct session");
     let Reached::Direct {
@@ -516,7 +503,7 @@ async fn with_no_daemon_to_start_the_verb_still_runs_and_daemon_says_why_it_cann
         )
     );
 
-    let failure = reach_on(&host, &globals("daemon", &at), &Config::default())
+    let failure = reach_on(&host, &globals("daemon", Some(&at)), &Config::default())
         .await
         .expect_err("--transport daemon insists on a daemon");
     assert!(failure.what.contains("no daemon"), "{}", failure.what);
@@ -558,7 +545,7 @@ async fn a_daemon_that_stops_at_once_says_so_in_the_log_the_message_names() {
 
     // The log is what a reader is sent to, so the message that insists on a daemon names it.
     let at = socket.to_string_lossy().into_owned();
-    let insisted = reach_on(&host, &globals("daemon", &at), &Config::default())
+    let insisted = reach_on(&host, &globals("daemon", Some(&at)), &Config::default())
         .await
         .expect_err("--transport daemon insists on a daemon");
     assert!(
@@ -652,7 +639,7 @@ async fn an_autospawned_daemon_is_told_the_socket_and_keeps_no_handover() {
         .await
         .expect("a version reply");
     assert!(
-        matches!(&version, Response::Version { version, .. } if !version.is_empty()),
+        matches!(&version, Response::Version(VersionInfo { version, .. }) if !version.is_empty()),
         "got {version:?}"
     );
     let environ = std::fs::read(format!(

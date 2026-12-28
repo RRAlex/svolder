@@ -21,12 +21,12 @@ one engine at one tier (as voidgarden_atmosphere.py); every cell is the software
   the_pass_exists_only_while_shown   each kind's post hook is in the chain only while it shows
 With WEB_CHECK_SHOTS=<dir>, a still per atmosphere and world is written there as atmosphere-night-<engine>-<cell>-<name>-<world>.png.
 Usage: python3 voidgarden_atmosphere_night.py chromium|firefox [webgl2,webgpu]"""
-import base64
 import os
 import sys
-import time
 
 import common
+import voidgarden_base as vb
+from voidgarden_base import BOOT, check, done, engine, make_cell as make, poll_cases
 
 # floors of the look cases (the measured numbers with room under them; each is taken against rest and against the word with the world effects off)
 NEON_STREAK_FLOOR = 3
@@ -69,47 +69,17 @@ def edges_ok(word, own_off):
     return word >= max(2 * own_off, own_off + 0.002)
 
 
-engine = sys.argv[1] if len(sys.argv) > 1 else 'chromium'
 CELLS = (sys.argv[2] if len(sys.argv) > 2 else 'webgl2,webgpu').split(',')
-fails = []
-passed = 0
-t0 = time.time()
 SHOTS = os.environ.get('WEB_CHECK_SHOTS')
 LOOK_ONLY = bool(os.environ.get('NIGHT_LOOK_ONLY'))  # leave out the made-ahead pages (tuning the look)
 
-CHROMIUM_WEBGPU = ['--enable-unsafe-webgpu', '--enable-features=Vulkan',
-                   '--use-webgpu-adapter=swiftshader', '--use-angle=swiftshader']
-FIREFOX_WEBGPU = ['user_pref("dom.webgpu.enabled", true);']
 
-HOOK = """window.__vg = { logs: [], csp: [] };
-for (const k of ['warn', 'error']) { const o = console[k].bind(console);
-  console[k] = (...a) => { window.__vg.logs.push(k + ': ' + a.map(String).join(' ').slice(0, 300)); o(...a); }; }
-addEventListener('securitypolicyviolation', (e) => window.__vg.csp.push(e.violatedDirective + ' ' + e.blockedURI));
-addEventListener('error', (e) => window.__vg.logs.push('error: ' + e.message));
-addEventListener('unhandledrejection', (e) => window.__vg.logs.push('rejection: ' + e.reason));"""
-BOOT = """import(new URL('assets/core/boot.js', document.baseURI)).then(async (m) => {
-  await m.mounted; window.__core = m.core; return m.core.theme.id; })"""
-
-
-def check(name, cond, detail=''):
-    global passed
-    if cond:
-        passed += 1
-        print('ok  ', name)
-    else:
-        fails.append(name)
-        print('FAIL', name, detail)
-
-
-CASES = """(async (withShots, mode, kind) => {
-  const base = new URL('assets/themes/voidgarden/', document.baseURI).href;
-  const { createGpu } = await import(base + 'gpu.js');
-  const { createLayers } = await import(base + 'layers.js');
+CASES = vb.page_js("""(async (withShots, mode, kind) => {
+  __IMPORTS__
   const { createV } = await import(base + 'vj/state.js');
   let W = 640, H = 400;
   const out = { stats: {}, pulse: {}, extras: {}, pass: {}, still: {}, phone: {}, halo: {}, sheen: {}, look: {} };
-  const canvas = document.createElement('canvas'); canvas.width = W; canvas.height = H; document.body.append(canvas);
-  const gpu = await createGpu({ canvas }); gpu.size(W, H);
+  __GPU__
   // the centre piece pinned: seed 7's section pick changes whenever the kinds' list does, and the landbars' halo (a piece as
   // big as a hill) lights the far land, which the land cases below would read as the hook's
   const layers = createLayers(gpu, { seed: 7, centre: 'monolith' });
@@ -120,9 +90,9 @@ CASES = """(async (withShots, mode, kind) => {
   const director = { groove: { kick: 0.5, snare: 0.2, hat: 0.1, energy: 0.7, bar: 0.2, down: 0.1 }, beat: 9, bpm: 120, hits: [3, 1, 0], section: 'build', sections: 1 };
   const VJ = createV(); VJ.level = 1;
   const frame = (o = {}) => ({ t: 3, dt: 0.1, cam, budget: { grit: true, bloom2: true, q: 1, wfx: true }, palette: ['#7fe0ff', '#ff7a4d'], seed: 7, director, section: 'build', events: [], vj: VJ, looping: true, ...o, u: { ...baseU, ...(o.u || {}) } });
-  const grab = () => { const c = document.createElement('canvas'); c.width = W; c.height = H; const x = c.getContext('2d'); x.drawImage(canvas, 0, 0); return [c, x.getImageData(0, 0, W, H).data]; };
+  __GRAB__
   const tick = () => new Promise((r) => setTimeout(r, 0));
-  const diff = (a, b) => { let s = 0; for (let i = 0; i < W * H * 4; i += 4) s += Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]); return s / (W * H * 3); };
+  __DIFF__
   // the mean absolute difference over the rows from `y0` to `y1` (shares of the height, 0 at the top)
   const diffRows = (a, b, y0, y1) => { let s = 0, n = 0; for (let y = Math.floor(H * y0); y < Math.floor(H * y1); y++) for (let x = 0; x < W; x++) { const i = (y * W + x) * 4; s += Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]); n += 3; } return s / n; };
   const stats = (d) => { let l = 0, r = 0, g = 0, b = 0, sky = 0; for (let i = 0; i < W * H * 4; i += 4) { r += d[i]; g += d[i + 1]; b += d[i + 2]; const v = 0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2]; l += v; if (i < W * H) sky += v; } const n = W * H; return { luma: l / n, r: r / n, g: g / n, b: b / n, sky: sky / (W * H / 4) }; };
@@ -347,38 +317,10 @@ CASES = """(async (withShots, mode, kind) => {
   }
   out.csp = window.__vg.csp;
   return out;
-})"""
+})""")
 
 
-def make(cell):
-    if engine == 'chromium':
-        b = common.Chromium(size=(1280, 800), args=CHROMIUM_WEBGPU if cell == 'webgpu' else [])
-    else:
-        b = common.Firefox(size=(1280, 800), extra_prefs=FIREFOX_WEBGPU if cell == 'webgpu' else [])
-    b.preload(HOOK)
-    return b
-
-
-def poll_cases(b, js, tag, limit=1500.0):
-    b.page(f"(() => {{ window.__{tag}Done = null; window.__{tag}Err = null; ({js}).then((r) => {{ window.__{tag}Done = r; }}, "
-           f"(e) => {{ window.__{tag}Err = String((e && e.stack) || e); }}); return 1; }})()")
-    end = time.time() + limit
-    while time.time() < end:
-        err = b.page(f'window.__{tag}Err')
-        if err:
-            raise RuntimeError(err)
-        got = b.page(f'window.__{tag}Done')
-        if got:
-            return got
-        time.sleep(1.0)
-    raise RuntimeError(f'the cases did not finish in {limit:.0f} s')
-
-
-def save(name, data_url):
-    os.makedirs(SHOTS, exist_ok=True)
-    with open(f'{SHOTS}/{name}.png', 'wb') as f:
-        f.write(base64.b64decode(data_url.split(',')[1]))
-    print('still', f'{SHOTS}/{name}.png')
+save = vb.saver(SHOTS)
 
 
 def cases(b, cell):
@@ -471,7 +413,7 @@ def one_cell(cell):
                 atmo_builds[mode].append(r['names'])
                 made[mode].append(r['made'])
                 check(f'[{cell}] the_next_visit_is_built_ahead: the {mode} take shows {kind}', r['name'] == kind, r)
-                found += list(b.page('window.__vg.logs') or []) + [f'csp: {c}' for c in b.page('window.__vg.csp') or []]
+                found += vb.page_logs(b)
             print(f'info [{cell}] first draw of the {kind} visit after the take, ms: cold {[round(x) for x in ms["cold"]]}, prepared {[round(x) for x in ms["prepared"]]}; node builds at the take: cold {made["cold"]}, prepared {made["prepared"]}')
             check(f'[{cell}] the_next_visit_is_built_ahead: {kind} made ahead is taken with fewer node builds (prepared {made["prepared"]}, cold {made["cold"]}) and a faster first draw (best {min(ms["prepared"]):.0f} against {min(ms["cold"]):.0f} ms)',
                   max(made['prepared']) < min(made['cold']) and min(ms['prepared']) < min(ms['cold']), [ms, made])
@@ -482,20 +424,11 @@ def one_cell(cell):
         b.goto(f'{d.url}?theme=paper', settle=1.0)
         b.page(BOOT)
         cases(b, cell)
-        found += list(b.page('window.__vg.logs') or []) + [f'csp: {c}' for c in b.page('window.__vg.csp') or []]
-        errs = b.errors if engine == 'chromium' else b.collect_errors()
-        found += [e for e in errs if 'favicon' not in e]
-        check(f'[{cell}] no console error or warning, no CSP violation, no page error', found == [], found[:4])
+        vb.clean_log(b, cell, found)
     finally:
-        try:
-            b.goto(f'{d.url}assets/core/frame.css', settle=0.2)
-            b.page('localStorage.clear()')
-        finally:
-            b.close()
-            d.stop()
+        vb.end_cell(b, d)
 
 
 for cell in CELLS:
     one_cell(cell)
-print(f'voidgarden_atmosphere_night.py {engine}: {passed} passed, {len(fails)} failed in {time.time() - t0:.0f} s')
-sys.exit(1 if fails else 0)
+done(f'voidgarden_atmosphere_night.py {engine}')

@@ -5,12 +5,12 @@
 //! gives.
 
 use serde_json::{Map, Value, json};
-use svolder_ipc::{DeviceInfo, ValueObject};
+use svolder_ipc::{DeviceInfo, OnWay, ValueObject};
 use svolder_profiles::units::{self, Amount};
 use svolder_profiles::{Control, ControlKind, Profile, roles};
 
 /// What a set reports: the reading the device confirmed, a level counted the way `get_state`
-/// counts it.
+/// counts it. A level on its way says where it is and, under `on_its_way_to`, where it ends.
 pub(super) fn reply(info: &DeviceInfo, control: &Control, vo: &ValueObject) -> Value {
     let origin = roles::origin(control);
     let display = match vo.raw.as_i64() {
@@ -23,13 +23,28 @@ pub(super) fn reply(info: &DeviceInfo, control: &Control, vo: &ValueObject) -> V
         ControlKind::Level => value_of(control, vo),
         _ => json!(vo.value),
     };
-    json!({
+    let mut said = json!({
         "device": info.name,
         "key": vo.key,
         "label": vo.label,
         "value": value,
         "unit": vo.unit,
         "display": display,
+    });
+    if let Some(on_way) = &vo.on_way {
+        said["on_its_way_to"] = there(control, on_way);
+    }
+    said
+}
+
+/// The step a level is on its way to, counted as its reading is ([`reply`]).
+pub(super) fn there(control: &Control, on_way: &OnWay) -> Value {
+    json!({
+        "value": units::amount(control, on_way.raw).and_then(|amount| match amount {
+            Amount::Value(value) => Some(value),
+            Amount::Silence => None,
+        }),
+        "display": units::text(control, on_way.raw).unwrap_or_else(|| on_way.display.clone()),
     })
 }
 
@@ -79,6 +94,9 @@ pub(super) fn describe_control(
             None => value_of(control, r),
         }),
     );
+    if let Some(on_way) = reading.and_then(|reading| reading.on_way.as_ref()) {
+        out.insert("on_its_way_to".into(), there(control, on_way));
+    }
     if let Some(unit) = &control.unit {
         out.insert("unit".into(), json!(unit));
     }

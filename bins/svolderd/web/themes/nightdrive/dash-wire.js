@@ -22,7 +22,8 @@ import {
 } from './draw/dash.js';
 import { createVolumeAsker, noteReading } from '../../core/volume-ask.js';
 import { pressEqKey } from './eq-key.js';
-import { inertOf } from './inert.js';
+import { inertOf } from '../../core/page-mood.js';
+import { keyClicks } from '../../core/repeat.js';
 import { closeList, closeOf, openList } from './lists.js';
 import { wireVolumeKeys } from './volume-keys.js';
 
@@ -131,7 +132,8 @@ export function wireDash({
   /** The computer is the side shown: the keys are its volume's. */
   const onComputer = () => core.computer.side() === 'computer';
 
-  const nudge = (delta, target) => {
+  /** One step of the shown side's volume; `held` as the core's asker takes it (a button or a key kept down). */
+  const nudge = (delta, target, held) => {
     if (onComputer()) {
       core.actions.computer.step(delta).catch(() => {});
       return;
@@ -142,7 +144,7 @@ export function wireDash({
       core.actions.setVolume(0, { device: target });
       return;
     }
-    asker.nudge(delta, target);
+    asker.nudge(delta, target, held);
   };
 
   // The same steps from the scene: the wheel over the big number, and `↑` `↓` when nothing has the focus.
@@ -182,7 +184,7 @@ export function wireDash({
     hold = core.repeat(event, {
       root: dash,
       el,
-      step: (at) => nudge(at.dataset.act === 'volume-up' ? 1 : -1, target),
+      step: (at, held) => nudge(at.dataset.act === 'volume-up' ? 1 : -1, target, held),
       live: () => writable() && core.computer.side() === side,
       leave: true,
       // No time cap, as the volume of Signal: a held key runs until the release, the window's blur, a
@@ -203,6 +205,8 @@ export function wireDash({
   // Enter held on a key clicks it again at each of the system's repeats: those stop once the side
   // shown is no longer the first press's, and a raise also once the page may not repeat it.
   let enterSide = null;
+  const clicks = keyClicks();
+  dash.addEventListener('keydown', clicks.note, { signal });
   dash.addEventListener('keydown', (event) => {
     const el = event.key === 'Enter' ? event.target.closest?.(STEPS) : null;
     if (!el) return;
@@ -241,7 +245,7 @@ export function wireDash({
     const what = el.dataset.act;
     if (el.matches(STEPS)) {
       // A press of the pointer stepped already; a click with no pointer is a key: one step.
-      if (event.detail === 0) nudge(what === 'volume-up' ? 1 : -1);
+      if (event.detail === 0) nudge(what === 'volume-up' ? 1 : -1, undefined, clicks.held(event));
       return;
     }
     if (what === 'bypass') {

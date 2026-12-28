@@ -16,20 +16,14 @@ import {
   APART, GLOW, ROLES, createBlacklight, haloSizeOf, inksOf,
 } from '../../../bins/svolderd/web/themes/voidgarden/layers/atmo/blacklight.js';
 import { HEX, hexesOf, hueGap, oklchOf } from '../../../bins/svolderd/web/themes/voidgarden/palette.js';
+import { cases, n } from './tally.mjs';
 
 const WEB = new URL('../../../bins/svolderd/web/themes/voidgarden/', import.meta.url);
 const T = await import(new URL('vendor/three.webgpu.js', WEB).href);
 const S = await import(new URL('vendor/three.tsl.js', WEB).href);
 const { createLayers } = await import(new URL('layers.js', WEB).href);
 
-let n = 0;
-const only = process.argv[2];
-const ok = (name, fn) => {
-  if (only && !name.includes(only)) return;
-  fn();
-  n++;
-  console.log('ok', name);
-};
+const { ok } = cases(process.argv[2]);
 
 const caps = { tier: 'webgl2', compute: true, neighbours: false, timestamps: false, maxParticles: 40000 };
 const gpu = { T, S, tier: 'webgl2', caps, renderer: { compute() {}, getDrawingBufferSize: (v) => v.set(1280, 800) }, render() {} };

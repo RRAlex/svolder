@@ -23,35 +23,13 @@ async fn over_file(dir: &Dir) -> (EqControl, FakeChain, FakeParams) {
     let state = HostEqState {
         on: true,
         name: "test".into(),
-        origin: None,
-        target: String::new(),
-        route: crate::eq::Route::Smart,
-        manager: crate::eq::Manager::Child,
-        previous_default: None,
-        preamp_db: 0.0,
         filters: vec![pk(100.0, 1.0, 1.0)],
-        slots: Vec::new(),
-        crossfeed: None,
-        crossfeed_on: false,
-        flat: false,
-        speakers: None,
-        speakers_on: false,
-        speakers_loaded: None,
-        crossfeed_loaded: None,
-        tube: None,
-        tube_on: false,
-        tube_loaded: false,
-        loudness: None,
-        bypass: None,
+        ..HostEqState::blank()
     };
     state.save(&dir.state()).unwrap();
     let chain = FakeChain::with_state(state);
     let params = FakeParams::new();
-    let control = EqControl::new(
-        Arc::new(chain.clone()),
-        Box::new(params.clone()),
-        Keep::File(dir.state()),
-    );
+    let control = over(&chain, &params, Keep::File(dir.state()));
     (control, chain, params)
 }
 
@@ -248,11 +226,7 @@ async fn a_saved_loudness_is_adopted_with_the_state_and_survives_the_next_save()
     let (mut control, _chain, _params) = {
         let chain = FakeChain::with_state(HostEqState::load(&dir.state()).unwrap().unwrap());
         let params = FakeParams::new();
-        let control = EqControl::new(
-            Arc::new(chain.clone()),
-            Box::new(params.clone()),
-            Keep::File(dir.state()),
-        );
+        let control = over(&chain, &params, Keep::File(dir.state()));
         (control, chain, params)
     };
     let view = control.view().loudness.unwrap();

@@ -6,18 +6,56 @@
 
 mod common;
 
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use futures::StreamExt;
+use futures::{Stream, StreamExt};
 use svolder_ipc::{Client, Event, Request, Response};
 
 use common::{
-    CONFIG, POLL, POLLS, STEP_BUDGET, TEST_TIMEOUT, connect, daemon, spawn_daemon,
+    CONFIG, ChildGuard, POLL, POLLS, STEP_BUDGET, TEST_TIMEOUT, connect, daemon, spawn_daemon,
     spawn_daemon_isolated, spawn_daemon_with_env, spawn_daemon_with_piped_stderr, temp_dir,
     wait_until_connected,
 };
 use svolder_ipc::{CODE_LINK, CODE_NOT_FOUND, CODE_USAGE, Reason};
+
+/// [`daemon`] over a fake device with the environment `envs` gives it.
+async fn daemon_with(envs: &[(&str, &str)]) -> (ChildGuard, Client, PathBuf) {
+    let (mut guard, socket) = spawn_daemon_with_env(CONFIG, envs);
+    let mut client = connect(&mut guard, &socket).await;
+    wait_until_connected(&mut guard, &mut client).await;
+    (guard, client, socket)
+}
+
+/// Hear every event of the daemon on `socket`. A subscriber opens with a connection snapshot,
+/// which proves the daemon has the subscription registered before anything else is sent.
+async fn subscribed(socket: &Path) -> impl Stream<Item = Event> + Unpin {
+    let sub = Client::connect(socket).await.unwrap();
+    let mut events = sub.subscribe(None).await.unwrap();
+    let first = events.next().await.expect("a connection snapshot");
+    assert!(matches!(first, Event::Connection { .. }), "got {first:?}");
+    events
+}
+
+fn set_request(key: &str, value: &str) -> Request {
+    Request::Set {
+        device: None,
+        key: key.into(),
+        value: value.into(),
+        step: 1,
+        no_wait: false,
+        early: false,
+    }
+}
+
+/// A request to set `key` to `value` on the daemon's only device, answered or failed.
+async fn set(client: &mut Client, key: &str, value: &str) -> Response {
+    client
+        .request(set_request(key, value))
+        .await
+        .expect("a set reply")
+}
 
 #[tokio::test]
 async fn state_and_set_work_over_the_daemon() {
@@ -31,17 +69,7 @@ async fn state_and_set_work_over_the_daemon() {
             matches!(&resp, Response::Values { values, .. } if values.iter().any(|o| o.key.as_deref() == Some("volume"))),
             "got {resp:?}"
         );
-        let set = client
-            .request(Request::Set {
-                device: None,
-                key: "input".into(),
-                value: "4".into(),
-                step: 1,
-                no_wait: false,
-                early: false,
-            })
-            .await
-            .unwrap();
+        let set = set(&mut client, "input", "4").await;
         assert!(
             matches!(&set, Response::Value(o) if o.raw == serde_json::json!(4)),
             "got {set:?}"
@@ -153,47 +181,17 @@ async fn raw_set_of_the_passphrase_function_is_refused_by_the_daemon() {
 async fn set_up_on_a_control_that_cannot_be_stepped_is_a_usage_error() {
     tokio::time::timeout(TEST_TIMEOUT, async {
         let (_child, mut client, _socket) = daemon().await;
-        let refused = client
-            .request(Request::Set {
-                device: None,
-                key: "mute".into(),
-                value: "up".into(),
-                step: 1,
-                no_wait: false,
-                early: false,
-            })
-            .await
-            .unwrap();
+        let refused = set(&mut client, "mute", "up").await;
         assert!(
             matches!(&refused, Response::Error { code: CODE_USAGE, message, .. } if message == "control mute has no range to step through"),
             "got {refused:?}"
         );
-        let unknown = client
-            .request(Request::Set {
-                device: None,
-                key: "nope".into(),
-                value: "up".into(),
-                step: 1,
-                no_wait: false,
-                early: false,
-            })
-            .await
-            .unwrap();
+        let unknown = set(&mut client, "nope", "up").await;
         assert!(
             matches!(&unknown, Response::Error { code: CODE_USAGE, message, .. } if message.starts_with("no control named nope; this device has: ")),
             "got {unknown:?}"
         );
-        let stepped = client
-            .request(Request::Set {
-                device: None,
-                key: "volume".into(),
-                value: "down".into(),
-                step: 1,
-                no_wait: false,
-                early: false,
-            })
-            .await
-            .unwrap();
+        let stepped = set(&mut client, "volume", "down").await;
         assert!(matches!(stepped, Response::Value(_)), "got {stepped:?}");
     })
     .await
@@ -349,10 +347,7 @@ async fn a_subscription_with_no_devices_configured_stays_open() {
 async fn a_no_wait_eq_request_is_acknowledged() {
     tokio::time::timeout(TEST_TIMEOUT, async {
         let (mut child, mut client, socket) = daemon().await;
-        let sub = Client::connect(&socket).await.unwrap();
-        let mut events = sub.subscribe(None).await.unwrap();
-        let first = events.next().await.expect("a connection snapshot");
-        assert!(matches!(first, Event::Connection { .. }), "got {first:?}");
+        let mut events = subscribed(&socket).await;
 
         let sent = client
             .request(Request::EqMode {
@@ -417,26 +412,10 @@ async fn three_subscribers_each_hear_a_set_a_fourth_client_makes() {
         let (_child, mut client, socket) = daemon().await;
         let mut subscribers = Vec::new();
         for _ in 0..3 {
-            let sub = Client::connect(&socket).await.unwrap();
-            let mut events = sub.subscribe(None).await.unwrap();
-            // The connection snapshot every subscriber opens with proves the daemon has this
-            // subscription registered before the set below is sent.
-            let first = events.next().await.expect("a connection snapshot");
-            assert!(matches!(first, Event::Connection { .. }), "got {first:?}");
-            subscribers.push(events);
+            subscribers.push(subscribed(&socket).await);
         }
 
-        client
-            .request(Request::Set {
-                device: None,
-                key: "mute".into(),
-                value: "on".into(),
-                step: 1,
-                no_wait: false,
-                early: false,
-            })
-            .await
-            .unwrap();
+        set(&mut client, "mute", "on").await;
         // One budget for all three, counted from the set's answer.
         let deadline = tokio::time::Instant::now() + STEP_BUDGET;
         for (nth, events) in subscribers.iter_mut().enumerate() {
@@ -464,10 +443,8 @@ async fn three_subscribers_each_hear_a_set_a_fourth_client_makes() {
 #[tokio::test]
 async fn the_daemon_names_the_fake_amp_after_its_profile() {
     tokio::time::timeout(TEST_TIMEOUT, async {
-        let (mut guard, socket) =
-            spawn_daemon_with_env(CONFIG, &[("SVOLDER_FAKE_PROFILE", "fake-amp")]);
-        let mut client = connect(&mut guard, &socket).await;
-        wait_until_connected(&mut guard, &mut client).await;
+        let (_child, mut client, _socket) =
+            daemon_with(&[("SVOLDER_FAKE_PROFILE", "fake-amp")]).await;
 
         let scanned = client
             .request(Request::Scan { window_ms: 100 })
@@ -493,15 +470,11 @@ async fn the_daemon_names_the_fake_amp_after_its_profile() {
 #[tokio::test]
 async fn a_subscriber_hears_the_signal_on_the_meters() {
     tokio::time::timeout(TEST_TIMEOUT, async {
-        let (mut guard, socket) = spawn_daemon_with_env(
-            CONFIG,
-            &[
-                ("SVOLDER_FAKE_PROFILE", "fake-amp"),
-                ("SVOLDER_FAKE_SIGNAL", "1"),
-            ],
-        );
-        let mut client = connect(&mut guard, &socket).await;
-        wait_until_connected(&mut guard, &mut client).await;
+        let (guard, _client, socket) = daemon_with(&[
+            ("SVOLDER_FAKE_PROFILE", "fake-amp"),
+            ("SVOLDER_FAKE_SIGNAL", "1"),
+        ])
+        .await;
         let sub = Client::connect(&socket).await.unwrap();
         let mut events = sub.subscribe(None).await.unwrap();
         let mut readings = 0;
@@ -530,24 +503,9 @@ async fn a_subscriber_hears_the_signal_on_the_meters() {
 async fn subscribe_yields_a_status_after_a_set() {
     tokio::time::timeout(TEST_TIMEOUT, async {
         let (_child, mut client, socket) = daemon().await;
-        let sub = Client::connect(&socket).await.unwrap();
-        let mut events = sub.subscribe(None).await.unwrap();
-        // Every subscriber opens with a connection snapshot, which also proves the daemon
-        // has this subscription registered before the set below is sent.
-        let first = events.next().await.expect("a connection snapshot");
-        assert!(matches!(first, Event::Connection { .. }), "got {first:?}");
+        let mut events = subscribed(&socket).await;
 
-        client
-            .request(Request::Set {
-                device: None,
-                key: "mute".into(),
-                value: "on".into(),
-                step: 1,
-                no_wait: false,
-                early: false,
-            })
-            .await
-            .unwrap();
+        set(&mut client, "mute", "on").await;
         // The scenes' view follows the snapshot on every subscription; it is not what is looked
         // for here.
         let ev = loop {
@@ -689,9 +647,7 @@ async fn a_bind_that_fails_ends_the_daemon_before_any_device_is_touched() {
 #[tokio::test]
 async fn history_over_the_daemon_reports_the_connection() {
     tokio::time::timeout(TEST_TIMEOUT, async {
-        let (mut guard, socket) = spawn_daemon(CONFIG);
-        let mut client = connect(&mut guard, &socket).await;
-        wait_until_connected(&mut guard, &mut client).await;
+        let (_child, mut client, _socket) = daemon().await;
         let reply = client
             .request(Request::History {
                 device: None,
@@ -781,17 +737,7 @@ async fn a_link_the_device_drops_is_made_again() {
             matches!(&listed, Response::Devices { devices } if devices.iter().all(|d| d.connected && !d.stale)),
             "the device was not connected and fresh within {STEP_BUDGET:?}: {listed:?}"
         );
-        let set = client
-            .request(Request::Set {
-                device: None,
-                key: "input".into(),
-                value: "4".into(),
-                step: 1,
-                no_wait: false,
-                early: false,
-            })
-            .await
-            .unwrap();
+        let set = set(&mut client, "input", "4").await;
         assert!(
             matches!(&set, Response::Value(o) if o.raw == serde_json::json!(4)),
             "got {set:?}"
@@ -864,17 +810,7 @@ async fn readings_over_the_daemon_carry_the_volume_set() {
         let (_child, mut client, _socket) = daemon().await;
         // 90: below three quarters, so it lands at once, and above the fake's 63, so the 1 s
         // bin's maximum is the set whichever bin the connect's reading fell in.
-        let set = client
-            .request(Request::Set {
-                device: None,
-                key: "volume".into(),
-                value: "90".into(),
-                step: 1,
-                no_wait: false,
-                early: false,
-            })
-            .await
-            .unwrap();
+        let set = set(&mut client, "volume", "90").await;
         assert!(matches!(set, Response::Value(_)), "{set:?}");
         let reply = client
             .request(Request::Readings {
@@ -962,21 +898,6 @@ async fn a_recalled_request_shows_in_the_device_row() {
     .expect("test timed out");
 }
 
-/// A request to set `key` to `value` on the daemon's only device, answered or failed.
-async fn set(client: &mut Client, key: &str, value: &str) -> Response {
-    client
-        .request(Request::Set {
-            device: None,
-            key: key.into(),
-            value: value.into(),
-            step: 1,
-            no_wait: false,
-            early: false,
-        })
-        .await
-        .expect("a set reply")
-}
-
 /// The Loki Max's first band, raw step, as `get` answers it; `None` until it has a reading.
 async fn band1_raw(client: &mut Client) -> Option<i64> {
     match client
@@ -1010,10 +931,8 @@ async fn band1_reaches(client: &mut Client, raw: i64) -> Option<i64> {
 #[tokio::test]
 async fn set_recall_over_the_socket_brings_the_saved_bands_back() {
     tokio::time::timeout(TEST_TIMEOUT, async {
-        let (mut guard, socket) =
-            spawn_daemon_with_env(CONFIG, &[("SVOLDER_FAKE_PROFILE", "lokimax")]);
-        let mut client = connect(&mut guard, &socket).await;
-        wait_until_connected(&mut guard, &mut client).await;
+        let (guard, mut client, _socket) =
+            daemon_with(&[("SVOLDER_FAKE_PROFILE", "lokimax")]).await;
 
         let band = set(&mut client, "band1", "20").await;
         assert!(
@@ -1047,15 +966,11 @@ async fn set_recall_over_the_socket_brings_the_saved_bands_back() {
 #[tokio::test]
 async fn a_silent_recall_over_the_socket_is_followed_by_one_refresh() {
     tokio::time::timeout(TEST_TIMEOUT, async {
-        let (mut guard, socket) = spawn_daemon_with_env(
-            CONFIG,
-            &[
-                ("SVOLDER_FAKE_PROFILE", "lokimax"),
-                ("SVOLDER_FAKE_SILENT_RECALL", "1"),
-            ],
-        );
-        let mut client = connect(&mut guard, &socket).await;
-        wait_until_connected(&mut guard, &mut client).await;
+        let (guard, mut client, _socket) = daemon_with(&[
+            ("SVOLDER_FAKE_PROFILE", "lokimax"),
+            ("SVOLDER_FAKE_SILENT_RECALL", "1"),
+        ])
+        .await;
 
         set(&mut client, "band1", "20").await;
         let saved = set(&mut client, "save", "1").await;
@@ -1079,17 +994,6 @@ async fn a_silent_recall_over_the_socket_is_followed_by_one_refresh() {
     .expect("test timed out");
 }
 
-fn set_request(key: &str, value: &str) -> Request {
-    Request::Set {
-        device: None,
-        key: key.into(),
-        value: value.into(),
-        step: 1,
-        no_wait: false,
-        early: false,
-    }
-}
-
 /// The tone-control mode set to the mode the device is already in is answered with the mode, as
 /// the unit reports every write, and the writes after it still go through.
 #[tokio::test]
@@ -1100,10 +1004,8 @@ async fn a_mode_set_to_the_mode_already_on_is_answered_with_the_mode() {
             mode: mode.into(),
             no_wait: false,
         };
-        let (mut guard, socket) =
-            spawn_daemon_with_env(CONFIG, &[("SVOLDER_FAKE_PROFILE", "bifrost3")]);
-        let mut client = connect(&mut guard, &socket).await;
-        wait_until_connected(&mut guard, &mut client).await;
+        let (_child, mut client, _socket) =
+            daemon_with(&[("SVOLDER_FAKE_PROFILE", "bifrost3")]).await;
         // flat is the resting mode; eq, then eq again, then flat.
         for request in [mode("flat"), mode("eq"), mode("eq"), mode("flat")] {
             let answer = client.request(request.clone()).await.expect("a reply");
@@ -1130,15 +1032,11 @@ async fn repeats_to_a_unit_that_reports_changes_only_are_sent_not_confirmed() {
             value,
             no_wait: false,
         };
-        let (mut guard, socket) = spawn_daemon_with_env(
-            CONFIG,
-            &[
-                ("SVOLDER_FAKE_PROFILE", "gungnir2-v2"),
-                ("SVOLDER_FAKE_QUIET_SAME", "1"),
-            ],
-        );
-        let mut client = connect(&mut guard, &socket).await;
-        wait_until_connected(&mut guard, &mut client).await;
+        let (guard, mut client, _socket) = daemon_with(&[
+            ("SVOLDER_FAKE_PROFILE", "gungnir2-v2"),
+            ("SVOLDER_FAKE_QUIET_SAME", "1"),
+        ])
+        .await;
         for request in [
             set_request("mute", "on"),
             set_request("input", "4"),
@@ -1169,15 +1067,11 @@ async fn repeats_to_a_unit_that_reports_changes_only_are_sent_not_confirmed() {
 #[tokio::test]
 async fn a_loki_max_band_repeat_does_not_wedge_the_line() {
     tokio::time::timeout(Duration::from_secs(60), async {
-        let (mut guard, socket) = spawn_daemon_with_env(
-            CONFIG,
-            &[
-                ("SVOLDER_FAKE_PROFILE", "lokimax"),
-                ("SVOLDER_FAKE_QUIET_SAME", "1"),
-            ],
-        );
-        let mut client = connect(&mut guard, &socket).await;
-        wait_until_connected(&mut guard, &mut client).await;
+        let (guard, mut client, _socket) = daemon_with(&[
+            ("SVOLDER_FAKE_PROFILE", "lokimax"),
+            ("SVOLDER_FAKE_QUIET_SAME", "1"),
+        ])
+        .await;
         let answer = set(&mut client, "band1", "20").await;
         assert!(
             matches!(answer, Response::Value(_)),

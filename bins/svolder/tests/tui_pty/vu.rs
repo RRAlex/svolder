@@ -6,9 +6,6 @@
 //! a full-scale square. The rows are there from 100 by 45 and nowhere below, the reading settles
 //! near 0 VU, the lamp lights and goes dark, and the capture stops when no row needs it.
 
-use std::path::Path;
-
-use crate::common::TempDir;
 use crate::harness::*;
 use crate::tap::*;
 
@@ -37,81 +34,37 @@ fn chunk(peak: f32, square: bool) -> Vec<u8> {
         .collect()
 }
 
-impl Drop for Rig {
-    /// Stop the fake `pw-record` if the program under test left it running.
-    fn drop(&mut self) {
-        let folder = self.dir.path().display().to_string();
-        let ours = |pid: u32| {
-            std::fs::read(format!("/proc/{pid}/cmdline"))
-                .is_ok_and(|cmdline| String::from_utf8_lossy(&cmdline).contains(&folder))
-        };
-        // Only a process whose command line names this rig's folder is the one it started.
-        if let Some(pid) = self.recording().filter(|pid| ours(*pid)) {
-            let _ = std::process::Command::new("kill")
-                .arg(pid.to_string())
-                .status();
-        }
-    }
-}
-
-/// The folder of the fake programs and their tones. A `square` file in it switches the capture to
-/// the square.
+/// The fake programs and their tones. A `square` file among them switches the capture to the
+/// square.
 struct Rig {
-    dir: TempDir,
+    recorder: FakeRecorder,
 }
 
 impl Rig {
     fn new() -> Rig {
-        let dir = TempDir::new("vu-rig");
+        let recorder = FakeRecorder::new("vu-rig", "vu_sink", "VU sink");
+        let dir = &recorder.dir;
         std::fs::write(dir.join("sine.raw"), chunk(SINE_PEAK, false)).expect("write the sine");
         std::fs::write(dir.join("square.raw"), chunk(1.0, true)).expect("write the square");
-        let wpctl = "#!/bin/sh\n\
-            case \"$1\" in\n\
-              get-volume) echo 'Volume: 0.54' ;;\n\
-              inspect) printf '  node.name = \"vu_sink\"\\n  node.description = \"VU sink\"\\n  media.class = \"Audio/Sink\"\\n' ;;\n\
-              *) exit 1 ;;\n\
-            esac\n";
-        // The loop ends with its reader (a failed write ends `cat`) and with the folder, so a case
-        // that fails leaves no process behind.
-        let record = format!(
-            "#!/bin/sh\n\
-             echo $$ > '{dir}/record.pid'\n\
-             while [ -d '{dir}' ]; do\n\
-               if [ -e '{dir}/square' ]; then tone='{dir}/square.raw'; else tone='{dir}/sine.raw'; fi\n\
-               cat \"$tone\" || exit 0\n\
-               sleep 0.02\n\
-             done\n",
-            dir = dir.path().display()
-        );
-        for (name, text) in [("wpctl", wpctl.to_string()), ("pw-record", record)] {
-            let path = dir.join(name);
-            std::fs::write(&path, text).expect("write a fake program");
-            make_executable(&path);
-        }
-        Rig { dir }
+        Rig { recorder }
     }
 
     /// The terminal of `cols` x `rows`, a direct session whose host is this rig's, with nothing
     /// but the VU rows asking for the capture.
     fn start(&self, cols: u16, rows: u16) -> Tui {
-        let wpctl = self.dir.join("wpctl");
-        let record = self.dir.join("pw-record");
+        let host = self.recorder.env();
         Tui::start_plain_with_env(
             cols,
             rows,
             Responder::None,
             "title_meter = false\nvisualizer = false\ncover_art = \"off\"\neffects = false",
-            &[
-                ("SVOLDER_HOST", "on"),
-                ("SVOLDER_WPCTL", wpctl.to_str().expect("a path")),
-                ("SVOLDER_PW_RECORD", record.to_str().expect("a path")),
-            ],
+            &host.each_ref().map(|(k, v)| (*k, v.as_str())),
         )
     }
 
     /// Play the square from now on, or the sine again.
     fn square(&self, on: bool) {
-        let flag = self.dir.join("square");
+        let flag = self.recorder.dir.join("square");
         match on {
             true => std::fs::write(&flag, "").expect("flip to the square"),
             false => {
@@ -122,26 +75,8 @@ impl Rig {
 
     /// The fake `pw-record`'s process id, once it has run.
     fn recording(&self) -> Option<u32> {
-        std::fs::read_to_string(self.dir.join("record.pid"))
-            .ok()?
-            .trim()
-            .parse()
-            .ok()
+        self.recorder.recording()
     }
-}
-
-fn make_executable(path: &Path) {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
-}
-
-/// Whether a process is still running.
-fn alive(pid: u32) -> bool {
-    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
-        stat.split_whitespace()
-            .nth(2)
-            .is_none_or(|state| state != "Z")
-    })
 }
 
 /// The row of `screen` that holds `label`.

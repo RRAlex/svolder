@@ -5,60 +5,16 @@
 //! own and a host that counts the daemons it is asked to start.
 
 use std::cell::Cell;
-use std::ffi::OsString;
-use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use futures::FutureExt;
-use svolder_ipc::checks::{self, SystemdFacts};
 use tokio::net::UnixListener;
 
 use super::*;
+use crate::commands::capture::test_support::CountingHost;
 use crate::commands::daemon::test_support::{Tools, a_daemon_on, no_units, units_in};
 use crate::commands::daemon::{SERVICE_UNIT, SOCKET_UNIT};
-use crate::test_support::{short_dir, temp_dir};
-
-/// A host that finds no daemon to start and counts the times it was asked for one.
-struct CountingHost {
-    asked: Cell<usize>,
-    dir: PathBuf,
-}
-
-impl CountingHost {
-    fn new(dir: &Path) -> CountingHost {
-        CountingHost {
-            asked: Cell::new(0),
-            dir: dir.to_path_buf(),
-        }
-    }
-}
-
-impl Host for CountingHost {
-    fn units(&self) -> SystemdFacts {
-        checks::live::absent()
-    }
-
-    fn start_socket(&self) -> Result<(), String> {
-        Err("no systemd".to_string())
-    }
-
-    fn daemon_binary(&self) -> Option<PathBuf> {
-        self.asked.set(self.asked.get() + 1);
-        None
-    }
-
-    fn log(&self) -> PathBuf {
-        self.dir.join("svolderd.log")
-    }
-
-    fn daemon_env(&self) -> Vec<(OsString, OsString)> {
-        Vec::new()
-    }
-}
-
-fn globals(socket: &str, transport: &str) -> (String, String) {
-    (socket.to_string(), transport.to_string())
-}
+use crate::test_support::{globals, short_dir, temp_dir};
 
 fn start_calls(tools: &Tools) -> Vec<String> {
     tools
@@ -80,14 +36,8 @@ async fn systemd_with_an_idle_service_is_found_without_connecting() {
         "active",
         "inactive",
     ));
-    let (path, transport) = globals(&socket.display().to_string(), "auto");
-    let g = Globals {
-        transport: &transport,
-        adapter: None,
-        socket: Some(&path),
-        device: None,
-        verbose: false,
-    };
+    let path = socket.display().to_string();
+    let g = globals("auto", Some(&path));
 
     let found = holder(&g, &Config::default(), &tools.ctl()).await;
 
@@ -116,14 +66,8 @@ async fn idle_units_leave_the_socket_to_be_asked() {
         "inactive",
         "inactive",
     ));
-    let (path, transport) = globals(&socket.display().to_string(), "auto");
-    let g = Globals {
-        transport: &transport,
-        adapter: None,
-        socket: Some(&path),
-        device: None,
-        verbose: false,
-    };
+    let path = socket.display().to_string();
+    let g = globals("auto", Some(&path));
     assert_eq!(
         holder(&g, &Config::default(), &tools.ctl()).await,
         Holder::Nobody
@@ -149,14 +93,8 @@ async fn a_daemon_on_a_path_the_units_do_not_own_is_spawned() {
     let socket = dir.0.join("svolder.sock");
     let tools = Tools::new(&units_in("/run/user/1000/svolder.sock", "active", "active"));
     let served = a_daemon_on(&socket).await;
-    let (path, transport) = globals(&socket.display().to_string(), "auto");
-    let g = Globals {
-        transport: &transport,
-        adapter: None,
-        socket: Some(&path),
-        device: None,
-        verbose: false,
-    };
+    let path = socket.display().to_string();
+    let g = globals("auto", Some(&path));
     assert_eq!(
         holder(&g, &Config::default(), &tools.ctl()).await,
         Holder::Spawned {
@@ -177,14 +115,8 @@ async fn a_daemon_without_units_is_spawned_and_the_fake_has_none() {
     let dir = short_dir("handover-spawned");
     let socket = dir.0.join("svolder.sock");
     let tools = Tools::new(&no_units());
-    let (path, auto) = globals(&socket.display().to_string(), "auto");
-    let g = Globals {
-        transport: &auto,
-        adapter: None,
-        socket: Some(&path),
-        device: None,
-        verbose: false,
-    };
+    let path = socket.display().to_string();
+    let g = globals("auto", Some(&path));
     assert_eq!(
         holder(&g, &Config::default(), &tools.ctl()).await,
         Holder::Nobody
@@ -277,14 +209,8 @@ async fn away_restores_after_a_body_that_fails() {
     let socket = dir.0.join("svolder.sock");
     let tools = Tools::new(&units_in(&socket.display().to_string(), "active", "active"));
     let host = CountingHost::new(&dir.0);
-    let (path, transport) = globals(&socket.display().to_string(), "auto");
-    let g = Globals {
-        transport: &transport,
-        adapter: None,
-        socket: Some(&path),
-        device: None,
-        verbose: false,
-    };
+    let path = socket.display().to_string();
+    let g = globals("auto", Some(&path));
     let ctl = tools.ctl();
     let held = holder(&g, &Config::default(), &ctl).await;
 
@@ -316,14 +242,8 @@ async fn away_restores_after_a_body_that_was_interrupted() {
     let tools = Tools::new(&no_units());
     let host = CountingHost::new(&dir.0);
     let served = a_daemon_on(&socket).await;
-    let (path, transport) = globals(&socket.display().to_string(), "auto");
-    let g = Globals {
-        transport: &transport,
-        adapter: None,
-        socket: Some(&path),
-        device: None,
-        verbose: false,
-    };
+    let path = socket.display().to_string();
+    let g = globals("auto", Some(&path));
     let ctl = tools.ctl();
     let held = holder(&g, &Config::default(), &ctl).await;
     assert_eq!(
@@ -355,14 +275,8 @@ async fn away_restores_after_a_stop_that_failed() {
     let tools = Tools::new(&units_in(&socket.display().to_string(), "active", "active"));
     tools.fail_stop();
     let host = CountingHost::new(&dir.0);
-    let (path, transport) = globals(&socket.display().to_string(), "auto");
-    let g = Globals {
-        transport: &transport,
-        adapter: None,
-        socket: Some(&path),
-        device: None,
-        verbose: false,
-    };
+    let path = socket.display().to_string();
+    let g = globals("auto", Some(&path));
     let held = Holder::Systemd {
         socket: true,
         service: true,
@@ -423,14 +337,8 @@ async fn away_restores_after_a_body_that_panics() {
     let socket = dir.0.join("svolder.sock");
     let tools = Tools::new(&units_in(&socket.display().to_string(), "active", "active"));
     let host = CountingHost::new(&dir.0);
-    let (path, transport) = globals(&socket.display().to_string(), "auto");
-    let g = Globals {
-        transport: &transport,
-        adapter: None,
-        socket: Some(&path),
-        device: None,
-        verbose: false,
-    };
+    let path = socket.display().to_string();
+    let g = globals("auto", Some(&path));
     let held = Holder::Systemd {
         socket: true,
         service: true,
@@ -497,14 +405,8 @@ async fn a_systemd_stop_leaves_the_units_inactive() {
     let dir = short_dir("handover-stop-shows");
     let socket = dir.0.join("svolder.sock");
     let tools = Tools::new(&units_in(&socket.display().to_string(), "active", "active"));
-    let (path, transport) = globals(&socket.display().to_string(), "auto");
-    let g = Globals {
-        transport: &transport,
-        adapter: None,
-        socket: Some(&path),
-        device: None,
-        verbose: false,
-    };
+    let path = socket.display().to_string();
+    let g = globals("auto", Some(&path));
     let held = holder(&g, &Config::default(), &tools.ctl()).await;
     stop(&g, &tools.ctl(), &held).await.expect("stopped");
     assert_eq!(

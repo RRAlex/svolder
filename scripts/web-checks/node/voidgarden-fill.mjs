@@ -14,21 +14,10 @@ import {
 import { CUT_AHEAD, CUT_SPEED, LINGER_FRAMES, SLOTS, createFillKit } from '../../../bins/svolderd/web/themes/voidgarden/worlds/fill-kit.js';
 import { debugOf } from '../../../bins/svolderd/web/themes/voidgarden/debug.js';
 import { createWorldRuntime, moduleOf } from '../../../bins/svolderd/web/themes/voidgarden/worlds/index.js';
+import { cases, n } from './tally.mjs';
 
-let n = 0;
 const only = process.argv[2];
-const ok = (name, fn) => {
-  if (only && !name.includes(only)) return;
-  fn();
-  n++;
-  console.log('ok', name);
-};
-const okLater = async (name, fn) => {
-  if (only && !name.includes(only)) return;
-  await fn();
-  n++;
-  console.log('ok', name);
-};
+const { ok, okLater } = cases(only);
 
 const SRC = '../../../bins/svolderd/web/themes/voidgarden/worlds/';
 const read = (f) => readFileSync(new URL(SRC + f, import.meta.url), 'utf8');
@@ -1058,7 +1047,6 @@ await okLater('every_swap_of_a_long_flight_takes_the_set_warmed_for_it', async (
   assert.ok(L.takes >= swaps - same, `${L.takes} takes`);
 });
 
-
 // ---------------------------------------------------------------- the seam's options (mirror, extras and wfx, the quiet warm)
 
 ok('a_mirrored_kind_stands_on_both_sides_and_a_kind_without_mirror_is_placed_as_before', () => {
@@ -1353,7 +1341,6 @@ await okLater('the_next_pairs_warm_waits_for_a_quiet_point_after_a_take', async 
   assert.equal(slow.L.takes, 1, 'the swap takes the set warmed for it');
   assert.deepEqual(slow.L.violations, []);
 });
-
 
 // ---------------------------------------------------------------- purity and cost
 

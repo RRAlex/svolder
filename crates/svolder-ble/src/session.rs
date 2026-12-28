@@ -2,6 +2,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! One device's live session: connect, keep state fresh, set values, and reconnect.
+//!
+//! - `burst`: the reports a refresh brings, and when they are over.
+//! - `firmware`: the questions for the firmware versions.
+//! - `guard`: the refresh asked for when a recall's readings do not come by themselves.
+//! - `pace`: the writes to a device that takes its time.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
@@ -10,7 +15,7 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 use futures::{FutureExt, StreamExt};
-use svolder_profiles::{EqParam, Profile, roles, safety};
+use svolder_profiles::{EqParam, Pace, Profile, roles, safety};
 use svolder_proto::function::{FIRMWARE_FAMILY, FIRMWARE_VERSION_QUERY, PASSPHRASE_REJECTED};
 use svolder_proto::{
     FunctionId, Message, Notification, Passphrase, Value, decode_notification, encode_command,
@@ -22,6 +27,16 @@ use crate::error::BleError;
 use crate::power::{PowerRule, PowerWatch};
 use crate::state::DeviceState;
 use crate::transport::{Link, Notifications, Transport};
+
+mod burst;
+mod firmware;
+mod guard;
+mod pace;
+
+use burst::Burst;
+use guard::Guard;
+use pace::Paced;
+pub use pace::{Heading, Kept};
 
 /// The least time between two identify frames on one link: a request inside it sends nothing.
 pub const IDENTIFY_GAP: Duration = Duration::from_secs(2);
@@ -129,33 +144,16 @@ pub enum CodeVerdict {
     Silent,
 }
 
-/// A refresh burst the session has asked for and is still waiting to hear, the reply to a
-/// function 1 it wrote on its own account.
-struct Burst {
-    /// How many more times each function has to report before the burst is over. A refresh
-    /// written twice, because a drop left it unclear whether the first went out, owes each
-    /// function twice.
-    owed: BTreeMap<FunctionId, u32>,
-    /// Whether the profile names any function at all: an empty set ends nothing, so the burst
-    /// then ends on a quiet gap or the bound.
-    ends_when_complete: bool,
-    /// When the burst counts as over whatever the device is still saying.
-    bound: Instant,
-    /// The code the refresh that set the burst off was written under: the burst's answers
-    /// prove that code, and no other.
-    code: Passphrase,
-    /// Whether only a caller's ask ([`Session::ask_again`]) set it off: a [`Session::set`] does
-    /// not wait for it to end.
-    asked: bool,
-}
-
-/// A refresh the session will ask for if the device does not report what an action changed in
-/// time.
-struct Guard {
-    /// When the refresh falls due.
-    due: Instant,
-    /// The functions whose report cancels it: the readings the action changes.
-    watched: BTreeSet<FunctionId>,
+/// What [`Session::listen`] hears.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Heard {
+    /// The next status.
+    Status(Message),
+    /// Nothing the device said: what [`Session::heading`] tells has changed, or [`Session::kept`]
+    /// has something to tell. Only of a device that takes its time.
+    Moved,
+    /// There is no link, or it ended.
+    Lost,
 }
 
 /// How a step of a level was worked out, for [`Session::set_step`] to look at once more as the step
@@ -279,6 +277,14 @@ pub struct Session {
     unsaid: BTreeSet<FunctionId>,
     /// The steps written to each level without waiting, to tell their echoes from another hand.
     on_way: BTreeMap<FunctionId, OnWay>,
+    /// What is on its way on each function of a device that takes its time.
+    paced: BTreeMap<FunctionId, Paced>,
+    /// When such a device last reported anything its profile names, on this link.
+    last_heard: Option<Instant>,
+    /// The kept writes that ended other than handed over ([`Session::kept`]).
+    kept: Vec<Kept>,
+    /// Whether what is on its way has changed with no report to show it.
+    moved: bool,
     /// How many runs of overflow have been reported.
     #[cfg(test)]
     overflow_runs: usize,
@@ -341,6 +347,10 @@ impl Session {
             reads_aliases,
             unsaid: BTreeSet::new(),
             on_way: BTreeMap::new(),
+            paced: BTreeMap::new(),
+            last_heard: None,
+            kept: Vec::new(),
+            moved: false,
             #[cfg(test)]
             overflow_runs: 0,
         }
@@ -383,10 +393,14 @@ impl Session {
 
     /// Hand the session a reloaded profile, chosen for the advertisement the session holds. Its
     /// controls and tone control are what the next refresh burst waits to hear and what incoming
-    /// statuses are looked up in; the link and the readings gathered so far are untouched.
+    /// statuses are looked up in; the link and the readings gathered so far are untouched, and so is
+    /// what a device that takes its time is still to be written, unless it no longer does.
     pub fn set_profile(&mut self, profile: Profile) {
         self.read_for = identity(&self.advert);
         self.reads_aliases = has_reads(&profile);
+        if profile.pace == Pace::default() {
+            self.paced.clear();
+        }
         self.profile = profile;
     }
 
@@ -415,26 +429,17 @@ impl Session {
         self.link.is_some()
     }
 
-    /// Use `passphrase` for every frame from now on, clearing a passphrase-rejected refusal
-    /// only when the code actually changes.
+    /// Use `passphrase` for every frame from now on: the caller changed the device's code with a
+    /// `250` command, or corrects a misconfigured one.
     ///
-    /// The caller changes the device's passphrase with a `250` command and then tells the
-    /// session, or corrects a misconfigured code; either way frames after this are encoded
-    /// with what the device now expects. A refusal belongs to the link it came on. On that link
-    /// it leaves the session refusing every write before it builds one, so a wrong code is not
-    /// sent repeatedly, and only a *different* code lifts it and lets the next write reach the
-    /// device again.
+    /// A refusal belongs to the link it came on, where it refuses every write before a frame is
+    /// built, so a wrong code is not sent repeatedly. Only a *different* code lifts it there: a
+    /// reload hands every device its entry whether or not it changed, and a code still wrong stays
+    /// refused. A new link starts unrefused ([`Session::connect`]).
     ///
-    /// Handing back the same code again does not lift the refusal on the link that earned it:
-    /// a reload hands every device its entry whether or not it changed, and a code still wrong
-    /// stays refused there. A new link starts unrefused instead ([`Session::connect`] forgets
-    /// the refusal), and its refresh asks the device again.
-    ///
-    /// A changed code that lifts a refusal on a link that is up also owes the device a
-    /// refresh: the connect's own burst was refused, so what it would have read is still
-    /// unread. The next `recv`, `set` or `refresh` writes it. Under a code that is still wrong
-    /// the device refuses it again, which is no worse than not having asked. The firmware
-    /// versions are not asked for until the corrected code's burst has proven it.
+    /// A changed code that lifts a refusal on a link that is up also owes the device a refresh,
+    /// since the connect's own burst was refused: the next `recv`, `set` or `refresh` writes it.
+    /// The firmware versions are not asked for until that code's burst has proven it.
     pub fn set_passphrase(&mut self, passphrase: Passphrase) {
         if self.passphrase != passphrase {
             self.accepted = false;
@@ -504,63 +509,59 @@ impl Session {
         }
     }
 
-    /// The next status on the link the session already holds, folded into state.
+    /// The next status on the link the session already holds, folded into state, under the id of
+    /// the control that reads it (`Control::reads`).
     ///
-    /// Every message the device sends comes out of here exactly once, one per call and in
-    /// frame order, including messages [`Session::set`] read while waiting for its echo, with
-    /// two exceptions: a status a confirmed echo of the same function has superseded is dropped
-    /// when the echo is confirmed, and the rest of a notification that carries a refusal is
-    /// dropped when [`Session::set`] is waiting for a refresh burst. A notification that
-    /// decodes to nothing but dropped messages is skipped.
+    /// Every message the device sends comes out of here exactly once, one per call and in frame
+    /// order, including messages [`Session::set`] read while waiting for its echo, with two
+    /// exceptions: a status a confirmed echo of the same function has superseded, and the rest of
+    /// a notification that carries a refusal while [`Session::set`] waits for a refresh burst.
     ///
     /// Unlike [`Session::next_status`] this never reconnects: `None` means there is no link or
     /// the stream ended, with the link released and state marked stale first either way; the
     /// caller decides when to `connect` again.
     ///
-    /// A status that turns an `auto_off` readout on is handed out like any other; the `false`
-    /// that answers it is written first, before this waits on the stream again or hands out
-    /// the next message.
+    /// What the session owes the device is written here, before this waits on the stream again or
+    /// hands out the next message: first the `false` that answers an `auto_off` readout, then the
+    /// refresh owed by a power-on, a corrected passphrase or a recall whose readings did not come
+    /// within [`SessionConfig::recall_guard`], then the one [`Session::ask_again`] asked for, then
+    /// the firmware ask whose time has come.
     ///
-    /// A status that brings a device with a power state back on, or a corrected passphrase that
-    /// lifted a refusal, owes the device a refresh, and this writes it in the same place, after
-    /// the replies. The statuses it brings come out of here like any other, and a [`Session::set`]
-    /// made meanwhile waits for them first. A refresh [`Session::ask_again`] asked for is written
-    /// here too, and no `set` waits for it.
-    ///
-    /// Cancel-safe: no notification is lost when a caller drops this future in a `select!`. The
-    /// notification stream's own `next` holds nothing once dropped. A reply leaves the queue as
-    /// soon as the link has taken it, so a drop during the write spacing before it neither
-    /// loses nor repeats it; a drop inside the link's own write can repeat that one write,
-    /// which sets the readout false again, a write spacing after the first. A refresh's
-    /// burst is armed before the write, and the refresh stays owed until the link has returned,
-    /// so a drop inside the link's own write cannot make the session forget a refresh that may
-    /// have gone out; it can repeat it, and the burst then owed is two. A firmware ask that falls
-    /// due while this waits on the stream is written in the same place, and a drop costs it what
-    /// it costs a reply: one dropped during the write spacing before it sends nothing and loses
-    /// nothing, and one dropped inside the link's own write can repeat that one write.
-    ///
-    /// A status on an id some control reads as its own (`Control::reads`) is handed out, and
-    /// kept in state, under that control's id. A recall whose readings the device has not
-    /// reported within [`SessionConfig::recall_guard`] owes the device one refresh, written in
-    /// the same place as a firmware ask that falls due. A drop leaves the guard as it was: it is
-    /// cleared only by a report, a refresh written, or a link torn down, and a guard that fell
-    /// due during the dropped wait is written by the next call.
+    /// Cancel-safe: a caller that drops this future in a `select!` loses no notification and
+    /// nothing that is owed. A frame counts as sent once the link has returned, so a drop during
+    /// the write spacing before it sends nothing, and one inside the link's own write can repeat
+    /// that one write.
     pub async fn recv(&mut self) -> Option<Message> {
+        loop {
+            match self.listen().await {
+                Heard::Status(m) => return Some(m),
+                Heard::Moved => {}
+                Heard::Lost => return None,
+            }
+        }
+    }
+
+    /// [`Session::recv`] for a caller that follows where a level is on its way to
+    /// ([`Session::heading`]): it is told when that changes with no status to show it.
+    pub async fn listen(&mut self) -> Heard {
         loop {
             self.read_arrived();
             if self.flush_replies().await.is_err() || self.flush_refresh().await.is_err() {
-                return None;
+                return Heard::Lost;
             }
             if let Some(m) = self.pending.pop_front() {
                 if self.pending.is_empty() {
                     self.overflowing = false;
                 }
-                return Some(m);
+                return Heard::Status(m);
+            }
+            if self.take_moved() {
+                return Heard::Moved;
             }
             let wake = self.next_wake();
             let Some(notes) = self.notifications.as_mut() else {
                 let _ = self.drop_link();
-                return None;
+                return Heard::Lost;
             };
             // A firmware ask or a recall guard that falls due ends the wait, and the next turn of
             // the loop writes what it owes.
@@ -579,13 +580,13 @@ impl Session {
                     let mut messages = n.messages.into_iter();
                     if let Some(m) = messages.next() {
                         self.queue_pending(messages);
-                        return Some(m);
+                        return Heard::Status(m);
                     }
                     // A notification with only dropped messages: keep reading.
                 }
                 None => {
                     let _ = self.drop_link();
-                    return None;
+                    return Heard::Lost;
                 }
             }
         }
@@ -628,25 +629,16 @@ impl Session {
     /// Connect (retrying with backoff), subscribe, take a first full refresh, and ask the
     /// device for its firmware versions.
     ///
-    /// An already-open link is torn down first (best-effort disconnect, then cleared with
-    /// state marked stale) before the connect loop runs, so a reconnect that then fails within
-    /// `connect_deadline` never leaves a torn-down link looking live: it returns `Err` with
-    /// `link`/`notifications` both `None` and `state().is_stale()` true. Connecting — including
-    /// a single hung `Transport::connect` call — is bounded by `connect_deadline`; each backoff
-    /// sleep is clamped so it cannot run past it. Giving up then waits, in `gave_up`, for the
-    /// transport to finish tearing down what the abandoned attempt left it holding, so failure
-    /// takes the deadline plus up to `close_grace`.
+    /// An already-open link is torn down first, so a reconnect that fails never leaves a dead link
+    /// looking live: it returns `Err` with no link held and `state().is_stale()` true.
+    /// `connect_deadline` bounds the connecting, a single hung `Transport::connect` included;
+    /// giving up then waits up to `close_grace` for the transport to tear down what the abandoned
+    /// attempt left it holding.
     ///
     /// A refusal an earlier link earned is forgotten as the new one comes up: the refresh that
-    /// ends this call is what says whether the device refuses the code now. The firmware
-    /// versions are asked for after that refresh, one subsystem at a time as the official app
-    /// does: the first `210.2.<subsystem>` the profile lists goes out 300 ms after the refresh,
-    /// each next one 300 ms after the previous one's report, and none when the profile lists
-    /// none. The asks are written by [`Session::recv`] (and by `refresh`, if one falls due in it) and
-    /// the answers arrive as ordinary statuses out of `recv`. A report that never comes leaves the
-    /// later subsystems unasked on that link. A device that has refused the code is asked
-    /// nothing; the ask follows the refresh that a corrected code owes, once that code is
-    /// proven.
+    /// ends this call is what says whether the device refuses the code now. The firmware versions
+    /// are asked for after it ([`SessionConfig::firmware_delay`]), by [`Session::recv`] or by a
+    /// `refresh` one falls due in, and the answers arrive as ordinary statuses out of `recv`.
     pub async fn connect(&mut self) -> Result<(), BleError> {
         self.open_link().await?;
         self.refresh().await?;
@@ -820,41 +812,33 @@ impl Session {
 
     /// Send a command and resolve when its echo status arrives or the timeout elapses.
     ///
-    /// Refuses up front if the device already rejected the passphrase. A `Restricted`
-    /// function id fails inside `encode_command`, before any frame reaches the link. A
-    /// `250.255` status arriving while waiting marks the device passphrase-rejected and
-    /// returns `BleError::PassphraseRejected`. If the notification stream ends instead of
-    /// yielding a matching status, the link is dropped, state is marked stale, and this
-    /// returns an error rather than waiting on a link that will never answer.
+    /// Refuses up front if the device already rejected the passphrase; a `Restricted` function id
+    /// fails before any frame reaches the link. A refusal that arrives while waiting is
+    /// [`BleError::PassphraseRejected`], and a stream that ends is an error, with the link dropped
+    /// and state marked stale.
     ///
-    /// Only the echo comes back from here; every other message read while waiting is queued
-    /// for [`Session::recv`], in arrival order. A status of the echoed function that was queued
-    /// before the echo is older than it and is dropped, so `recv` never hands out a value the
-    /// echo has replaced.
+    /// The answer is the device's own report of the function, on whichever of its control's ids,
+    /// received after the write went out: never an older reading. A report of the value written is
+    /// the echo and ends the wait at once. A report of another value may be one the device sent
+    /// before the write and the link delivered after it (or the late echo of an earlier write), so
+    /// it is only held: if the echo follows before the timeout it is the answer, and if not the
+    /// wait ends with [`BleError::Unconfirmed`], which says what the device last reported. A wait
+    /// that ends with no report at all is [`BleError::Timeout`]. Both say the command was sent and
+    /// not confirmed, even when the device held the value written.
+    ///
+    /// Every other message read while waiting is queued for [`Session::recv`], in arrival order. A
+    /// status of the echoed function queued before the echo is dropped, so `recv` never hands out a
+    /// value the echo has replaced.
     ///
     /// A refresh the session owes the device is written first, and the burst it brings, or any
     /// burst of its own still arriving, is read before the command goes out, so that no value in
-    /// it can be taken for the echo. That wait ends with the burst, on a quiet gap, or at the
-    /// burst's bound, and the timeout of the command itself starts after it. A refresh a caller
-    /// asked for ([`Session::ask_again`]) holds nothing up: the command goes out before it or
-    /// during its burst, whose reports of another value are only held, like any other's.
+    /// it can be taken for the echo; the command's timeout starts after it. A mute and a power-off
+    /// do not wait for a burst, which would keep the sound on, and nothing waits for a refresh a
+    /// caller asked for ([`Session::ask_again`]). A recall guard that falls due while the echo is
+    /// awaited writes its refresh then, and no report in that burst is taken for the echo.
     ///
-    /// The echo of a command on an id some control reads as its own is the report of that
-    /// control, whichever of its ids the device reports it on. A command on an action of the
-    /// profile (a recall or a save) has no echo: it is written as [`Session::set_no_wait`] writes
-    /// it, and this returns the message sent without waiting. While the echo of any other command
-    /// is awaited, a recall guard that falls due writes its refresh then, not when this returns,
-    /// and no report of the awaited id in that refresh's burst is taken for the echo.
-    ///
-    /// The answer is the device's own report of the function, received after the write went out:
-    /// never an older reading. A report of the value written is the echo and ends the wait at
-    /// once; of a frame carrying several reports of the function, the one of the value written
-    /// wins. A report of another value may be one the device sent before the write and the link
-    /// delivered after it (or the late echo of an earlier write), so it is only held: if the echo
-    /// follows before the timeout it is the answer, and if not the wait ends with
-    /// [`BleError::Unconfirmed`], which says what the device last reported. A wait that ends with
-    /// no report at all is [`BleError::Timeout`]. Both say the command was sent and not confirmed,
-    /// even when the device held the value written.
+    /// A command on an action of the profile (a recall or a save) has no echo: it is written as
+    /// [`Session::set_no_wait`] writes it, and this returns the message sent without waiting.
     ///
     /// Cancel-safe in the way of [`Session::recv`]: a call dropped before its write has returned
     /// may still have sent the frame, and an action's guard is armed before that write, so it
@@ -900,6 +884,9 @@ impl Session {
         message: &mut Message,
         basis: Basis,
     ) -> Result<(), BleError> {
+        if self.takes_time(message) {
+            return self.put(message, Some(basis)).await;
+        }
         self.overtaken.clear();
         if self.state.passphrase_rejected() {
             return Err(BleError::PassphraseRejected);
@@ -950,22 +937,40 @@ impl Session {
             on_way.forget_older(self.config.set_timeout);
         }
         let on_way = self.on_way.get(&target);
-        let ours = on_way.is_some_and(|on_way| on_way.ours == Some(newest));
+        // Where a device that takes its time is going, each report on the way there known for one.
+        let on = self.heading(target);
+        let heading = on.map(|heading| heading.to);
+        let lower = on.map(|heading| heading.goes_on_from(newest));
+        let ours = heading.is_some() || on_way.is_some_and(|on_way| on_way.ours == Some(newest));
         // What is on its way lands after what is read here. Left alone, the last of it is where the
         // level ends: it may not be above another hand's level, nor above what is asked now.
         let most = if ours { step } else { newest };
         let last = on_way.and_then(|on_way| on_way.steps.back());
         let louder = last.is_some_and(|(last, _)| *last > most);
+        // Below the step such a device is on its way to, a step lowers where the level ends.
+        let ahead = heading.is_some_and(|to| to > step);
         let written = match basis {
             Basis::Climb { from } => {
-                let lower = read.iter().filter_map(raw).any(|raw| raw < from);
+                let lower = match lower {
+                    Some(to) => to < from,
+                    None => read.iter().filter_map(raw).any(|raw| raw < from),
+                };
                 (!lower).then_some(step)
             }
+            Basis::Lowering | Basis::Waited | Basis::Press { by: 0, .. } if ahead => Some(step),
+            Basis::Press { by, .. } if by < 0 && lower.is_some_and(|to| to < step) => lower,
             Basis::Lowering | Basis::Waited if newest < step => louder.then_some(newest),
             Basis::Press { from, by: 0 } if newest <= step && newest < from.max(step) => {
                 louder.then_some(newest)
             }
             Basis::Lowering | Basis::Waited | Basis::Asked => Some(step),
+            // The steps before it were counted again since: it goes on from the last of them. Or nobody
+            // knows if the level is on its way there still, and it goes on from the lower one.
+            Basis::Press { from, by }
+                if by > 0 && lower.is_some_and(|to| to < from || Some(to) < heading) =>
+            {
+                lower.map(|to| to.saturating_add(by).min(step))
+            }
             Basis::Press { from, by } if ours || newest >= pressed_on(from, by, step) => Some(step),
             Basis::Press { by, .. } => {
                 let range = self.profile.control_by_id(target).and_then(|c| c.range);
@@ -1066,6 +1071,9 @@ impl Session {
         message: &mut Message,
         basis: Option<Basis>,
     ) -> Result<Message, BleError> {
+        if self.takes_time(message) {
+            return self.put_and_wait(message, basis).await;
+        }
         let confirmed = self.set_and_wait(message, basis).await;
         // A reply queued while the echo was awaited goes out now rather than at the next read,
         // and so does a refresh the echo's wait found owed. The outcome of `set` is the echo, or
@@ -1081,17 +1089,22 @@ impl Session {
     /// The end of a wait with no echo: the timeout, or what the device last reported of the
     /// function when it reported another value than the one written.
     fn unconfirmed(&mut self, held: Option<Message>) -> BleError {
+        let error = self.not_confirmed(held.as_ref());
+        // Readers of the stream see the device's last report of the function.
+        self.queue_pending(held);
+        error
+    }
+
+    /// The error for a write nothing has confirmed, `held` being the other value the device
+    /// reported.
+    fn not_confirmed(&self, held: Option<&Message>) -> BleError {
         let within = self.config.set_timeout;
-        match held {
-            Some(report) => {
-                let reading = svolder_profiles::describe(&self.profile, &report);
-                let said = format!("{} = {}", reading.label, reading.display);
-                // Readers of the stream see the device's last report of the function.
-                self.queue_pending(vec![report]);
-                BleError::Unconfirmed { within, said }
-            }
-            None => BleError::Timeout(within),
-        }
+        let Some(report) = held else {
+            return BleError::Timeout(within);
+        };
+        let reading = svolder_profiles::describe(&self.profile, report);
+        let said = format!("{} = {}", reading.label, reading.display);
+        BleError::Unconfirmed { within, said }
     }
 
     /// The write and the wait of [`Session::set`], and with a `basis` of [`Session::set_step`].
@@ -1240,7 +1253,10 @@ impl Session {
     /// a write that fails tears the link down and the guard with it. Such a command first writes
     /// the refresh the session owes and reads the burst that brings, as `set` does for any
     /// command, so that no report of it is taken for the device's answer to the recall.
-    pub async fn set_no_wait(&mut self, message: Message) -> Result<(), BleError> {
+    pub async fn set_no_wait(&mut self, mut message: Message) -> Result<(), BleError> {
+        if self.takes_time(&message) {
+            return self.put(&mut message, None).await;
+        }
         if self.state.passphrase_rejected() {
             return Err(BleError::PassphraseRejected);
         }
@@ -1298,14 +1314,14 @@ impl Session {
             if self.notifications.is_none() {
                 // No link yet: try to establish one. Nothing is queued behind a missing
                 // stream, since tearing the link down clears the queue with it.
-                self.reconnect().await?;
+                self.connect().await?;
             }
             match self.recv().await {
                 Some(m) => return Ok(Some(m)),
                 None => {
-                    // Link dropped: try to come back. `reconnect` tears down the dead
+                    // Link dropped: try to come back. `connect` tears down the dead
                     // link and marks state stale before it retries.
-                    if self.reconnect().await.is_err() {
+                    if self.connect().await.is_err() {
                         return Ok(None);
                     }
                 }
@@ -1324,6 +1340,7 @@ impl Session {
     /// flight, so a caller that stops driving its runtime straight after this does not cut
     /// a connection the transport is taking back down.
     pub async fn close(&mut self) {
+        self.settle_pace().await;
         if self.link.is_some() {
             // The last write is not cut off by the disconnect that follows it.
             self.wait_spacing().await;
@@ -1358,11 +1375,6 @@ impl Session {
             }
             _ => false,
         }
-    }
-
-    /// Reconnect with backoff and refresh, reusing `connect`.
-    async fn reconnect(&mut self) -> Result<(), BleError> {
-        self.connect().await
     }
 
     /// The error `connect` gives up with, once the transport has had up to `close_grace` to
@@ -1438,18 +1450,14 @@ impl Session {
         }
     }
 
-    /// Read statuses until every function the profile names has reported, or, failing that,
-    /// until a `drain_idle` gap with nothing new, or, failing that, until `drain_bound` has
-    /// passed with the device still talking — any of the three means the burst is over.
-    /// Returns `true` instead when the notification stream ended: a burst over means the
-    /// device has said its piece, a stream ended means the link is gone.
+    /// Read statuses until every function the profile names has reported, until a `drain_idle` gap
+    /// with nothing new, or until `drain_bound` has passed: any of the three means the burst is
+    /// over. Returns `true` instead when the notification stream ended: the link is gone.
     ///
-    /// The full set is the ordinary ending, and the only one a device that talks on its own
-    /// ever reaches: meters following the music report several times a second with no quiet
-    /// gap at all, so waiting for one would hold a snapshot back for as long as the music
-    /// played. A device that does not report everything ends on the gap instead, and one that
-    /// never stops talking on the bound; whichever ending arrives, everything read on the way
-    /// is folded into state, so a burst cut short is a partial snapshot, not a lost one.
+    /// The full set is the only ending a device that talks on its own ever reaches: meters
+    /// following the music report several times a second with no quiet gap, and waiting for one
+    /// would hold a snapshot back for as long as the music played. Whichever ending arrives,
+    /// everything read on the way is folded into state.
     async fn drain(&mut self) -> bool {
         let bound = tokio::time::Instant::now() + self.config.drain_bound;
         let mut awaited = self.awaited();
@@ -1524,6 +1532,7 @@ impl Session {
                 self.queue_auto_off_replies(&n);
                 self.follow_power(&n);
                 self.follow_echoes(&n);
+                self.follow_pace(&n.messages);
                 self.count_burst(&n);
                 self.follow_firmware(&n);
                 Some(n)
@@ -1634,29 +1643,6 @@ impl Session {
         }
     }
 
-    /// Count the functions of one notification against the burst the session is waiting for,
-    /// ending it when every function has reported.
-    fn count_burst(&mut self, n: &Notification) {
-        let Some(burst) = self.burst.as_mut() else {
-            return;
-        };
-        for m in &n.messages {
-            if let Some(left) = burst.owed.get_mut(&m.id) {
-                *left -= 1;
-                if *left == 0 {
-                    burst.owed.remove(&m.id);
-                }
-            }
-        }
-        if burst.ends_when_complete && burst.owed.is_empty() {
-            // A burst asked for under a code the session has since changed proves nothing
-            // about the new one.
-            let proves = burst.code == self.passphrase;
-            self.burst = None;
-            self.accepted = proves && !self.state.passphrase_rejected();
-        }
-    }
-
     /// Write the refresh the session owes, if any, and start counting the burst it brings.
     ///
     /// Nothing is written while the device has refused the passphrase or there is no link, and
@@ -1673,6 +1659,7 @@ impl Session {
         if self.ask_due {
             self.write_refresh(true).await?;
         }
+        self.flush_pace().await?;
         self.ask_firmware().await
     }
 
@@ -1702,75 +1689,17 @@ impl Session {
         Ok(())
     }
 
-    /// Ask the device for the firmware version of the next subsystem the profile lists, one
-    /// `210.2.<subsystem>` command, once its time has come. The first subsystem is asked
-    /// [`SessionConfig::firmware_delay`] after the point this first runs on a link, each next
-    /// one that long after the report of the one before (`follow_firmware` sets the time), so a
-    /// report that never arrives ends the chain there: nothing retries it and nothing times it
-    /// out. Nothing waits here for that time: before it this returns at once, and
-    /// [`Session::recv`] wakes for it. The chain runs once per link; nothing is sent on a link
-    /// without a device to ask or one that has refused the passphrase. After a corrected code
-    /// lifted a refusal the chain does not begin until that code's burst has proven it
-    /// ([`Session::code_accepted`]), so a correction the device refuses again asks nothing and
-    /// spends nothing. A corrected code that is never proven, because the profile names no
-    /// function for a refresh burst to prove it with, defers the ask until a [`Session::set`]'s
-    /// echo proves it and a read follows. A write that fails tears the link down and reports the
-    /// transport's error.
-    ///
-    /// Cancel-safe: a subsystem counts as asked once its write has returned, so a call dropped
-    /// during the write spacing before it sends nothing and the next call writes it; one dropped
-    /// inside the link's own write can repeat that one write.
-    async fn ask_firmware(&mut self) -> Result<(), BleError> {
-        if !self.firmware_askable() {
-            return Ok(());
-        }
-        if self.firmware_asked.is_none() {
-            self.firmware_asked = Some(0);
-            if !self.profile.firmware_subsystems.is_empty() {
-                self.firmware_next = Some(Instant::now() + self.config.firmware_delay);
-            }
-        }
-        let Some(at) = self.firmware_next else {
-            return Ok(());
-        };
-        if at > Instant::now() {
-            return Ok(());
-        }
-        let asked = self.firmware_asked.unwrap_or(0);
-        let Some(&sub) = self.profile.firmware_subsystems.get(asked) else {
-            self.firmware_next = None;
-            return Ok(());
-        };
-        let ask = Message::command(
-            FunctionId::three(FIRMWARE_FAMILY, FIRMWARE_VERSION_QUERY, sub),
-            Value::Data(vec![]),
-        );
-        let frame = encode_command(&ask, self.passphrase)?;
-        self.write(&frame).await?;
-        self.firmware_asked = Some(asked + 1);
-        self.firmware_next = None;
-        Ok(())
-    }
-
-    /// Whether the firmware ask may go on: there is a link, the device has not refused the code,
-    /// and a code a correction lifted a refusal for has been proven.
-    fn firmware_askable(&self) -> bool {
-        self.link.is_some()
-            && !self.state.passphrase_rejected()
-            && (!self.firmware_needs_proof || self.code_accepted())
-    }
-
-    /// When [`Session::recv`] must wake to write the next firmware ask, if one is waiting for
-    /// its time and may be sent.
-    fn firmware_wake(&self) -> Option<Instant> {
-        self.firmware_next.filter(|_| self.firmware_askable())
-    }
-
-    /// When [`Session::recv`] must wake for a timed write: the firmware ask, the recall guard or
-    /// the second ask for the volume, whichever falls due first.
+    /// When [`Session::recv`] must wake for a timed write: the firmware ask, the recall guard, the
+    /// second ask for the volume or a write a device that takes its time was not ready for,
+    /// whichever falls due first.
     fn next_wake(&self) -> Option<Instant> {
         let guard = self.guard.as_ref().map(|guard| guard.due);
-        let timed = [self.firmware_wake(), guard, self.ask_once_more];
+        let timed = [
+            self.firmware_wake(),
+            guard,
+            self.ask_once_more,
+            self.pace_wake(),
+        ];
         timed.into_iter().flatten().min()
     }
 
@@ -1781,132 +1710,6 @@ impl Session {
             self.profile.read_as(id)
         } else {
             id
-        }
-    }
-
-    /// Arm the recall guard when `message` is an action of the profile that changes readings:
-    /// the device is then given [`SessionConfig::recall_guard`] to report them, counted from
-    /// the write that has just gone out. A second such write starts the wait again.
-    fn arm_guard(&mut self, message: &Message) {
-        let Some((action, _)) = self.profile.action_of(message.id) else {
-            return;
-        };
-        if action.changes.is_empty() {
-            return;
-        }
-        let watched = action
-            .changes
-            .iter()
-            .filter_map(|key| self.profile.control_by_key(key))
-            .map(|control| control.id)
-            .collect();
-        self.guard = Some(Guard {
-            due: Instant::now() + self.config.recall_guard,
-            watched,
-        });
-    }
-
-    /// Cancel the recall guard when `n` reports a reading it waits for.
-    fn cancel_guard(&mut self, n: &Notification) {
-        let Some(guard) = self.guard.as_ref() else {
-            return;
-        };
-        if n.messages.iter().any(|m| guard.watched.contains(&m.id)) {
-            self.guard = None;
-        }
-    }
-
-    /// Owe the device a refresh, once, when the recall guard has fallen due uncancelled.
-    fn fire_guard(&mut self) {
-        if self
-            .guard
-            .as_ref()
-            .is_some_and(|guard| guard.due <= Instant::now())
-        {
-            self.guard = None;
-            self.refresh_due = true;
-        }
-    }
-
-    /// Set the time of the next firmware ask when `n` carries the report of the subsystem asked
-    /// last and one is left to ask.
-    fn follow_firmware(&mut self, n: &Notification) {
-        let Some(asked) = self.firmware_asked.filter(|&asked| asked > 0) else {
-            return;
-        };
-        if self.firmware_next.is_some() || asked >= self.profile.firmware_subsystems.len() {
-            return;
-        }
-        let last = FunctionId::three(
-            FIRMWARE_FAMILY,
-            FIRMWARE_VERSION_QUERY,
-            self.profile.firmware_subsystems[asked - 1],
-        );
-        if n.messages.iter().any(|m| m.id == last) {
-            self.firmware_next = Some(Instant::now() + self.config.firmware_delay);
-        }
-    }
-
-    /// Start, or add to, the burst the session is waiting for: every function the profile
-    /// names owes one more report, and the bound runs from now. A burst whose bound has already
-    /// passed is over, and a fresh one starts in its place. A burst counts as `asked` only while
-    /// every refresh in it was.
-    fn expect_burst(&mut self, asked: bool) {
-        let awaited = self.awaited();
-        let now = Instant::now();
-        let bound = now + self.config.drain_bound;
-        if self.burst.as_ref().is_some_and(|b| b.bound <= now) {
-            self.burst = None;
-        }
-        let burst = self.burst.get_or_insert_with(|| Burst {
-            owed: BTreeMap::new(),
-            ends_when_complete: !awaited.is_empty(),
-            bound,
-            code: self.passphrase,
-            asked,
-        });
-        burst.asked &= asked;
-        burst.bound = bound;
-        burst.code = self.passphrase;
-        for id in awaited {
-            *burst.owed.entry(id).or_insert(0) += 1;
-        }
-    }
-
-    /// Read what the device is still sending of the burst the session is waiting for, queueing
-    /// every message for [`Session::recv`], until the burst is complete, or a `drain_idle` gap
-    /// passes with nothing, or its bound does; any of the three ends the wait. Returns at once
-    /// when no burst is awaited, and with the error that took the link or the passphrase.
-    async fn settle_burst(&mut self) -> Result<(), BleError> {
-        loop {
-            let Some(burst) = self.burst.as_ref() else {
-                return Ok(());
-            };
-            let left = burst.bound.saturating_duration_since(Instant::now());
-            let Some(notes) = self.notifications.as_mut() else {
-                self.burst = None;
-                return Ok(());
-            };
-            if left.is_zero() {
-                self.burst = None;
-                return Ok(());
-            }
-            match tokio::time::timeout(self.config.drain_idle.min(left), notes.next()).await {
-                Ok(Some(bytes)) => {
-                    let Some(n) = self.fold(&bytes) else {
-                        continue;
-                    };
-                    if self.state.passphrase_rejected() {
-                        return Err(BleError::PassphraseRejected);
-                    }
-                    self.queue_pending(n.messages);
-                }
-                Ok(None) => return Err(self.drop_link()),
-                Err(_) => {
-                    self.burst = None;
-                    return Ok(());
-                }
-            }
         }
     }
 
@@ -1932,6 +1735,8 @@ impl Session {
         self.guard = None;
         self.unsaid.clear();
         self.on_way.clear();
+        self.paced.clear();
+        self.last_heard = None;
         self.state.set_stale(true);
         BleError::Connection("link closed".into())
     }
@@ -1960,9 +1765,6 @@ fn no_connection(deadline: Duration, last: Option<BleError>) -> BleError {
         None => BleError::Connection(format!("no connection within {deadline:?}")),
     }
 }
-
-#[cfg(test)]
-mod tests;
 
 /// The least the level may read for a press of `by` steps to be written as `step`, worked out while
 /// the level was known to be at `from` or on its way there. A press up goes on top of the steps on
@@ -1994,3 +1796,6 @@ fn same_value(a: &Value, b: &Value) -> bool {
         _ => a == b,
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -3,8 +3,6 @@
 
 use std::time::{Duration, Instant};
 
-use ratatui::Terminal;
-use ratatui::backend::TestBackend;
 use ratatui::style::{Color, Modifier};
 use serde_json::json;
 use svolder_ipc::{ColorDepth, TuiConfig, ValueObject};
@@ -13,10 +11,9 @@ use svolder_profiles::{Control, ControlKind};
 use svolder_proto::ValueType;
 
 use crate::tui::app::{App, Screen};
-use crate::tui::mouse::{Hit, HitMap};
-use crate::tui::render;
+use crate::tui::mouse::Hit;
 use crate::tui::test_support::{
-    AEGIR_SCALE, assert_rows, feed, frame, frame_with_theme, profile, text, theme_for,
+    AEGIR_SCALE, assert_rows, drawn_in, feed, frame, frame_with_theme, profile, text, theme_for,
     with_log_scale,
 };
 use crate::tui::theme::{Role, Theme};
@@ -27,6 +24,7 @@ fn vo(id: &str, raw: serde_json::Value, value_type: &str) -> ValueObject {
     ValueObject {
         heard_at_ms: None,
         kept: false,
+        on_way: None,
         id: id.into(),
         key: None,
         label: "?".into(),
@@ -188,13 +186,7 @@ fn a_toast_says_its_words_in_the_corner() {
 #[test]
 fn each_row_pushes_a_list_row_hit_and_the_title_leads_back_to_the_device_screen() {
     let app = mockup_app();
-    let mut hits = HitMap::default();
-    let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("a test terminal opens");
-    terminal
-        .draw(|f| {
-            render::draw(f, &app, &Theme::new(false), &mut hits);
-        })
-        .expect("the frame draws");
+    let hits = drawn_in(&app, (80, 24), &Theme::new(false)).hits;
 
     assert_eq!(hits.hit_at(2, 2), Some(&Hit::Tab(Screen::Device)));
     // The six data rows, in the order the mockup lists them, one line under the column
@@ -401,31 +393,13 @@ fn a_raw_value_longer_than_its_column_is_cut_with_an_ellipsis() {
 fn a_label_longer_than_its_column_is_cut_with_an_ellipsis_and_the_fixed_columns_stay_put() {
     let long_label = "This label is deliberately much too long to fit in the Label column";
     let mut profile = profile();
-    profile.controls.push(Control {
-        id: "99".parse().expect("a valid function id"),
-        key: "long_label_test".into(),
-        label: long_label.into(),
-        kind: ControlKind::Readout,
-        value_type: ValueType::U8,
-        values: vec![],
-        range: None,
-        center: None,
-        unit: None,
-        convert: None,
-        channel: None,
-        floor: None,
-        tick: None,
-        log_scale: None,
-        advice: None,
-        only_while: None,
-        auto_off: false,
-        output_gain: false,
-        mutes_output: false,
-        powers_output: false,
-        asks_on_change: false,
-        key_reading: false,
-        reads: Vec::new(),
-    });
+    profile.controls.push(Control::new(
+        "99".parse().expect("a valid function id"),
+        "long_label_test",
+        long_label,
+        ControlKind::Readout,
+        ValueType::U8,
+    ));
     let tui = TuiConfig {
         graphs: false,
         ..TuiConfig::default()

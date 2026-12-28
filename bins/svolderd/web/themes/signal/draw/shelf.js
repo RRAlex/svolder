@@ -9,7 +9,7 @@
 
 import { SHELF } from '../words.js';
 import { choiceControl, choices, chip, drawnAbove, idOf, modeRow } from './choices.js';
-import { esc } from './esc.js';
+import { esc } from '../../../core/html.js';
 import { facts } from './facts.js';
 import { fractionOf } from './volume.js';
 import { button } from './word.js';

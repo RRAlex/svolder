@@ -336,11 +336,11 @@ fn computer_lines(app: &App, theme: &Theme, max_width: usize, max_height: usize)
         lines.push(row.line);
         let mut under = 0;
         if ld_dim {
-            lines.push(ld_tone::readout_row(app, view, theme, max_width).line);
+            lines.push(ld_tone::readout_row(app, view, theme, max_width));
             under += 1;
         }
         if ld_hint {
-            lines.push(ld_tone::hint_row(app, theme, max_width).line);
+            lines.push(ld_tone::hint_row(app, theme, max_width));
             under += 1;
         }
         LoudnessRow {
@@ -352,7 +352,10 @@ fn computer_lines(app: &App, theme: &Theme, max_width: usize, max_height: usize)
     let crossfeed = xf.map(|view| {
         let (line, arrows) = match app.space_shown() {
             true => space_line(app, theme, max_width),
-            false => crossfeed_line(app, view, theme, max_width),
+            false => {
+                let row = (ToneRow::Crossfeed(Xf::Space), "Crossfeed", view.on);
+                on_off_line(app, theme, row, max_width)
+            }
         };
         let at = u16::try_from(lines.len()).unwrap_or(u16::MAX);
         lines.push(line);
@@ -368,7 +371,8 @@ fn computer_lines(app: &App, theme: &Theme, max_width: usize, max_height: usize)
         }
     });
     let tube = app.tube().filter(|_| app.tube_shown()).map(|view| {
-        let (line, arrows) = tube_line(app, view.on, theme, max_width);
+        let row = (ToneRow::Tube(TubeRow::On), "Tube", view.on);
+        let (line, arrows) = on_off_line(app, theme, row, max_width);
         let at = u16::try_from(lines.len()).unwrap_or(u16::MAX);
         lines.push(line);
         TubeLine { line: at, arrows }
@@ -456,90 +460,66 @@ pub(crate) fn computer_folds(app: &App, (width, height): (usize, usize)) -> bool
     height < 4 + why + app.computer_points().len() + under
 }
 
-/// The Crossfeed row of the pane: `Crossfeed ‹ on › Bauer · Chu Moy`, and where its `‹` and `›`
-/// sit in the line.
-fn crossfeed_line(
+/// A select row of the pane: `label ‹ word ›` and, dim, `after` it, and where its `‹` and `›` sit
+/// in the line. The word is in `style` while the keys are elsewhere; on the row (`row`) they are
+/// on, the label and the word stand out as the `Target` switch has it, and the cursor marks it.
+fn select_line(
     app: &App,
-    view: &svolder_host::eq::crossfeed::CrossfeedView,
     theme: &Theme,
+    (row, style): (ToneRow, Style),
+    (label, word, after): (&str, &str, &'static str),
     max_width: usize,
 ) -> (Line<'static>, (usize, usize)) {
-    let focused = app.tone.row == ToneRow::Crossfeed(Xf::Space);
-    let (head, lit, other) = switch::styles(theme, Style::default(), focused);
-    let arrow = theme.style(Role::ModeArrow);
-    let word = if view.on { "on" } else { "off" };
-    let spans = vec![
-        Span::styled("Crossfeed", head),
-        Span::raw(" ".repeat(TONE_FIELD - "Crossfeed".len())),
-        Span::styled("\u{2039} ", arrow),
-        Span::styled(word, if view.on || focused { lit } else { other }),
-        Span::styled(" \u{203a}", arrow),
-    ];
-    let arrows = (
-        CURSOR_WIDTH + TONE_FIELD,
-        CURSOR_WIDTH + TONE_FIELD + 2 + word.len() + 1,
-    );
-    // the cursor marks the row; the focus is the label and the word, as the Target switch has it
-    let line = widgets::rows::with_cursor(Line::from(spans), focused, theme);
-    let line = row_style(line, false, app.stale(), theme, max_width);
-    (line, arrows)
-}
-
-/// The Tube row of the pane: `Tube ‹ on ›`, and where its `‹` and `›` sit in the line.
-fn tube_line(
-    app: &App,
-    on: bool,
-    theme: &Theme,
-    max_width: usize,
-) -> (Line<'static>, (usize, usize)) {
-    let focused = app.tone.row == ToneRow::Tube(TubeRow::On);
-    let (head, lit, other) = switch::styles(theme, Style::default(), focused);
-    let arrow = theme.style(Role::ModeArrow);
-    let word = if on { "on" } else { "off" };
-    let spans = vec![
-        Span::styled("Tube", head),
-        Span::raw(" ".repeat(TONE_FIELD - "Tube".len())),
-        Span::styled("\u{2039} ", arrow),
-        Span::styled(word, if on || focused { lit } else { other }),
-        Span::styled(" \u{203a}", arrow),
-    ];
-    let arrows = (
-        CURSOR_WIDTH + TONE_FIELD,
-        CURSOR_WIDTH + TONE_FIELD + 2 + word.len() + 1,
-    );
-    let line = widgets::rows::with_cursor(Line::from(spans), focused, theme);
-    let line = row_style(line, false, app.stale(), theme, max_width);
-    (line, arrows)
-}
-
-/// The Space row of the pane: `Space ‹ Virtual speakers ›`, and where its `‹` and `›` sit.
-fn space_line(app: &App, theme: &Theme, max_width: usize) -> (Line<'static>, (usize, usize)) {
-    let focused = app.tone.row == ToneRow::Crossfeed(Xf::Space);
+    let focused = app.tone.row == row;
     let (head, lit, _) = switch::styles(theme, Style::default(), focused);
     let arrow = theme.style(Role::ModeArrow);
-    // The arrows move a highlight that `Enter` plays; what plays stays the word until then.
-    let shown = match focused {
+    let pad = TONE_FIELD.saturating_sub(widgets::text::cells(label));
+    let mut spans = vec![
+        Span::styled(label.to_string(), head),
+        Span::raw(" ".repeat(pad)),
+        Span::styled("\u{2039} ", arrow),
+        Span::styled(word.to_string(), if focused { lit } else { style }),
+        Span::styled(" \u{203a}", arrow),
+    ];
+    if !after.is_empty() {
+        spans.push(Span::styled(after, theme.style(Role::Dim)));
+    }
+    let first = CURSOR_WIDTH + TONE_FIELD;
+    let line = widgets::rows::with_cursor(Line::from(spans), focused, theme);
+    let line = row_style(line, false, app.stale(), theme, max_width);
+    (line, (first, first + 2 + widgets::text::cells(word) + 1))
+}
+
+/// A row of the pane that is on or off: `Crossfeed ‹ on ›`, `Tube ‹ off ›`.
+fn on_off_line(
+    app: &App,
+    theme: &Theme,
+    (row, label, on): (ToneRow, &str, bool),
+    max_width: usize,
+) -> (Line<'static>, (usize, usize)) {
+    let (word, role) = match on {
+        true => ("on", Role::SelectName),
+        false => ("off", Role::Dim),
+    };
+    let style = theme.style(role);
+    select_line(app, theme, (row, style), (label, word, ""), max_width)
+}
+
+/// The Space row of the pane: `Space ‹ Virtual speakers ›`. The arrows move a highlight that
+/// `Enter` plays; what plays stays the word until then.
+fn space_line(app: &App, theme: &Theme, max_width: usize) -> (Line<'static>, (usize, usize)) {
+    let row = ToneRow::Crossfeed(Xf::Space);
+    let shown = match app.tone.row == row {
         true => app.plays_highlight(),
         false => app.space_now(),
     };
-    let word = shown.word();
-    let mut spans = vec![
-        Span::styled("Space", head),
-        Span::raw(" ".repeat(TONE_FIELD - "Space".len())),
-        Span::styled("\u{2039} ", arrow),
-        Span::styled(word, lit),
-        Span::styled(" \u{203a}", arrow),
-    ];
-    if shown != app.space_now() {
-        spans.push(Span::styled(" Enter plays", theme.style(Role::Dim)));
-    }
-    let arrows = (
-        CURSOR_WIDTH + TONE_FIELD,
-        CURSOR_WIDTH + TONE_FIELD + 2 + widgets::text::cells(word) + 1,
-    );
-    let line = widgets::rows::with_cursor(Line::from(spans), focused, theme);
-    let line = row_style(line, false, app.stale(), theme, max_width);
-    (line, arrows)
+    let after = match shown == app.space_now() {
+        true => "",
+        false => " Enter plays",
+    };
+    let style = theme.style(Role::SelectName);
+    let words = ("Space", shown.word(), after);
+    select_line(app, theme, (row, style), words, max_width)
 }
 
 /// The dim lines under the Space row: for the virtual speakers the set with its choice and term,
@@ -574,7 +554,8 @@ fn space_details(app: &App, theme: &Theme, max_width: usize) -> Vec<Line<'static
 }
 
 /// The Model and Preset rows under the Crossfeed row while crossfeed plays, each indented two
-/// cells inside the label field (`  Model     ‹ Bauer ›`, `  Preset    ‹ Chu Moy ›`), each with where its `‹` and `›` sit.
+/// cells inside the label field (`  Model     ‹ Bauer ›`, `  Preset    ‹ Chu Moy ›`), each with where
+/// its `‹` and `›` sit.
 fn xf_pick_lines(
     app: &App,
     view: &svolder_host::eq::crossfeed::CrossfeedView,
@@ -598,25 +579,11 @@ fn xf_pick_lines(
     [(Xf::Model, model.to_string()), (Xf::Preset, preset)]
         .into_iter()
         .map(|(row, value)| {
-            let focused = app.tone.row == ToneRow::Crossfeed(row);
-            let (head, lit, _) = switch::styles(theme, Style::default(), focused);
-            let arrow = theme.style(Role::ModeArrow);
+            let label = format!("{}{}", " ".repeat(SUB_INDENT), row.label());
             let room = max_width.saturating_sub(CURSOR_WIDTH + TONE_FIELD + 4);
             let value = widgets::text::cut_to_cells(&value, room);
-            let width = widgets::text::cells(&value);
-            let spans = vec![
-                Span::styled(format!("{}{}", " ".repeat(SUB_INDENT), row.label()), head),
-                Span::raw(" ".repeat(TONE_FIELD.saturating_sub(SUB_INDENT + row.label().len()))),
-                Span::styled("\u{2039} ", arrow),
-                Span::styled(value, if focused { lit } else { Style::default() }),
-                Span::styled(" \u{203a}", arrow),
-            ];
-            let arrows = (
-                CURSOR_WIDTH + TONE_FIELD,
-                CURSOR_WIDTH + TONE_FIELD + 2 + width + 1,
-            );
-            let line = widgets::rows::with_cursor(Line::from(spans), focused, theme);
-            let line = row_style(line, false, app.stale(), theme, max_width);
+            let at = (ToneRow::Crossfeed(row), Style::default());
+            let (line, arrows) = select_line(app, theme, at, (&label, &value, ""), max_width);
             (line, Some((row, arrows)))
         })
         .collect()

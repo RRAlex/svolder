@@ -297,9 +297,14 @@ async fn the_fixtures_of_a_run_that_is_over_are_swept() {
         until(|| running_from(&left).is_empty()).await,
         "something still runs from the directory"
     );
-    sweep_finished_runs_in(&root);
+    // A child the fake had just started may show up between two looks: that sweep stops it and
+    // leaves the directory to the next one.
+    let swept = until(|| {
+        sweep_finished_runs_in(&root);
+        !left.exists()
+    });
     assert!(
-        !left.exists(),
+        swept.await,
         "the directory of a run that is over is still there"
     );
     assert!(live.exists(), "a directory of this run was swept");

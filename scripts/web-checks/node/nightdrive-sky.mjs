@@ -427,15 +427,13 @@ ok('the_log_keeps_the_last_20', () => {
   assert.equal(sky.step(5000, { on: true, bass: 0, highs: 0 }).stars.length, 0);
 });
 
-ok('reduced_motion_starts_on_calm_unless_a_level_is_kept', () => {
+ok('it_starts_on_full_unless_a_level_is_kept', () => {
   assert.deepEqual(MOTIONS, ['full', 'calm', 'still']);
   const prefs = (v) => ({ get: (name, fallback) => (name === 'motion' && v !== undefined ? v : fallback) });
-  assert.equal(motionOf(prefs(undefined), false), 'full');
-  assert.equal(motionOf(prefs(undefined), true), 'calm');
-  assert.equal(motionOf(prefs('full'), true), 'full');
-  assert.equal(motionOf(prefs('still'), false), 'still');
-  assert.equal(motionOf(prefs('bogus'), false), 'full');
-  assert.equal(motionOf(prefs('bogus'), true), 'calm');
+  // a second word (the system asking for reduced motion) changes nothing
+  assert.equal(motionOf(prefs(undefined), true), 'full');
+  assert.equal(motionOf(prefs('bogus'), true), 'full');
+  for (const kept of MOTIONS) assert.equal(motionOf(prefs(kept)), kept);
 });
 
 ok('the_pace_of_each_level_and_of_silence_and_the_idle_pace_is_the_phones_alone', () => {

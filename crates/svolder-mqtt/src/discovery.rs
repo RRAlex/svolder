@@ -4,7 +4,7 @@
 //! Home Assistant MQTT discovery: one retained config per exposed control, so an entity
 //! appears with no YAML, and the empty payload that removes one again.
 
-use serde_json::{Map, Value as Json, json};
+use serde_json::{Value as Json, json};
 
 use svolder_profiles::{Control, ControlKind, EqMode, EqSpec, Profile};
 use svolder_proto::{FunctionClass, ValueType};
@@ -41,8 +41,8 @@ const DSP_FIRMWARE: u8 = 2;
 /// The key the identify button is exposed under; its press arrives on this key's command topic.
 pub const IDENTIFY_KEY: &str = "identify";
 
-/// The payload Home Assistant sends when the identify button is pressed.
-pub const IDENTIFY_PRESS: &str = "PRESS";
+/// The payload Home Assistant sends when a button is pressed.
+pub const BUTTON_PRESS: &str = "PRESS";
 
 /// The manufacturer every device's `device` block names.
 const MANUFACTURER: &str = "Schiit Audio";
@@ -76,13 +76,14 @@ pub struct Device<'a> {
 }
 
 /// Every discovery config for one device: the link, then one entry per exposed control (the
-/// tone-control mode included), matching the platform `commands` maps a control's kind to, then
-/// the tone control's own entities from [`crate::eq`] when the profile has one, or the preset
-/// select of [`crate::device_presets`] when it has presets of its own, then the diagnostics: the
-/// signal strength, the firmware builds the profile has the session ask for, and, with
-/// `commands`, the identify button where the profile offers one. `presets` names the presets
-/// that fit the device, in the order its preset select offers them. An empty `discovery_prefix`
-/// turns discovery off entirely, returning nothing to publish.
+/// tone-control mode included), matching the platform `commands` maps a control's kind to, then,
+/// with `commands`, the volume's two buttons ([`crate::volume_buttons`]), then the tone control's
+/// own entities from [`crate::eq`] when the profile has one, or the preset select of
+/// [`crate::device_presets`] when it has presets of its own, then the diagnostics: the signal
+/// strength, the firmware builds the profile has the session ask for, and, with `commands`, the
+/// identify button where the profile offers one. `presets` names the presets that fit the device,
+/// in the order its preset select offers them. An empty `discovery_prefix` turns discovery off
+/// entirely, returning nothing to publish.
 pub fn configs(
     base_topic: &str,
     discovery_prefix: &str,
@@ -105,6 +106,13 @@ pub fn configs(
             commands,
         ));
     }
+    out.extend(crate::volume_buttons::entries(
+        base_topic,
+        discovery_prefix,
+        profile,
+        device,
+        commands,
+    ));
     out.extend(crate::eq::entries(
         base_topic,
         discovery_prefix,
@@ -144,25 +152,19 @@ fn diagnostic_entries(
     let unit = device.unit_id;
     let sensor = |key: &str, name: &str| {
         let mut payload = entity_envelope(base_topic, profile, device, name, key);
-        payload.insert(
-            "state_topic".into(),
-            topics::diagnostic(base_topic, unit, key).into(),
-        );
-        payload.insert("entity_category".into(), "diagnostic".into());
+        payload["state_topic"] = topics::diagnostic(base_topic, unit, key).into();
+        payload["entity_category"] = "diagnostic".into();
         payload
     };
-    let entry = |component: &str, key: &str, payload: Map<String, Json>| DiscoveryEntry {
+    let entry = |component: &str, key: &str, payload: Json| DiscoveryEntry {
         topic: topics::discovery_config(discovery_prefix, component, unit, key),
-        payload: Json::Object(payload),
+        payload,
     };
     let mut signal = sensor(SIGNAL_KEY, "Signal");
-    signal.insert("device_class".into(), "signal_strength".into());
-    signal.insert("unit_of_measurement".into(), "dBm".into());
-    signal.insert("state_class".into(), "measurement".into());
-    signal.insert(
-        "json_attributes_topic".into(),
-        topics::signal_attributes(base_topic, unit).into(),
-    );
+    signal["device_class"] = "signal_strength".into();
+    signal["unit_of_measurement"] = "dBm".into();
+    signal["state_class"] = "measurement".into();
+    signal["json_attributes_topic"] = topics::signal_attributes(base_topic, unit).into();
     let mut out = vec![entry("sensor", SIGNAL_KEY, signal)];
     let asked = |subsystem: u8| profile.firmware_subsystems.contains(&subsystem);
     if asked(MAIN_FIRMWARE) {
@@ -181,12 +183,9 @@ fn diagnostic_entries(
     }
     if commands && profile.identify {
         let mut button = entity_envelope(base_topic, profile, device, "Identify", IDENTIFY_KEY);
-        button.insert(
-            "command_topic".into(),
-            topics::command(base_topic, unit, IDENTIFY_KEY).into(),
-        );
-        button.insert("payload_press".into(), IDENTIFY_PRESS.into());
-        button.insert("entity_category".into(), "config".into());
+        button["command_topic"] = topics::command(base_topic, unit, IDENTIFY_KEY).into();
+        button["payload_press"] = BUTTON_PRESS.into();
+        button["entity_category"] = "config".into();
         out.push(entry("button", IDENTIFY_KEY, button));
     }
     out
@@ -223,29 +222,14 @@ fn eq_mode_control(eq: &EqSpec) -> Control {
         .filter_map(|raw| EqMode::from_raw(raw).map(|mode| (raw, mode.name().to_string())))
         .collect();
     Control {
-        id: eq.mode_id(),
-        key: EQ_MODE_KEY.to_string(),
-        label: "Tone control mode".to_string(),
-        kind: ControlKind::Select,
-        value_type: ValueType::U8,
         values,
-        range: None,
-        center: None,
-        unit: None,
-        convert: None,
-        channel: None,
-        floor: None,
-        tick: None,
-        log_scale: None,
-        advice: None,
-        only_while: None,
-        auto_off: false,
-        output_gain: false,
-        mutes_output: false,
-        powers_output: false,
-        asks_on_change: false,
-        key_reading: false,
-        reads: Vec::new(),
+        ..Control::new(
+            eq.mode_id(),
+            EQ_MODE_KEY,
+            "Tone control mode",
+            ControlKind::Select,
+            ValueType::U8,
+        )
     }
 }
 
@@ -281,71 +265,53 @@ fn control_entry(
         ControlKind::Meter => topics::meters(base_topic, device.unit_id),
         _ => topics::state(base_topic, device.unit_id),
     };
-    let mut payload = entity_envelope(base_topic, profile, device, &control.label, &control.key);
-    payload.insert("state_topic".into(), value_topic.into());
-    payload.insert(
-        "value_template".into(),
-        format!("{{{{ value_json.{} }}}}", control.key).into(),
-    );
     let writable = commands && control.kind.writable();
-    if writable {
-        payload.insert(
-            "command_topic".into(),
-            topics::command(base_topic, device.unit_id, &control.key).into(),
-        );
-    }
+    let mut payload = value_envelope(
+        base_topic,
+        profile,
+        device,
+        &control.label,
+        &control.key,
+        value_topic,
+        writable,
+    );
     match control.kind {
         ControlKind::Level => {
             // `min`/`max`/`step`/`mode` belong to the `number` schema alone: a read-only
             // `sensor` has no slider to bound, so it carries only the unit.
             if writable {
                 if let Some(bounds) = svolder_profiles::units::bounds(control) {
-                    payload.insert("min".into(), json_number(bounds.min));
-                    payload.insert("max".into(), json_number(bounds.max));
-                    payload.insert("step".into(), json_number(bounds.step));
+                    payload["min"] = json_number(bounds.min);
+                    payload["max"] = json_number(bounds.max);
+                    payload["step"] = json_number(bounds.step);
                 }
-                payload.insert("mode".into(), "slider".into());
+                payload["mode"] = "slider".into();
             }
             if let Some(unit) = &control.unit {
-                payload.insert("unit_of_measurement".into(), unit.clone().into());
+                payload["unit_of_measurement"] = unit.clone().into();
             }
         }
-        ControlKind::Toggle => {
-            payload.insert("payload_on".into(), "ON".into());
-            payload.insert("payload_off".into(), "OFF".into());
-        }
-        ControlKind::Readout if control.value_type == ValueType::Bool => {
-            payload.insert("payload_on".into(), "ON".into());
-            payload.insert("payload_off".into(), "OFF".into());
-        }
+        ControlKind::Toggle => on_off(&mut payload),
+        ControlKind::Readout if control.value_type == ValueType::Bool => on_off(&mut payload),
         ControlKind::Fault => {
-            payload.insert("payload_on".into(), "ON".into());
-            payload.insert("payload_off".into(), "OFF".into());
-            payload.insert("device_class".into(), "problem".into());
+            on_off(&mut payload);
+            payload["device_class"] = "problem".into();
         }
         ControlKind::Select if writable => {
-            let options: Vec<Json> = control
-                .values
-                .iter()
-                .map(|(_, name)| Json::from(name.clone()))
-                .collect();
-            payload.insert("options".into(), Json::Array(options));
+            payload["options"] = control.values.iter().map(|(_, name)| &**name).collect();
         }
         ControlKind::Meter => {
-            payload.insert("state_class".into(), "measurement".into());
+            payload["state_class"] = "measurement".into();
             // A meter with a scale publishes the percentage of its live part.
             if control.scale().is_some() {
-                payload.insert("unit_of_measurement".into(), "%".into());
+                payload["unit_of_measurement"] = "%".into();
             } else if let Some(unit) = &control.unit {
-                payload.insert("unit_of_measurement".into(), unit.clone().into());
+                payload["unit_of_measurement"] = unit.clone().into();
             }
         }
         ControlKind::Select | ControlKind::Readout => {}
     }
-    DiscoveryEntry {
-        topic,
-        payload: Json::Object(payload),
-    }
+    DiscoveryEntry { topic, payload }
 }
 
 /// The per-device connectivity entity: `online` while the link the availability topic itself
@@ -359,80 +325,94 @@ fn link_entry(
     let topic =
         topics::discovery_config(discovery_prefix, "binary_sensor", device.unit_id, LINK_KEY);
     let mut payload = entity_envelope(base_topic, profile, device, "Link", LINK_KEY);
-    payload.insert(
-        "state_topic".into(),
-        topics::device_availability(base_topic, device.unit_id).into(),
-    );
-    payload.insert("payload_on".into(), "online".into());
-    payload.insert("payload_off".into(), "offline".into());
-    payload.insert("device_class".into(), "connectivity".into());
+    payload["state_topic"] = topics::device_availability(base_topic, device.unit_id).into();
+    payload["payload_on"] = "online".into();
+    payload["payload_off"] = "offline".into();
+    payload["device_class"] = "connectivity".into();
     // The link's own state topic already is the availability signal, so unlike every other
     // entity it depends on the bridge alone, not on itself as well.
-    payload.insert(
-        "availability".into(),
-        Json::Array(vec![
-            json!({"topic": topics::bridge_availability(base_topic, device.computer)}),
-        ]),
-    );
-    DiscoveryEntry {
-        topic,
-        payload: Json::Object(payload),
-    }
+    payload["availability"] =
+        json!([{"topic": topics::bridge_availability(base_topic, device.computer)}]);
+    DiscoveryEntry { topic, payload }
 }
 
-/// The fields every entity's config carries: its name, its unique id, both availability
-/// topics with `availability_mode: all`, and the shared `device` and `origin` blocks. A
-/// caller overwrites `availability` afterwards for the one entity (the link) that depends on
-/// only one of them.
+/// The fields every entity of one device carries ([`envelope`]). A caller overwrites
+/// `availability` afterwards for the one entity (the link) that depends on only one of them.
 pub(crate) fn entity_envelope(
     base_topic: &str,
     profile: &Profile,
     device: &Device<'_>,
     name: &str,
     key: &str,
-) -> Map<String, Json> {
-    let mut m = Map::new();
-    m.insert("name".into(), name.into());
-    m.insert(
-        "unique_id".into(),
-        topics::unique_id(device.unit_id, key).into(),
-    );
-    m.insert(
-        "availability".into(),
-        Json::Array(vec![
-            json!({"topic": topics::bridge_availability(base_topic, device.computer)}),
-            json!({"topic": topics::device_availability(base_topic, device.unit_id)}),
-        ]),
-    );
-    m.insert("availability_mode".into(), "all".into());
-    m.insert("device".into(), device_json(profile, device));
-    m.insert("origin".into(), origin_json());
-    m
-}
-
-/// The `device` block every entity of one device shares.
-fn device_json(profile: &Profile, device: &Device<'_>) -> Json {
-    let mut m = Map::new();
-    m.insert(
-        "identifiers".into(),
-        Json::Array(vec![topics::device_id(device.unit_id).into()]),
-    );
-    m.insert("name".into(), device.name.into());
-    m.insert("manufacturer".into(), MANUFACTURER.into());
-    m.insert("model".into(), profile.display.clone().into());
+) -> Json {
+    let mut block = json!({
+        "identifiers": [topics::device_id(device.unit_id)],
+        "name": device.name,
+        "manufacturer": MANUFACTURER,
+        "model": profile.display,
+        "via_device": topics::device_id(&topics::computer_unit(device.computer)),
+    });
     if let Some(firmware) = device.firmware {
-        m.insert("sw_version".into(), firmware.to_string().into());
+        block["sw_version"] = firmware.to_string().into();
     }
-    m.insert(
-        "via_device".into(),
-        topics::device_id(&topics::computer_unit(device.computer)).into(),
-    );
-    Json::Object(m)
+    envelope(
+        base_topic,
+        device.computer,
+        device.unit_id,
+        name,
+        key,
+        block,
+    )
 }
 
-/// The `origin` block naming this software, every entity carries the same one.
-fn origin_json() -> Json {
-    json!({"name": "svolder", "sw_version": env!("CARGO_PKG_VERSION")})
+/// [`entity_envelope`] with where the value of `key` is read, in the JSON on `value_topic`, and,
+/// for a `writable` one, where its commands go.
+pub(crate) fn value_envelope(
+    base_topic: &str,
+    profile: &Profile,
+    device: &Device<'_>,
+    name: &str,
+    key: &str,
+    value_topic: String,
+    writable: bool,
+) -> Json {
+    let mut payload = entity_envelope(base_topic, profile, device, name, key);
+    payload["state_topic"] = value_topic.into();
+    payload["value_template"] = format!("{{{{ value_json.{key} }}}}").into();
+    if writable {
+        payload["command_topic"] = topics::command(base_topic, device.unit_id, key).into();
+    }
+    payload
+}
+
+/// The fields every entity's config carries, a device's or the computer's: its name, its unique
+/// id, the availability topics of the bridge of `host_id` and of `unit` with
+/// `availability_mode: all`, and the `device` and `origin` blocks.
+pub(crate) fn envelope(
+    base_topic: &str,
+    host_id: &str,
+    unit: &str,
+    name: &str,
+    key: &str,
+    device: Json,
+) -> Json {
+    json!({
+        "name": name,
+        "unique_id": topics::unique_id(unit, key),
+        "availability": [
+            {"topic": topics::bridge_availability(base_topic, host_id)},
+            {"topic": topics::device_availability(base_topic, unit)},
+        ],
+        "availability_mode": "all",
+        "device": device,
+        "origin": {"name": "svolder", "sw_version": env!("CARGO_PKG_VERSION")},
+    })
+}
+
+/// What a switch or a binary sensor reads as on and as off.
+pub(crate) fn on_off(payload: &mut Json) {
+    payload["payload_on"] = "ON".into();
+    payload["payload_off"] = "OFF".into();
 }
 
 #[cfg(test)]

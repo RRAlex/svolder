@@ -266,7 +266,7 @@ impl EqControl {
         if self.sp.on {
             // The restarted chain plays its config with the stage off.
             self.reset_sp(
-                crate::eq::speakers::OffReason::ChainRestarted,
+                OffReason::ChainRestarted,
                 "virtual speakers turned off: the computer EQ chain restarted".to_string(),
                 false,
             );
@@ -275,10 +275,7 @@ impl EqControl {
             // The chain ran for crossfeed alone, which is off now (or was a pass-through): no
             // chain is wanted.
             if self.owed.is_none() {
-                self.owed = Some(Owed {
-                    plays: false,
-                    tried: None,
-                });
+                self.owe(false);
             }
             self.finish_reset().await;
             self.exit.down = false;

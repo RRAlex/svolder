@@ -23,9 +23,14 @@
 #      bins/ (not `//` lines), docs/usage and docs/glossary.md. A line that tests the words are absent
 #      (`contains("bit-...")`) and the glossary's "Never worded" line are skipped. The e2e and
 #      design docs may say bit-exact of what they measured.
+#   g. no history tag (a version with a task number, a review round, a person's dated word) in the
+#      docs, the two top pages or a script of scripts/; Void Garden's own check scripts are left
+#      out (`history_scanned`);
+#   h. every case name the web checks' COVERAGE.md gives stands as a whole word in a tracked source
+#      file (a name broken after a `_` at a line end is read as one); CASE_ALLOW lists the names a
+#      check builds as it runs.
 #
-# `--self-test` runs the path matcher of (e) and the matcher of (f) over fixed lists and exits 0
-# when they behave.
+# `--self-test` runs the matchers of (e) to (h) over fixed lists and exits 0 when they behave.
 import glob
 import os
 import re
@@ -65,6 +70,23 @@ TAG_CASE_RE = re.compile(r"(?<![\w-])(R\d+|R-pre-\w+)(?![\w-])")
 RULING_RE = re.compile(r"\brulings?\b", re.IGNORECASE)
 # A pointer into a spec section (`§4.13`): the spec is not shipped, so the pointer would dangle.
 SECTION_RE = re.compile(r"§\d")
+
+
+HISTORY_RE = re.compile(
+    r"\b0\.\d+\.\d+,? (?:tasks? )?[A-Z]?\.?\d+\.\d+[a-z]?\b"
+    r"|\bfix round\b|\breview (?:focus|round)\b|\buser,? \d\d-\d\d\b",
+    re.IGNORECASE,
+)
+
+COVERAGE = "scripts/web-checks/COVERAGE.md"
+# A case name: three words or more, joined by underscores.
+CASE_RE = re.compile(r"(?<![\w.\-/])([a-z][a-z0-9]*(?:_[a-z0-9]+){2,})(?![\w\-/]|\.\w)")
+# Names a check puts together as it runs -> where.
+CASE_ALLOW = {
+    "the_layout_holds_at_390": "signal_vu.py, from the window's width",
+    "nowet_takes_its_layer_away_and_leaves_the_others": "nightdrive_theme.py, from the switch's name",
+    "nohaze_takes_its_layer_away_and_leaves_the_others": "nightdrive_theme.py, from the switch's name",
+}
 
 
 def read(path):
@@ -199,6 +221,53 @@ def check_tags(problems):
                 if f"{path}:{n}" in TAG_ALLOW:
                     continue
                 problems.append((path, n, f"process tag `{m.group(0)}`"))
+
+
+def history_scanned(path):
+    """Whether (g) reads `path`."""
+    if path in ("README.md", "CONTRIBUTING.md") or (path.startswith("docs/") and path.endswith(".md")):
+        return True
+    if not path.startswith("scripts/") or path in TAG_SKIP_FILES:
+        return False
+    return "voidgarden" not in path and not path.endswith("/vj-songs.mjs")
+
+
+def check_history(problems):
+    for path, text in tracked_text_files():
+        if not history_scanned(path):
+            continue
+        for n, line in enumerate(text.split("\n"), 1):
+            for m in HISTORY_RE.finditer(line):
+                problems.append((path, n, f"history tag `{m.group(0)}`"))
+
+
+def dead_cases(text, sources):
+    """Yield (line, name) for each case name of `text` that is no whole word of `sources`."""
+    known = set(re.findall(r"\w+", sources))
+    lines = text.split("\n")
+    for i in range(len(lines) - 1):
+        # a name broken over a line end belongs to the line it starts on
+        if re.search(r"(?<![\w.\-/])[a-z][a-z0-9_]*_$", lines[i]):
+            rest = lines[i + 1].lstrip()
+            tail = re.match(r"[a-z0-9_]*", rest).group(0)
+            lines[i] += tail
+            lines[i + 1] = rest[len(tail):]
+    for n, line in enumerate(lines, 1):
+        for m in CASE_RE.finditer(line):
+            if m.group(1) not in CASE_ALLOW and m.group(1) not in known:
+                yield n, m.group(1)
+
+
+def check_cases(problems):
+    if not os.path.isfile(os.path.join(ROOT, COVERAGE)):
+        return
+    sources = "\n".join(
+        text
+        for path, text in tracked_text_files()
+        if path.startswith(("bins/", "crates/", "scripts/")) and path.endswith((".rs", ".js", ".mjs", ".py", ".sh"))
+    )
+    for n, name in dead_cases(read(COVERAGE), sources):
+        problems.append((COVERAGE, n, f"no check or test has the case `{name}`"))
 
 
 def check_sizes(problems):
@@ -419,6 +488,31 @@ def self_test():
         if bit_claim(path, line) != want:
             print(f"self-test: bit_claim({path!r}, {line!r}) should be {want}")
             bad += 1
+    history = [
+        ("added (0.43.0 3.1): lens slots", True),
+        ("(0.43.0 task L2.3)", True),
+        ("(0.44.0 task 2.1)", True),
+        ("Fix round 1: a card", True),
+        ("(Review Focus 2)", True),
+        ("user 12-17 asked", True),
+        ("since 0.46.0 it shows", False),
+        ("taken 2026-10-23 07:33", False),
+        ("Rust 1.101.0 is pinned", False),
+    ]
+    for line, want in history:
+        if bool(HISTORY_RE.search(line)) != want:
+            print(f"self-test: HISTORY_RE on {line!r} should be {want}")
+            bad += 1
+    got = list(dead_cases("`a_case_that_is` and\n`a_case_long_gone`, `two_words`, x/a_b_c.py", "ok('a_case_that_is')"))
+    if got != [(2, "a_case_long_gone")]:
+        print(f"self-test: dead_cases gave {got}")
+        bad += 1
+    # a part of a living name is not that name; a name broken over a line end is read whole
+    got = list(dead_cases("`a_case_that` and `a_case_that_\n  is`, `a_case_nobody_\n  wrote_ever`",
+                          "ok('a_case_that_is')"))
+    if got != [(1, "a_case_that"), (2, "a_case_nobody_wrote_ever")]:
+        print(f"self-test: dead_cases on parts and line ends gave {got}")
+        bad += 1
     return 1 if bad else 0
 
 
@@ -432,6 +526,8 @@ def main(argv):
     check_tags(hard if TAGS_FAIL else soft)
     check_paths(hard)
     check_bits(hard)
+    check_history(hard)
+    check_cases(hard)
     if merge:
         for entry in sorted(os.listdir(os.path.join(ROOT, "docs"))):
             if entry not in DOCS:

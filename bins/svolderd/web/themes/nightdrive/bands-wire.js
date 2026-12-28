@@ -12,7 +12,7 @@
 // the stream lost, another device shown, no such key left or the 10 s cap.
 
 import { WORDS } from './draw/bands.js';
-import { inertOf } from './inert.js';
+import { inertOf } from '../../core/page-mood.js';
 
 /** The sheet's steppers a long press repeats: a band's value, the loudness strength and a value of the computer's
  * points. */

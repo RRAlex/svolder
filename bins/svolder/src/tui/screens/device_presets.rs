@@ -10,17 +10,16 @@
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Paragraph};
 
 use crate::tui::app::App;
 use crate::tui::boxes::device_presets::{self, DeviceList, Question, Row, Step};
 use crate::tui::mouse::{Hit, HitMap, Selected};
 use crate::tui::theme::{Role, Theme};
-use crate::tui::widgets::scroll::{MORE_DOWN, MORE_UP};
+use crate::tui::widgets::scroll::{ListWindow, say_hidden};
+use crate::tui::widgets::surfaces::{boxed, draw_fitted, draw_modal, modal_block};
 use crate::tui::widgets::{self, CURSOR_WIDTH};
 
 use super::device::row_style;
-use super::devices::boxed;
 
 /// The keys that act on the list as a whole.
 const LIST_KEYS: [(&str, &str); 2] = [("Enter", "loads"), ("Esc", "closes")];
@@ -95,15 +94,14 @@ fn draw_list(
     .unwrap_or(0);
     let width = u16::try_from(widest + TRAIL + 2).unwrap_or(u16::MAX);
     let room = usize::from(area.height.saturating_sub(CHROME)).max(1);
-    let shown = rows.len().min(room);
-    let top = (row + 1).saturating_sub(shown);
+    let window = ListWindow::of(rows.len(), room, row);
     let max_width = usize::from(width.saturating_sub(2));
     let mut lines: Vec<Line<'static>> = rows
         .iter()
         .zip(&names)
         .enumerate()
-        .skip(top)
-        .take(shown)
+        .skip(window.top)
+        .take(window.shown)
         .map(|(at, (kind, name))| match kind {
             Row::Header => header_line(name, theme),
             Row::Slot(_) | Row::Setting(_) => {
@@ -118,42 +116,18 @@ fn draw_list(
     let height = u16::try_from(lines.len() + 2).unwrap_or(u16::MAX);
     let box_area = boxed(area, width, height);
     let title = format!(" Presets · {} ", app.profile.display);
-    let mut block = widgets::surfaces::modal_block(Block::bordered(), &title, app, theme);
-    if top > 0 {
-        block = block.title(Line::from(MORE_UP).right_aligned());
-    }
-    if top + shown < rows.len() {
-        block = block.title_bottom(Line::from(MORE_DOWN).right_aligned());
-    }
-    widgets::surfaces::modal_ground(frame, box_area, theme);
-    frame.render_widget(Paragraph::new(lines).block(block), box_area);
-    let inner = Block::bordered().inner(box_area);
-    for (at, index) in (top..top + shown).enumerate() {
-        if matches!(rows[index], Row::Header) {
-            continue;
-        }
-        let line = Rect {
-            y: inner.y + u16::try_from(at).unwrap_or(u16::MAX),
-            height: 1,
-            ..inner
-        };
-        hits.push(line.intersection(inner), Hit::PresetRow(index));
-    }
-    super::presets::push_ends(hits, box_area, (top > 0, top + shown < rows.len()));
-    if !rows.is_empty() {
-        let at = Rect {
-            y: inner.y + u16::try_from(row - top).unwrap_or(0),
-            height: 1,
-            ..inner
-        };
-        hits.select(Selected::Presets, row, at.intersection(inner));
-    }
+    let block = say_hidden(modal_block(&title, app, theme), window.hidden());
+    let inner = draw_modal(frame, box_area, block, lines, theme);
+    window.record(hits, (inner, 0), Selected::Presets, |at| {
+        (!matches!(rows[at], Row::Header)).then_some(Hit::PresetRow(at))
+    });
+    super::presets::push_ends(hits, box_area, window.hidden());
     widgets::surfaces::fade_list(
         frame.buffer_mut(),
         app.list_fade,
-        Block::bordered().inner(box_area),
-        top,
-        shown,
+        inner,
+        window.top,
+        window.shown,
         row,
         theme,
     );
@@ -217,21 +191,8 @@ fn draw_question(
         Line::default(),
         widgets::surfaces::modal_keys(&SAVE_ANSWER_KEYS, theme),
     ];
-    let widest = lines.iter().map(Line::width).max().unwrap_or(0);
-    let width = u16::try_from(widest + TRAIL + 2).unwrap_or(u16::MAX);
-    let height = u16::try_from(lines.len() + 2).unwrap_or(u16::MAX);
-    let box_area = boxed(area, width, height);
-    widgets::surfaces::modal_ground(frame, box_area, theme);
-    frame.render_widget(
-        Paragraph::new(lines).block(widgets::surfaces::modal_block(
-            Block::bordered(),
-            " Save ",
-            app,
-            theme,
-        )),
-        box_area,
-    );
-    box_area
+    let block = modal_block(" Save ", app, theme);
+    draw_fitted(frame, area, block, (lines, TRAIL), theme)
 }
 
 #[cfg(test)]

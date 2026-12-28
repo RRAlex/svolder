@@ -21,11 +21,12 @@ import math
 import os
 import sys
 import time
-import urllib.request
 
 import common
+import tally
+from tally import check
+from smoke_base import browser, do, dot_of, errors, line, make, notes, pg, stamped, stroke, val
 
-browser = sys.argv[1] if len(sys.argv) > 1 else 'chromium'
 ONLY = sys.argv[2] if len(sys.argv) > 2 else None
 TRIES = 15  # the most real tries per source (a miss of all is under 1 % at odds 1/3)
 MIN_SETTLES = 3  # the settles a source must show before its first note ends its tries
@@ -38,64 +39,6 @@ RING_KEEP = 0.95  # the least of its drawn opacity the smoke ringing the glyph k
 CARVE_LO, CARVE_HI = -1.2, -0.35  # the glyph's fitted opacity change per unit of mask
 HALO_LO, HALO_HI = -0.6, -0.02  # the halo's fitted opacity change per unit of halo weight
 LOOK_NOTES = 3  # the calm notes of the look section (each is a stamp read on the GPU)
-fails = []
-passed = 0
-shown = 0
-
-
-def check(name, cond, detail=''):
-    global passed
-    if cond:
-        passed += 1
-        print('ok  ', name)
-    else:
-        fails.append(name)
-        print('FAIL', name, detail)
-
-
-def make(**kw):
-    if browser == 'chromium':
-        return common.Chromium(**kw)
-    return common.Firefox(**kw)
-
-
-def pg(b, expr):
-    """An expression's value in the page's own realm. Firefox's WebDriver scripts run in a sandbox
-    with module maps of their own, so there the expression goes through WebDriver BiDi
-    (script.evaluate in the page's realm, the value passed as JSON)."""
-    if browser == 'chromium':
-        return b.ev(expr)
-    return b.page(expr)
-
-
-def do(b, js):
-    """Run statements in the page's realm."""
-    return pg(b, f'(() => {{ {js} }})()')
-
-
-def val(b, expr, default=None):
-    """An expression's value, or `default` when it throws (a missing feature is a FAIL, not a
-    crash)."""
-    try:
-        return pg(b, expr)
-    except Exception as e:  # noqa: BLE001
-        global shown
-        if shown < 3:
-            shown += 1
-            print('      (error:', str(e)[:300].replace('\n', ' '), ')')
-        return default
-
-
-def errors(b):
-    """Page errors: Chromium's CDP events; Firefox's BiDi preload collector, read in the page's
-    realm (the collector lives there)."""
-    if browser == 'chromium':
-        return b.errors
-    try:
-        return b.errors + (pg(b, 'window.__errs || []') or [])
-    except Exception as e:  # noqa: BLE001
-        return b.errors + [f'collector unreadable: {e}']
-
 
 PAGE = """
 window.__fx = null;
@@ -209,15 +152,6 @@ def load(b, url, wait=3.0, roll=0):
     b.sleep(wait)
 
 
-def notes(b):
-    """The smoke's note counters: stamped, live, last (or {} before the first)."""
-    return (val(b, 'window.__st()', None) or {}).get('notes') or {}
-
-
-def stamped(b):
-    return notes(b).get('stamped', -1)
-
-
 def wait_stamped(b, n, secs):
     """Wait up to `secs` for `n` notes in all; the counters then."""
     end = time.time() + secs
@@ -241,38 +175,6 @@ def flick(b, cy=420, x0=40, x1=1240, n=6, ms=20):
     return sweep(b, x0, cy, x1, cy, n, ms)
 
 
-def stroke(b, pts, pressed, ms=16):
-    """A pointer stroke through `pts` (viewport px): real pointer events, a button held when
-    `pressed`."""
-    if browser == 'chromium':
-        b.send('Input.dispatchMouseEvent', {'type': 'mouseMoved', 'x': pts[0][0], 'y': pts[0][1]})
-        if pressed:
-            b.send('Input.dispatchMouseEvent', {
-                'type': 'mousePressed', 'x': pts[0][0], 'y': pts[0][1],
-                'button': 'left', 'buttons': 1, 'clickCount': 1})
-        for x, y in pts[1:]:
-            b.send('Input.dispatchMouseEvent', {'type': 'mouseMoved', 'x': x, 'y': y,
-                                                'buttons': 1 if pressed else 0,
-                                                **({'button': 'left'} if pressed else {})})
-            b.sleep(ms / 1000)
-        if pressed:
-            b.send('Input.dispatchMouseEvent', {'type': 'mouseReleased', 'x': pts[-1][0],
-                                                'y': pts[-1][1], 'button': 'left', 'buttons': 0,
-                                                'clickCount': 1})
-        return
-    acts = [{'type': 'pointerMove', 'duration': 0, 'origin': 'viewport', 'x': int(pts[0][0]),
-             'y': int(pts[0][1])}]
-    if pressed:
-        acts.append({'type': 'pointerDown', 'button': 0})
-    for x, y in pts[1:]:
-        acts.append({'type': 'pointerMove', 'duration': ms, 'origin': 'viewport', 'x': int(x),
-                     'y': int(y)})
-    if pressed:
-        acts.append({'type': 'pointerUp', 'button': 0})
-    b._post('/actions', {'actions': [{'type': 'pointer', 'id': 'mouse',
-                                      'parameters': {'pointerType': 'mouse'}, 'actions': acts}]})
-
-
 def stroke_in_page(b, pts, pressed=False, ms=15):
     """A pointer stroke made of pointer events the page itself dispatches back to back, `ms` apart
     on its own clock (a spin, in bursts of six moves with a frame rendered between them, so a slow
@@ -294,27 +196,6 @@ def stroke_in_page(b, pts, pressed=False, ms=15):
         end = time.time() + 2.0
         while val(b, 'window.__st().frames', 0) <= fr and time.time() < end:
             b.sleep(0.02)
-
-
-def line(x0, y0, x1, y1, n):
-    return [(x0 + (x1 - x0) * i / n, y0 + (y1 - y0) * i / n) for i in range(n + 1)]
-
-
-def dial(b):
-    return b.ev("(() => { const k = document.querySelector('sv-knob').geometry();"
-                " return [k.cx, k.cy, k.radius]; })()")
-
-
-def knob(b):
-    return b.ev("(() => { const k = document.querySelector('sv-knob');"
-                " return { raw: k.raw, lo: k.lo, hi: k.hi }; })()")
-
-
-def dot_of(b):
-    """Where the knob's dot is now, from its own angle (as the page computes it)."""
-    return b.ev("(() => { const k = document.querySelector('sv-knob'), g = k.geometry();"
-                " const a = k.angle(k.raw) * Math.PI / 180;"
-                " return [g.cx + g.radius * Math.sin(a), g.cy - g.radius * Math.cos(a)]; })()")
 
 
 OWN = """const c = document.createElement('canvas');
@@ -993,5 +874,5 @@ def run():
 
 
 run()
-print(f'{passed} passed, {len(fails)} failed')
-sys.exit(1 if fails else 0)
+print(f'{tally.passed} passed, {len(tally.fails)} failed')
+sys.exit(1 if tally.fails else 0)

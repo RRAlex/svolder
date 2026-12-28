@@ -487,4 +487,6 @@ pub(crate) async fn run(g: &Globals<'_>, options: Options, yes: bool) -> ExitCod
 }
 
 #[cfg(test)]
+mod test_support;
+#[cfg(test)]
 mod tests;

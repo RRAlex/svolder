@@ -204,8 +204,8 @@ fn a_meter_with_a_floor_fills_from_the_floor_and_marks_the_class_a_tick() {
         .iter()
         .filter(|c| matches!(c, '█' | '░' | '┃'))
         .count();
-    // The bar takes the rest of the 80-column pane's row, 55 cells on this mockup; a layout
-    // change that moved it is its own finding, not one to fold into the fill count below.
+    // The bar takes the rest of the 80-column pane's row, 55 cells on this mockup, checked by
+    // itself so that a layout change that moves it does not read as a wrong fill count below.
     assert_eq!(bar_len, 55, "{cells:?}");
     let filled = cells.iter().filter(|&&c| c == '█').count();
     // 1400 is 500 of the 2100 (3000 floor-subtracted to 900) left to fill: 500 * 55 / 2100

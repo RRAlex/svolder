@@ -14,20 +14,10 @@ import sys
 import urllib.request
 
 import common
+import tally
+from tally import check
 
 browser = sys.argv[1] if len(sys.argv) > 1 else 'chromium'
-fails = []
-passed = 0
-
-
-def check(name, cond, detail=''):
-    global passed
-    if cond:
-        passed += 1
-        print('ok  ', name)
-    else:
-        fails.append(name)
-        print('FAIL', name, detail)
 
 
 def make(**kw):
@@ -179,5 +169,5 @@ finally:
     b.close()
     dac.stop()
 
-print(f'{browser}: {passed} checks passed, {len(fails)} failed')
-sys.exit(1 if fails else 0)
+print(f'{browser}: {tally.passed} checks passed, {len(tally.fails)} failed')
+sys.exit(1 if tally.fails else 0)

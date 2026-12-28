@@ -19,7 +19,7 @@ use std::process::ExitCode;
 use svolder_ipc::token::{self, Agreement, Store, Token};
 use svolder_ipc::{Client, Config, Request, Response, Server, TokenInfo, socket};
 
-use crate::backend::Globals;
+use crate::backend::{Failure, Globals};
 use crate::cli::McpCommand;
 use crate::commands::server_switch;
 
@@ -45,7 +45,7 @@ enum Daemon {
 }
 
 /// Carry out one of the `mcp` sub-commands.
-pub(crate) async fn mcp(g: &Globals<'_>, command: McpCommand) -> Result<ExitCode, String> {
+pub(crate) async fn mcp(g: &Globals<'_>, command: McpCommand) -> Result<ExitCode, Failure> {
     match command {
         McpCommand::On => server_switch::run(g, Server::Mcp, true).await,
         McpCommand::Off => server_switch::run(g, Server::Mcp, false).await,
@@ -57,7 +57,11 @@ pub(crate) async fn mcp(g: &Globals<'_>, command: McpCommand) -> Result<ExitCode
 /// the generated token first, then tell a daemon that answers to reload so it takes the new one;
 /// that refuses when the token comes from the store's environment variable or its `token_file`,
 /// or when the daemon uses another token than this one.
-pub(crate) async fn token(g: &Globals<'_>, store: Store, rotate: bool) -> Result<ExitCode, String> {
+pub(crate) async fn token(
+    g: &Globals<'_>,
+    store: Store,
+    rotate: bool,
+) -> Result<ExitCode, Failure> {
     let config = Config::load().map_err(|e| e.to_string())?;
     let site = Site {
         env: token::env_token(store).map_err(|e| e.to_string())?,

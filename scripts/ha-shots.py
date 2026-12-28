@@ -226,9 +226,9 @@ def view_path(reg):
 # ---- Chromium ---------------------------------------------------------------------------------
 
 # Where Home Assistant loads the cards from: a pinned jsDelivr URL of the public repository, or the
-# /local/ copy a person made by hand. Either way the file under contrib/home-assistant/ of this
-# checkout is served in its place.
-RESOURCE = re.compile(r"^(?:https://[^/]+/.*?/contrib/home-assistant/|[^?#]*?/local/)"
+# /local/ copy a person made by hand, in /local/ itself or one folder below it. Either way the file
+# under contrib/home-assistant/ of this checkout is served in its place.
+RESOURCE = re.compile(r"^(?:https://[^/]+/.*?/contrib/home-assistant/|[^?#]*?/local/(?:[^/?#]+/)?)"
                       r"(svolder\.js|svolder/[A-Za-z0-9_./-]+\.js)(?:[?#].*)?$")
 
 # Everything inside the page that must hold before it is shot: the strategy drew the view, and no
@@ -482,6 +482,16 @@ def selftest():
     assert entity_roles(reg) == {"volume": "number.bifrost_3_volume_2",
                                  "crossfeed": "switch.desk_crossfeed"}
     print("ok: the matcher finds the rig's 3 entities and 2 devices and nothing else")
+    for url, want in [
+        ("http://ha:8123/local/svolder.js", "svolder.js"),
+        ("http://ha:8123/local/svolder/cards/eq.js?v=1", "svolder/cards/eq.js"),
+        ("http://ha:8123/local/svolder-0.48.0/svolder.js", "svolder.js"),
+        ("http://ha:8123/local/svolder-0.48.0/svolder/cards/eq.js", "svolder/cards/eq.js"),
+        ("http://ha:8123/local/other-card.js", None),
+    ]:
+        m = RESOURCE.match(url)
+        assert (m.group(1) if m else None) == want, "%s gave %s, wanted %s" % (url, m and m.group(1), want)
+    print("ok: a card address under /local/, with or without a folder, names the checkout's file")
 
 
 def main():

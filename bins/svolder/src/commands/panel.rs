@@ -370,24 +370,20 @@ fn reader_is_there(fd: std::os::fd::RawFd) -> bool {
 }
 
 /// `svolder panel --json`.
-pub(crate) async fn run(g: &Globals<'_>, json: bool) -> std::process::ExitCode {
+pub(crate) async fn run(g: &Globals<'_>, json: bool) -> Result<std::process::ExitCode, Failure> {
     if !json {
-        return Failure::of(
+        return Err(Failure::of(
             Kind::Usage,
             "panel prints one JSON object per line for the GNOME indicator; pass --json",
-        )
-        .report();
+        ));
     }
     // Only a daemon that is already running: the socket is looked at and nothing is started, and
     // no session of this process's own stands in for a daemon that is not there, whatever
     // `--transport` says.
-    let config = match Backend::load_config_for(g, &svolder_ipc::Config::path()) {
-        Ok(config) => config,
-        Err(failure) => return failure.report(),
-    };
+    let config = Backend::load_config_for(g, &svolder_ipc::Config::path())?;
     let Some(socket) = launch::probe(g, &config).await else {
         let path = socket::path::resolve(g.socket, config.socket.as_deref());
-        return launch::no_daemon(&path).report();
+        return Err(launch::no_daemon(&path));
     };
     let selector = selector(g, &config);
     let stdout = std::io::stdout();
@@ -399,17 +395,17 @@ pub(crate) async fn run(g: &Globals<'_>, json: bool) -> std::process::ExitCode {
         let mut lock = stdout.lock();
         writeln!(lock, "{line}").and_then(|()| lock.flush()).is_ok()
     };
-    match watch(
+    let ended = watch(
         &socket,
         selector,
         config.presets.clone(),
         &Clock::Wall,
         &mut out,
     )
-    .await
-    {
-        Ok(Ended::Failed(failure)) | Err(failure) => failure.report(),
-        Ok(Ended::ReaderGone | Ended::Restart) => std::process::ExitCode::SUCCESS,
+    .await?;
+    match ended {
+        Ended::Failed(failure) => Err(failure),
+        Ended::ReaderGone | Ended::Restart => Ok(std::process::ExitCode::SUCCESS),
     }
 }
 

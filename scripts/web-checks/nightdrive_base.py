@@ -10,25 +10,9 @@ import time
 import urllib.parse
 
 import common
+from tally import BOOT, check, done, poller
 
 browser = sys.argv[1] if len(sys.argv) > 1 else 'chromium'
-fails = []
-passed = 0
-t0 = time.time()
-
-
-def check(name, cond, detail=''):
-    global passed
-    if cond:
-        passed += 1
-        print('ok  ', name)
-    else:
-        fails.append(name)
-        print('FAIL', name, detail)
-
-
-BOOT = """import(new URL('assets/core/boot.js', document.baseURI)).then(async (m) => {
-  await m.mounted; window.__core = m.core; return m.core.theme.id; })"""
 
 
 HIDE = """(() => { Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
@@ -58,13 +42,7 @@ def errors(b):
     return [e for e in found if 'favicon.ico' not in e]
 
 
-def poll(read, secs=5.0):
-    got = read()
-    end = time.time() + secs
-    while not got and time.time() < end:
-        time.sleep(0.1)
-        got = read()
-    return got
+poll = poller(5.0)
 
 
 def load(b, d, query='?theme=nightdrive'):
@@ -244,5 +222,4 @@ def pick(b, level):
 
 def finish(name):
     """Print the harness's totals and exit with its status."""
-    print(f'{name} {browser}: {passed} passed, {len(fails)} failed in {time.time() - t0:.0f} s')
-    sys.exit(1 if fails else 0)
+    done(f'{name} {browser}')

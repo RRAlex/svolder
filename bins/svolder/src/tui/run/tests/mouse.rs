@@ -11,22 +11,10 @@ use super::*;
 async fn the_mouse_key_turns_capture_the_other_way() {
     let (backend, _gate, mut app) = fake(SHORT_DEADLINE).await;
     app.mouse = true;
-    let (recorder, _frames) = Recorder::new(SIZE.0, SIZE.1);
-    let mut terminal = Terminal::new(recorder).expect("a test terminal opens");
-    let mut mouse = SpyMouse::default();
     let script = stream::iter(vec![key('M'), key('q'), key('q')]);
 
-    let end = event_loop(LoopParts {
-        opener: &opener_over(never_opens()),
-        adder: &nothing_to_add(),
-        watching: watching(backend, app, None),
-        terminal: &mut terminal,
-        events: script,
-        mouse: &mut mouse,
-        title: &mut title(),
-        look: look(),
-    })
-    .await;
+    let watching = watching(backend, app, None);
+    let Ran { end, mouse, .. } = Rig::new(SIZE).run_alone(watching, script).await;
 
     assert_eq!(end.code, 0);
     assert_eq!(mouse.on, Some(false), "the mouse key told the terminal");
@@ -44,26 +32,13 @@ const PHASE_ROW: (u16, u16) = (2, 4);
 async fn a_click_on_a_control_row_focuses_it() {
     let (backend, _gate, mut app) = fake(SHORT_DEADLINE).await;
     app.mouse = true;
-    let (recorder, frames) = Recorder::new(SIZE.0, SIZE.1);
-    let mut terminal = Terminal::new(recorder).expect("a test terminal opens");
-    let mut mouse = SpyMouse::default();
     let script = stream::iter(vec![
         left_click(PHASE_ROW.0, PHASE_ROW.1),
         key('q'),
         key('q'),
     ]);
 
-    let end = event_loop(LoopParts {
-        opener: &opener_over(never_opens()),
-        adder: &nothing_to_add(),
-        watching: watching(backend, app, None),
-        terminal: &mut terminal,
-        events: script,
-        mouse: &mut mouse,
-        title: &mut title(),
-        look: look(),
-    })
-    .await;
+    let (end, frames) = looped(watching(backend, app, None), script).await;
 
     assert_eq!(end.code, 0, "{:?}", end.why);
     assert!(
@@ -92,9 +67,6 @@ async fn the_wheel_over_a_band_in_flat_mode_switches_the_device_to_eq() {
         Some(i64::from(EqMode::Flat as u8))
     );
     assert_eq!(raw_of(&app, gain), Some(i64::from(eq.gain_zero)));
-    let (recorder, frames) = Recorder::new(SIZE.0, SIZE.1);
-    let mut terminal = Terminal::new(recorder).expect("a test terminal opens");
-    let mut mouse = SpyMouse::default();
     // Band 2's row on the 80×24 tone-control screen.
     let scroll = Ok(Event::Mouse(crossterm::event::MouseEvent {
         kind: crossterm::event::MouseEventKind::ScrollUp,
@@ -104,17 +76,7 @@ async fn the_wheel_over_a_band_in_flat_mode_switches_the_device_to_eq() {
     }));
     let script = stream::iter(vec![scroll]).chain(quit_after(Duration::from_secs(2)));
 
-    let end = event_loop(LoopParts {
-        opener: &opener_over(never_opens()),
-        adder: &nothing_to_add(),
-        watching: watching(backend, app, None),
-        terminal: &mut terminal,
-        events: script,
-        mouse: &mut mouse,
-        title: &mut title(),
-        look: look(),
-    })
-    .await;
+    let (end, frames) = looped(watching(backend, app, None), script).await;
 
     assert_eq!(end.code, 0, "{:?}", end.why);
     assert!(
@@ -149,22 +111,9 @@ async fn a_click_on_mode_toggles_flat_to_eq_on_the_tone_screen() {
         Some(i64::from(EqMode::Flat as u8))
     );
     let (x, y) = coord_of(&app, "Mode");
-    let (recorder, frames) = Recorder::new(SIZE.0, SIZE.1);
-    let mut terminal = Terminal::new(recorder).expect("a test terminal opens");
-    let mut mouse = SpyMouse::default();
     let script = stream::iter(vec![left_click(x, y)]).chain(quit_after(Duration::from_secs(2)));
 
-    let end = event_loop(LoopParts {
-        opener: &opener_over(never_opens()),
-        adder: &nothing_to_add(),
-        watching: watching(backend, app, None),
-        terminal: &mut terminal,
-        events: script,
-        mouse: &mut mouse,
-        title: &mut title(),
-        look: look(),
-    })
-    .await;
+    let (end, frames) = looped(watching(backend, app, None), script).await;
 
     assert_eq!(end.code, 0, "{:?}", end.why);
     assert!(
@@ -197,23 +146,10 @@ async fn a_click_on_the_mode_arrow_steps_it_on_the_tone_screen() {
     // The arrow's own column stays put across a mode change: the Mode half grows or
     // shrinks from its own end, anchored on the Loudness half beside it.
     let (x, y) = coord_of(&app, "›");
-    let (recorder, frames) = Recorder::new(SIZE.0, SIZE.1);
-    let mut terminal = Terminal::new(recorder).expect("a test terminal opens");
-    let mut mouse = SpyMouse::default();
     let script = stream::iter(vec![left_click(x, y), left_click(x, y)])
         .chain(quit_after(Duration::from_secs(2)));
 
-    let end = event_loop(LoopParts {
-        opener: &opener_over(never_opens()),
-        adder: &nothing_to_add(),
-        watching: watching(backend, app, None),
-        terminal: &mut terminal,
-        events: script,
-        mouse: &mut mouse,
-        title: &mut title(),
-        look: look(),
-    })
-    .await;
+    let (end, frames) = looped(watching(backend, app, None), script).await;
 
     assert_eq!(end.code, 0, "{:?}", end.why);
     assert!(
@@ -244,23 +180,10 @@ async fn a_click_on_loudness_toggles_it_and_back_on_the_tone_screen() {
         Some(i64::from(EqMode::Flat as u8))
     );
     let (x, y) = coord_of(&app, "Loudness");
-    let (recorder, frames) = Recorder::new(SIZE.0, SIZE.1);
-    let mut terminal = Terminal::new(recorder).expect("a test terminal opens");
-    let mut mouse = SpyMouse::default();
     let script = stream::iter(vec![left_click(x, y), left_click(x, y)])
         .chain(quit_after(Duration::from_secs(2)));
 
-    let end = event_loop(LoopParts {
-        opener: &opener_over(never_opens()),
-        adder: &nothing_to_add(),
-        watching: watching(backend, app, None),
-        terminal: &mut terminal,
-        events: script,
-        mouse: &mut mouse,
-        title: &mut title(),
-        look: look(),
-    })
-    .await;
+    let (end, frames) = looped(watching(backend, app, None), script).await;
 
     assert_eq!(end.code, 0, "{:?}", end.why);
     assert!(
@@ -290,22 +213,9 @@ async fn a_click_on_mode_toggles_it_on_the_device_screens_tone_pane() {
         Some(i64::from(EqMode::Flat as u8))
     );
     let (x, y) = coord_of(&app, "Mode");
-    let (recorder, _frames) = Recorder::new(SIZE.0, SIZE.1);
-    let mut terminal = Terminal::new(recorder).expect("a test terminal opens");
-    let mut mouse = SpyMouse::default();
     let script = stream::iter(vec![left_click(x, y)]).chain(quit_after(Duration::from_secs(2)));
 
-    let end = event_loop(LoopParts {
-        opener: &opener_over(never_opens()),
-        adder: &nothing_to_add(),
-        watching: watching(backend, app, None),
-        terminal: &mut terminal,
-        events: script,
-        mouse: &mut mouse,
-        title: &mut title(),
-        look: look(),
-    })
-    .await;
+    let (end, _) = looped(watching(backend, app, None), script).await;
 
     assert_eq!(end.code, 0, "{:?}", end.why);
     assert_eq!(
@@ -327,26 +237,13 @@ async fn a_click_on_mode_toggles_it_on_the_device_screens_tone_pane() {
 async fn a_click_with_capture_off_does_nothing() {
     let (backend, _gate, mut app) = fake(SHORT_DEADLINE).await;
     app.mouse = false;
-    let (recorder, frames) = Recorder::new(SIZE.0, SIZE.1);
-    let mut terminal = Terminal::new(recorder).expect("a test terminal opens");
-    let mut mouse = SpyMouse::default();
     let script = stream::iter(vec![
         left_click(PHASE_ROW.0, PHASE_ROW.1),
         key('q'),
         key('q'),
     ]);
 
-    let end = event_loop(LoopParts {
-        opener: &opener_over(never_opens()),
-        adder: &nothing_to_add(),
-        watching: watching(backend, app, None),
-        terminal: &mut terminal,
-        events: script,
-        mouse: &mut mouse,
-        title: &mut title(),
-        look: look(),
-    })
-    .await;
+    let (end, frames) = looped(watching(backend, app, None), script).await;
 
     assert_eq!(end.code, 0, "{:?}", end.why);
     assert!(
@@ -372,21 +269,8 @@ async fn a_click_on_quit_after_i_d_d_in_the_menu_quits() {
     let (x, y) = coord_of(&app, "Quit");
     let script =
         stream::iter(vec![key('i'), key('d'), key('d'), left_click(x, y)]).chain(stream::pending());
-    let (recorder, _frames) = Recorder::new(SIZE.0, SIZE.1);
-    let mut terminal = Terminal::new(recorder).expect("a test terminal opens");
-    let mut mouse = SpyMouse::default();
 
-    let end = event_loop(LoopParts {
-        opener: &opener_over(never_opens()),
-        adder: &nothing_to_add(),
-        watching: watching(backend, app, None),
-        terminal: &mut terminal,
-        events: script,
-        mouse: &mut mouse,
-        title: &mut title(),
-        look: look(),
-    })
-    .await;
+    let (end, _) = looped(watching(backend, app, None), script).await;
 
     assert_eq!(end.code, 0, "{:?}", end.why);
     end.watching.close().await;
@@ -425,21 +309,8 @@ async fn a_left_click_on_the_painted_squirrel_plays_the_hop() {
         .area_of(crate::tui::mouse::Hit::Mascot)
         .expect("the squirrel is painted at home");
     let script = stream::iter(vec![left_click(painted.x, painted.y)]).chain(stream::pending());
-    let (recorder, _frames) = Recorder::new(SIZE.0, SIZE.1);
-    let mut terminal = Terminal::new(recorder).expect("a test terminal opens");
-    let mut mouse = SpyMouse::default();
 
-    let end = event_loop(LoopParts {
-        opener: &opener_over(never_opens()),
-        adder: &nothing_to_add(),
-        watching: watching(backend, app, None),
-        terminal: &mut terminal,
-        events: script,
-        mouse: &mut mouse,
-        title: &mut title(),
-        look: look(),
-    })
-    .await;
+    let (end, _) = looped(watching(backend, app, None), script).await;
 
     assert_eq!(end.code, 1, "{:?}", end.why);
     // The hop was started, not "still playing when the loop ends": the loop clocks the mascot
@@ -460,24 +331,11 @@ async fn a_click_on_a_preset_row_loads_it() {
     let (backend, _gate, mut app) = fake(SHORT_DEADLINE).await;
     app.mouse = true;
     app.show(crate::tui::app::Screen::Tone);
-    let (recorder, _frames) = Recorder::new(SIZE.0, SIZE.1);
-    let mut terminal = Terminal::new(recorder).expect("a test terminal opens");
-    let mut mouse = SpyMouse::default();
     // The second row of the list on the 80×24 tone-control screen: `Warm`.
     let script =
         stream::iter(vec![key('p'), left_click(10, 10)]).chain(quit_after(Duration::from_secs(2)));
 
-    let end = event_loop(LoopParts {
-        opener: &opener_over(never_opens()),
-        adder: &nothing_to_add(),
-        watching: watching(backend, app, None),
-        terminal: &mut terminal,
-        events: script,
-        mouse: &mut mouse,
-        title: &mut title(),
-        look: look(),
-    })
-    .await;
+    let (end, _) = looped(watching(backend, app, None), script).await;
 
     assert_eq!(end.code, 0, "{:?}", end.why);
     assert_eq!(
@@ -510,9 +368,6 @@ async fn a_click_on_a_scene_row_focuses_it_and_a_click_on_the_focused_row_recall
     let (backend, _gate, mut app) = fake(SHORT_DEADLINE).await;
     app.mouse = true;
     let app = scenic(app);
-    let (recorder, _frames) = Recorder::new(SIZE.0, SIZE.1);
-    let mut terminal = Terminal::new(recorder).expect("a test terminal opens");
-    let mut mouse = SpyMouse::default();
     let script = stream::iter(vec![key('z'), left_click(x, y), left_click(x, y)]).chain(Box::pin(
         stream::once(async {
             tokio::time::sleep(Duration::from_millis(500)).await;
@@ -523,17 +378,7 @@ async fn a_click_on_a_scene_row_focuses_it_and_a_click_on_the_focused_row_recall
         }),
     ));
 
-    let end = event_loop(LoopParts {
-        opener: &opener_over(never_opens()),
-        adder: &nothing_to_add(),
-        watching: watching(backend, app, None),
-        terminal: &mut terminal,
-        events: script,
-        mouse: &mut mouse,
-        title: &mut title(),
-        look: look(),
-    })
-    .await;
+    let (end, _) = looped(watching(backend, app, None), script).await;
 
     assert_eq!(end.code, 0, "{:?}", end.why);
     assert_eq!(

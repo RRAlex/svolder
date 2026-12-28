@@ -11,15 +11,12 @@ use http_body_util::BodyStream;
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
-use svolder_ipc::config::{WebConfig, WebGuest};
-
 use super::Asked;
-use crate::web::auth::{cookie_name, mint, now_secs};
 use crate::web::router::router;
 use crate::web::test_support::stub::{Stub, open_stream};
 use crate::web::test_support::{
-    events_until, events_within, fake_daemon, fake_daemon_fleet, fake_daemon_playing, get, open,
-    web, web_with,
+    closed_page, events_until, events_within, fake_daemon, fake_daemon_fleet, fake_daemon_playing,
+    get, guest_page, open, stream_ends_with_the_token, web,
 };
 
 /// One event's data as JSON.
@@ -691,15 +688,7 @@ async fn a_card_that_says_the_same_is_not_sent_again() {
 #[tokio::test]
 async fn a_guest_stream_names_no_unit_and_is_inert() {
     let dac = fake_daemon("gungnir2-v2", "dac").await;
-    let guests = web_with(
-        WebConfig {
-            enabled: true,
-            guest: WebGuest::Read,
-            ..WebConfig::default()
-        },
-        Arc::clone(&dac.fleet),
-        Some("a-test-token-0123456789abcdefghijklmn"),
-    );
+    let guests = guest_page(Arc::clone(&dac.fleet));
     let response = router(guests)
         .oneshot(get("/api/v1/events?device=dac"))
         .await
@@ -725,36 +714,11 @@ async fn a_guest_stream_names_no_unit_and_is_inert() {
 /// reconnect meets the 401 that loads the sign-in page.
 #[tokio::test]
 async fn a_rotated_token_ends_the_stream() {
-    const TOKEN: &str = "a-test-token-0123456789abcdefghijklmn";
     let dac = fake_daemon("gungnir2-v2", "dac").await;
-    let web = web_with(
-        WebConfig {
-            enabled: true,
-            ..WebConfig::default()
-        },
-        Arc::clone(&dac.fleet),
-        Some(TOKEN),
-    );
-    let mut request = get("/api/v1/events?device=dac&follow=dac");
-    let cookie = format!("{}={}", cookie_name(8738), mint(TOKEN, now_secs()));
-    request
-        .headers_mut()
-        .insert("cookie", cookie.parse().unwrap());
-    let response = router(web.clone()).oneshot(request).await.unwrap();
-    assert_eq!(response.status(), 200);
-    let mut body = response.into_body().into_data_stream();
-    let first = tokio::time::timeout(Duration::from_secs(5), body.next()).await;
-    assert!(matches!(first, Ok(Some(Ok(_)))), "no snapshot");
-    web.rekey_value("a-new-token-0123456789abcdefghijklmn", None);
-    let ended = tokio::time::timeout(Duration::from_secs(1), async {
-        while let Some(Ok(_)) = body.next().await {}
-    })
-    .await;
-    assert!(ended.is_ok(), "the stream outlived the rotation");
+    let path = "/api/v1/events?device=dac&follow=dac";
+    let (web, _body, cookie) = stream_ends_with_the_token(Arc::clone(&dac.fleet), path).await;
     let mut again = get("/api/v1/events?device=dac");
-    again
-        .headers_mut()
-        .insert("cookie", cookie.parse().unwrap());
+    again.headers_mut().insert("cookie", cookie);
     let refused = router(web.clone()).oneshot(again).await.unwrap();
     assert_eq!(refused.status(), 401, "the old cookie reconnects");
     dac.stop().await;
@@ -765,14 +729,7 @@ async fn a_rotated_token_ends_the_stream() {
 #[tokio::test]
 async fn the_stream_refuses_a_stranger_and_an_unknown_device() {
     let stub = Stub::new(true, true);
-    let token_web = web_with(
-        WebConfig {
-            enabled: true,
-            ..WebConfig::default()
-        },
-        stub.clone(),
-        Some("a-test-token-0123456789abcdefghijklmn"),
-    );
+    let token_web = closed_page(stub.clone());
     let stranger = router(token_web)
         .oneshot(get("/api/v1/events?device=dac"))
         .await

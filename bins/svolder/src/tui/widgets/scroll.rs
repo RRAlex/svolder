@@ -5,11 +5,15 @@
 //! says while rows are hidden, and the marks in the margin beside the first and last visible row.
 //!
 //! Every list screen picks its window with [`scroll_start`] from the selected row, so the
-//! selection is always on the screen, and draws [`scroll_marks`] over what it drew.
+//! selection is always on the screen, and draws [`scroll_marks`] over what it drew. The list of a
+//! modal box is a [`ListWindow`], and [`say_hidden`] says on the box's border which way it goes on.
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
+use ratatui::text::Line;
+use ratatui::widgets::Block;
 
+use crate::tui::mouse::{Hit, HitMap, Selected};
 use crate::tui::theme::{Role, Theme};
 
 /// Where the visible window into `total` rows starts, keeping `selected` inside a window
@@ -59,6 +63,75 @@ pub fn scroll_marks(buf: &mut Buffer, margin: Rect, start: usize, total: usize, 
         if let Some(cell) = buf.cell_mut((margin.x, y)).filter(|_| hidden) {
             let dim = theme.style(Role::Text).patch(theme.style(Role::Dim));
             cell.set_symbol(mark).set_style(dim);
+        }
+    }
+}
+
+/// `block` with the words on its borders that say which way rows are hidden: above the ones it
+/// shows, and below them.
+pub fn say_hidden(block: Block<'static>, (above, below): (bool, bool)) -> Block<'static> {
+    let block = match above {
+        true => block.title(Line::from(MORE_UP).right_aligned()),
+        false => block,
+    };
+    match below {
+        true => block.title_bottom(Line::from(MORE_DOWN).right_aligned()),
+        false => block,
+    }
+}
+
+/// The rows of a modal box's list that it shows: `shown` of `total`, from row `top` on, with the
+/// selected row `row` among them.
+#[derive(Debug, Clone, Copy)]
+pub struct ListWindow {
+    pub top: usize,
+    pub shown: usize,
+    row: usize,
+    total: usize,
+}
+
+impl ListWindow {
+    /// The window of at most `room` rows into `total`, with row `row` on its last line once the
+    /// first window no longer holds it. The window of an empty list hides nothing.
+    pub fn of(total: usize, room: usize, row: usize) -> ListWindow {
+        let shown = total.min(room);
+        ListWindow {
+            top: (row + 1).min(total).saturating_sub(shown),
+            shown,
+            row,
+            total,
+        }
+    }
+
+    /// Whether rows are hidden above the window, and below it.
+    pub fn hidden(self) -> (bool, bool) {
+        (self.top > 0, self.top + self.shown < self.total)
+    }
+
+    /// Record the rows, drawn one to a line from line `first` of `inner` on: what a click on row
+    /// `at` asks for is `hit(at)`, and the selected one is the row the keys select in `kind`.
+    pub fn record(
+        self,
+        hits: &mut HitMap,
+        (inner, first): (Rect, u16),
+        kind: Selected,
+        hit: impl Fn(usize) -> Option<Hit>,
+    ) {
+        let line = |at: usize| {
+            let line = Rect {
+                y: inner.y + first + u16::try_from(at - self.top).unwrap_or(u16::MAX),
+                height: 1,
+                ..inner
+            };
+            line.intersection(inner)
+        };
+        for at in self.top..self.top + self.shown {
+            if let Some(hit) = hit(at) {
+                hits.push(line(at), hit);
+            }
+        }
+        if self.total > 0 {
+            hits.select(kind, self.row, line(self.row));
         }
     }
 }

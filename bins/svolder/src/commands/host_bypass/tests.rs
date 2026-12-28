@@ -97,26 +97,11 @@ fn saved(
     HostEqState {
         on,
         name: "Saved".into(),
-        origin: None,
         target: "sink".into(),
-        route: svolder_host::eq::Route::Smart,
-        manager: svolder_host::eq::Manager::Child,
-        previous_default: None,
-        preamp_db: 0.0,
-        filters: Vec::new(),
-        slots: Vec::new(),
-        crossfeed: None,
         crossfeed_on,
-        flat: false,
-        speakers: None,
         speakers_on,
-        speakers_loaded: None,
-        crossfeed_loaded: None,
-        tube: None,
-        tube_on: false,
-        tube_loaded: false,
-        loudness: None,
         bypass,
+        ..HostEqState::blank()
     }
 }
 

@@ -15,20 +15,20 @@ use svolder_profiles::{EqSpec, Registry};
 
 use super::{apply, available, eq_op, remove, served, state, status};
 use crate::backend::{Backend, Globals};
-use crate::commands::{device, host_bypass};
+use crate::commands::{device, host_bypass, host_stage};
 use crate::recovery::{Failure, Kind};
 
 /// `svolder host eq apply TARGET`: a file when TARGET names one, else a preset. A preset that
 /// is on a device of a running daemon is asked about first, and that device is flattened when
 /// the answer is yes: the same correction is never left on both.
-pub async fn host_apply(g: &Globals<'_>, target: &str, sink: Option<&str>, yes: bool) -> ExitCode {
-    if let Err(failure) = available() {
-        return failure.report();
-    }
-    let config = match Config::load() {
-        Ok(config) => config,
-        Err(e) => return Failure::of(Kind::ConfigUnreadable, e.to_string()).report(),
-    };
+pub async fn host_apply(
+    g: &Globals<'_>,
+    target: &str,
+    sink: Option<&str>,
+    yes: bool,
+) -> Result<ExitCode, Failure> {
+    available()?;
+    let config = Config::load().map_err(|e| Failure::of(Kind::ConfigUnreadable, e.to_string()))?;
     // A daemon that serves the computer does the work, in front of the default sink; a sink
     // named here is the command's own to put the chain in front of.
     let daemon = match sink {
@@ -39,24 +39,17 @@ pub async fn host_apply(g: &Globals<'_>, target: &str, sink: Option<&str>, yes: 
         Some((socket, _)) => shown_eq(socket, g.device).await,
         None => None,
     };
-    let (name, origin, correction, held) = match source(&config, target, shown.as_ref()) {
-        Ok(source) => source,
-        Err(failure) => return failure.report(),
-    };
+    let (name, origin, correction, held) = source(&config, target, shown.as_ref())?;
     let mut flattened = false;
     if let Some(held) = held {
         let on_dac = device::holders(g, &config, &held).await;
         let both = preset::both_sides(&held, on_dac.first().map(|_| held.name.as_str()));
         if let BothSides::Ask { .. } = both {
             let question = format!("{name} is on the DAC. Move it to the computer? [y/N]");
-            match device::confirm(&question, yes) {
-                Ok(true) => {}
-                Ok(false) => return device::nothing_changed(),
-                Err(failure) => return failure.report(),
+            if !device::confirm(&question, yes)? {
+                return Ok(device::nothing_changed());
             }
-            if let Err(code) = device::flatten_holders(&on_dac).await {
-                return code;
-            }
+            device::flatten_holders(&on_dac).await?;
             flattened = !on_dac.is_empty();
         }
     }
@@ -88,21 +81,18 @@ pub async fn host_apply(g: &Globals<'_>, target: &str, sink: Option<&str>, yes: 
             apply(request).await.map(Some)
         }
     };
-    match applied {
-        Ok(state) => {
-            say_applied(&name, stated, state);
-            ExitCode::SUCCESS
-        }
-        Err(mut failure) => {
-            if flattened {
-                failure.next = format!(
-                    "The DAC was flattened; put the curve back with `svolder eq load {name}`. {}",
-                    failure.next
-                );
-            }
-            failure.report()
-        }
-    }
+    let state = applied.map_err(|failure| match flattened {
+        true => Failure {
+            next: format!(
+                "The DAC was flattened; put the curve back with `svolder eq load {name}`. {}",
+                failure.next
+            ),
+            ..failure
+        },
+        false => failure,
+    })?;
+    say_applied(&name, stated, state);
+    Ok(ExitCode::SUCCESS)
 }
 
 /// What a successful apply says: the preamp that was lowered, what is on and in front of what.
@@ -190,7 +180,7 @@ fn built_in(name: &str, shown: Option<&EqSpec>) -> Option<Preset> {
 }
 
 /// `svolder host eq remove`.
-pub async fn host_remove(g: &Globals<'_>) -> ExitCode {
+pub async fn host_remove(g: &Globals<'_>) -> Result<ExitCode, Failure> {
     let was_on = state().is_some_and(|state| state.on);
     // A daemon keeps the chain for crossfeed while that plays, and as a pass-through while a
     // stream plays through it: the EQ goes off and the chain stays, which the words say.
@@ -215,27 +205,22 @@ pub async fn host_remove(g: &Globals<'_>) -> ExitCode {
         },
         None => remove().await.map(|()| was_on),
     };
-    match done {
-        Ok(was_on) => {
-            eprintln!(
-                "svolder: {}",
-                match (was_on, stays) {
-                    (_, true) => {
-                        "host EQ off; the chain stays (crossfeed plays, or a stream does: it \
-                         goes once idle)"
-                    }
-                    (true, false) => "host EQ removed",
-                    (false, false) => "host EQ was not on",
-                }
-            );
-            ExitCode::SUCCESS
+    eprintln!(
+        "svolder: {}",
+        match (done?, stays) {
+            (_, true) => {
+                "host EQ off; the chain stays (crossfeed plays, or a stream does: it goes once \
+                 idle)"
+            }
+            (true, false) => "host EQ removed",
+            (false, false) => "host EQ was not on",
         }
-        Err(failure) => failure.report(),
-    }
+    );
+    Ok(ExitCode::SUCCESS)
 }
 
 /// `svolder host eq status [--json]`.
-pub async fn host_status(g: &Globals<'_>, json: bool) -> ExitCode {
+pub async fn host_status(g: &Globals<'_>, json: bool) -> Result<ExitCode, Failure> {
     let mut status = status().await;
     let daemon = match Config::load().ok() {
         Some(config) => served(g, &config).await,
@@ -294,13 +279,13 @@ pub async fn host_status(g: &Globals<'_>, json: bool) -> ExitCode {
             lines.iter().for_each(|line| println!("{line}"));
         }
     }
-    ExitCode::SUCCESS
+    Ok(ExitCode::SUCCESS)
 }
 
 /// The question `eq load NAME` asks when NAME is on the computer, and its consequence: on yes
 /// the computer EQ is removed so the preset can go to the DAC. `Ok(true)` goes on loading,
-/// `Ok(false)` is a no, and `Err` carries the exit code of a refusal or a failed removal.
-pub async fn move_to_dac(g: &Globals<'_>, preset: &Preset, yes: bool) -> Result<bool, ExitCode> {
+/// `Ok(false)` is a no.
+pub async fn move_to_dac(g: &Globals<'_>, preset: &Preset, yes: bool) -> Result<bool, Failure> {
     let Some(state) = state().filter(|s| s.on && !s.flat) else {
         return Ok(true);
     };
@@ -311,10 +296,8 @@ pub async fn move_to_dac(g: &Globals<'_>, preset: &Preset, yes: bool) -> Result<
         "{} is on the computer. Move it to the DAC? [y/N]",
         state.name
     );
-    match device::confirm(&question, yes) {
-        Ok(true) => {}
-        Ok(false) => return Ok(false),
-        Err(failure) => return Err(failure.report()),
+    if !device::confirm(&question, yes)? {
+        return Ok(false);
     }
     match Config::load().ok() {
         Some(config) => match served(g, &config).await {
@@ -322,8 +305,7 @@ pub async fn move_to_dac(g: &Globals<'_>, preset: &Preset, yes: bool) -> Result<
             None => remove().await,
         },
         None => remove().await,
-    }
-    .map_err(Failure::report)?;
+    }?;
     Ok(true)
 }
 
@@ -332,29 +314,11 @@ pub async fn move_to_dac(g: &Globals<'_>, preset: &Preset, yes: bool) -> Result<
 pub(in crate::commands) async fn serving_daemon(
     g: &Globals<'_>,
 ) -> Result<std::path::PathBuf, Failure> {
-    use crate::commands::host_crossfeed::{Reach, reach};
     let config = Config::load().map_err(|e| Failure::of(Kind::ConfigUnreadable, e.to_string()))?;
-    match reach(g, Some(&config)).await {
-        Reach::Serving(socket, _) => Ok(socket),
-        Reach::NoComputer => Err(Failure {
-            code: svolder_ipc::CODE_COMPUTER_UNAVAILABLE,
-            what: "the daemon serves no computer EQ (host audio is off for it)".to_string(),
-            next: "Restart it without SVOLDER_HOST=off, then try again".to_string(),
-            reason: None,
-            adapter_hint: None,
-        }),
-        Reach::Silent => Err(Failure::of(
-            Kind::DaemonError,
-            "the daemon did not answer in time",
-        )),
-        Reach::NoDaemon => Err(Failure {
-            code: Kind::NoDaemon.code(),
-            what: "the computer EQ needs a running svolderd".to_string(),
-            next: "Start it with `svolder daemon install`, then try again".to_string(),
-            reason: None,
-            adapter_hint: None,
-        }),
-    }
+    let (socket, _) = host_stage::reach(g, Some(&config))
+        .await
+        .map_err(|absent| absent.refusal("the computer EQ needs a running svolderd"))?;
+    Ok(socket)
 }
 
 /// What a change prints: the computer EQ as the daemon shows it now, as one JSON object with
@@ -374,27 +338,27 @@ async fn say_state(socket: &Path, json: bool, line: impl FnOnce(bool, Option<&st
 }
 
 /// `svolder host eq on|off [--json]`: the computer EQ's switch, through the daemon.
-pub async fn host_mode(g: &Globals<'_>, on: bool, json: bool) -> ExitCode {
-    let socket = match serving_daemon(g).await {
-        Ok(socket) => socket,
-        Err(failure) => return failure.report(),
-    };
-    if let Err(failure) = eq_op(&socket, HostEqOp::Mode { on }).await {
-        return failure.report();
-    }
+pub async fn host_mode(g: &Globals<'_>, on: bool, json: bool) -> Result<ExitCode, Failure> {
+    let socket = serving_daemon(g).await?;
+    eq_op(&socket, HostEqOp::Mode { on }).await?;
     say_state(&socket, json, |_, preset| match (on, preset) {
         (true, Some(preset)) => format!("host EQ: {preset} \u{b7} on"),
         (true, None) => "host EQ on".to_string(),
         (false, _) => "host EQ off".to_string(),
     })
     .await;
-    ExitCode::SUCCESS
+    Ok(ExitCode::SUCCESS)
 }
 
 /// `svolder host eq preset NAME [--yes] [--json]`: a saved or built-in preset on the computer,
 /// through the daemon. A preset a connected device plays too is asked about first, and `--yes`
 /// answers it: that device is flattened, so the correction never plays twice.
-pub async fn host_preset(g: &Globals<'_>, name: &str, yes: bool, json: bool) -> ExitCode {
+pub async fn host_preset(
+    g: &Globals<'_>,
+    name: &str,
+    yes: bool,
+    json: bool,
+) -> Result<ExitCode, Failure> {
     use std::io::IsTerminal;
     preset_on(g, name, (yes, std::io::stdin().is_terminal()), json).await
 }
@@ -405,11 +369,8 @@ pub(super) async fn preset_on(
     name: &str,
     (yes, terminal): (bool, bool),
     json: bool,
-) -> ExitCode {
-    let socket = match serving_daemon(g).await {
-        Ok(socket) => socket,
-        Err(failure) => return failure.report(),
-    };
+) -> Result<ExitCode, Failure> {
+    let socket = serving_daemon(g).await?;
     let mut confirm = false;
     loop {
         let op = HostEqOp::Preset {
@@ -417,33 +378,30 @@ pub(super) async fn preset_on(
             device: g.device.map(str::to_string),
             confirm,
         };
-        match preset_request(&socket, op).await {
-            Ok(None) => break,
+        match preset_request(&socket, op).await? {
+            None => break,
             // A question that comes back after it was answered yes is the daemon's fault, not
             // another question to ask.
-            Ok(Some(question)) if confirm => {
-                return Failure::of(
+            Some(question) if confirm => {
+                return Err(Failure::of(
                     Kind::DaemonError,
                     format!("the daemon asked again after a yes: {question}"),
-                )
-                .report();
+                ));
             }
-            Ok(Some(question)) => {
+            Some(question) => {
                 let ask = format!("{question}. Move it to the computer? [y/N]");
-                match device::decide(&ask, yes, terminal, device::ask) {
-                    Ok(true) => confirm = true,
-                    Ok(false) => return device::nothing_changed(),
-                    Err(failure) => return failure.report(),
+                if !device::decide(&ask, yes, terminal, device::ask)? {
+                    return Ok(device::nothing_changed());
                 }
+                confirm = true;
             }
-            Err(failure) => return failure.report(),
         }
     }
     say_state(&socket, json, |_, preset| {
         format!("host EQ: {} \u{b7} on", preset.unwrap_or(name))
     })
     .await;
-    ExitCode::SUCCESS
+    Ok(ExitCode::SUCCESS)
 }
 
 /// Send a preset request: `Ok(None)` when it was done, `Ok(Some(question))` when the daemon asks

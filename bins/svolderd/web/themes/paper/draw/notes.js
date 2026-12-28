@@ -11,7 +11,7 @@
 import { daemonNow } from '../../../core/clock.js';
 import { CONFIG_TICK, notesOf } from '../notes.js';
 import { ARROW, RATE_MATCHES, WORDS } from '../words.js';
-import { esc } from './esc.js';
+import { esc } from '../../../core/html.js';
 import { onComputer } from './side.js';
 
 /** The hand-drawn arrow: a shaft with a slight bow and an open head, in the colour of the text. */

@@ -190,6 +190,16 @@ pub(super) struct LoopEnd {
     pub why: Option<String>,
 }
 
+/// How the loop ended: the exit code to leave with, and what to say once the terminal is back.
+struct Ending {
+    code: u8,
+    why: Option<String>,
+}
+
+/// The end `q` earns, and a give-up key pressed during a device switch: a clean exit with
+/// nothing to say.
+const QUIT: Ending = Ending { code: 0, why: None };
+
 /// What the loop is handed: the seams a test replaces, and what it watches and draws with.
 pub(super) struct LoopParts<'p, O, A, B: ratatui::backend::Backend, S, M> {
     /// How the device list opens another device.
@@ -393,45 +403,33 @@ impl<'p, O, B: ratatui::backend::Backend, S, M> Seams<'p, O, B, S, M> {
 }
 
 /// Switches to the device a wait is for, which ends the loop with code 0 when the switch is given
-/// up on, and otherwise hands back what the loop watches.
-#[allow(
-    clippy::result_large_err,
-    reason = "the end carries what the loop was watching, once per run"
-)]
+/// up on.
 async fn switch_or_end<O, B, S, M>(
     seams: &mut Seams<'_, O, B, S, M>,
-    mut watching: Watching,
+    watching: &mut Watching,
     look: &Look,
     hits: &mut HitMap,
-) -> Result<Watching, LoopEnd>
+) -> Result<(), Ending>
 where
     O: Open,
     B: ratatui::backend::Backend,
     S: Stream<Item = std::io::Result<Event>> + Unpin,
 {
     let (mut screen, opener, _) = seams.split(hits);
-    if switch(opener, &mut watching, None, look, &mut screen).await == Switched::GaveUp {
-        return Err(LoopEnd {
-            watching,
-            code: 0,
-            why: None,
-        });
+    match switch(opener, watching, None, look, &mut screen).await {
+        Switched::GaveUp => Err(QUIT),
+        Switched::Opened | Switched::Stayed => Ok(()),
     }
-    Ok(watching)
 }
 
 /// Opens the device a wait is for: beside the loop while the computer's side shows, else as a
 /// switch to it does ([`switch_or_end`]).
-#[allow(
-    clippy::result_large_err,
-    reason = "the end carries what the loop was watching, once per run"
-)]
 async fn take_up<'p, O, B, S, M>(
     seams: &mut Seams<'p, O, B, S, M>,
-    watching: Watching,
+    watching: &mut Watching,
     look: &Look,
     turns: &mut Turns<'p>,
-) -> Result<Watching, LoopEnd>
+) -> Result<(), Ending>
 where
     O: Open,
     B: ratatui::backend::Backend,
@@ -440,26 +438,20 @@ where
     if !watching.app.on_computer() {
         return switch_or_end(seams, watching, look, &mut turns.hits).await;
     }
-    turns.found_under_box |= arrival::start(seams.opener, &watching, &mut turns.arrival);
-    Ok(watching)
+    turns.found_under_box |= arrival::start(seams.opener, watching, &mut turns.arrival);
+    Ok(())
 }
 
 /// What happens before a frame: the host is told it may look for players, the Connect category is
 /// read the turn it first shows, a device walk a key asked for is run, and a find a box held back
-/// is taken up once the box has closed.
-///
-/// Hands back what the loop watches, or the end the walk or the switch earned.
-#[allow(
-    clippy::result_large_err,
-    reason = "the end carries what the loop was watching, once per run"
-)]
+/// is taken up once the box has closed. The walk and the switch may each end the loop.
 async fn before_frame<'p, O, A, B, S, M>(
     adder: &A,
     seams: &mut Seams<'p, O, B, S, M>,
-    mut watching: Watching,
+    watching: &mut Watching,
     look: &mut Look,
     turns: &mut Turns<'p>,
-) -> Result<Watching, LoopEnd>
+) -> Result<(), Ending>
 where
     O: Open,
     A: Adding,
@@ -470,20 +462,20 @@ where
     look.save_split(&mut watching.app, Instant::now());
     // Who speaks for the player is settled before players are looked for, which is done once,
     // on the first turn host audio shows with no daemon to speak for the host.
-    match_host_feed(&mut watching).await;
+    match_host_feed(watching).await;
     watching.host.follow(&mut watching.app);
     watching.host.wake(&watching.app);
     watching.app.settle_screen();
     let connect_now = connect_shown(&watching.app);
     if connect_now && !turns.connect_was_shown {
-        connect::read(seams.opener, &mut watching, &look.token_site);
+        connect::read(seams.opener, watching, &look.token_site);
     }
     turns.connect_was_shown = connect_now;
     if std::mem::take(&mut turns.adding) {
         match add_device(
             adder,
             seams.opener,
-            &mut watching,
+            watching,
             &mut *seams.terminal,
             &mut seams.events,
             look,
@@ -491,24 +483,18 @@ where
         .await
         {
             Added::Carried => {}
-            Added::Ends(code, why) => {
-                return Err(LoopEnd {
-                    watching,
-                    code,
-                    why,
-                });
-            }
+            Added::Ends(code, why) => return Err(Ending { code, why }),
         }
     }
-    if turns.found_under_box && !waiting(&watching) {
+    if turns.found_under_box && !waiting(watching) {
         turns.found_under_box = false;
     }
     // The first turn without a box open takes up a find the box held back.
     if turns.found_under_box && !watching.app.modal_open() {
         turns.found_under_box = false;
-        watching = take_up(seams, watching, look, turns).await?;
+        take_up(seams, watching, look, turns).await?;
     }
-    Ok(watching)
+    Ok(())
 }
 
 /// Draws one frame and settles everything the frame decides: the tooltip, the title, the
@@ -712,14 +698,14 @@ where
     let LoopParts {
         opener,
         adder,
-        watching,
+        mut watching,
         terminal,
         events,
         mouse,
         title,
         mut look,
     } = parts;
-    let mut end = turn_loop(
+    let Ending { code, why } = turn_loop(
         Seams {
             opener,
             terminal,
@@ -728,23 +714,27 @@ where
             title,
         },
         adder,
-        watching,
+        &mut watching,
         &mut look,
     )
     .await;
     // A split moved a moment ago is written whichever way the loop ended.
-    look.save_split_owed(&mut end.watching.app);
-    look.settle(&mut end.watching).await;
-    end
+    look.save_split_owed(&mut watching.app);
+    look.settle(&mut watching).await;
+    LoopEnd {
+        watching,
+        code,
+        why,
+    }
 }
 
 /// The turns of the loop, one after another, until the loop ends.
 async fn turn_loop<'p, O, A, B, S, M>(
     mut seams: Seams<'p, O, B, S, M>,
     adder: &A,
-    mut watching: Watching,
+    watching: &mut Watching,
     look: &mut Look,
-) -> LoopEnd
+) -> Ending
 where
     O: Open,
     A: Adding,
@@ -754,40 +744,33 @@ where
 {
     let mut turns = Turns::new(tick_period(&watching.app, &look.effects));
     loop {
-        watching = match boxed(before_frame(adder, &mut seams, watching, look, &mut turns)).await {
-            Ok(next) => next,
-            Err(end) => return end,
-        };
+        if let Err(end) = boxed(before_frame(adder, &mut seams, watching, look, &mut turns)).await {
+            return end;
+        }
         // A turn that brought nothing but a block the capture read draws no frame: the next
         // frame something else asks for draws what it carried.
         if !std::mem::take(&mut turns.quiet)
-            && let Err(why) = draw_frame(&mut seams, &mut watching, look, &mut turns)
+            && let Err(why) = draw_frame(&mut seams, watching, look, &mut turns)
         {
-            return LoopEnd {
-                watching,
+            return Ending {
                 code: 1,
                 why: Some(why),
             };
         }
-        watching = match boxed(race(&mut seams, watching, look, &mut turns)).await {
-            Ok(next) => next,
-            Err(end) => return end,
-        };
+        if let Err(end) = boxed(race(&mut seams, watching, look, &mut turns)).await {
+            return end;
+        }
     }
 }
 
-/// One turn's race: whichever of the loop's sources fires first is carried out, and what is
-/// watched afterward comes back, or how the loop ends.
-#[allow(
-    clippy::result_large_err,
-    reason = "the end carries what the loop was watching, once per run"
-)]
+/// One turn's race: whichever of the loop's sources fires first is carried out, which may end the
+/// loop.
 async fn race<'p, O, B, S, M>(
     seams: &mut Seams<'p, O, B, S, M>,
-    mut watching: Watching,
+    watching: &mut Watching,
     look: &mut Look,
     turns: &mut Turns<'p>,
-) -> Result<Watching, LoopEnd>
+) -> Result<(), Ending>
 where
     O: Open,
     B: ratatui::backend::Backend,
@@ -799,37 +782,22 @@ where
     let search_due = watching.jobs.due_at();
     tokio::select! {
         event = seams.events.next() => {
-            watching = match boxed(on_terminal_event(event, seams, watching, look, turns)).await {
-                Ok(next) => next,
-                Err(end) => return Err(end),
-            };
+            boxed(on_terminal_event(event, seams, watching, look, turns)).await?;
         }
         update = next_status(watching.backend.as_mut()), if watching.feed_open => {
-            watching = match boxed(on_update(update, seams, watching, look, turns)).await {
-                Ok(next) => next,
-                Err(end) => return Err(end),
-            };
+            boxed(on_update(update, seams, watching, look, turns)).await?;
         }
-        _ = turns.timers.ticks.tick() => on_tick(&mut watching).await,
-        _ = turns.timers.relist.tick(), if relisting(&watching) || waiting(&watching) => {
-            watching = match boxed(on_relist(seams, watching, look, turns)).await {
-                Ok(next) => next,
-                Err(end) => return Err(end),
-            };
+        _ = turns.timers.ticks.tick() => on_tick(watching).await,
+        _ = turns.timers.relist.tick(), if relisting(watching) || waiting(watching) => {
+            boxed(on_relist(seams, watching, look, turns)).await?;
         }
         answered = recv_reconnect(&mut watching.reconnect, watching.app.modal_open()),
             if watching.reconnect.is_some() =>
         {
-            watching = match boxed(on_daemon_back(answered, seams, watching, look, turns)).await {
-                Ok(next) => next,
-                Err(end) => return Err(end),
-            };
+            boxed(on_daemon_back(answered, seams, watching, look, turns)).await?;
         }
         (device, opened) = arrival::opened(&mut turns.arrival), if turns.arrival.is_some() => {
-            watching = match boxed(on_arrival(&device, opened, seams, watching, look, turns)).await {
-                Ok(next) => next,
-                Err(end) => return Err(end),
-            };
+            boxed(on_arrival(&device, opened, seams, watching, look, turns)).await?;
         }
         answered = fetched(&mut watching.host_refresh), if watching.host_refresh.is_some() => {
             watching.host_refresh = None;
@@ -838,41 +806,41 @@ where
             }
         }
         version = recv_version(&mut watching.daemon_version), if watching.daemon_version.is_some() => {
-            connect::answered(&mut watching, version, &seams.opener.path, &look.token_site);
+            connect::answered(watching, version, &seams.opener.path, &look.token_site);
         }
-        asked = web_box::recv(&mut watching.web_code), if watching.web_code.is_some() => {
-            web_code_back(&mut watching, look, asked);
+        asked = recv(&mut watching.web_code), if watching.web_code.is_some() => {
+            web_code_back(watching, look, asked);
         }
-        checked = web_box::recv_check(&mut watching.web_check),
+        checked = recv(&mut watching.web_check),
             if watching.web_check.is_some() =>
         {
-            web_check_back(&mut watching, checked);
+            web_check_back(watching, checked);
         }
         // The adapter list's scan came back.
-        found = adapters::recv(&mut watching.adapters_scan), if watching.adapters_scan.is_some() => {
+        found = recv(&mut watching.adapters_scan), if watching.adapters_scan.is_some() => {
             watching.adapters_scan = None;
             if let Some(found) = found {
                 watching.app.overlays.conn.adapters_found(found);
             }
         }
         // The config box asks for its first read as it opens, then again on its own clock.
-        _ = std::future::ready(()), if setup::first_due(&watching) => {
-            setup::read(&mut watching);
+        _ = std::future::ready(()), if setup::first_due(watching) => {
+            setup::read(watching);
             // The clock's overdue tick would send a second read straight after this one.
             turns.timers.setup_poll.reset();
         }
-        _ = turns.timers.setup_poll.tick(), if setup::polling(&watching) => {
-            setup::read(&mut watching);
+        _ = turns.timers.setup_poll.tick(), if setup::polling(watching) => {
+            setup::read(watching);
         }
-        read = setup::recv(&mut watching.setup.pending), if watching.setup.pending.is_some() => {
-            setup::answered(&mut watching, read.flatten());
+        read = recv(&mut watching.setup.pending), if watching.setup.pending.is_some() => {
+            setup::answered(watching, read.flatten());
         }
-        _ = turns.timers.web_poll.tick(), if web_box::checking(&watching, Instant::now()) => {
-            web_box::check(&mut watching, Instant::now());
+        _ = turns.timers.web_poll.tick(), if web_box::checking(watching, Instant::now()) => {
+            web_box::check(watching, Instant::now());
         }
-        done = web_box::recv_copy(&mut watching.web_copy), if watching.web_copy.is_some() => {
+        done = recv(&mut watching.web_copy), if watching.web_copy.is_some() => {
             watching.web_copy = None;
-            web_box::copy_ended(&mut watching, done);
+            web_box::copy_ended(watching, done);
         }
         // While the Connect category shows, the daemon is asked again every few seconds:
         // a bridge connects and a server binds after the reload that started them.
@@ -887,35 +855,29 @@ where
         // A Settings write ended: a changed file owes the daemon a reload, a refused one is said.
         done = look.writes.recv(), if look.writes.busy() => {
             look.writes.landed();
-            look::write_ended(&mut watching, look.path(), done);
+            look::write_ended(watching, look.path(), done);
         }
         // Settings wrote `[tui]` or `[autoeq]` and the writes paused: a daemon that reads this
         // file reloads once, so the file's change is not the daemon's to announce.
         _ = tokio::time::sleep_until(owed.unwrap_or_else(tokio::time::Instant::now)), if owed.is_some() => {
-            look::send_owed(&mut watching);
+            look::send_owed(watching);
         }
         answer = computer::answered(&mut watching.computer.answers),
             if watching.computer.answers.is_some() =>
         {
-            watching = match boxed(on_computer_answer(*answer, seams, watching, look, turns)).await {
-                Ok(next) => next,
-                Err(end) => return Err(end),
-            };
+            boxed(on_computer_answer(*answer, seams, watching, look, turns)).await?;
         }
         view = computer::next_view(&mut watching.computer.views),
             if watching.computer.views.is_some() =>
         {
-            turns.quiet = computer_view_back(&mut watching, view);
+            turns.quiet = computer_view_back(watching, view);
         }
         // The typing paused: the last search question goes to the daemon.
         () = jobs::due(search_due), if search_due.is_some() => {
             watching.jobs.send_due();
         }
         done = jobs::next(&mut watching.jobs.ended) => {
-            watching = match boxed(on_job_done(done, seams, watching, look, turns)).await {
-                Ok(next) => next,
-                Err(end) => return Err(end),
-            };
+            boxed(on_job_done(done, seams, watching, look, turns)).await?;
         }
         _ = host::tick(&mut watching.host.poll), if watching.host.polls(&watching.app) => {
             watching.host.send(host::SinkOp::Read);
@@ -937,36 +899,41 @@ where
             watching.app.notify(why);
         }
         block = host::next_block(&mut watching.host.capture), if watching.host.capturing() => {
-            turns.quiet = on_capture_block(block, &mut watching, look, turns.timers.period);
+            turns.quiet = on_capture_block(block, watching, look, turns.timers.period);
         }
         frame = host::next_own_frame(&mut watching.host.own_frames.capture), if watching.host.framing() => {
-            turns.quiet = on_own_frame(frame, &mut watching, look, turns.timers.period);
+            turns.quiet = on_own_frame(frame, watching, look, turns.timers.period);
         }
         step = host::next_frames(&mut watching.host.frames), if watching.host.listening() => {
-            turns.quiet = on_capture_frames(step, &mut watching, look, turns.timers.period);
+            turns.quiet = on_capture_frames(step, watching, look, turns.timers.period);
         }
         // A step toward the cover art finished: the next frame draws what it brought.
         done = watching.host.art.next() => {
             watching.host.art.fold(done, &mut watching.app);
         }
     }
-    Ok(watching)
+    Ok(())
+}
+
+/// Wait for the answer on `rx`, while one is on its way; the `select!` arm reading this is guarded
+/// to never poll it with none.
+async fn recv<T>(rx: &mut Option<tokio::sync::oneshot::Receiver<T>>) -> Option<T> {
+    match rx {
+        Some(receiver) => receiver.await.ok(),
+        None => std::future::pending().await,
+    }
 }
 
 /// Takes the open of the waited device. A key or a click already waiting is carried out first,
 /// on the screen it was made on.
-#[allow(
-    clippy::result_large_err,
-    reason = "the end carries what the loop was watching, once per run"
-)]
 async fn on_arrival<'p, O, B, S, M>(
     device: &str,
     opened: Result<Watching, Failure>,
     seams: &mut Seams<'p, O, B, S, M>,
-    mut watching: Watching,
+    watching: &mut Watching,
     look: &mut Look,
     turns: &mut Turns<'p>,
-) -> Result<Watching, LoopEnd>
+) -> Result<(), Ending>
 where
     O: Open,
     B: ratatui::backend::Backend,
@@ -974,10 +941,10 @@ where
     M: MouseCapture,
 {
     while let std::task::Poll::Ready(event) = futures::poll!(seams.events.next()) {
-        watching = on_terminal_event(event, seams, watching, look, turns).await?;
+        on_terminal_event(event, seams, watching, look, turns).await?;
     }
-    turns.found_under_box |= arrival::arrive(&mut watching, device, opened, look).await;
-    Ok(watching)
+    turns.found_under_box |= arrival::arrive(watching, device, opened, look).await;
+    Ok(())
 }
 
 /// Takes the answer to the pairing-code ask, which is no longer pending.
@@ -1008,17 +975,13 @@ fn computer_view_back(watching: &mut Watching, view: Box<svolder_host::eq::EqVie
 }
 
 /// Carries out what the terminal said: a key, the pointer, a mouse action, or the end of input.
-#[allow(
-    clippy::result_large_err,
-    reason = "the end carries what the loop was watching, once per run"
-)]
 async fn on_terminal_event<'p, O, B, S, M>(
     event: Option<std::io::Result<Event>>,
     seams: &mut Seams<'p, O, B, S, M>,
-    mut watching: Watching,
+    watching: &mut Watching,
     look: &mut Look,
     turns: &mut Turns<'p>,
-) -> Result<Watching, LoopEnd>
+) -> Result<(), Ending>
 where
     O: Open,
     B: ratatui::backend::Backend,
@@ -1028,7 +991,7 @@ where
     if let Some(Ok(event)) = &event
         && arrival::keeps_off(&mut watching.app, event, Instant::now())
     {
-        return Ok(watching);
+        return Ok(());
     }
     match event {
         // A release is the other half of a press this loop has already acted on.
@@ -1057,7 +1020,7 @@ where
             // same target) asks for no frame: a terminal reports hundreds a second.
             turns.quiet = before == watching.app.pointer.tooltip.map(|t| (t.hit, t.shown))
                 && was_over == over;
-            Ok(watching)
+            Ok(())
         }
         // Mouse support turns a position back into the intent a key asks for, and this
         // loop carries it out exactly the same way.
@@ -1077,9 +1040,9 @@ where
             // A press of a held drag's own button is its release lost on the way: let
             // the drag go where it last was before reading the press afresh.
             let lost = curve_drag::lost(&mut watching.app, &event);
-            send(lost, &mut watching).await;
+            send(lost, watching).await;
             let lost = glide::lost(&mut watching.app, &event);
-            send(lost, &mut watching).await;
+            send(lost, watching).await;
             divider::lost(&mut watching.app, &event);
             // A mouse action ends any code half typed with the keys.
             watching.app.mascot.codes.clear();
@@ -1091,17 +1054,16 @@ where
             // A press or a wheel step anywhere but on the Volume bar stops the climb.
             glide::mouse_event(&mut watching.app, event.kind, action.as_ref());
             let Some(action) = action else {
-                return Ok(watching);
+                return Ok(());
             };
             look.effects.on_key(Instant::now());
             let (mut screen, opener, mouse) = seams.split(&mut turns.hits);
             let flow = apply_action(action, opener, watching, mouse, look, &mut screen).await;
             carried(flow, &mut turns.adding)
         }
-        Some(Ok(_)) => Ok(watching),
+        Some(Ok(_)) => Ok(()),
         // Nothing left to read input from: there is no loop to keep turning.
-        Some(Err(_)) | None => Err(LoopEnd {
-            watching,
+        Some(Err(_)) | None => Err(Ending {
             code: 1,
             why: Some(INPUT_ENDED.to_string()),
         }),
@@ -1111,17 +1073,13 @@ where
 /// Folds a device update into the app, or opens the device a wait is for once it is up.
 ///
 /// A find, whether held for an open box or taken up by a switch, ends the turn before `send_held`.
-#[allow(
-    clippy::result_large_err,
-    reason = "the end carries what the loop was watching, once per run"
-)]
 async fn on_update<'p, O, B, S, M>(
     update: Result<Option<Update>, BleError>,
     seams: &mut Seams<'p, O, B, S, M>,
-    mut watching: Watching,
+    watching: &mut Watching,
     look: &Look,
     turns: &mut Turns<'p>,
-) -> Result<Watching, LoopEnd>
+) -> Result<(), Ending>
 where
     O: Open,
     B: ratatui::backend::Backend,
@@ -1129,17 +1087,17 @@ where
 {
     // With no device open the feed is the computer's, and names no device: what the daemon's
     // devices say on it belongs to none that is shown.
-    if of_a_device_not_open(&watching, &update) {
+    if of_a_device_not_open(watching, &update) {
         turns.quiet = true;
-        return Ok(watching);
+        return Ok(());
     }
     // The device a wait is for coming up is the whole of what it waits on: it is
     // opened in full, as a reconnect opens it, so its real profile and readings
     // replace the panel without a key from the user.
-    if found(&watching, &update) {
+    if found(watching, &update) {
         if watching.app.modal_open() {
             turns.found_under_box = true;
-            return Ok(watching);
+            return Ok(());
         }
         return take_up(seams, watching, look, turns).await;
     }
@@ -1153,7 +1111,7 @@ where
         )
     {
         turns.quiet = true;
-        return Ok(watching);
+        return Ok(());
     }
     let socket = watching.backend.as_ref().and_then(Backend::daemon_socket);
     match socket {
@@ -1172,19 +1130,19 @@ where
             }
             // Before anything is sent, since the screen's steps are on the other device's scale:
             // a box that is open closes with it.
-            if reads_another(&watching) {
+            if reads_another(watching) {
                 // The session's own line about it is on this very terminal, over the frame.
                 repaint(seams.terminal);
                 return switch_or_end(seams, watching, look, &mut turns.hits).await;
             }
             // The view's sets changed under the open set list: it reads the catalogue again.
             if let Some(call) = watching.app.owed_sets_call() {
-                input::start_speakers(&mut watching, call);
+                input::start_speakers(watching, call);
             }
         }
     }
-    send_held(&mut watching).await;
-    Ok(watching)
+    send_held(watching).await;
+    Ok(())
 }
 
 /// A tick ages what is on screen, and sends what the keys held back.
@@ -1203,16 +1161,12 @@ async fn on_tick(watching: &mut Watching) {
 
 /// The device list's own clock: a wait takes the device up if it is there, else the list is
 /// asked again.
-#[allow(
-    clippy::result_large_err,
-    reason = "the end carries what the loop was watching, once per run"
-)]
 async fn on_relist<'p, O, B, S, M>(
     seams: &mut Seams<'p, O, B, S, M>,
-    mut watching: Watching,
+    watching: &mut Watching,
     look: &Look,
     turns: &mut Turns<'p>,
-) -> Result<Watching, LoopEnd>
+) -> Result<(), Ending>
 where
     O: Open,
     B: ratatui::backend::Backend,
@@ -1221,26 +1175,22 @@ where
     // A wait does not rest on the feed alone: the same tick takes the subscription
     // up again while it is closed, and asks the daemon's list whether the device is
     // up, so a missed event or a daemon that restarted still ends it.
-    if waiting(&watching) && !watching.app.modal_open() && wait_over(&mut watching).await {
-        watching = take_up(seams, watching, look, turns).await?;
-    } else if relisting(&watching) {
-        relist_held(&mut watching).await;
+    if waiting(watching) && !watching.app.modal_open() && wait_over(watching).await {
+        take_up(seams, watching, look, turns).await?;
+    } else if relisting(watching) {
+        relist_held(watching).await;
     }
-    Ok(watching)
+    Ok(())
 }
 
 /// Opens the device again once a daemon that closed its connection answers, or gives it up.
-#[allow(
-    clippy::result_large_err,
-    reason = "the end carries what the loop was watching, once per run"
-)]
 async fn on_daemon_back<'p, O, B, S, M>(
     answered: bool,
     seams: &mut Seams<'p, O, B, S, M>,
-    mut watching: Watching,
+    watching: &mut Watching,
     look: &Look,
     turns: &mut Turns<'p>,
-) -> Result<Watching, LoopEnd>
+) -> Result<(), Ending>
 where
     O: Open,
     B: ratatui::backend::Backend,
@@ -1254,27 +1204,19 @@ where
     // An open begun over the connection that closed is let go: the reopen here looks afresh.
     turns.arrival = None;
     let (mut screen, opener, _) = seams.split(&mut turns.hits);
-    match daemon_back(answered, socket, opener, watching, look, &mut screen).await {
-        Flow::Continue(next) => Ok(next),
-        Flow::Adding(next) => Ok(next),
-        Flow::Ended(end) => Err(end),
-    }
+    daemon_back(answered, socket, opener, watching, look, &mut screen).await
 }
 
 /// Tells the user what a change of the computer's controls ended with, and carries out what it
 /// asks next: the question of a preset a device plays too, or the DAC's load of a preset the
 /// computer has let go of.
-#[allow(
-    clippy::result_large_err,
-    reason = "the end carries what the loop was watching, once per run"
-)]
 async fn on_computer_answer<'p, O, B, S, M>(
     answer: computer::Answer,
     seams: &mut Seams<'p, O, B, S, M>,
-    mut watching: Watching,
+    watching: &mut Watching,
     look: &mut Look,
     turns: &mut Turns<'p>,
-) -> Result<Watching, LoopEnd>
+) -> Result<(), Ending>
 where
     O: Open,
     B: ratatui::backend::Backend,
@@ -1307,17 +1249,13 @@ where
 }
 
 /// Carries out what a finished job asks of the loop.
-#[allow(
-    clippy::result_large_err,
-    reason = "the end carries what the loop was watching, once per run"
-)]
 async fn on_job_done<'p, O, B, S, M>(
     done: presets::Done,
     seams: &mut Seams<'p, O, B, S, M>,
-    mut watching: Watching,
+    watching: &mut Watching,
     look: &mut Look,
     turns: &mut Turns<'p>,
-) -> Result<Watching, LoopEnd>
+) -> Result<(), Ending>
 where
     O: Open,
     B: ratatui::backend::Backend,
@@ -1325,7 +1263,7 @@ where
     M: MouseCapture,
 {
     let (mut screen, opener, mouse) = seams.split(&mut turns.hits);
-    let intents = folded(done, opener, &mut watching);
+    let intents = folded(done, opener, watching);
     let flow = take_intents(intents, opener, watching, mouse, look, &mut screen).await;
     carried(flow, &mut turns.adding)
 }
@@ -1385,47 +1323,25 @@ fn on_capture_frames(
     landed && tick_period(&watching.app, &look.effects) == period
 }
 
-/// Whether the loop turns again, and with what it is watching now, or has ended.
-///
-/// `take_intent` and `apply_action` both take `watching` by value and hand it back inside this:
-/// `Quit` moves it into the [`LoopEnd`] it returns, which `&mut Watching` could not do, so every
-/// path hands it back one way or another rather than mutating in place.
+/// Whether the loop turns again after one key or click, or has ended.
 enum Flow {
-    /// The loop goes on, watching this.
-    Continue(Watching),
+    /// The loop goes on.
+    Continue,
     /// The loop goes on, but walks someone through adding a device first: the wizard draws on
     /// the terminal and reads the input this loop owns, so it runs between turns, not inside
     /// the arm that asked for it.
-    Adding(Watching),
+    Adding,
     /// The loop is done.
-    Ended(LoopEnd),
+    Ended(Ending),
 }
 
-/// The end a give-up key pressed during a device switch earns: the way `q` ends the loop, with
-/// whatever the switch left held handed back to be released.
-fn gave_up(watching: Watching) -> Flow {
-    Flow::Ended(LoopEnd {
-        watching,
-        code: 0,
-        why: None,
-    })
-}
-
-/// What the loop is left with after one key or click: what it watches now, or the end it
-/// earned, with `adding` raised for a walk the next turn runs first.
-///
-/// The end carries the device being watched, app and all: what makes it large. It is the
-/// loop's own way out rather than an error, and it travels once per run.
-#[allow(
-    clippy::result_large_err,
-    reason = "the end carries what the loop was watching, once per run"
-)]
-fn carried(flow: Flow, adding: &mut bool) -> Result<Watching, LoopEnd> {
+/// `flow` as a handler answers it, with `adding` raised for a walk the next turn runs first.
+fn carried(flow: Flow, adding: &mut bool) -> Result<(), Ending> {
     match flow {
-        Flow::Continue(watching) => Ok(watching),
-        Flow::Adding(watching) => {
+        Flow::Continue => Ok(()),
+        Flow::Adding => {
             *adding = true;
-            Ok(watching)
+            Ok(())
         }
         Flow::Ended(end) => Err(end),
     }

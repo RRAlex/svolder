@@ -98,7 +98,6 @@ Usage: python3 devices_popup.py chromium|firefox"""
 import json
 import os
 import signal
-import sys
 import time
 import urllib.request
 
@@ -107,6 +106,7 @@ import modal
 from modal import BODY, POSTS, STATE, THEMES, check, load, poll
 from popups import (DESK, PHONE, UNTAPPED, WARNS, by_the_menu, centre, close_popup, el, open_popup, ready,
                     rects)
+from tally import done
 
 browser = modal.browser
 NAME = 'popup-devices-set-name-field'
@@ -1170,8 +1170,7 @@ def add_back_cases():
 def main():
     if os.environ.get('DEVICES_POPUP_ONLY') == 'add_back':
         add_back_cases()
-        print(f'devices_popup.py: {modal.passed} passed, {len(modal.fails)} failed')
-        sys.exit(1 if modal.fails else 0)
+        done('devices_popup.py', timed=False)
     # each theme has a daemon of its own: a case that removes or renames a device leaves a known
     # state for the next case, never for the next theme
     for theme in THEMES:
@@ -1247,8 +1246,7 @@ def main():
                 b.close()
     finally:
         w.stop()
-    print(f'devices_popup.py: {modal.passed} passed, {len(modal.fails)} failed')
-    sys.exit(1 if modal.fails else 0)
+    done('devices_popup.py', timed=False)
 
 
 if __name__ == '__main__':

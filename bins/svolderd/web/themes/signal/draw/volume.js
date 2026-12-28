@@ -10,7 +10,7 @@
 import { shownRaw } from '../../../core/volume-ask.js';
 import { WORDS } from '../words.js';
 import { placeOpen } from '../place.js';
-import { esc } from './esc.js';
+import { esc } from '../../../core/html.js';
 import { button } from './word.js';
 
 /** The fraction of the track (0 to 1) step `raw` stands at. */

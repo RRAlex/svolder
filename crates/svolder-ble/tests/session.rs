@@ -12,29 +12,46 @@ use svolder_ble::{
     SessionConfig, Transport,
 };
 use svolder_fake::FakeDevice;
-use svolder_profiles::Registry;
+use svolder_profiles::{Profile, Registry};
 use svolder_proto::{FunctionId, Message, Passphrase, ProtoError, UnitId, Value};
 
+/// The unit id every fake device here advertises.
+const UNIT: UnitId = UnitId::new([1, 2, 3, 4, 5, 6, 7, 8]);
+
+fn builtin(name: &str) -> Profile {
+    Registry::builtin().unwrap().get(name).unwrap().clone()
+}
+
+fn code_of(digits: [u8; 4]) -> Passphrase {
+    Passphrase::from_digits(digits).unwrap()
+}
+
+/// The fake device of `profile`, on firmware 3, which takes `code`.
+fn fake_of(profile: &Profile, code: Passphrase) -> Arc<FakeTransport> {
+    Arc::new(FakeTransport::from_profile(profile, UNIT, 3, code))
+}
+
+/// A session with the device behind `fake`, which it takes for a `profile` keyed with `code`.
+fn session_over(fake: &Arc<FakeTransport>, profile: Profile, code: Passphrase) -> Session {
+    let transport = Arc::clone(fake) as Arc<dyn Transport>;
+    Session::new(transport, fake.advertisement(), profile, code)
+}
+
+/// A session with a fake Gungnir 2 whose code it holds, and the fake.
+fn gungnir() -> (Session, Arc<FakeTransport>) {
+    let profile = builtin("gungnir2-v2");
+    let pass = code_of([1, 2, 3, 4]);
+    let fake = fake_of(&profile, pass);
+    (session_over(&fake, profile, pass), fake)
+}
+
 fn gungnir_session() -> Session {
-    gungnir_session_with_device().0
+    gungnir().0
 }
 
 fn gungnir_session_with_device() -> (Session, Arc<Mutex<FakeDevice>>) {
-    let reg = Registry::builtin().unwrap();
-    let profile = reg.get("gungnir2-v2").unwrap().clone();
-    let unit = "0102030405060708".parse::<UnitId>().unwrap();
-    let pass = Passphrase::from_digits([1, 2, 3, 4]).unwrap();
-    let transport = FakeTransport::from_profile(&profile, unit, 3, pass);
-    let device = transport.device();
-    let advert = svolder_ble::Advertisement {
-        manufacturer: device.lock().unwrap().manufacturer_data(),
-        rssi: Some(-50),
-        record: None,
-    };
-    (
-        Session::new(Arc::new(transport), advert, profile, pass),
-        device,
-    )
+    let (session, fake) = gungnir();
+    (session, fake.device())
 }
 
 /// Read the firmware versions a connect asked for, which wait unread on the stream behind the
@@ -74,17 +91,11 @@ async fn connect_refreshes_state() {
 /// the machine was busy with.
 #[tokio::test(start_paused = true)]
 async fn a_device_that_never_goes_quiet_still_finishes_its_refresh() {
-    let reg = Registry::builtin().unwrap();
-    let profile = reg.get("fake-amp").unwrap().clone();
-    let unit = "0102030405060708".parse::<UnitId>().unwrap();
-    let transport = FakeTransport::from_profile(&profile, unit, 3, Passphrase::NONE);
-    let advert = Advertisement {
-        manufacturer: transport.device().lock().unwrap().manufacturer_data(),
-        rssi: Some(-50),
-        record: None,
-    };
+    let profile = builtin("fake-amp");
+    let transport = fake_of(&profile, Passphrase::NONE);
+    let advert = transport.advertisement();
     svolder_ble::drive_signal(&transport, svolder_ble::SIGNAL_PERIOD);
-    let mut s = Session::new(Arc::new(transport), advert, profile, Passphrase::NONE);
+    let mut s = Session::new(transport, advert, profile, Passphrase::NONE);
     let bound = SessionConfig::default().drain_bound;
     let started = tokio::time::Instant::now();
     // Bounded so a refresh that never ends fails here with something to read, rather than
@@ -107,17 +118,15 @@ async fn a_device_that_never_goes_quiet_still_finishes_its_refresh() {
 
 #[tokio::test(start_paused = true)]
 async fn bootloader_device_is_refused() {
-    let reg = Registry::builtin().unwrap();
-    let profile = reg.get("gungnir2-v2").unwrap().clone();
-    let unit = "0102030405060708".parse::<UnitId>().unwrap();
+    let profile = builtin("gungnir2-v2");
     // firmware_build 0 => bootloader.
-    let transport = FakeTransport::from_profile(&profile, unit, 0, Passphrase::NONE);
-    let advert = svolder_ble::Advertisement {
-        manufacturer: transport.device().lock().unwrap().manufacturer_data(),
-        rssi: None,
-        record: None,
-    };
-    let mut s = Session::new(Arc::new(transport), advert, profile, Passphrase::NONE);
+    let fake = Arc::new(FakeTransport::from_profile(
+        &profile,
+        UNIT,
+        0,
+        Passphrase::NONE,
+    ));
+    let mut s = session_over(&fake, profile, Passphrase::NONE);
     assert!(matches!(s.connect().await, Err(BleError::Bootloader)));
 }
 
@@ -163,11 +172,9 @@ impl Transport for CountingTransport {
 
 #[tokio::test(start_paused = true)]
 async fn connect_gives_up_at_the_deadline() {
-    let reg = Registry::builtin().unwrap();
-    let profile = reg.get("gungnir2-v2").unwrap().clone();
-    let unit = "0102030405060708".parse::<UnitId>().unwrap();
-    let pass = Passphrase::from_digits([1, 2, 3, 4]).unwrap();
-    let fake = FakeTransport::from_profile(&profile, unit, 3, pass);
+    let profile = builtin("gungnir2-v2");
+    let pass = code_of([1, 2, 3, 4]);
+    let fake = fake_of(&profile, pass);
     // A unit id that never matches the fake device, so every connect attempt fails.
     let mut manufacturer = fake.device().lock().unwrap().manufacturer_data();
     manufacturer.unit_id = "AABBCCDDEEFF0011".parse::<UnitId>().unwrap();
@@ -178,7 +185,7 @@ async fn connect_gives_up_at_the_deadline() {
     };
     let attempts = Arc::new(AtomicUsize::new(0));
     let transport = CountingTransport {
-        inner: Arc::new(fake),
+        inner: fake,
         attempts: Arc::clone(&attempts),
     };
     let config = SessionConfig {
@@ -257,19 +264,12 @@ async fn set_times_out_without_an_echo() {
 /// writing anything.
 #[tokio::test(start_paused = true)]
 async fn rejected_passphrase_stops_all_sending() {
-    let reg = Registry::builtin().unwrap();
-    let profile = reg.get("gungnir2-v2").unwrap().clone();
-    let unit = "0102030405060708".parse::<UnitId>().unwrap();
-    let device_pass = Passphrase::from_digits([1, 2, 3, 4]).unwrap();
-    let session_pass = Passphrase::from_digits([9, 9, 9, 9]).unwrap();
-    let transport = FakeTransport::from_profile(&profile, unit, 3, device_pass);
+    let profile = builtin("gungnir2-v2");
+    let device_pass = code_of([1, 2, 3, 4]);
+    let session_pass = code_of([9, 9, 9, 9]);
+    let transport = fake_of(&profile, device_pass);
     let device = transport.device();
-    let advert = svolder_ble::Advertisement {
-        manufacturer: device.lock().unwrap().manufacturer_data(),
-        rssi: Some(-50),
-        record: None,
-    };
-    let mut s = Session::new(Arc::new(transport), advert, profile, session_pass);
+    let mut s = session_over(&transport, profile, session_pass);
     let connected = s.connect().await;
     assert!(connected.is_ok(), "connect returned {connected:?}");
     assert!(s.state().passphrase_rejected());
@@ -296,7 +296,7 @@ async fn rejected_passphrase_stops_all_sending() {
 /// backoff-and-retry path can be exercised end to end (as opposed to `connect_gives_up_at_the_deadline`,
 /// which never succeeds at all).
 struct Flaky {
-    inner: FakeTransport,
+    inner: Arc<FakeTransport>,
     fails: usize,
     seen: AtomicUsize,
 }
@@ -318,16 +318,10 @@ impl Transport for Flaky {
 
 #[tokio::test(start_paused = true)]
 async fn connect_retries_until_it_succeeds() {
-    let reg = Registry::builtin().unwrap();
-    let profile = reg.get("gungnir2-v2").unwrap().clone();
-    let unit = "0102030405060708".parse::<UnitId>().unwrap();
-    let pass = Passphrase::from_digits([1, 2, 3, 4]).unwrap();
-    let inner = FakeTransport::from_profile(&profile, unit, 3, pass);
-    let advert = Advertisement {
-        manufacturer: inner.device().lock().unwrap().manufacturer_data(),
-        rssi: None,
-        record: None,
-    };
+    let profile = builtin("gungnir2-v2");
+    let pass = code_of([1, 2, 3, 4]);
+    let inner = fake_of(&profile, pass);
+    let advert = inner.advertisement();
     let flaky = Flaky {
         inner,
         fails: 2,
@@ -374,16 +368,10 @@ async fn watch_yields_a_status_then_survives_a_set() {
 /// stale.
 #[tokio::test(start_paused = true)]
 async fn next_status_reconnects_after_the_link_is_severed() {
-    let reg = Registry::builtin().unwrap();
-    let profile = reg.get("gungnir2-v2").unwrap().clone();
-    let unit = "0102030405060708".parse::<UnitId>().unwrap();
-    let pass = Passphrase::from_digits([1, 2, 3, 4]).unwrap();
-    let fake = Arc::new(FakeTransport::from_profile(&profile, unit, 3, pass));
-    let advert = Advertisement {
-        manufacturer: fake.device().lock().unwrap().manufacturer_data(),
-        rssi: Some(-50),
-        record: None,
-    };
+    let profile = builtin("gungnir2-v2");
+    let pass = code_of([1, 2, 3, 4]);
+    let fake = fake_of(&profile, pass);
+    let advert = fake.advertisement();
     let attempts = Arc::new(AtomicUsize::new(0));
     let transport = CountingTransport {
         inner: Arc::clone(&fake),
@@ -415,22 +403,7 @@ async fn next_status_reconnects_after_the_link_is_severed() {
 /// connection error instead of silently succeeding.
 #[tokio::test(start_paused = true)]
 async fn write_after_sever_reports_a_connection_error() {
-    let reg = Registry::builtin().unwrap();
-    let profile = reg.get("gungnir2-v2").unwrap().clone();
-    let unit = "0102030405060708".parse::<UnitId>().unwrap();
-    let pass = Passphrase::from_digits([1, 2, 3, 4]).unwrap();
-    let fake = Arc::new(FakeTransport::from_profile(&profile, unit, 3, pass));
-    let advert = Advertisement {
-        manufacturer: fake.device().lock().unwrap().manufacturer_data(),
-        rssi: Some(-50),
-        record: None,
-    };
-    let mut s = Session::new(
-        Arc::clone(&fake) as Arc<dyn Transport>,
-        advert,
-        profile,
-        pass,
-    );
+    let (mut s, fake) = gungnir();
     s.connect().await.unwrap();
     fake.sever();
     let err = s
@@ -528,22 +501,7 @@ async fn recv_hands_out_what_set_folded_but_did_not_return() {
 /// owning the session decides when to reconnect, outside its `select!`.
 #[tokio::test(start_paused = true)]
 async fn recv_ends_when_the_link_is_severed() {
-    let reg = Registry::builtin().unwrap();
-    let profile = reg.get("gungnir2-v2").unwrap().clone();
-    let unit = "0102030405060708".parse::<UnitId>().unwrap();
-    let pass = Passphrase::from_digits([1, 2, 3, 4]).unwrap();
-    let fake = Arc::new(FakeTransport::from_profile(&profile, unit, 3, pass));
-    let advert = Advertisement {
-        manufacturer: fake.device().lock().unwrap().manufacturer_data(),
-        rssi: Some(-50),
-        record: None,
-    };
-    let mut s = Session::new(
-        Arc::clone(&fake) as Arc<dyn Transport>,
-        advert,
-        profile,
-        pass,
-    );
+    let (mut s, fake) = gungnir();
     s.connect().await.unwrap();
     hear_firmware(&mut s).await;
     fake.sever();
@@ -560,23 +518,11 @@ async fn recv_ends_when_the_link_is_severed() {
 /// new one is in use.
 #[tokio::test(start_paused = true)]
 async fn set_passphrase_switches_the_code_later_frames_use() {
-    let reg = Registry::builtin().unwrap();
-    let profile = reg.get("gungnir2-v2").unwrap().clone();
-    let unit = "0102030405060708".parse::<UnitId>().unwrap();
-    let old = Passphrase::from_digits([1, 2, 3, 4]).unwrap();
-    let new = Passphrase::from_digits([5, 6, 7, 8]).unwrap();
-    let fake = Arc::new(FakeTransport::from_profile(&profile, unit, 3, old));
-    let advert = Advertisement {
-        manufacturer: fake.device().lock().unwrap().manufacturer_data(),
-        rssi: Some(-50),
-        record: None,
-    };
-    let mut s = Session::new(
-        Arc::clone(&fake) as Arc<dyn Transport>,
-        advert.clone(),
-        profile.clone(),
-        old,
-    );
+    let profile = builtin("gungnir2-v2");
+    let old = code_of([1, 2, 3, 4]);
+    let new = code_of([5, 6, 7, 8]);
+    let fake = fake_of(&profile, old);
+    let mut s = session_over(&fake, profile.clone(), old);
     s.connect().await.unwrap();
     // The fake answers a 250 command by changing its own passphrase, with no status back.
     s.set_no_wait(Message::command(
@@ -593,12 +539,7 @@ async fn set_passphrase_switches_the_code_later_frames_use() {
     assert_eq!(confirmed.value, Value::U8(4));
 
     // A session still encoding with the old code is refused by the same device.
-    let mut stale = Session::new(
-        Arc::clone(&fake) as Arc<dyn Transport>,
-        advert,
-        profile,
-        old,
-    );
+    let mut stale = session_over(&fake, profile, old);
     stale.connect().await.unwrap();
     assert!(stale.state().passphrase_rejected());
 }
@@ -607,23 +548,11 @@ async fn set_passphrase_switches_the_code_later_frames_use() {
 /// one; the corrected code is tried on the very next write rather than after the link drops.
 #[tokio::test(start_paused = true)]
 async fn a_corrected_passphrase_is_tried_on_the_next_write() {
-    let reg = Registry::builtin().unwrap();
-    let profile = reg.get("gungnir2-v2").unwrap().clone();
-    let unit = "0102030405060708".parse::<UnitId>().unwrap();
-    let right = Passphrase::from_digits([1, 2, 3, 4]).unwrap();
-    let wrong = Passphrase::from_digits([9, 9, 9, 9]).unwrap();
-    let fake = Arc::new(FakeTransport::from_profile(&profile, unit, 3, right));
-    let advert = Advertisement {
-        manufacturer: fake.device().lock().unwrap().manufacturer_data(),
-        rssi: Some(-50),
-        record: None,
-    };
-    let mut s = Session::new(
-        Arc::clone(&fake) as Arc<dyn Transport>,
-        advert,
-        profile,
-        wrong,
-    );
+    let profile = builtin("gungnir2-v2");
+    let right = code_of([1, 2, 3, 4]);
+    let wrong = code_of([9, 9, 9, 9]);
+    let fake = fake_of(&profile, right);
+    let mut s = session_over(&fake, profile, wrong);
 
     // The refresh a connect ends with already carries the wrong code, so the device has
     // turned this session down before a caller writes anything.
@@ -659,24 +588,12 @@ async fn a_corrected_passphrase_is_tried_on_the_next_write() {
 /// `refused_is_about_the_link_held_now` in `episode.rs`).
 #[tokio::test(start_paused = true)]
 async fn the_same_passphrase_again_is_no_remedy_for_a_refusal() {
-    let reg = Registry::builtin().unwrap();
-    let profile = reg.get("gungnir2-v2").unwrap().clone();
-    let unit = "0102030405060708".parse::<UnitId>().unwrap();
-    let right = Passphrase::from_digits([1, 2, 3, 4]).unwrap();
-    let wrong = Passphrase::from_digits([9, 9, 9, 9]).unwrap();
-    let fake = Arc::new(FakeTransport::from_profile(&profile, unit, 3, right));
+    let profile = builtin("gungnir2-v2");
+    let right = code_of([1, 2, 3, 4]);
+    let wrong = code_of([9, 9, 9, 9]);
+    let fake = fake_of(&profile, right);
     let device = fake.device();
-    let advert = Advertisement {
-        manufacturer: device.lock().unwrap().manufacturer_data(),
-        rssi: Some(-50),
-        record: None,
-    };
-    let mut s = Session::new(
-        Arc::clone(&fake) as Arc<dyn Transport>,
-        advert,
-        profile,
-        wrong,
-    );
+    let mut s = session_over(&fake, profile, wrong);
     s.connect().await.unwrap();
     assert!(s.state().passphrase_rejected());
     let seen = device.lock().unwrap().commands_seen();
@@ -709,7 +626,7 @@ async fn the_same_passphrase_again_is_no_remedy_for_a_refusal() {
 /// immediately, so a test can force a well-connected session's *next* reconnect attempt to
 /// fail without otherwise touching the underlying fake device.
 struct FailAfterFirst {
-    inner: FakeTransport,
+    inner: Arc<FakeTransport>,
     fail_next: Arc<AtomicBool>,
 }
 
@@ -733,16 +650,10 @@ impl Transport for FailAfterFirst {
 /// connection, so a failure here leaves `is_stale()` true and no link to write through.
 #[tokio::test(start_paused = true)]
 async fn failed_reconnect_leaves_state_stale() {
-    let reg = Registry::builtin().unwrap();
-    let profile = reg.get("gungnir2-v2").unwrap().clone();
-    let unit = "0102030405060708".parse::<UnitId>().unwrap();
-    let pass = Passphrase::from_digits([1, 2, 3, 4]).unwrap();
-    let inner = FakeTransport::from_profile(&profile, unit, 3, pass);
-    let advert = Advertisement {
-        manufacturer: inner.device().lock().unwrap().manufacturer_data(),
-        rssi: Some(-50),
-        record: None,
-    };
+    let profile = builtin("gungnir2-v2");
+    let pass = code_of([1, 2, 3, 4]);
+    let inner = fake_of(&profile, pass);
+    let advert = inner.advertisement();
     let fail_next = Arc::new(AtomicBool::new(false));
     let transport = FailAfterFirst {
         inner,
@@ -801,16 +712,10 @@ impl Transport for NeverAnswers {
 /// who may stop driving the runtime.
 #[tokio::test(start_paused = true)]
 async fn a_connect_that_runs_out_its_deadline_settles_the_transport() {
-    let reg = Registry::builtin().unwrap();
-    let profile = reg.get("gungnir2-v2").unwrap().clone();
-    let unit = "0102030405060708".parse::<UnitId>().unwrap();
-    let pass = Passphrase::from_digits([1, 2, 3, 4]).unwrap();
-    let fake = Arc::new(FakeTransport::from_profile(&profile, unit, 3, pass));
-    let advert = Advertisement {
-        manufacturer: fake.device().lock().unwrap().manufacturer_data(),
-        rssi: Some(-50),
-        record: None,
-    };
+    let profile = builtin("gungnir2-v2");
+    let pass = code_of([1, 2, 3, 4]);
+    let fake = fake_of(&profile, pass);
+    let advert = fake.advertisement();
     let config = SessionConfig {
         connect_deadline: Duration::from_millis(50),
         close_grace: Duration::from_millis(10),
@@ -828,7 +733,7 @@ async fn a_connect_that_runs_out_its_deadline_settles_the_transport() {
     );
     assert_eq!(
         fake.settled(),
-        [unit],
+        [UNIT],
         "the give-up settled another device or none"
     );
 }
@@ -837,22 +742,7 @@ async fn a_connect_that_runs_out_its_deadline_settles_the_transport() {
 /// waits for the transport the same way.
 #[tokio::test(start_paused = true)]
 async fn close_settles_the_transport() {
-    let reg = Registry::builtin().unwrap();
-    let profile = reg.get("gungnir2-v2").unwrap().clone();
-    let unit = "0102030405060708".parse::<UnitId>().unwrap();
-    let pass = Passphrase::from_digits([1, 2, 3, 4]).unwrap();
-    let fake = Arc::new(FakeTransport::from_profile(&profile, unit, 3, pass));
-    let advert = Advertisement {
-        manufacturer: fake.device().lock().unwrap().manufacturer_data(),
-        rssi: Some(-50),
-        record: None,
-    };
-    let mut s = Session::new(
-        Arc::clone(&fake) as Arc<dyn Transport>,
-        advert,
-        profile,
-        pass,
-    );
+    let (mut s, fake) = gungnir();
     s.connect().await.unwrap();
     assert_eq!(fake.settles(), 0, "connecting settles nothing by itself");
 
@@ -860,7 +750,7 @@ async fn close_settles_the_transport() {
     assert_eq!(fake.settles(), 1, "close asked the transport to settle");
     assert_eq!(
         fake.settled(),
-        [unit],
+        [UNIT],
         "close settled another device or none"
     );
 }
@@ -886,22 +776,17 @@ auto_off = true
 
 const TEMPERATURE: FunctionId = FunctionId::two(21, 1);
 
+fn auto_off_profile() -> Profile {
+    let reg = Registry::from_sources(vec![("auto-off".into(), AUTO_OFF_PROFILE.into())]).unwrap();
+    reg.get("auto-off").unwrap().clone()
+}
+
 /// A session over a fake whose profile has an `auto_off` readout on `21.1`.
 fn auto_off_session() -> (Session, Arc<Mutex<FakeDevice>>) {
-    let reg = Registry::from_sources(vec![("auto-off".into(), AUTO_OFF_PROFILE.into())]).unwrap();
-    let profile = reg.get("auto-off").unwrap().clone();
-    let unit = "0102030405060708".parse::<UnitId>().unwrap();
-    let transport = FakeTransport::from_profile(&profile, unit, 3, Passphrase::NONE);
+    let profile = auto_off_profile();
+    let transport = fake_of(&profile, Passphrase::NONE);
     let device = transport.device();
-    let advert = Advertisement {
-        manufacturer: device.lock().unwrap().manufacturer_data(),
-        rssi: Some(-50),
-        record: None,
-    };
-    (
-        Session::new(Arc::new(transport), advert, profile, Passphrase::NONE),
-        device,
-    )
+    (session_over(&transport, profile, Passphrase::NONE), device)
 }
 
 /// The next status from `recv`, or a failure if none arrives within a virtual second.
@@ -1036,19 +921,11 @@ async fn dropping_recv_loses_no_status_and_repeats_no_reply() {
 /// passphrase change between the report and the flush reaches the device in the reply.
 #[tokio::test(start_paused = true)]
 async fn a_reply_carries_the_passphrase_held_when_it_is_written() {
-    let reg = Registry::from_sources(vec![("auto-off".into(), AUTO_OFF_PROFILE.into())]).unwrap();
-    let profile = reg.get("auto-off").unwrap().clone();
-    let unit = "0102030405060708".parse::<UnitId>().unwrap();
-    let pass = Passphrase::from_digits([1, 2, 3, 4]).unwrap();
-    let other = Passphrase::from_digits([9, 9, 9, 9]).unwrap();
-    let transport = FakeTransport::from_profile(&profile, unit, 3, pass);
-    let device = transport.device();
-    let advert = Advertisement {
-        manufacturer: device.lock().unwrap().manufacturer_data(),
-        rssi: Some(-50),
-        record: None,
-    };
-    let mut s = Session::new(Arc::new(transport), advert, profile, pass);
+    let profile = auto_off_profile();
+    let pass = code_of([1, 2, 3, 4]);
+    let other = code_of([9, 9, 9, 9]);
+    let transport = fake_of(&profile, pass);
+    let mut s = session_over(&transport, profile, pass);
     s.connect().await.unwrap();
 
     s.set_no_wait(Message::command(TEMPERATURE, Value::Bool(true)))
@@ -1067,7 +944,7 @@ async fn a_reply_carries_the_passphrase_held_when_it_is_written() {
 /// Wraps a `FakeTransport` so that its `fail_at`th write on the link fails, counting from the
 /// first write after the connect's refresh.
 struct FailingWrite {
-    inner: FakeTransport,
+    inner: Arc<FakeTransport>,
     writes: Arc<AtomicUsize>,
     fail_at: usize,
 }
@@ -1117,15 +994,9 @@ impl Link for FailingLink {
 /// reports that.
 #[tokio::test(start_paused = true)]
 async fn a_failed_reply_write_does_not_fail_a_confirmed_set() {
-    let reg = Registry::from_sources(vec![("auto-off".into(), AUTO_OFF_PROFILE.into())]).unwrap();
-    let profile = reg.get("auto-off").unwrap().clone();
-    let unit = "0102030405060708".parse::<UnitId>().unwrap();
-    let inner = FakeTransport::from_profile(&profile, unit, 3, Passphrase::NONE);
-    let advert = Advertisement {
-        manufacturer: inner.device().lock().unwrap().manufacturer_data(),
-        rssi: Some(-50),
-        record: None,
-    };
+    let profile = auto_off_profile();
+    let inner = fake_of(&profile, Passphrase::NONE);
+    let advert = inner.advertisement();
     // Writes: 1 the refresh, 2 the user's command, 3 the reply.
     let transport = FailingWrite {
         inner,
@@ -1250,24 +1121,14 @@ struct Rig {
 }
 
 fn rig_with(name: &str, device_pass: Passphrase, session_pass: Passphrase) -> Rig {
-    let reg = Registry::builtin().unwrap();
-    rig_for(reg.get(name).unwrap().clone(), device_pass, session_pass)
+    rig_for(builtin(name), device_pass, session_pass)
 }
 
-fn rig_for(
-    profile: svolder_profiles::Profile,
-    device_pass: Passphrase,
-    session_pass: Passphrase,
-) -> Rig {
-    let unit = "0102030405060708".parse::<UnitId>().unwrap();
-    let fake = Arc::new(FakeTransport::from_profile(&profile, unit, 3, device_pass));
+fn rig_for(profile: Profile, device_pass: Passphrase, session_pass: Passphrase) -> Rig {
+    let fake = fake_of(&profile, device_pass);
     let device = fake.device();
     let knobs = Arc::new(Knobs::default());
-    let advert = Advertisement {
-        manufacturer: device.lock().unwrap().manufacturer_data(),
-        rssi: Some(-50),
-        record: None,
-    };
+    let advert = fake.advertisement();
     let transport = Arc::new(KnobTransport {
         inner: Arc::clone(&fake),
         knobs: Arc::clone(&knobs),
@@ -1610,8 +1471,8 @@ async fn dropping_recv_inside_the_refresh_write_keeps_track_of_it() {
 /// frame that carries the refusal, and not for one after it.
 #[tokio::test(start_paused = true)]
 async fn nothing_is_written_while_the_passphrase_is_refused() {
-    let right = Passphrase::from_digits([1, 2, 3, 4]).unwrap();
-    let wrong = Passphrase::from_digits([9, 9, 9, 9]).unwrap();
+    let right = code_of([1, 2, 3, 4]);
+    let wrong = code_of([9, 9, 9, 9]);
     let mut r = rig_with("freya2", right, wrong);
     r.session.connect().await.unwrap();
     assert!(r.session.state().passphrase_rejected());
@@ -1758,8 +1619,8 @@ async fn the_wait_for_a_burst_that_never_ends_is_bounded_and_not_the_sets_timeou
 /// connect never read is read.
 #[tokio::test(start_paused = true)]
 async fn a_corrected_passphrase_refreshes_the_device() {
-    let right = Passphrase::from_digits([1, 2, 3, 4]).unwrap();
-    let wrong = Passphrase::from_digits([9, 9, 9, 9]).unwrap();
+    let right = code_of([1, 2, 3, 4]);
+    let wrong = code_of([9, 9, 9, 9]);
     let mut r = rig_with("freya2", right, wrong);
     r.session.connect().await.unwrap();
     assert!(r.session.state().passphrase_rejected());
@@ -1781,8 +1642,8 @@ async fn a_corrected_passphrase_refreshes_the_device() {
 /// session does.
 #[tokio::test(start_paused = true)]
 async fn a_set_after_a_corrected_passphrase_writes_the_refresh_first() {
-    let right = Passphrase::from_digits([1, 2, 3, 4]).unwrap();
-    let wrong = Passphrase::from_digits([9, 9, 9, 9]).unwrap();
+    let right = code_of([1, 2, 3, 4]);
+    let wrong = code_of([9, 9, 9, 9]);
     let mut r = rig_with("freya2", right, wrong);
     r.session.connect().await.unwrap();
     let base = r.commands();
@@ -1800,9 +1661,9 @@ async fn a_set_after_a_corrected_passphrase_writes_the_refresh_first() {
 /// again, and a change on a session that was not refused, write nothing.
 #[tokio::test(start_paused = true)]
 async fn only_a_changed_code_that_lifts_a_refusal_earns_a_refresh() {
-    let right = Passphrase::from_digits([1, 2, 3, 4]).unwrap();
-    let wrong = Passphrase::from_digits([9, 9, 9, 9]).unwrap();
-    let wronger = Passphrase::from_digits([8, 8, 8, 8]).unwrap();
+    let right = code_of([1, 2, 3, 4]);
+    let wrong = code_of([9, 9, 9, 9]);
+    let wronger = code_of([8, 8, 8, 8]);
     let mut r = rig_with("freya2", right, wrong);
     r.session.connect().await.unwrap();
     let base = r.commands();
@@ -1835,8 +1696,8 @@ async fn only_a_changed_code_that_lifts_a_refusal_earns_a_refresh() {
 /// With no link up, a corrected code owes nothing: the connect that comes refreshes anyway.
 #[tokio::test(start_paused = true)]
 async fn a_corrected_code_with_no_link_owes_nothing() {
-    let right = Passphrase::from_digits([1, 2, 3, 4]).unwrap();
-    let wrong = Passphrase::from_digits([9, 9, 9, 9]).unwrap();
+    let right = code_of([1, 2, 3, 4]);
+    let wrong = code_of([9, 9, 9, 9]);
     let mut r = rig_with("freya2", right, wrong);
     r.session.connect().await.unwrap();
     r.session.close().await;
@@ -1949,11 +1810,7 @@ async fn the_connect_burst_shows_the_code_works() {
 /// A refresh the device refused shows nothing: the code is not accepted, and stays so.
 #[tokio::test(start_paused = true)]
 async fn a_refused_burst_does_not_show_the_code_works() {
-    let mut r = rig_with(
-        "gungnir2-v2",
-        Passphrase::from_digits([1, 2, 3, 4]).unwrap(),
-        Passphrase::from_digits([9, 9, 9, 9]).unwrap(),
-    );
+    let mut r = rig_with("gungnir2-v2", code_of([1, 2, 3, 4]), code_of([9, 9, 9, 9]));
     r.session.connect().await.unwrap();
     assert!(r.session.state().passphrase_rejected());
     assert!(!r.session.code_accepted());
@@ -1966,9 +1823,9 @@ async fn a_set_echo_shows_the_code_works_and_a_new_code_starts_over() {
     let mut s = gungnir_session();
     s.connect().await.unwrap();
     assert!(s.code_accepted());
-    s.set_passphrase(Passphrase::from_digits([5, 5, 5, 5]).unwrap());
+    s.set_passphrase(code_of([5, 5, 5, 5]));
     assert!(!s.code_accepted(), "a different code is not yet answered");
-    s.set_passphrase(Passphrase::from_digits([1, 2, 3, 4]).unwrap());
+    s.set_passphrase(code_of([1, 2, 3, 4]));
     assert!(!s.code_accepted(), "the proof for the old code is gone");
     s.set(Message::command(FunctionId::one(2), Value::U8(4)))
         .await
@@ -1981,20 +1838,9 @@ async fn a_set_echo_shows_the_code_works_and_a_new_code_starts_over() {
 #[tokio::test(start_paused = true)]
 async fn a_status_the_device_volunteers_does_not_show_the_code_works() {
     let profile = Registry::generic(2);
-    let unit = "0102030405060708".parse::<UnitId>().unwrap();
-    let pass = Passphrase::from_digits([1, 2, 3, 4]).unwrap();
-    let fake = Arc::new(FakeTransport::from_profile(&profile, unit, 3, pass));
-    let advert = Advertisement {
-        manufacturer: fake.device().lock().unwrap().manufacturer_data(),
-        rssi: Some(-50),
-        record: None,
-    };
-    let mut s = Session::new(
-        Arc::clone(&fake) as Arc<dyn Transport>,
-        advert,
-        profile,
-        pass,
-    );
+    let pass = code_of([1, 2, 3, 4]);
+    let fake = fake_of(&profile, pass);
+    let mut s = session_over(&fake, profile, pass);
     s.connect().await.unwrap();
     assert!(
         !s.code_accepted(),
@@ -2011,20 +1857,9 @@ async fn a_status_the_device_volunteers_does_not_show_the_code_works() {
 #[tokio::test(start_paused = true)]
 async fn a_new_connect_starts_the_proof_over() {
     let profile = Registry::generic(2);
-    let unit = "0102030405060708".parse::<UnitId>().unwrap();
-    let pass = Passphrase::from_digits([1, 2, 3, 4]).unwrap();
-    let fake = Arc::new(FakeTransport::from_profile(&profile, unit, 3, pass));
-    let advert = Advertisement {
-        manufacturer: fake.device().lock().unwrap().manufacturer_data(),
-        rssi: Some(-50),
-        record: None,
-    };
-    let mut s = Session::new(
-        Arc::clone(&fake) as Arc<dyn Transport>,
-        advert,
-        profile,
-        pass,
-    );
+    let pass = code_of([1, 2, 3, 4]);
+    let fake = fake_of(&profile, pass);
+    let mut s = session_over(&fake, profile, pass);
     s.connect().await.unwrap();
     s.set(Message::command(FunctionId::one(10), Value::U8(90)))
         .await
@@ -2042,8 +1877,7 @@ async fn the_burst_a_wake_brings_shows_the_code_works() {
     r.session.connect().await.unwrap();
     r.power(false).await;
     // A different code and back: the proof of the connect is gone.
-    r.session
-        .set_passphrase(Passphrase::from_digits([5, 5, 5, 5]).unwrap());
+    r.session.set_passphrase(code_of([5, 5, 5, 5]));
     r.session.set_passphrase(Passphrase::NONE);
     assert!(!r.session.code_accepted());
     r.power(true).await;
@@ -2054,25 +1888,7 @@ async fn the_burst_a_wake_brings_shows_the_code_works() {
 /// accessor does not claim a code the device has just turned down.
 #[tokio::test(start_paused = true)]
 async fn a_refusal_after_a_proof_ends_it() {
-    let profile = Registry::builtin()
-        .unwrap()
-        .get("gungnir2-v2")
-        .unwrap()
-        .clone();
-    let unit = "0102030405060708".parse::<UnitId>().unwrap();
-    let pass = Passphrase::from_digits([1, 2, 3, 4]).unwrap();
-    let fake = Arc::new(FakeTransport::from_profile(&profile, unit, 3, pass));
-    let advert = Advertisement {
-        manufacturer: fake.device().lock().unwrap().manufacturer_data(),
-        rssi: Some(-50),
-        record: None,
-    };
-    let mut s = Session::new(
-        Arc::clone(&fake) as Arc<dyn Transport>,
-        advert,
-        profile,
-        pass,
-    );
+    let (mut s, fake) = gungnir();
     s.connect().await.unwrap();
     assert!(s.code_accepted());
     hear_firmware(&mut s).await;
@@ -2089,17 +1905,9 @@ async fn a_refusal_after_a_proof_ends_it() {
 /// names is still read.
 #[tokio::test(start_paused = true)]
 async fn functions_the_profile_does_not_name_are_kept_up_to_a_bound() {
-    let reg = Registry::builtin().unwrap();
-    let profile = reg.get("gungnir2-v2").unwrap().clone();
-    let transport = Arc::new(FakeTransport::from_profile(
-        &profile,
-        "0102030405060708".parse::<UnitId>().unwrap(),
-        3,
-        Passphrase::NONE,
-    ));
-    let advert = transport.advertisement();
-    let shared = Arc::clone(&transport) as Arc<dyn Transport>;
-    let mut s = Session::new(shared, advert, profile, Passphrase::NONE);
+    let profile = builtin("gungnir2-v2");
+    let transport = fake_of(&profile, Passphrase::NONE);
+    let mut s = session_over(&transport, profile, Passphrase::NONE);
     s.connect().await.unwrap();
     hear_firmware(&mut s).await;
     let before = s.state().messages().count();
@@ -2136,15 +1944,17 @@ async fn functions_the_profile_does_not_name_are_kept_up_to_a_bound() {
 /// A session made from an advertisement of `product`, connected to the fake Gungnir 2 with
 /// [`Session::connect_as`]: the session, and the product ids `choose` was asked about.
 async fn connected_as(product: u16, code: Passphrase) -> (Session, Vec<u16>) {
-    let reg = Registry::builtin().unwrap();
-    let own = reg.get("gungnir2-v2").unwrap().clone();
-    let pass = Passphrase::from_digits([1, 2, 3, 4]).unwrap();
-    let unit = "0102030405060708".parse::<UnitId>().unwrap();
-    let transport = FakeTransport::from_profile(&own, unit, 3, pass);
+    let own = builtin("gungnir2-v2");
+    let pass = code_of([1, 2, 3, 4]);
+    let transport = fake_of(&own, pass);
     let mut advert = transport.advertisement();
     advert.manufacturer.product_id = product;
-    let heard = reg.select(product, 3).unwrap().clone();
-    let mut session = Session::new(Arc::new(transport), advert, heard, code);
+    let heard = Registry::builtin()
+        .unwrap()
+        .select(product, 3)
+        .unwrap()
+        .clone();
+    let mut session = Session::new(transport, advert, heard, code);
     let mut asked = Vec::new();
     session
         .connect_as(|advert| {
@@ -2161,15 +1971,14 @@ async fn connected_as(product: u16, code: Passphrase) -> (Session, Vec<u16>) {
 /// what the refresh waits for and the code it is written under are already the device's.
 #[tokio::test(start_paused = true)]
 async fn a_connect_goes_by_the_advertisement_of_the_device_it_reached() {
-    let code = |digits| Passphrase::from_digits(digits).unwrap();
-    let (session, asked) = connected_as(2, code([1, 2, 3, 4])).await;
+    let (session, asked) = connected_as(2, code_of([1, 2, 3, 4])).await;
     assert_eq!(
         asked, [0; 0],
         "the device that was heard is the one reached"
     );
     assert!(session.code_accepted());
 
-    let (session, asked) = connected_as(19, code([9, 9, 9, 9])).await;
+    let (session, asked) = connected_as(19, code_of([9, 9, 9, 9])).await;
     assert_eq!(asked, [2]);
     assert_eq!(session.profile().name, "gungnir2-v2");
     assert_eq!(session.advertisement().manufacturer.product_id, 2);
@@ -2178,18 +1987,9 @@ async fn a_connect_goes_by_the_advertisement_of_the_device_it_reached() {
 
 /// A session on the `auto-off` profile over a fake that says what the test pushes.
 async fn pushed_session() -> (Session, Arc<FakeTransport>) {
-    let reg = Registry::from_sources(vec![("auto-off".into(), AUTO_OFF_PROFILE.into())]).unwrap();
-    let profile = reg.get("auto-off").unwrap().clone();
-    let unit = "0102030405060708".parse::<UnitId>().unwrap();
-    let transport = Arc::new(FakeTransport::from_profile(
-        &profile,
-        unit,
-        3,
-        Passphrase::NONE,
-    ));
-    let advert = transport.advertisement();
-    let shared = Arc::clone(&transport) as Arc<dyn Transport>;
-    let mut s = Session::new(shared, advert, profile, Passphrase::NONE);
+    let profile = auto_off_profile();
+    let transport = fake_of(&profile, Passphrase::NONE);
+    let mut s = session_over(&transport, profile, Passphrase::NONE);
     s.connect().await.unwrap();
     (s, transport)
 }
@@ -2244,16 +2044,14 @@ async fn a_flood_of_auto_off_reports_leaves_no_backlog() {
 /// and the device's own to tell apart: the profile is chosen again all the same, once.
 #[tokio::test(start_paused = true)]
 async fn a_connect_goes_by_an_advertisement_heard_since_the_profile_was_chosen() {
-    let reg = Registry::builtin().unwrap();
-    let own = reg.get("gungnir2-v2").unwrap().clone();
-    let pass = Passphrase::from_digits([1, 2, 3, 4]).unwrap();
-    let unit = "0102030405060708".parse::<UnitId>().unwrap();
-    let transport = FakeTransport::from_profile(&own, unit, 3, pass);
+    let own = builtin("gungnir2-v2");
+    let pass = code_of([1, 2, 3, 4]);
+    let transport = fake_of(&own, pass);
     let real = transport.advertisement();
     let mut stray = real.clone();
     stray.manufacturer.product_id = 19;
-    let heard = reg.select(19, 3).unwrap().clone();
-    let mut session = Session::new(Arc::new(transport), stray, heard, pass);
+    let heard = Registry::builtin().unwrap().select(19, 3).unwrap().clone();
+    let mut session = Session::new(transport, stray, heard, pass);
     session.set_advertisement(real);
     for asked_for in [vec![2], vec![]] {
         let mut asked = Vec::new();

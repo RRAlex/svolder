@@ -4,6 +4,7 @@
 //! The rates and shapes at which the stage can play, against a dense evaluation.
 
 use super::*;
+use crate::eq::lab::summed_db;
 
 /// The coefficients `[b0, b1, b2, a1, a2]` of one held filter from the audio-EQ cookbook,
 /// written out here and divided by `a0`, then rounded to f32 as PipeWire runs them.
@@ -58,25 +59,6 @@ fn played_coefficients(filter: &SourceFilter, rate_hz: u32) -> [f64; 5] {
 /// Whether the poles of `1 + a1 z^-1 + a2 z^-2` are inside the unit circle.
 fn is_stable(c: &[f64; 5]) -> bool {
     c[4].abs() < 1.0 && c[3].abs() < 1.0 + c[4]
-}
-
-/// The sum in dB of the filters' responses at `w`, by `|p0 + p1 z + p2 z^2|^2` written in
-/// `sin^2(w/2)` below half of Nyquist's w and in `cos^2(w/2)` above.
-fn summed_db(sets: &[[f64; 5]], w: f64) -> f64 {
-    let (sign, x) = match w <= std::f64::consts::FRAC_PI_2 {
-        true => (1.0, (w / 2.0).sin().powi(2)),
-        false => (-1.0, (w / 2.0).cos().powi(2)),
-    };
-    let power = |p: [f64; 3]| {
-        let sum = p[0] + p[1] + p[2];
-        sum * sum - 4.0 * (p[0] * p[1] + 4.0 * p[0] * p[2] + p[1] * p[2]) * x
-            + 16.0 * p[0] * p[2] * x * x
-    };
-    sets.iter()
-        .map(|c| {
-            10.0 * (power([c[0], sign * c[1], c[2]]) / power([1.0, sign * c[3], c[4]])).log10()
-        })
-        .sum()
 }
 
 /// The highest the played (f32) filters rise anywhere from 0.01 Hz to Nyquist, DC and Nyquist
@@ -529,4 +511,72 @@ fn the_coefficient_refusal_names_the_point_and_does_not_call_a_peak_a_shelf() {
         "{failure}"
     );
     assert!(!failure.what.contains("shelf") && !failure.what.contains("filter"));
+}
+
+#[test]
+fn a_narrow_boost_between_two_grid_points_is_measured_at_its_true_height() {
+    let grid = response::log_freqs(1024);
+    let k = grid.iter().position(|f| *f > 13_500.0).unwrap();
+    let centre = (grid[k] * grid[k + 1]).sqrt();
+    let narrow = Correction {
+        preamp_db: 0.0,
+        filters: vec![SourceFilter {
+            kind: FilterKind::Peaking,
+            f: centre,
+            g: 12.0,
+            q: 20.0,
+        }],
+    };
+    let truth = response::correction_db(&narrow, &[centre])[0];
+    let sampled = response::correction_db(&narrow, &grid)
+        .into_iter()
+        .fold(f64::NEG_INFINITY, f64::max);
+    assert!(
+        truth - sampled > 0.5,
+        "the grid misses it: {truth} {sampled}"
+    );
+    let preamp = safe_preamp(&narrow);
+    assert!(preamp <= -truth + 1e-9, "{preamp} {truth}");
+    assert!(preamp > -truth - 0.1 - 1e-9, "{preamp} {truth}");
+}
+
+#[tokio::test]
+async fn a_curve_peaking_above_thirty_decibels_applies_and_applies_again() {
+    let f = Fixture::new();
+    let host = f.host(Manager::Process);
+    let mut asked = request("Loud");
+    asked.correction.preamp_db = 0.0;
+    asked.correction.filters = vec![
+        SourceFilter {
+            kind: FilterKind::Peaking,
+            f: 1000.0,
+            g: 20.0,
+            q: 1.0,
+        },
+        SourceFilter {
+            kind: FilterKind::Peaking,
+            f: 1000.0,
+            g: 20.0,
+            q: 1.0,
+        },
+    ];
+    let first = host.apply(asked).await.unwrap();
+    assert!(first.preamp_db < -30.0, "{}", first.preamp_db);
+    let again = host
+        .apply(ApplyRequest {
+            name: first.name.clone(),
+            origin: None,
+            correction: first.correction(),
+            sink: None,
+            slots: Vec::new(),
+            rate_hz: None,
+            flat: false,
+            crossfeed: None,
+            speakers: None,
+            identity: None,
+            tube: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(again.preamp_db, first.preamp_db);
 }

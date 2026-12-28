@@ -596,16 +596,7 @@ impl RemoteBackend {
         request: Request,
     ) -> impl Future<Output = Option<Response>> + Send + 'static {
         let socket = self.socket.clone();
-        async move {
-            let ask = async {
-                let mut client = Client::connect(&socket).await.ok()?;
-                client.request(request).await.ok()
-            };
-            tokio::time::timeout(daemon_version::VERSION_WAIT, ask)
-                .await
-                .ok()
-                .flatten()
-        }
+        async move { crate::reach::ask_once(&socket, request, daemon_version::VERSION_WAIT).await }
     }
 
     /// A future that reads the daemon's cover with `hash` chunk by chunk over one connection of

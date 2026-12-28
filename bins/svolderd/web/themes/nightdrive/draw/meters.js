@@ -5,7 +5,8 @@
 // (place.js) and kept current by `metersInPlace` without drawing the sheet again.
 
 import { METERS } from '../words.js';
-import { esc } from './esc.js';
+import { esc } from '../../../core/html.js';
+import { metersInPlace as inPlace } from '../../../core/place.js';
 
 /** One meter's needle: where it stands, or hidden while the amp has not read it. */
 const needle = (m) => (typeof m.fraction === 'number'
@@ -25,25 +26,7 @@ export function drawMeters(device) {
     + `<p class="nd-note">${esc(METERS.note)}</p>`;
 }
 
-/** Put a reading of the meters in place without drawing the sheet again: the needles, their words and the
- * state. Says whether it could (the same meters as were drawn). */
-export function metersInPlace(box, device) {
-  const list = device?.meters?.meters ?? [];
-  const scales = [...(box.querySelectorAll?.('.nd-mscale') ?? [])];
-  if (scales.length === 0 || scales.length !== list.length
-    || scales.some((s, i) => s.dataset.key !== list[i].key)) return false;
-  list.forEach((x, i) => {
-    const mark = scales[i].querySelector('.nd-needle');
-    const read = typeof x.fraction === 'number';
-    if (read) {
-      mark.dataset.at = x.fraction.toFixed(5);
-      mark.style.left = `${(x.fraction * 100).toFixed(2)}%`;
-    } else delete mark.dataset.at;
-    mark.classList.toggle('off', !read);
-    const text = box.querySelector(`[data-meter="${CSS.escape(x.key)}"]`);
-    if (text && text.textContent !== x.text) text.textContent = x.text;
-  });
-  const state = box.querySelector('.nd-mstate');
-  if (state) state.innerHTML = device.meters.state ? `<i>${esc(device.meters.state)}</i>` : '';
-  return true;
-}
+/** Put a reading of the meters in place without drawing the sheet again, if it can be. */
+export const metersInPlace = (box, device) => inPlace(box, device, {
+  scale: '.nd-mscale', mark: '.nd-needle', state: '.nd-mstate',
+});

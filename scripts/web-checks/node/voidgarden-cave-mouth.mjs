@@ -24,19 +24,13 @@ import { createLayers } from '../../../bins/svolderd/web/themes/voidgarden/layer
 import { createTimewarp } from '../../../bins/svolderd/web/themes/voidgarden/vj/timewarp.js';
 import { createV } from '../../../bins/svolderd/web/themes/voidgarden/vj/state.js';
 import { helperBody, allocations, stepBodies } from './fixtures/alloc-scan.mjs';
+import { cases, n } from './tally.mjs';
 
 const WEB = '../../../bins/svolderd/web/themes/voidgarden/';
 const T = await import(`${WEB}vendor/three.webgpu.js`);
 const S = await import(`${WEB}vendor/three.tsl.js`);
 
-let n = 0;
-const only = process.argv[2];
-const ok = (name, fn) => {
-  if (only && !name.includes(only)) return;
-  fn();
-  n++;
-  console.log('ok', name);
-};
+const { ok } = cases(process.argv[2]);
 
 /** The journey as the page hands it to the rig: it owns the camera, no shot changes while it runs. */
 const step = (rig, terrain, i, section = 'build', journey = null) => rig.step(1 / 30, {
@@ -63,7 +57,7 @@ function approach(seed, dur, look, { warm = 400, form = 0 } = {}) {
   resetMouth();
   MOUTH.terrain = ground;
   shapeOf(seed, MOUTH.shape);
-  MOUTH.shape.form = form; // 0.46.0 4.1: the sponge corridor's section the opening is cut in
+  MOUTH.shape.form = form; // the sponge corridor's section the opening is cut in
   const rig = createRig({ seed });
   for (let i = 0; i < warm; i++) step(rig, ground, i);
   const cam = createJourneyCam();

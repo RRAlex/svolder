@@ -530,7 +530,7 @@ ok('the_budget_is_pure_no_clock_no_random_no_dom', () => {
   }
 });
 
-// ---- 3.6 fix 1: a vsync simulation (the loop's keepFrame pacing on a display of `hz`), the costs of
+// ---- a vsync simulation (the loop's keepFrame pacing on a display of `hz`), the costs of
 // a 1080p ladder (GPU ms at each step: the old ladder's measured top and bottom on radeonsi, the
 // backdrop's steps between them alike, then the small steps of the particles, the post, the effects
 // and the hero, and the frame's resolution), a GPU that is busy until its last frame is done. The

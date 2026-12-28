@@ -283,51 +283,39 @@ fn loading_ends_on_a_failed_write_or_after_its_lifetime() {
     assert!(silent.readings.loading.is_none(), "it never gave up");
 }
 
-/// A load the device never answers gives up its steps with its `loading`: once its time has
-/// passed nothing of it is pending, and a band key steps from what the device reads rather
-/// than from the step the load asked for and the device never confirmed — the mode too, so
-/// on a device still reading Flat mode the key switches it to EQ. Before its time the key
-/// still follows the load.
+/// A load the device has not answered yet keeps its steps when the header stops saying so, for
+/// [`STEP_LIFETIME`]: a band key goes on from the step the load asked for, the mode too. The link
+/// lost, nothing of it is left.
 #[test]
-fn a_load_left_unanswered_gives_up_its_steps_with_its_loading() {
+fn a_load_left_unanswered_keeps_its_steps_until_the_link_is_lost() {
     let mut app = resting("gungnir2-v2", EqMode::Flat);
     let eq = eq_of(&app);
     focus(&mut app, "Bass");
     press(&mut app, KeyCode::Enter);
     press(&mut app, KeyCode::Char('1'));
     let since = app.readings.loading.as_ref().expect("loading").since;
-    assert!(!app.readings.pending.is_empty());
-
-    app.tick(since + ANSWER_LIFETIME - Duration::from_millis(1));
-    assert!(app.readings.loading.is_some() && !app.readings.pending.is_empty());
-    assert_eq!(
-        app.nudge_band(0, -1),
-        [Intent::EqSet {
-            band: 1,
-            param: "g".into(),
-            value: eq.gain_db(eq.gain_raw(4.0) - 1),
-        }],
-        "before its time the key follows the load"
-    );
-
-    app.tick(since + ANSWER_LIFETIME);
-    assert!(app.readings.loading.is_none(), "the load is still loading");
+    for (waits, below) in [(0, 1), (1, 2)] {
+        app.tick(since + ANSWER_LIFETIME * waits);
+        assert_eq!(app.readings.loading.is_some(), waits == 0);
+        assert_eq!(
+            app.nudge_band(0, -1),
+            [Intent::EqSet {
+                band: 1,
+                param: "g".into(),
+                value: eq.gain_db(eq.gain_raw(4.0) - below),
+            }],
+            "the key follows the load"
+        );
+        app.expect_raw(
+            eq.band_id(0, EqParam::Gain).expect("a first band"),
+            i64::from(eq.gain_raw(4.0) - below),
+        );
+    }
+    app.link_changed(false);
     assert!(
         app.readings.pending.is_empty(),
         "{:?}",
         app.readings.pending
-    );
-    assert_eq!(
-        press(&mut app, KeyCode::Left),
-        [
-            Intent::EqSet {
-                band: 1,
-                param: "g".into(),
-                value: eq.gain_db(eq.gain_zero - 1),
-            },
-            Intent::EqMode("eq".into())
-        ],
-        "← stepped from a step or a mode the device never confirmed"
     );
 }
 

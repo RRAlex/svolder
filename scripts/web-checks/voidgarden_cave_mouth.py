@@ -25,57 +25,27 @@ on most visits).
 With WEB_CHECK_SHOTS=<dir>, the approach at k 0.2, 0.4 and 0.5 and the tube's first metres at 0.5 s and 2 s after the switch are
 written there as cave-<engine>-<cell>-<name>.png.
 Usage: python3 voidgarden_cave_mouth.py chromium|firefox [webgl2,webgpu]"""
-import base64
 import os
 import sys
-import time
 
 import common
+import voidgarden_base as vb
+from voidgarden_base import BOOT, check, done, engine, make_cell as make, poll_cases
 
-engine = sys.argv[1] if len(sys.argv) > 1 else 'chromium'
 CELLS = (sys.argv[2] if len(sys.argv) > 2 else 'webgl2,webgpu').split(',')
-fails = []
-passed = 0
-t0 = time.time()
 SHOTS = os.environ.get('WEB_CHECK_SHOTS')
 # the daylight's warmth (red minus blue) is at least this share of the brightness it adds to the walls (measured 0.38 on the led
 # wall to 1.7 on the metal vents)
 DAY_WARM_SHARE = 0.25
 
-CHROMIUM_WEBGPU = ['--enable-unsafe-webgpu', '--enable-features=Vulkan',
-                   '--use-webgpu-adapter=swiftshader', '--use-angle=swiftshader']
-FIREFOX_WEBGPU = ['user_pref("dom.webgpu.enabled", true);']
 
-HOOK = """window.__vg = { logs: [], csp: [] };
-for (const k of ['warn', 'error']) { const o = console[k].bind(console);
-  console[k] = (...a) => { window.__vg.logs.push(k + ': ' + a.map(String).join(' ').slice(0, 300)); o(...a); }; }
-addEventListener('securitypolicyviolation', (e) => window.__vg.csp.push(e.violatedDirective + ' ' + e.blockedURI));
-addEventListener('error', (e) => window.__vg.logs.push('error: ' + e.message));
-addEventListener('unhandledrejection', (e) => window.__vg.logs.push('rejection: ' + e.reason));"""
-BOOT = """import(new URL('assets/core/boot.js', document.baseURI)).then(async (m) => {
-  await m.mounted; window.__core = m.core; return m.core.theme.id; })"""
-
-
-def check(name, cond, detail=''):
-    global passed
-    if cond:
-        passed += 1
-        print('ok  ', name)
-    else:
-        fails.append(name)
-        print('FAIL', name, detail)
-
-
-SETUP = """
-  const base = new URL('assets/themes/voidgarden/', document.baseURI).href;
-  const { createGpu } = await import(base + 'gpu.js');
-  const { createLayers } = await import(base + 'layers.js');
+SETUP = vb.page_js("""
+  __IMPORTS__
   const { createV } = await import(base + 'vj/state.js');
   const { createJourneyCam } = await import(base + 'vj/journey.js');
   const cave = await import(base + 'worlds/cave-mouth.js');
   const W = 640, H = 400;
-  const canvas = document.createElement('canvas'); canvas.width = W; canvas.height = H; document.body.append(canvas);
-  const gpu = await createGpu({ canvas }); gpu.size(W, H);
+  __GPU__
   const layers = createLayers(gpu, { seed: 7 });
   const atmo = layers.list.find((l) => l.name === 'atmosphere');
   atmo.force('none');
@@ -99,9 +69,9 @@ SETUP = """
   const rig = (k) => { const z = -20 - 14 * 8 * k; return { x: 0, y: 7, z, lookX: 0, lookY: 6, lookZ: z - 34, fov: 55, roll: 0, aspect: W / H, dist: 1 }; };
   const PAL = { v: ['#7fe0ff', '#ff7a4d'] };
   const frame = (o = {}) => ({ t: 3, dt: 0.1, cam: rig(0), budget: { grit: true, bloom2: true, q: 1, wfx: true }, palette: PAL.v, seed: 7, director, section: 'build', events: [], vj: VJ, looping: true, ...o, u: { ...baseU, ...(o.u || {}) } });
-  const grab = () => { const c = document.createElement('canvas'); c.width = W; c.height = H; const x = c.getContext('2d'); x.drawImage(canvas, 0, 0); return [c, x.getImageData(0, 0, W, H).data]; };
+  __GRAB__
   const tick = () => new Promise((r) => setTimeout(r, 0));
-  const diff = (a, b) => { let s = 0; for (let i = 0; i < W * H * 4; i += 4) s += Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]); return s / (W * H * 3); };
+  __DIFF__
   const moved = (a, b, lim = 30) => { let n = 0; for (let i = 0; i < W * H * 4; i += 4) if (Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]) > lim) n++; return n / (W * H); };
   const warm = (d) => { let s = 0; for (let i = 0; i < W * H * 4; i += 4) s += d[i] - d[i + 2]; return s / (W * H); };
   const stat = (d) => { let s = 0, q = 0; const n = W * H; for (let i = 0; i < W * H * 4; i += 4) { const l = 0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2]; s += l; q += l * l; } const m = s / n; return { mean: m, sd: Math.sqrt(Math.max(0, q / n - m * m)) }; };
@@ -114,7 +84,7 @@ SETUP = """
   };
   layers.update(frame({ dt: 0.05 }));
   await gpu.compile(layers.ctx.scene, layers.ctx.camera);
-"""
+""")
 
 # three frames drawn at rest after the compile (the page's own first frames); a variant of the builds case leaves them out
 REST = """  for (let i = 0; i < 3; i++) { layers.update(frame({ dt: 0.05 })); layers.draw(); await new Promise((r) => setTimeout(r, 120)); }
@@ -276,35 +246,7 @@ BUILDS = """(async (mode) => {""" + SETUP + """
 BUILDS_FRESH = BUILDS.replace(SETUP, SETUP_HEAD, 1).replace('await gpu.compile(layers.ctx.scene, layers.ctx.camera);', 'if (window.__ctl) mouth.object.visible = false; await gpu.compile(layers.ctx.scene, layers.ctx.camera); mouth.object.visible = true;', 1)
 
 
-def make(cell):
-    if engine == 'chromium':
-        b = common.Chromium(size=(1280, 800), args=CHROMIUM_WEBGPU if cell == 'webgpu' else [])
-    else:
-        b = common.Firefox(size=(1280, 800), extra_prefs=FIREFOX_WEBGPU if cell == 'webgpu' else [])
-    b.preload(HOOK)
-    return b
-
-
-def poll_cases(b, js, tag, limit=1500.0):
-    b.page(f"(() => {{ window.__{tag}Done = null; window.__{tag}Err = null; ({js}).then((r) => {{ window.__{tag}Done = r; }}, "
-           f"(e) => {{ window.__{tag}Err = String((e && e.stack) || e); }}); return 1; }})()")
-    end = time.time() + limit
-    while time.time() < end:
-        err = b.page(f'window.__{tag}Err')
-        if err:
-            raise RuntimeError(err)
-        got = b.page(f'window.__{tag}Done')
-        if got:
-            return got
-        time.sleep(1.0)
-    raise RuntimeError(f'the cases did not finish in {limit:.0f} s')
-
-
-def save(name, data_url):
-    os.makedirs(SHOTS, exist_ok=True)
-    with open(f'{SHOTS}/{name}.png', 'wb') as f:
-        f.write(base64.b64decode(data_url.split(',')[1]))
-    print('still', f'{SHOTS}/{name}.png')
+save = vb.saver(SHOTS)
 
 
 def cases(b, cell):
@@ -355,7 +297,7 @@ def one_cell(cell):
                   r['shownCalls'] == r['hiddenCalls'] + 1, r)
             check(f'[{cell}] the_hillside_and_the_take_build_nothing: {mode}: the take ended the way in and the hillside is gone ({r["entered"]}, {r["hiddenAfter"]})',
                   r['entered'] and r['hiddenAfter'], r)
-            found += list(b.page('window.__vg.logs') or []) + [f'csp: {c}' for c in b.page('window.__vg.csp') or []]
+            found += vb.page_logs(b)
         # the opening for the sponge corridor: the tunnel made ahead decides it, the take ends inside the corridor and builds no more than the floor
         for i in range(2):
             b.goto(f'{d.url}?theme=paper', settle=1.0)
@@ -364,7 +306,7 @@ def one_cell(cell):
             floor.setdefault('sponge', []).append(r)
             check(f'[{cell}] a_sponge_opening_ends_inside_the_corridor: the opening is cut for the corridor (cells {r["mouth"]["cells"]}, form {r["mouth"]["form"]}), the take ended the way in ({r["entered"]}) into a corridor that hides the land ({r["land"]}) and the hillside is gone ({r["hiddenAfter"]})',
                   r['mouth']['cells'] == 1 and r['entered'] and r['land'] and r['hiddenAfter'], r)
-            found += list(b.page('window.__vg.logs') or []) + [f'csp: {c}' for c in b.page('window.__vg.csp') or []]
+            found += vb.page_logs(b)
         smade = [x['takeMade'] for x in floor['sponge']]
         spipes = [x['takePipes'] for x in floor['sponge']]
         check(f'[{cell}] a_sponge_opening_ends_inside_the_corridor: the take builds no node and no pipeline beyond the no-fill floor (sponge {smade}, bare {[x["takeMade"] for x in floor["bare"]]}; pipelines {spipes}, bare {[x["takePipes"] for x in floor["bare"]]})',
@@ -389,20 +331,11 @@ def one_cell(cell):
         b.goto(f'{d.url}?theme=paper', settle=1.0)
         b.page(BOOT)
         cases(b, cell)
-        found += list(b.page('window.__vg.logs') or []) + [f'csp: {c}' for c in b.page('window.__vg.csp') or []]
-        errs = b.errors if engine == 'chromium' else b.collect_errors()
-        found += [e for e in errs if 'favicon' not in e]
-        check(f'[{cell}] no console error or warning, no CSP violation, no page error', found == [], found[:4])
+        vb.clean_log(b, cell, found)
     finally:
-        try:
-            b.goto(f'{d.url}assets/core/frame.css', settle=0.2)
-            b.page('localStorage.clear()')
-        finally:
-            b.close()
-            d.stop()
+        vb.end_cell(b, d)
 
 
 for cell in CELLS:
     one_cell(cell)
-print(f'voidgarden_cave_mouth.py {engine}: {passed} passed, {len(fails)} failed in {time.time() - t0:.0f} s')
-sys.exit(1 if fails else 0)
+done(f'voidgarden_cave_mouth.py {engine}')

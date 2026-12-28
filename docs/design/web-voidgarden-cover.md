@@ -46,7 +46,7 @@ the mids and highs, the reflection's roughness breathes and its picture drifts.
   the post composite: the carrier is a component of a uniform that already existed.
 - **Reflection.** See below.
 
-Still, reduced motion, Calm, silence, pause and mute give none (the director's `allowed`; the effect ends at once).
+Still, Calm, silence, pause and mute give none (the director's `allowed`; the effect ends at once).
 `tint` and `kaleido` run on every tier; `reflect` is off on a phone (`(pointer: coarse)`, read once) and when the budget stands
 at its last step (`reflectAllowed`: the frame's `budget.step` is `budget.steps`); there the conductor's offer of it becomes the tint (no slot goes empty), and a running one
 ends. A forced word shows it whatever the ladder has shed.

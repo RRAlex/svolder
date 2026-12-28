@@ -147,6 +147,19 @@ async fn a_recall_waits_for_the_echo_of_a_no_wait_band_write() {
     assert_eq!(log(&stand), ["set band1 28", "set recall 2"]);
 }
 
+/// A device reports a write of the value it holds as any other, so until then a scene does not take what
+/// it reads for an answer. One that says nothing to such a write has nothing to be waited for.
+#[tokio::test(start_paused = true)]
+async fn a_write_that_changes_nothing_is_awaited_where_the_device_reports_it() {
+    for (profile, writes) in [("gungnir2-v2", 2), ("kara", 1)] {
+        let (writer, stand) = stand_in_acking(profile, &[("mute", 1)]);
+        acked(writer.submit(Origin::Socket, no_wait("mute", "on"), Mode::Ordered)).await;
+        let scene = writer.set_if_needed(Origin::Web, "mute".into(), 1).await;
+        assert!(matches!(scene, Ok(Outcome::Done(_))), "{profile}");
+        assert_eq!(log(&stand).len(), writes, "{profile}");
+    }
+}
+
 /// That echo reports the band as it was before the recall: a setting asked after the recall does
 /// not take it for the band's reading now, and writes every band.
 #[tokio::test(start_paused = true)]

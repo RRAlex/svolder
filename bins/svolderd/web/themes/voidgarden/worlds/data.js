@@ -382,7 +382,7 @@ export const createData = () => {
       if (!U) return;
       fx ??= frame.wfx !== false;
       const level = frameLevel(frame);
-      // the scene's seconds (the rig's time: mute stops it, pause slows it); Still and reduced motion stop here
+      // the scene's seconds (the rig's time: mute stops it, pause slows it); Still stops here
       const now = frame.u?.time ?? 0;
       const dt = level > 0 && lastTime !== null ? Math.min(0.25, Math.max(0, now - lastTime)) : 0;
       lastTime = now;

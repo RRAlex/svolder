@@ -4,6 +4,7 @@
 //! The fake device: an in-memory control map that answers protocol frames.
 
 use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
 
 use svolder_profiles::{Control, ControlKind, EqMode, EqParam, EqSpec, Profile, roles};
 use svolder_proto::function::{
@@ -34,6 +35,28 @@ pub struct FakeDevice {
     quiet_same: bool,
     /// Whether the tone-control mode goes unreported on a Command equal to the mode the device is in.
     quiet_mode: bool,
+    /// How long the volume takes for each step on its way to the one written, in turn; empty for a
+    /// device that is there at once.
+    walk: Vec<Duration>,
+    /// How many steps it has set out on.
+    steps: usize,
+    /// Where the volume is on its way to.
+    walking: Option<Walk>,
+    /// How long after its last echo the device ignores what is written to it; zero for one that
+    /// ignores nothing.
+    deaf: Duration,
+    /// Whether the report of a step on the way counts as an echo there, or only the last one.
+    deaf_on_the_way: bool,
+    /// Whether the report of what a hand does on the device counts as one.
+    deaf_after_hands: bool,
+    /// When the device last echoed.
+    echoed: Option<Instant>,
+}
+
+/// A volume on its way: the step it goes to, and when it takes the next one.
+struct Walk {
+    to: i64,
+    next: Instant,
 }
 
 /// A meter a signal can play on: the function it reports under, the phase a signal reads it
@@ -85,6 +108,13 @@ impl FakeDevice {
             silent_recall: false,
             quiet_same: false,
             quiet_mode: false,
+            walk: Vec::new(),
+            steps: 0,
+            walking: None,
+            deaf: Duration::ZERO,
+            deaf_on_the_way: true,
+            deaf_after_hands: false,
+            echoed: None,
         }
     }
 
@@ -119,6 +149,44 @@ impl FakeDevice {
         self
     }
 
+    /// Have the volume walk to the level written, one step each time `step` passes, and report
+    /// each: whoever drives the device takes the steps as they come due ([`FakeDevice::next_step`],
+    /// [`FakeDevice::walk_on`]). A level written on the way is walked to from where the volume is.
+    /// Zero, the default, is a device that is at the level at once.
+    pub fn walk(self, step: Duration) -> Self {
+        self.walk_unevenly(vec![step])
+    }
+
+    /// [`FakeDevice::walk`] in steps that take `steps` in turn, over and over.
+    pub fn walk_unevenly(mut self, steps: Vec<Duration>) -> Self {
+        self.walk = steps;
+        self.walk.retain(|step| !step.is_zero());
+        self
+    }
+
+    /// Have the device ignore a value written within `window` of its last echo, whatever function
+    /// either is of: it neither takes nor answers it. The report of a step on the way counts as an
+    /// echo ([`FakeDevice::deaf_on_the_way`]); a refresh does not, nor does what a hand does on the
+    /// device ([`FakeDevice::deaf_after_hands`]). Zero, the default, is a device that ignores nothing.
+    pub fn deaf(mut self, window: Duration) -> Self {
+        self.deaf = window;
+        self
+    }
+
+    /// Whether the report of every step of a walk is an echo that [`FakeDevice::deaf`] counts from,
+    /// as by default, or only that of its last one.
+    pub fn deaf_on_the_way(mut self, on: bool) -> Self {
+        self.deaf_on_the_way = on;
+        self
+    }
+
+    /// Whether the report of what a hand does on the device ([`FakeDevice::turn`]) is an echo that
+    /// [`FakeDevice::deaf`] counts from. Off by default.
+    pub fn deaf_after_hands(mut self, on: bool) -> Self {
+        self.deaf_after_hands = on;
+        self
+    }
+
     /// The advertisement this device would broadcast.
     pub fn manufacturer_data(&self) -> ManufacturerData {
         ManufacturerData {
@@ -147,8 +215,90 @@ impl FakeDevice {
         self.state.get(&id).cloned()
     }
 
-    /// Decode one TX frame and return the notifications a real device would send back.
+    /// The knob turned on the device itself at `now`, or a switch on its remote: the level `id` is at
+    /// `raw`, wherever it was on its way to, and is reported unless it was there already.
+    pub fn turn(&mut self, id: FunctionId, raw: i64, now: Instant) -> Option<Vec<u8>> {
+        let value = typed(self.profile.control_by_id(id)?.value_type, raw);
+        if self.walks(id) {
+            self.walking = None;
+        }
+        let report = self.report_reading(id, value)?;
+        if self.deaf_after_hands {
+            self.echoed = Some(now);
+        }
+        Some(report)
+    }
+
+    /// Whether it takes what is written to it `now` ([`FakeDevice::deaf`]).
+    pub fn hears(&self, now: Instant) -> bool {
+        let deaf = |echoed: Instant| now.saturating_duration_since(echoed) < self.deaf;
+        !self.echoed.is_some_and(deaf)
+    }
+
+    /// When the volume takes its next step, while it is on its way.
+    pub fn next_step(&self) -> Option<Instant> {
+        self.walking.as_ref().map(|walk| walk.next)
+    }
+
+    /// Take the step of a walk that is due at `now`, and give back its report: `None` while none
+    /// is.
+    pub fn walk_on(&mut self, now: Instant) -> Option<Vec<u8>> {
+        let to = self.walking.as_ref().filter(|walk| walk.next <= now)?.to;
+        let volume = roles::volume(&self.profile)?;
+        let (id, value_type) = (volume.id, volume.value_type);
+        let at = self.state.get(&id).and_then(Value::as_i64)?;
+        let at = at + (to - at).signum();
+        let value = typed(value_type, at);
+        self.state.insert(id, value.clone());
+        let there = at == to;
+        match there {
+            true => self.walking = None,
+            false => {
+                let step = self.step_time();
+                self.walking.as_mut()?.next += step;
+            }
+        }
+        if there || self.deaf_on_the_way {
+            self.echoed = Some(now);
+        }
+        Some(frame(&[Message::status(self.reported_id(id), value)]))
+    }
+
+    /// Whether the level `id` walks to what is written to it.
+    fn walks(&self, id: FunctionId) -> bool {
+        !self.walk.is_empty() && roles::volume(&self.profile).is_some_and(|volume| volume.id == id)
+    }
+
+    /// How long the step the volume sets out on takes.
+    fn step_time(&mut self) -> Duration {
+        let nth = self.steps % self.walk.len().max(1);
+        self.steps += 1;
+        self.walk.get(nth).copied().unwrap_or_default()
+    }
+
+    /// Send the volume `id` from where it is to `to`: whether that takes a walk, or ends the one it
+    /// is on where it stands.
+    fn walk_to(&mut self, id: FunctionId, to: i64, now: Instant) -> bool {
+        let on_the_way = self.walking.take();
+        if self.state.get(&id).and_then(Value::as_i64) == Some(to) {
+            return false;
+        }
+        let next = match on_the_way {
+            Some(walk) => walk.next,
+            None => now + self.step_time(),
+        };
+        self.walking = Some(Walk { to, next });
+        true
+    }
+
+    /// [`FakeDevice::handle_at`] this moment.
     pub fn handle(&mut self, tx_frame: &[u8]) -> Vec<Vec<u8>> {
+        self.handle_at(tx_frame, Instant::now())
+    }
+
+    /// Decode one TX frame that reaches the device at `now` and return the notifications a real
+    /// device would send back at once.
+    pub fn handle_at(&mut self, tx_frame: &[u8], now: Instant) -> Vec<Vec<u8>> {
         self.seen += 1;
         let decoded = match decode_command(tx_frame) {
             Ok(d) => d,
@@ -199,7 +349,15 @@ impl FakeDevice {
             }) {
                 // A slot the action does not have: the device does nothing.
             } else {
+                if !self.hears(now) {
+                    continue;
+                }
                 let id = self.profile.read_as(id);
+                if let Some(to) = msg.value.as_i64().filter(|_| self.walks(id))
+                    && self.walk_to(id, to, now)
+                {
+                    continue;
+                }
                 let repeat = self.state.get(&id) == Some(&msg.value);
                 let is_mode = self
                     .profile
@@ -212,6 +370,7 @@ impl FakeDevice {
                 if repeat && ((is_mode && self.quiet_mode) || self.quiet_same) {
                     continue;
                 }
+                self.echoed = Some(now);
                 out.push(frame(&[Message::status(
                     self.reported_id(id),
                     msg.value.clone(),
@@ -1413,6 +1572,139 @@ mod tests {
                 .map(|m| m.value.clone())
         };
         assert_eq!(reads(FunctionId::one(2)), Some(Value::U8(4)));
+    }
+
+    /// A step of a walk in the tests, and the time a device is deaf after an echo.
+    const STEP: Duration = Duration::from_millis(300);
+    const WINDOW: Duration = Duration::from_millis(200);
+
+    /// A Kara, whose volume is `[6]`, at step 30 and unmuted.
+    fn kara() -> FakeDevice {
+        let mut device = named("kara");
+        device.set_raw(FunctionId::one(6), Value::U8(30));
+        device
+    }
+
+    /// Write `raw` to the function `id` at `now`: the values it answers with.
+    fn write_at(device: &mut FakeDevice, id: u8, value: Value, now: Instant) -> Vec<Value> {
+        let command = Message::command(FunctionId::one(id), value);
+        let frame = encode_command(&command, Passphrase::NONE).unwrap();
+        let answers = device.handle_at(&frame, now);
+        answers.iter().flat_map(|frame| values(frame)).collect()
+    }
+
+    /// The values a notification reports.
+    fn values(frame: &[u8]) -> Vec<Value> {
+        let messages = decode_notification(frame).unwrap().messages;
+        messages.into_iter().map(|m| m.value).collect()
+    }
+
+    /// Every step the volume takes until it stands, with the time of each since `from`.
+    fn walked(device: &mut FakeDevice, from: Instant) -> Vec<(u128, i64)> {
+        let mut steps = Vec::new();
+        while let Some(due) = device.next_step() {
+            assert!(device.walk_on(due - Duration::from_millis(1)).is_none());
+            let report = device.walk_on(due).expect("a step that is due");
+            let level = values(&report)[0].as_i64().unwrap();
+            steps.push(((due - from).as_millis(), level));
+        }
+        steps
+    }
+
+    /// A volume that walks reports nothing as it is written, then each step in its time, up and
+    /// down, and is where it reports; every other control is at its value at once.
+    #[test]
+    fn a_walk_takes_its_steps_one_at_a_time() {
+        let (mut device, now) = (kara().walk(STEP), Instant::now());
+        assert!(write_at(&mut device, 6, Value::U8(33), now).is_empty());
+        assert_eq!(device.reading(FunctionId::one(6)), Some(Value::U8(30)));
+        assert_eq!(write_at(&mut device, 3, Value::U8(1), now).len(), 1);
+        let up = walked(&mut device, now);
+        assert_eq!(up, [(300, 31), (600, 32), (900, 33)]);
+        assert_eq!(device.reading(FunctionId::one(6)), Some(Value::U8(33)));
+
+        assert!(write_at(&mut device, 6, Value::U8(31), now).is_empty());
+        assert_eq!(walked(&mut device, now), [(300, 32), (600, 31)]);
+        assert_eq!(write_at(&mut device, 6, Value::U8(31), now).len(), 1);
+    }
+
+    /// A level written on the way is walked to from where the volume is; one it is at just then
+    /// ends the walk there, and so does the knob, wherever it is turned to.
+    #[test]
+    fn a_walk_turns_to_the_level_written_last() {
+        let (mut device, now) = (kara().walk(STEP).quiet_same(true), Instant::now());
+        write_at(&mut device, 6, Value::U8(80), now);
+        device.walk_on(now + STEP).expect("the first step");
+        let later = now + Duration::from_millis(400);
+        assert!(write_at(&mut device, 6, Value::U8(29), later).is_empty());
+        assert_eq!(walked(&mut device, now), [(600, 30), (900, 29)]);
+
+        write_at(&mut device, 6, Value::U8(80), now);
+        device.walk_on(now + STEP).expect("the first step");
+        assert!(write_at(&mut device, 6, Value::U8(30), later).is_empty());
+        assert_eq!(device.next_step(), None, "it stands");
+
+        write_at(&mut device, 6, Value::U8(80), now);
+        let report = device.turn(FunctionId::one(6), 25, now).expect("a change");
+        assert_eq!(values(&report), [Value::U8(25)]);
+        assert_eq!(device.next_step(), None, "the knob took over");
+        assert_eq!(device.turn(FunctionId::one(6), 25, now), None);
+    }
+
+    /// The steps of an uneven walk take their times in turn, over one walk and the next; the knob makes
+    /// the device deaf only where it is said to.
+    #[test]
+    fn a_walk_may_be_uneven_and_a_hand_may_deafen() {
+        let times = [200, 600].map(Duration::from_millis);
+        let (device, now) = (kara().walk_unevenly(times.to_vec()), Instant::now());
+        let mut device = device.deaf(WINDOW);
+        write_at(&mut device, 6, Value::U8(33), now);
+        assert_eq!(walked(&mut device, now), [(200, 31), (800, 32), (1000, 33)]);
+        for deafens in [false, true] {
+            let mut device = kara().deaf(WINDOW).deaf_after_hands(deafens);
+            device.turn(FunctionId::one(6), 25, now).expect("a change");
+            write_at(&mut device, 6, Value::U8(20), now + WINDOW / 2);
+            let held = device.reading(FunctionId::one(6));
+            assert_eq!(held, Some(Value::U8(if deafens { 25 } else { 20 })));
+        }
+    }
+
+    /// A device deaf after an echo neither takes nor answers what comes within the window,
+    /// whatever function it is of, and takes it from then on; a refresh is answered all the while.
+    #[test]
+    fn a_deaf_device_ignores_what_comes_too_soon() {
+        let (mut device, now) = (kara().deaf(WINDOW), Instant::now());
+        assert_eq!(write_at(&mut device, 6, Value::U8(40), now).len(), 1);
+        let soon = now + WINDOW - Duration::from_millis(1);
+        assert!(write_at(&mut device, 6, Value::U8(20), soon).is_empty());
+        assert!(write_at(&mut device, 4, Value::Bool(true), soon).is_empty());
+        assert_eq!(device.reading(FunctionId::one(6)), Some(Value::U8(40)));
+        assert_eq!(device.reading(FunctionId::one(4)), Some(Value::Bool(false)));
+        let refresh = write_at(&mut device, 1, Value::Data(Vec::new()), soon);
+        assert!(!refresh.is_empty(), "a refresh is answered");
+        assert_eq!(
+            write_at(&mut device, 6, Value::U8(20), now + WINDOW).len(),
+            1
+        );
+    }
+
+    /// Each step of a walk makes the device deaf again, or its last one alone.
+    #[test]
+    fn a_step_on_the_way_is_an_echo_unless_told_otherwise() {
+        for (each, taken) in [(true, false), (false, true)] {
+            let device = kara().walk(STEP).deaf(WINDOW);
+            let (mut device, now) = (device.deaf_on_the_way(each), Instant::now());
+            write_at(&mut device, 6, Value::U8(32), now);
+            device.walk_on(now + STEP).expect("the first step");
+            let mute = write_at(&mut device, 4, Value::Bool(true), now + STEP);
+            assert_eq!(!mute.is_empty(), taken, "on the way, each: {each}");
+        }
+        let device = kara().walk(STEP).deaf(WINDOW);
+        let (mut device, now) = (device.deaf_on_the_way(false), Instant::now());
+        write_at(&mut device, 6, Value::U8(31), now);
+        device.walk_on(now + STEP).expect("the only step");
+        let mute = write_at(&mut device, 4, Value::Bool(true), now + STEP);
+        assert!(mute.is_empty(), "the last step is an echo");
     }
 
     /// A refresh reports the mode, whatever was written before.

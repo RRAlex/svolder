@@ -19,13 +19,10 @@ import sys
 import time
 
 import common
+from tally import BOOT, check, done, poller
 
 browser = sys.argv[1] if len(sys.argv) > 1 else 'chromium'
-fails = []
-passed = 0
-t0 = time.time()
-BOOT = """import(new URL('assets/core/boot.js', document.baseURI)).then(async (m) => {
-  await m.mounted; window.__core = m.core; return m.core.theme.id; })"""
+poll = poller(8.0, 0.15)
 READ = """(() => { const l = document.getElementById('part-link'); if (!l) return null;
   const r = (e) => { const q = e.getBoundingClientRect(); return [q.left, q.right, q.top, q.bottom, q.width, q.height]; };
   const dev = document.querySelector('.devs .dev[aria-current=page], .devs .dev.one');
@@ -41,16 +38,6 @@ READ = """(() => { const l = document.getElementById('part-link'); if (!l) retur
     dotHidden: dot.getAttribute('aria-hidden'), tabindex: l.getAttribute('tabindex'),
     inside: [...l.querySelectorAll('*')].some((e) => e.tabIndex >= 0 || e.hasAttribute('tabindex')),
     tabbable: l.tabIndex >= 0 }; })()"""
-
-
-def check(name, cond, detail=''):
-    global passed
-    if cond:
-        passed += 1
-        print('ok  ', name)
-    else:
-        fails.append(name)
-        print('FAIL', name, detail)
 
 
 def make(size):
@@ -73,15 +60,6 @@ def ax(b):
         return ['img' if role == 'image' else role, first.get('name', {}).get('value')]
     return b.page("[document.getElementById('part-link').getAttribute('role'),"
                   " document.getElementById('part-link').getAttribute('aria-label')]")
-
-
-def poll(read, secs=8.0):
-    got = read()
-    end = time.time() + secs
-    while not got and time.time() < end:
-        time.sleep(0.15)
-        got = read()
-    return got
 
 
 for label, size in (('a desktop 1280x800', (1280, 800)), ('a phone 390x844', (390, 844))):
@@ -218,5 +196,4 @@ try:
 finally:
     b.close()
     d.stop()
-print(f'ember_link.py {browser}: {passed} passed, {len(fails)} failed in {time.time() - t0:.0f} s')
-sys.exit(1 if fails else 0)
+done(f'ember_link.py {browser}')

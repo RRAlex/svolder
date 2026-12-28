@@ -49,8 +49,8 @@ pub use error::BleError;
 pub use fake::{Advertised, FakeFleet, FakeTransport, drive_signal};
 pub use log::{LogLevel, set_logger};
 pub use session::{
-    Basis, CLOSE_GRACE, CodeVerdict, FAREWELL_BOUND, IDENTIFY_GAP, LEVEL_WAIT, Session,
-    SessionConfig, UNNAMED_CAP,
+    Basis, CLOSE_GRACE, CodeVerdict, FAREWELL_BOUND, Heading, Heard, IDENTIFY_GAP, Kept,
+    LEVEL_WAIT, Session, SessionConfig, UNNAMED_CAP,
 };
 pub use state::{Counters, DeviceState};
 pub use svolder_fake::SIGNAL_PERIOD;

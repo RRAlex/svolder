@@ -254,6 +254,7 @@ fn the_snapshot_drops_meters_and_readings_with_no_function_id() {
     let reading = |id: &str| ValueObject {
         heard_at_ms: None,
         kept: false,
+        on_way: None,
         id: id.into(),
         key: None,
         label: "?".into(),

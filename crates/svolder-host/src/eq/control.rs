@@ -44,19 +44,20 @@ use svolder_profiles::tone::preset::{from_computer, host_correction};
 
 use super::HostEqState;
 use super::crossfeed::{CrossfeedSettings, CrossfeedView, OffReason, Stage};
+use super::failure::{EqFailure, refusal};
+use super::headroom::{
+    CONFIG_STAGE_RATES, STAGE_RATE_MAX_HZ, check_playable, config_stage_cost_db, played_preamp,
+    tube_reserve_db,
+};
 use super::levels::{BypassView, ChainLevels, HeldStages};
 use super::live::{
-    CONFIG_RATE_HZ, NodeKey, OutputSink, SHAPE, SLOTS, SlotShape, crossfeed_params, preamp_params,
-    slot_params, speakers_params,
+    CONFIG_RATE_HZ, NodeKey, OutputSink, SLOTS, crossfeed_params, preamp_params, slot_params,
+    speakers_params,
 };
 use super::loudness::LoudnessView;
-use super::manage::{
-    ApplyRequest, CONFIG_STAGE_RATES, Chain, EqFailure, STAGE_RATE_MAX_HZ, SpeakersConf,
-    check_playable, config_stage_cost_db, played_preamp, tube_reserve_db,
-};
-use super::points::{Change, Points};
+use super::manage::{ApplyRequest, Chain, SpeakersConf};
+use super::points::Points;
 use super::session::Params;
-use super::speakers::OffReason as SpeakersOff;
 use super::speakers::SpeakersView;
 
 /// What a live edit that did not take says, once.
@@ -394,7 +395,7 @@ pub struct EqControl {
     /// target.
     climb: Option<f64>,
     /// The level heard before a change that may start a climb and the tick it was armed at, until
-    /// its first line (or [`ARM_TICKS`] ticks).
+    /// its first line (or `ARM_TICKS` of `climb.rs`).
     climb_from: Option<(f64, u64)>,
     /// The tick of the last look that read the chain's ports.
     looked_at: Option<u64>,
@@ -413,9 +414,6 @@ pub struct EqControl {
     curve_in_conf: bool,
     /// The wait for the chain's end.
     exit: exit::ExitWatch,
-    /// A type change or a point added or removed waits for the end of the drag (a chain whose
-    /// slots are of fixed types is rebuilt).
-    rebuild: bool,
     ticks: u64,
     /// The ticks on which a send failed, newest last.
     failed: VecDeque<u64>,
@@ -490,7 +488,8 @@ pub struct EqControl {
     /// turned off reaches the chain at the rate it runs at now, not the one last seen (a drag's
     /// updates go on what the last look saw, at most a second old).
     look_first: bool,
-    /// The newest worst gain worked out, with the settings and rate it is for.
+    /// The newest worst gain worked out, with the settings and rate it is for. It goes with the
+    /// controller from thread to thread, which the memory of [`config_stage_cost_db`] does not.
     gain_cache: Mutex<Option<(CrossfeedSettings, u32, f64)>>,
     /// The virtual speakers (see the module `vs`).
     sp: vs::Speakers,
@@ -518,11 +517,37 @@ fn stamp_of(keep: &Keep) -> Option<Stamp> {
     Some((meta.modified().ok()?, meta.len(), meta.ino()))
 }
 
-fn refusal(what: impl Into<String>, next: impl Into<String>) -> EqFailure {
-    EqFailure {
-        what: what.into(),
-        next: next.into(),
+/// Add the tick `now` to `ticks` and forget the ones more than [`FAIL_WINDOW`] before it.
+fn note_tick(ticks: &mut VecDeque<u64>, now: u64) {
+    ticks.push_back(now);
+    while ticks.front().is_some_and(|tick| tick + FAIL_WINDOW < now) {
+        ticks.pop_front();
     }
+}
+
+/// What the output `now` is called when it is another one than `stage_for`, the `node.name` of
+/// the one a stage was turned on for. A stage turned on while no output could be read takes the
+/// first one seen.
+fn changed_from(stage_for: &mut Option<String>, now: &OutputSink) -> Option<String> {
+    let was = stage_for.get_or_insert_with(|| now.name.clone());
+    (*was != now.name).then(|| now.label())
+}
+
+/// How far a port that holds `wanted` may read from it: the graph prints f32 with 6 decimals.
+fn slack(wanted: f64) -> f64 {
+    1e-4 * wanted.abs() + 1e-6
+}
+
+/// Whether a port that reads `held` holds `wanted`, as far as a read of the graph tells.
+fn same(wanted: f64, held: f64) -> bool {
+    (wanted - held).abs() <= slack(wanted)
+}
+
+/// Whether every port of `wanted` that `held` lists holds its value.
+fn holds(held: &HashMap<String, f64>, wanted: &[(String, f64)]) -> bool {
+    wanted
+        .iter()
+        .all(|(name, wanted)| held.get(name).is_none_or(|held| same(*wanted, *held)))
 }
 
 /// The word a point's type goes by on the wire and on screens: `PK`, `LSC` or `HSC`.
@@ -626,7 +651,6 @@ impl EqControl {
             #[cfg(test)]
             curve_in_conf: false,
             exit: exit::ExitWatch::default(),
-            rebuild: false,
             ticks: 0,
             failed: VecDeque::new(),
             stamp,
@@ -802,6 +826,15 @@ impl EqControl {
         *crate::locked(&self.cap) = None;
     }
 
+    /// The chain started again from the config on disk.
+    fn runs_kept_conf(&mut self) {
+        self.loaded = self.kept.clone();
+        self.conf_written = None;
+        self.loaded_stage_db = self.kept_stage_db;
+        self.loaded_xf = self.kept_xf.clone();
+        *crate::locked(&self.cap) = None;
+    }
+
     /// The chain was just applied or read, with its config worked out at `rate_hz`: it holds
     /// the config's values.
     fn fresh_chain(&mut self, rate_hz: u32) {
@@ -825,7 +858,6 @@ impl EqControl {
         self.ld_new_node();
         self.seen.clear();
         self.check = None;
-        self.rebuild = false;
         self.watch_due = true;
         // Whatever node is in the graph at the first look is taken as it is: it may be one
         // another process started since.
@@ -847,7 +879,7 @@ impl EqControl {
         if let (true, Some(base)) = (self.legacy, &self.base) {
             return base.preamp_db;
         }
-        let rate = self.sent.rate.unwrap_or(CONFIG_RATE_HZ);
+        let rate = self.sent_rate();
         // The caps bound the whole preamp, the config's stage included.
         self.wanted_preamp(rate)
             .min(self.climb_ceiling(rate) + self.loaded_stage_db)
@@ -869,17 +901,13 @@ impl EqControl {
         if let (true, Some(base)) = (self.legacy, &self.base) {
             return base.preamp_db;
         }
-        let rate = self.sent.rate.unwrap_or(CONFIG_RATE_HZ);
+        let rate = self.sent_rate();
         self.wanted_total(rate).min(self.climb_ceiling(rate))
     }
 
     /// The preamp the points (or the flat EQ) and the stage need at `rate`, before any cap.
     fn wanted_total(&self, rate: u32) -> f64 {
-        let eq = match self.flat {
-            true => 0.0,
-            false => self.wanted_preamp(rate),
-        };
-        eq - self.stage_gain()
+        self.eq_preamp(rate) - self.stage_gain()
     }
 
     /// Whether the chain runs as a plain pass-through: flat, with no stage keeping it (see
@@ -892,8 +920,42 @@ impl EqControl {
     /// Whether a stream plays through the chain, from a fresh look at the graph; `None` when the
     /// chain is not found. The look also says whether the chain takes the stage's controls.
     async fn look_playing(&mut self) -> Option<super::live::LiveNode> {
+        self.fresh_node().await.filter(|node| node.playing)
+    }
+
+    /// The chain's node from a new look at the graph, not the kept reading.
+    async fn fresh_node(&mut self) -> Option<super::live::LiveNode> {
         self.params.forget_node();
-        self.params.node().await.filter(|node| node.playing)
+        self.params.node().await
+    }
+
+    /// Why the running chain cannot be reached at all, for a view.
+    fn chain_unavailable(&self) -> Option<String> {
+        self.chain
+            .unavailable()
+            .map(|failure| format!("computer controls unavailable: {}", failure.what))
+    }
+
+    /// Why the chain that runs takes no stage, for a view: an older svolder's, or a hold.
+    fn chain_joins_nothing(&self) -> Option<String> {
+        self.legacy
+            .then(|| LEGACY_NOTE.to_string())
+            .or_else(|| self.held.then(|| HELD_NOTE.to_string()))
+    }
+
+    /// What stops `stage` from joining the chain now, as a refusal; `None` when it can.
+    fn cannot_join(&self, stage: &str) -> Option<EqFailure> {
+        if let Some(failure) = self.chain.unavailable() {
+            return Some(failure);
+        }
+        if self.legacy {
+            return Some(refusal(
+                format!("an older svolder's computer EQ is playing, and {stage} cannot join it"),
+                "Turn the computer EQ off and on, which replaces it",
+            ));
+        }
+        self.held
+            .then(|| refusal(HELD_NOTE, "Turn the computer EQ off, or change the output"))
     }
 
     /// The last reason for the chain went away while a stream plays through it: the chain goes on
@@ -980,7 +1042,7 @@ impl EqControl {
             // A stage that takes more preamp than the cap holds nothing down while it plays, but
             // the curve alone is held again once it is off: the lift is dropped only when the
             // curve fits under the cap without the stage.
-            let rate = self.sent.rate.unwrap_or(CONFIG_RATE_HZ);
+            let rate = self.sent_rate();
             if self.wanted_preamp(rate) - self.loaded_stage_db <= self.climb_ceiling(rate) + 1e-9 {
                 self.lift = false;
                 self.stage_hold = None;
@@ -1030,10 +1092,6 @@ impl EqControl {
     /// and a line carries every slot but the stage only when the stage moved, so a line sent
     /// before the next look plays the points under the config's stage.
     fn cap_at(&self, rate: u32) -> f64 {
-        let eq = match self.flat {
-            true => 0.0,
-            false => self.wanted_preamp(rate),
-        };
         let held = self
             .conf_preamp(rate)
             .min(self.node_cap.unwrap_or(f64::INFINITY));
@@ -1041,7 +1099,8 @@ impl EqControl {
         let hold = self
             .stage_hold
             .map_or(f64::INFINITY, |cost| held + self.loaded_stage_db - cost);
-        held.min(eq - self.loaded_stage_db).min(hold)
+        held.min(self.eq_preamp(rate) - self.loaded_stage_db)
+            .min(hold)
     }
 
     /// Whether a line with every slot at `rate` would change one: some slot port differs from the
@@ -1055,7 +1114,7 @@ impl EqControl {
                 .is_none_or(|sent| (sent - value).abs() > 1e-9 * value.abs().max(1.0));
             let node_differs = node
                 .and_then(|node| node.params.get(name))
-                .is_some_and(|held| (value - held).abs() > 1e-4 * value.abs() + 1e-6);
+                .is_some_and(|held| (value - held).abs() > slack(*value));
             sent_differs || node_differs
         })
     }
@@ -1092,28 +1151,45 @@ impl EqControl {
             return None;
         }
         let reserve = self.tube_reserve();
-        let cost_before = reserve
-            + self
-                .stage_sent
-                .as_ref()
-                .map_or(0.0, |(settings, at)| config_stage_cost_db(settings, *at));
-        let cost_after = reserve
-            + match self.xf_on {
-                true => config_stage_cost_db(&self.xf, rate),
-                false => 0.0,
-            };
+        let cost_before = reserve + self.sent_stage_cost();
+        let cost_after = reserve + self.stage_cost(self.xf_on, rate);
         if cost_after >= cost_before - 1e-9 {
             return None;
         }
-        let eq = match self.flat {
-            true => 0.0,
-            false => self.wanted_preamp(rate),
-        };
+        let eq = self.eq_preamp(rate);
         let held = self
             .conf_preamp(node_rate)
             .min(self.node_cap.unwrap_or(f64::INFINITY));
         let carried = (eq - cost_after).min(held.min(eq - self.loaded_stage_db));
         (carried > held + self.loaded_stage_db - cost_after + 1e-9).then_some(cost_after)
+    }
+
+    /// The preamp the EQ as it stands needs at `rate`: none while it plays flat.
+    fn eq_preamp(&self, rate: u32) -> f64 {
+        match self.flat {
+            true => 0.0,
+            false => self.wanted_preamp(rate),
+        }
+    }
+
+    /// The rate the values sent were worked out for, the config's own before any.
+    fn sent_rate(&self) -> u32 {
+        self.sent.rate.unwrap_or(CONFIG_RATE_HZ)
+    }
+
+    /// What the crossfeed stage as it is set costs at `rate`, when it `plays`.
+    fn stage_cost(&self, plays: bool, rate: u32) -> f64 {
+        match plays {
+            true => config_stage_cost_db(&self.xf, rate),
+            false => 0.0,
+        }
+    }
+
+    /// What the stage the last line put on the node costs, at the rate it was worked out at.
+    fn sent_stage_cost(&self) -> f64 {
+        self.stage_sent
+            .as_ref()
+            .map_or(0.0, |(settings, at)| config_stage_cost_db(settings, *at))
     }
 
     /// The preamp the points as they stand need at `rate`.
@@ -1141,7 +1217,7 @@ impl EqControl {
 
     /// Whether the preamp is held below what the points need by the loaded curve.
     fn capped(&self) -> bool {
-        let rate = self.sent.rate.unwrap_or(CONFIG_RATE_HZ);
+        let rate = self.sent_rate();
         self.wanted_total(rate) > self.climb_ceiling(rate) + 1e-9
     }
 
@@ -1184,11 +1260,10 @@ impl EqControl {
                 .or_else(|| self.legacy.then(|| LEGACY_NOTE.to_string()))
                 .or_else(|| self.passthrough().then(|| PASSTHROUGH_NOTE.to_string()))
                 .or_else(|| self.level_held().then(|| LEVEL_HELD_NOTE.to_string())),
-            unavailable: self.unavailable.clone().or_else(|| {
-                self.chain
-                    .unavailable()
-                    .map(|failure| format!("computer controls unavailable: {}", failure.what))
-            }),
+            unavailable: self
+                .unavailable
+                .clone()
+                .or_else(|| self.chain_unavailable()),
             max: SLOTS as u8,
             running_unknown: self.unknown,
             loads: self.loads,
@@ -1251,27 +1326,20 @@ impl EqControl {
         if self.curve_in_conf {
             return None;
         }
-        let live = self.live_now() && SHAPE == SlotShape::Raw;
+        let live = self.live_now();
         let in_conf = self.stage_in_conf() || self.speakers_conf().is_some_and(|conf| conf.on);
         (live && !in_conf).then(|| {
             let rate = self.known_rate.unwrap_or(CONFIG_RATE_HZ);
             // The stage of the line before this chain's first (it starts with none: the old node's
             // `stage_sent` is not on it) costs what its settings cost at the rate it will play at.
-            let eq = match self.flat {
-                true => 0.0,
-                false => self.wanted_preamp(rate),
-            };
-            let stage = match self.xf_on {
-                true => config_stage_cost_db(&self.xf, rate),
-                false => 0.0,
-            };
+            let stage = self.stage_cost(self.xf_on, rate);
             // The speakers' mixers are dry in the config and wet after the first line: the config's
             // preamp is lower by the set's level, which that line then gives back.
             let space = match self.sp.on {
                 true => self.chosen_set_level_db(),
                 false => 0.0,
             };
-            (eq - stage).min(0.0) + space
+            (self.eq_preamp(rate) - stage).min(0.0) + space
         })
     }
 
@@ -1328,10 +1396,9 @@ impl EqControl {
                 return Err(failure);
             }
         };
-        let stage_db = match state.crossfeed_on {
-            true => config_stage_cost_db(&self.xf, self.known_rate.unwrap_or(CONFIG_RATE_HZ)),
-            false => 0.0,
-        } + tube_reserve_db(state.tube_loaded);
+        let rate = self.known_rate.unwrap_or(CONFIG_RATE_HZ);
+        let stage_db =
+            self.stage_cost(state.crossfeed_on, rate) + tube_reserve_db(state.tube_loaded);
         let identity = identity.map(|db| db - tube_reserve_db(state.tube_loaded));
         self.set_confs(
             Some(match (self.flat, identity) {
@@ -1363,7 +1430,7 @@ impl EqControl {
         self.exit.put_right();
         self.unavailable = None;
         self.failed.clear();
-        self.fresh_chain(self.known_rate.unwrap_or(CONFIG_RATE_HZ));
+        self.fresh_chain(rate);
         // An identity config holds no curve: it goes live with the first line, under the preamp
         // the config already holds.
         self.conf_written = identity;
@@ -1431,10 +1498,8 @@ impl EqControl {
                 let holds_tube = holds_tube && !self.chain.kept_without_tube();
                 self.speakers_kept(speakers.as_ref());
                 self.kept = Some(written);
-                self.kept_stage_db = match holds_stage {
-                    true => config_stage_cost_db(&self.xf, rate),
-                    false => 0.0,
-                } + tube_reserve_db(holds_tube);
+                self.kept_stage_db =
+                    self.stage_cost(holds_stage, rate) + tube_reserve_db(holds_tube);
                 self.kept_xf = holds_stage.then(|| self.xf.clone());
                 self.xf_conf = holds_stage;
             }
@@ -1459,7 +1524,7 @@ impl EqControl {
                 preamp_db: match self.held || (self.flat && self.playable(&self.points).is_err()) {
                     true => base.preamp_db,
                     false if self.lift && !self.legacy && !self.flat => {
-                        self.wanted_preamp(self.sent.rate.unwrap_or(CONFIG_RATE_HZ))
+                        self.wanted_preamp(self.sent_rate())
                     }
                     false => self.curve_preamp(),
                 },
@@ -1527,7 +1592,7 @@ impl EqControl {
         if on {
             return match (self.runs, running) {
                 // The chain runs for crossfeed alone: the EQ's points go in live.
-                (true, Some(true)) if self.flat => self.leave_flat().await,
+                (true, Some(true)) if self.flat => self.turn_flat(false).await,
                 (true, Some(true)) => Ok(()),
                 // A chain that may be running is taken away first, so two never stack.
                 (_, None) => {
@@ -1542,7 +1607,7 @@ impl EqControl {
         if self.keeps_chain() && self.runs && running != Some(false) {
             return match self.flat {
                 true => Ok(()),
-                false => self.go_flat().await,
+                false => self.turn_flat(true).await,
             };
         }
         // Off while the chain is already a pass-through is done: the idle timer goes on, and the
@@ -1573,37 +1638,23 @@ impl EqControl {
         result
     }
 
-    /// The EQ on while the chain plays flat for crossfeed or the speakers: the slots take the
-    /// points and the preamp the curve needs, live, with no apply (by applying when live updates
-    /// cannot).
-    async fn leave_flat(&mut self) -> Result<(), EqFailure> {
-        // The points were kept unchecked while the chain played flat.
-        self.playable(&self.points)?;
-        self.flat = false;
+    /// The EQ on over a chain that plays flat for a stage (`flat` false: the slots take the points
+    /// and the preamp the curve needs), or off while a stage keeps the chain (`flat`: the slots go
+    /// to the identity and the preamp is sent again). It goes live, with no apply (by applying when
+    /// live updates cannot).
+    async fn turn_flat(&mut self, flat: bool) -> Result<(), EqFailure> {
+        if !flat {
+            // The points were kept unchecked while the chain played flat.
+            self.playable(&self.points)?;
+        }
+        self.flat = flat;
         self.dirty.extend(1..=SLOTS as u8);
         if self.live_now() && self.send_dirty().await {
             return self.save().await;
         }
         self.dirty.clear();
         if let Err(failure) = self.apply().await {
-            self.flat = true;
-            self.take_back_line();
-            return Err(failure);
-        }
-        self.save().await
-    }
-
-    /// The EQ off while crossfeed is on: the slots go to the identity and the preamp is
-    /// re-sent, live, and the chain stays (by applying when live updates cannot).
-    async fn go_flat(&mut self) -> Result<(), EqFailure> {
-        self.flat = true;
-        self.dirty.extend(1..=SLOTS as u8);
-        if self.live_now() && self.send_dirty().await {
-            return self.save().await;
-        }
-        self.dirty.clear();
-        if let Err(failure) = self.apply().await {
-            self.flat = false;
+            self.flat = !flat;
             self.take_back_line();
             return Err(failure);
         }
@@ -1747,8 +1798,8 @@ impl EqControl {
                 "Fix the band or the filter it names",
             )
         })?;
-        check_playable(&correction, self.sent.rate.unwrap_or(CONFIG_RATE_HZ))?;
-        let held = points_of(correction.filters.clone());
+        check_playable(&correction, self.sent_rate())?;
+        let held = Points::from_filters(&correction.filters, &[]);
         let before = (
             std::mem::replace(&mut self.points, held),
             self.stated,
@@ -1779,7 +1830,7 @@ impl EqControl {
     }
 
     async fn put_points(&mut self) -> Result<(), EqFailure> {
-        let live = self.runs && self.live_now() && SHAPE == SlotShape::Raw;
+        let live = self.runs && self.live_now();
         // A curve that needs more preamp than the chain's cap goes in by applying, so its own
         // preamp plays, unless a stream plays through the chain: an apply takes the sink from
         // under it, which pauses some players. It then goes live with the preamp held at the cap,
@@ -1838,7 +1889,7 @@ impl EqControl {
             None => None,
         };
         let mut edited = self.points.clone();
-        let (slot, done, rebuild) = Self::make(&mut edited, edit, target)?;
+        let (slot, done) = Self::make(&mut edited, edit, target)?;
         self.playable(&edited)?;
         if !self.eq_on() {
             // Turned on with the edited points, so an edit that mends a curve the chain
@@ -1857,8 +1908,7 @@ impl EqControl {
         self.stated = 0.0;
         self.preset = Some(CUSTOM.to_string());
         self.origin = None;
-        self.rebuild |= rebuild;
-        if self.live_now() && !self.rebuild {
+        if self.live_now() {
             self.dirty.insert(slot);
         } else {
             self.dirty.clear();
@@ -1866,20 +1916,20 @@ impl EqControl {
         if !done {
             return Ok(());
         }
-        if self.live_now() && !self.rebuild && self.send_dirty().await {
+        if self.live_now() && self.send_dirty().await {
             return self.save().await;
         }
         self.apply().await?;
         self.save().await
     }
 
-    /// `edit` made on `points`: the slot it touches, whether it is final (not a drag's
-    /// update) and whether it needs the chain rebuilt.
+    /// `edit` made on `points`: the slot it touches and whether it is final (not a drag's
+    /// update).
     fn make(
         points: &mut Points,
         edit: Edit,
         target: Option<(usize, u8)>,
-    ) -> Result<(u8, bool, bool), EqFailure> {
+    ) -> Result<(u8, bool), EqFailure> {
         Ok(match edit {
             Edit::Set {
                 kind,
@@ -1890,21 +1940,17 @@ impl EqControl {
                 ..
             } => {
                 let (index, slot) = target.expect("a set has a target");
-                let change = points.set(index, kind, f, g, q).map_err(refuse_edit)?;
-                (
-                    slot,
-                    done,
-                    SHAPE == SlotShape::Typed && change == Change::Kind,
-                )
+                points.set(index, kind, f, g, q).map_err(refuse_edit)?;
+                (slot, done)
             }
             Edit::Add(filter) => {
                 let index = points.add(filter).map_err(refuse_edit)?;
-                (points.slots[index], true, SHAPE == SlotShape::Typed)
+                (points.slots[index], true)
             }
             Edit::Remove { .. } => {
                 let (index, _) = target.expect("a remove has a target");
                 let slot = points.remove(index).map_err(refuse_edit)?;
-                (slot, true, SHAPE == SlotShape::Typed)
+                (slot, true)
             }
         })
     }
@@ -1912,10 +1958,7 @@ impl EqControl {
     /// Whether the chain can play `points` at the rate it runs at: refused in the words of
     /// [`check_playable`] when not.
     fn playable(&self, points: &Points) -> Result<(), EqFailure> {
-        check_playable(
-            &points.correction(0.0),
-            self.sent.rate.unwrap_or(CONFIG_RATE_HZ),
-        )
+        check_playable(&points.correction(0.0), self.sent_rate())
     }
 
     /// Why the curve the running chain was loaded with cannot play at the rate it runs at, when
@@ -1923,7 +1966,7 @@ impl EqControl {
     /// and one that cannot be measured leaves none to send.
     fn loaded_unplayable(&self) -> Option<EqFailure> {
         let loaded = self.loaded.as_ref()?;
-        let why = check_playable(loaded, self.sent.rate.unwrap_or(CONFIG_RATE_HZ)).err()?;
+        let why = check_playable(loaded, self.sent_rate()).err()?;
         Some(refusal(
             format!("an earlier curve the chain still holds: {}", why.what),
             why.next,
@@ -1993,43 +2036,32 @@ impl EqControl {
     }
 
     /// Whether every preamp port `held` lists holds the preamp of the config this controller
-    /// applied at `rate`, as `pw-dump` prints it (f32, 6 decimals), within the tolerance
-    /// [`Self::holds_sent_preamp`] uses.
+    /// applied at `rate`, as `pw-dump` prints it (f32, 6 decimals).
     fn holds_conf_preamp(&self, held: &HashMap<String, f64>, rate: u32) -> bool {
         let wanted = preamp_params(self.conf_written.unwrap_or_else(|| self.conf_preamp(rate)));
-        wanted.iter().all(|(name, wanted)| match held.get(name) {
-            Some(held) => (wanted - held).abs() <= 1e-4 * wanted.abs() + 1e-6,
-            None => true,
-        })
+        holds(held, &wanted)
     }
 
     /// Whether every preamp port `held` lists holds the value this controller last sent it.
     fn holds_sent_preamp(&self, held: &HashMap<String, f64>) -> bool {
-        let same = |wanted: f64, held: f64| (wanted - held).abs() <= 1e-4 * wanted.abs() + 1e-6;
         preamp_params(0.0)
             .iter()
-            .all(|(name, _)| match held.get(name) {
-                Some(held) => self
-                    .last_values
-                    .get(name)
-                    .is_some_and(|sent| same(*sent, *held)),
-                None => true,
-            })
+            .all(|(name, _)| held.get(name).is_none_or(|held| self.was_sent(name, *held)))
+    }
+
+    /// Whether `held` is the value last sent for the port `name`.
+    fn was_sent(&self, name: &str, held: f64) -> bool {
+        self.last_values
+            .get(name)
+            .is_some_and(|sent| same(*sent, held))
     }
 
     /// Whether `node`, which this controller did not start, holds anything other than what the
     /// points and the preamp make now. A port the node does not list is not a difference.
     fn differs_from_points(&self, node: &super::live::LiveNode) -> bool {
         let rate = node.rate_hz.or(self.sent.rate).unwrap_or(CONFIG_RATE_HZ);
-        let same = |wanted: f64, held: f64| (wanted - held).abs() <= 1e-4 * wanted.abs() + 1e-6;
-        self.slot_values(rate)
-            .into_iter()
-            .chain(preamp_params(self.preamp()))
-            .any(|(name, wanted)| {
-                node.params
-                    .get(&name)
-                    .is_some_and(|held| !same(wanted, *held))
-            })
+        !(holds(&node.params, &self.slot_values(rate))
+            && holds(&node.params, &preamp_params(self.preamp())))
     }
 
     async fn send_dirty_once(&mut self) -> bool {
@@ -2056,7 +2088,7 @@ impl EqControl {
                 return false;
             }
         }
-        let rate = self.sent.rate.unwrap_or(CONFIG_RATE_HZ);
+        let rate = self.sent_rate();
         // A stage the node plays and this controller has no record of (a node it took for another
         // after a line with the stage had reached it): its cost is unknown, so no order of a line
         // that changes slots is known safe over it. The stage goes to the bypass in a line of its
@@ -2114,12 +2146,8 @@ impl EqControl {
                 true => Stage::of(&self.xf, rate).ok(),
                 false => None,
             };
-            let cost_before = stage_before
-                .as_ref()
-                .map_or(0.0, |(settings, at)| config_stage_cost_db(settings, *at));
-            let cost_after = stage
-                .as_ref()
-                .map_or(0.0, |_| config_stage_cost_db(&self.xf, rate));
+            let cost_before = self.sent_stage_cost();
+            let cost_after = self.stage_cost(stage.is_some(), rate);
             self.stage_sent = stage.as_ref().map(|_| (self.xf.clone(), rate));
             let mut ports = crossfeed_params(&stage.unwrap_or_else(Stage::bypass));
             // The virtual speakers' mixers go with it, so that one update turns one stage on
@@ -2263,8 +2291,7 @@ impl EqControl {
     /// again, and the first live value is read back.
     async fn watch(&mut self) {
         self.watch_due = false;
-        self.params.forget_node();
-        let Some(node) = self.params.node().await else {
+        let Some(node) = self.fresh_node().await else {
             return;
         };
         // The volume read with the node is the newest.
@@ -2306,7 +2333,7 @@ impl EqControl {
             }
             if self.sp.on {
                 self.reset_sp(
-                    SpeakersOff::ChainRestarted,
+                    OffReason::ChainRestarted,
                     "virtual speakers turned off: the computer EQ chain restarted".to_string(),
                     self.sp.conf_on,
                 );
@@ -2377,11 +2404,7 @@ impl EqControl {
             if self.conf_written.is_some() && !self.slots_are_identity_or_sent(&node.params) {
                 // A node that started again between the apply and this first look reads the
                 // config on disk, which holds the curve: that is what a rebuild puts back.
-                self.loaded = self.kept.clone();
-                self.conf_written = None;
-                self.loaded_stage_db = self.kept_stage_db;
-                self.loaded_xf = self.kept_xf.clone();
-                *crate::locked(&self.cap) = None;
+                self.runs_kept_conf();
             }
             let own_send = self.own_chain
                 && ((first_run && self.holds_sent_preamp(&node.params))
@@ -2440,11 +2463,7 @@ impl EqControl {
                 // Nothing sent to the old chain is on this one: the resend arms the check again.
                 self.check = None;
                 self.misses = 0;
-                self.loaded = self.kept.clone();
-                self.conf_written = None;
-                self.loaded_stage_db = self.kept_stage_db;
-                self.loaded_xf = self.kept_xf.clone();
-                *crate::locked(&self.cap) = None;
+                self.runs_kept_conf();
             }
             if restarted || rate_changed {
                 // The rebuilt graph has not been seen holding anything yet.
@@ -2511,7 +2530,7 @@ impl EqControl {
             // The stage goes back to what the config holds (off) when the graph is built
             // again for a new rate: it is sent again at this one, or turned off when it cannot
             // play at it (or the rate is above the stages' highest).
-            let rate = self.sent.rate.unwrap_or(CONFIG_RATE_HZ);
+            let rate = self.sent_rate();
             if self.xf_on {
                 let plays = match rate > STAGE_RATE_MAX_HZ {
                     true => Err("crossfeed runs only up to 384 kHz".to_string()),
@@ -2546,7 +2565,7 @@ impl EqControl {
             // speakers turned off above the stages' highest rate.
             if self.sp.on && rate > STAGE_RATE_MAX_HZ {
                 self.reset_sp(
-                    super::speakers::OffReason::OutputChanged,
+                    OffReason::OutputChanged,
                     format!(
                         "virtual speakers turned off at {rate} Hz: they run only up to 384 kHz"
                     ),
@@ -2578,7 +2597,7 @@ impl EqControl {
             let landed = held.is_some_and(|held| {
                 std::iter::once(&check.armed)
                     .chain(&check.later)
-                    .any(|wanted| (wanted - held).abs() <= 1e-4 * wanted.abs() + 1e-6)
+                    .any(|wanted| same(*wanted, held))
             });
             match landed {
                 true => {
@@ -2604,17 +2623,11 @@ impl EqControl {
     /// Whether every slot port `held` lists is the identity's or the value last sent to it: the
     /// node holds what an identity config and this controller's lines make.
     fn slots_are_identity_or_sent(&self, held: &HashMap<String, f64>) -> bool {
-        let same = |wanted: f64, held: f64| (wanted - held).abs() <= 1e-4 * wanted.abs() + 1e-6;
         (1..=SLOTS as u8)
             .flat_map(|slot| slot_params(slot, None, CONFIG_RATE_HZ))
             .all(|(name, identity)| {
-                held.get(&name).is_none_or(|held| {
-                    same(identity, *held)
-                        || self
-                            .last_values
-                            .get(&name)
-                            .is_some_and(|sent| same(*sent, *held))
-                })
+                held.get(&name)
+                    .is_none_or(|held| same(identity, *held) || self.was_sent(&name, *held))
             })
     }
 
@@ -2634,7 +2647,6 @@ impl EqControl {
     /// with no repeat of their own and not counted as a revert. `before` is what the look before
     /// this one held.
     fn reverted(&mut self, held: &HashMap<String, f64>, before: &HashMap<String, f64>) -> bool {
-        let same = |wanted: f64, held: f64| (wanted - held).abs() <= 1e-4 * wanted.abs() + 1e-6;
         let compared_before = std::mem::replace(&mut self.compared_at, self.ticks);
         let at_sent: HashSet<String> = self
             .last_values
@@ -2699,14 +2711,7 @@ impl EqControl {
             }
             return false;
         }
-        self.reverts.push_back(self.ticks);
-        while self
-            .reverts
-            .front()
-            .is_some_and(|tick| tick + FAIL_WINDOW < self.ticks)
-        {
-            self.reverts.pop_front();
-        }
+        note_tick(&mut self.reverts, self.ticks);
         if self.reverts.len() > REVERT_LIMIT {
             if self.xf_on {
                 self.reset_xf(
@@ -2717,7 +2722,7 @@ impl EqControl {
             }
             if self.sp.on {
                 self.reset_sp(
-                    SpeakersOff::ChainRestarted,
+                    OffReason::ChainRestarted,
                     "virtual speakers turned off: the chain keeps going back to its config"
                         .to_string(),
                     true,
@@ -2792,17 +2797,9 @@ impl EqControl {
         if sent {
             return;
         }
-        self.failed.push_back(self.ticks);
-        while self
-            .failed
-            .front()
-            .is_some_and(|tick| tick + FAIL_WINDOW < self.ticks)
-        {
-            self.failed.pop_front();
-        }
+        note_tick(&mut self.failed, self.ticks);
         if self.failed.len() >= FAIL_LIMIT {
-            self.params.forget_node();
-            let why = match self.params.node().await {
+            let why = match self.fresh_node().await {
                 Some(_) => "pw-cli would not take the changes",
                 None => "the computer EQ is not in PipeWire's graph",
             };
@@ -2898,43 +2895,13 @@ fn held_preamp_db(params: &HashMap<String, f64>) -> Option<f64> {
 }
 
 /// Whether the node's graph has run: a graph that has not lists every slot's `b0` at 0, which no
-/// filter holds (the identity's is 1). A node that lists no slot holds nothing to tell by. The
-/// slots are raw biquads, which list `b0`; typed slots would need another tell.
+/// filter holds (the identity's is 1). A node that lists no slot holds nothing to tell by.
 fn graph_ran(params: &HashMap<String, f64>) -> bool {
-    const { assert!(matches!(SHAPE, SlotShape::Raw)) };
     let mut b0 = (1..=SLOTS)
         .flat_map(|slot| ['l', 'r'].map(|channel| format!("{channel}{slot:02}:b0")))
         .filter_map(|name| params.get(&name))
         .peekable();
     b0.peek().is_none() || b0.any(|value| *value != 0.0)
-}
-
-/// The points a list of filters makes, in slots 1 to n.
-fn points_of(filters: Vec<SourceFilter>) -> Points {
-    Points::from_state(&HostEqState {
-        on: true,
-        name: String::new(),
-        origin: None,
-        target: String::new(),
-        route: super::Route::Smart,
-        manager: super::Manager::Child,
-        previous_default: None,
-        preamp_db: 0.0,
-        filters,
-        slots: Vec::new(),
-        crossfeed: None,
-        crossfeed_on: false,
-        flat: false,
-        speakers: None,
-        speakers_on: false,
-        speakers_loaded: None,
-        crossfeed_loaded: None,
-        tube: None,
-        tube_on: false,
-        tube_loaded: false,
-        loudness: None,
-        bypass: None,
-    })
 }
 
 fn refuse_edit(why: String) -> EqFailure {

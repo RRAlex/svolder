@@ -432,17 +432,11 @@ fn the_dacs_side_has_no_strip() {
 /// row of the panel focuses the row.
 #[test]
 fn a_click_on_a_stop_opens_its_panel_and_a_click_on_a_row_focuses_it() {
-    use crate::tui::mouse::{HitMap, MouseAction, resolve};
+    use crate::tui::mouse::{MouseAction, resolve};
     use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
     let app = stages_app(Space::Speakers, Stage::Eq);
-    let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("a terminal");
-    let mut hits = HitMap::default();
-    terminal
-        .draw(|f| {
-            render::draw(f, &app, &Theme::new(false), &mut hits);
-        })
-        .expect("the frame draws");
-    let rows = text(terminal.backend().buffer());
+    let (buffer, hits) = drawn(&app, 80, 24);
+    let rows = text(&buffer);
     let strip = rows
         .iter()
         .position(|row| row.contains("Bypass ○"))
@@ -469,7 +463,7 @@ fn a_click_on_a_stop_opens_its_panel_and_a_click_on_a_row_focuses_it() {
 }
 
 /// With crossfeed playing the EQ panel says the EQ's own share (`levels.eq_db`), not the preamp
-/// sent, which also holds crossfeed's headroom (finding 9).
+/// sent, which also holds crossfeed's headroom.
 #[test]
 fn the_eq_panel_says_the_eqs_own_share_with_crossfeed_playing() {
     let app = stages_app(Space::Crossfeed, Stage::Eq);

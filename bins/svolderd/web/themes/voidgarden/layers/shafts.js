@@ -12,7 +12,7 @@
 // The pick is pure: a seed and a world kind give the same air (the shafts' share, place, scale and reach, the drift, the
 // haze's density and tint); live input never enters it. The light sits where the sun is on screen in the worlds that have a
 // sky, at the far end in the tunnel, and over the top edge elsewhere; its place is written each frame and only moves with the
-// camera. The shafts' drift follows the Motion level of the frame (Calm half, Still and reduced motion none); a still keeps
+// camera. The shafts' drift follows the Motion level of the frame (Calm half, Still none); a still keeps
 // the seeded phase.
 //
 // The shafts' pass is at most one: made at the first frame that can draw it (the scene's depth exists) and compiled in the
@@ -357,7 +357,7 @@ export const shaftsLayer = (ctx, { asked: askedWord = ASKED?.shafts ?? null, haz
       sp.decay.value = pick.decay;
       sp.reach.value = pick.reach;
       if (camera) sp.aspect.value = camera.aspect;
-      // the drift follows the frame's Motion level (Calm half, Still and reduced motion none); a still keeps the seeded phase
+      // the drift follows the frame's Motion level (Calm half, Still none); a still keeps the seeded phase
       if (!still) phase += (frame.dt ?? 0) * frameLevel(frame) * DRIFT.rate;
       sp.phase.value = phase + pick.drift;
       state.phase = phase;

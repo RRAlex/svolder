@@ -36,50 +36,25 @@
 //! ([`render_live_conf_with_tube`]).
 //!
 //! [`props_of`] reads the node, the rate, the values the chain holds and the sink it plays into
-//! out of `pw-dump`; [`output_sink`] reads the real output sink.
+//! out of `pw-dump`; `output_in` reads the real output sink.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::Path;
 
 use serde_json::Value;
-use svolder_profiles::tone::apo::{Correction, FilterKind, SourceFilter};
+use svolder_profiles::tone::apo::{Correction, SourceFilter};
 use svolder_profiles::tone::response::coefficients;
 
 use svolder_tube::ports::{self, CONTROL_INS};
 
 use super::crossfeed::{DELAY_BUFFER_S, Stage};
 use super::points::Points;
-use super::{NODE_NAME, Route, builtin_type, conf_frame, num};
+use super::{NODE_NAME, Route, conf_frame, num};
+use crate::route::named_in;
 
 /// How many slots each channel has.
 pub const SLOTS: usize = 16;
-
-/// How the slots are made.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SlotShape {
-    /// One builtin biquad per slot of a type fixed in the config, set by `Freq`, `Q` and
-    /// `Gain`: a change of type rebuilds the graph.
-    Typed,
-    /// Every slot a `bq_raw` set by its coefficients, which svolder works out for the running
-    /// rate: any type in any slot, live.
-    Raw,
-}
-
-/// What carries the preamp.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PreampCarrier {
-    /// A `linear` node, set by its `Mult`.
-    Linear,
-    /// A high shelf at 0 Hz, set by its `Gain`.
-    Shelf,
-}
-
-/// The slot shape the live chain is built with.
-pub const SHAPE: SlotShape = SlotShape::Raw;
-
-/// The preamp's carrier.
-pub const PREAMP: PreampCarrier = PreampCarrier::Linear;
 
 /// The rate the config's own coefficients are worked out for.
 pub const CONFIG_RATE_HZ: u32 = 48_000;
@@ -266,36 +241,15 @@ fn stage_links(channel: char, other: char) -> String {
 /// The graph's node of one slot, as the config writes it.
 fn slot_node(channel: char, slot: u8, filter: Option<&SourceFilter>, rate_hz: u32) -> String {
     let name = format!("{channel}{slot:02}");
-    match SHAPE {
-        SlotShape::Raw => raw_node(&name, raw_values(filter, rate_hz), rate_hz),
-        SlotShape::Typed => {
-            let (kind, f, g, q) = match filter.map(|f| held(f, rate_hz)) {
-                Some(f) => (f.kind, f.f, f.g, f.q),
-                None => (FilterKind::Peaking, 1000.0, 0.0, 1.0),
-            };
-            format!(
-                "{{ type = builtin name = {name} label = {} control = {{ Freq = {} Q = {} Gain = {} }} }}",
-                builtin_type(kind),
-                num(f),
-                num(q),
-                num(g)
-            )
-        }
-    }
+    raw_node(&name, raw_values(filter, rate_hz), rate_hz)
 }
 
 /// The graph's preamp node of one channel.
 fn preamp_node(channel: char, db: f64) -> String {
-    match PREAMP {
-        PreampCarrier::Linear => format!(
-            "{{ type = builtin name = {channel}pre label = linear control = {{ Mult = {} Add = 0.0 }} }}",
-            num(gain_of(db))
-        ),
-        PreampCarrier::Shelf => format!(
-            "{{ type = builtin name = {channel}pre label = bq_highshelf control = {{ Freq = 0 Q = 1.0 Gain = {} }} }}",
-            num(db)
-        ),
-    }
+    format!(
+        "{{ type = builtin name = {channel}pre label = linear control = {{ Mult = {} Add = 0.0 }} }}",
+        num(gain_of(db))
+    )
 }
 
 #[cfg(test)]
@@ -624,27 +578,13 @@ pub fn tube_params(
 
 /// The parameters that put `filter` (or, for `None`, a transparent filter) in `slot` (1 to 16)
 /// on both channels, for a sink running at `rate_hz`; a frequency or Q that would break the
-/// maths is held (see `held`), anything else plays as written. Typed slots are `Freq`, `Q` and `Gain`;
-/// raw ones `b0 b1 b2 a0 a1 a2`, divided by `a0` (which is sent as 1).
+/// maths is held (see `held`), anything else plays as written. The ports are `b0 b1 b2 a0 a1 a2`,
+/// divided by `a0` (which is sent as 1).
 pub fn slot_params(slot: u8, filter: Option<&SourceFilter>, rate_hz: u32) -> Vec<(String, f64)> {
     let mut params = Vec::new();
     for channel in CHANNELS {
-        let name = format!("{channel}{slot:02}");
-        match SHAPE {
-            SlotShape::Raw => {
-                for (port, value) in RAW_PORTS.iter().zip(raw_values(filter, rate_hz)) {
-                    params.push((format!("{name}:{port}"), value));
-                }
-            }
-            SlotShape::Typed => {
-                let (f, g, q) = match filter.map(|f| held(f, rate_hz)) {
-                    Some(f) => (f.f, f.g, f.q),
-                    None => (1000.0, 0.0, 1.0),
-                };
-                params.push((format!("{name}:Freq"), f));
-                params.push((format!("{name}:Q"), q));
-                params.push((format!("{name}:Gain"), g));
-            }
+        for (port, value) in RAW_PORTS.iter().zip(raw_values(filter, rate_hz)) {
+            params.push((format!("{channel}{slot:02}:{port}"), value));
         }
     }
     params
@@ -654,10 +594,7 @@ pub fn slot_params(slot: u8, filter: Option<&SourceFilter>, rate_hz: u32) -> Vec
 pub fn preamp_params(db: f64) -> Vec<(String, f64)> {
     CHANNELS
         .iter()
-        .map(|channel| match PREAMP {
-            PreampCarrier::Linear => (format!("{channel}pre:Mult"), gain_of(db)),
-            PreampCarrier::Shelf => (format!("{channel}pre:Gain"), db),
-        })
+        .map(|channel| (format!("{channel}pre:Mult"), gain_of(db)))
         .collect()
 }
 
@@ -839,7 +776,11 @@ pub fn key_of(dump: &str, id: u32) -> Option<NodeKey> {
 /// [`NODE_NAME`], with the rate of the sink its output stream is linked to and the values it
 /// holds. `None` when the dump is not one or the chain is not in it.
 pub fn props_of(dump: &str) -> Option<LiveNode> {
-    let objects: Vec<Value> = serde_json::from_str(dump).ok()?;
+    props_in(&serde_json::from_str::<Vec<Value>>(dump).ok()?)
+}
+
+/// [`props_of`] in the parsed `objects` of a dump.
+pub(super) fn props_in(objects: &[Value]) -> Option<LiveNode> {
     let node_named = |name: &str, class: Option<&str>| {
         objects.iter().find(|object| {
             let props = &object["info"]["props"];
@@ -889,10 +830,7 @@ pub fn props_of(dump: &str) -> Option<LiveNode> {
     let sink_name = sink_object
         .and_then(|sink| sink["info"]["props"]["node.name"].as_str())
         .map(str::to_string);
-    let rate_hz = sink_object.and_then(|sink| {
-        let rate = sink["info"]["params"]["Format"].as_array()?.first()?["rate"].as_u64()?;
-        u32::try_from(rate).ok().filter(|rate| *rate > 0)
-    });
+    let rate_hz = sink_object.and_then(rate_of);
     Some(LiveNode {
         id,
         serial,
@@ -922,12 +860,7 @@ fn default_sink_name(objects: &[Value]) -> Option<String> {
             .as_array()?
             .iter()
             .filter(|entry| entry["key"].as_str() == Some("default.audio.sink"))
-            .find_map(|entry| match &entry["value"] {
-                Value::String(text) => serde_json::from_str::<Value>(text)
-                    .ok()
-                    .and_then(|value| value["name"].as_str().map(str::to_string)),
-                value => value["name"].as_str().map(str::to_string),
-            })
+            .find_map(|entry| named_in(&entry["value"]))
     })
 }
 
@@ -972,18 +905,34 @@ pub struct OutputSink {
     pub rate_hz: Option<u32>,
 }
 
-/// The real output sink in `dump`: the default sink, or, when the default is the computer EQ
-/// itself (the default route), the sink the chain's output stream is linked to. `None` when
-/// there is no default sink, or the default is the chain and it is linked to none. It is what
-/// "the output changed" is read from: the same answer whether or not the chain is in front.
+impl OutputSink {
+    /// What to call it on a screen: its description, else its name.
+    pub(super) fn label(&self) -> String {
+        self.description
+            .clone()
+            .unwrap_or_else(|| self.name.clone())
+    }
+}
+
+/// [`output_in`] of a dump as text.
+#[cfg(test)]
 pub fn output_sink(dump: &str) -> Option<OutputSink> {
     let objects: Vec<Value> = serde_json::from_str(dump).ok()?;
-    let default = default_sink_name(&objects)?;
+    output_in(&objects, props_in(&objects).as_ref())
+}
+
+/// The real output sink in the parsed `objects` of a dump, whose chain is `chain`: the default
+/// sink, or, when the default is the computer EQ itself (the default route), the sink the
+/// chain's output stream is linked to. `None` when there is no default sink, or the default is
+/// the chain and it is linked to none. It is what "the output changed" is read from: the same
+/// answer whether or not the chain is in front.
+pub(super) fn output_in(objects: &[Value], chain: Option<&LiveNode>) -> Option<OutputSink> {
+    let default = default_sink_name(objects)?;
     let name = match is_chain_name(&default) {
-        true => props_of(dump)?.sink?,
+        true => chain?.sink.clone()?,
         false => default,
     };
-    let sink = node_by_name(&objects, &name)?;
+    let sink = node_by_name(objects, &name)?;
     let props = &sink["info"]["props"];
     let text = |key: &str| props[key].as_str().map(str::to_string);
     Some(OutputSink {

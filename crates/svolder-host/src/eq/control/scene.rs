@@ -10,8 +10,8 @@
 //! chain: a single apply when the chain has to be built or rebuilt (none runs, live updates are
 //! off, the speakers' set changes, a stage is missing from the chain, a config holds a stage that
 //! goes off), else a single live line carrying the slots, the preamp and the stages. No flat chain
-//! is made and removed in between. The preamp cap and the level held for a stream (0.36.11) are
-//! those of a preset load: a curve that needs more preamp than the running chain allows goes live
+//! is made and removed in between. The preamp cap and the level held for a stream are those of a
+//! preset load: a curve that needs more preamp than the running chain allows goes live
 //! at the cap while a stream plays, and the chain is applied again once it has been idle.
 //! Crossfeed's cost is in the preamp before the stage plays, and loudness is cut-only, so the
 //! computer never plays above unity at any instant of a recall.
@@ -78,7 +78,7 @@ struct Before {
     sp_on: bool,
     sp_for: Option<String>,
     sp_note: Option<String>,
-    sp_reason: Option<SpeakersOff>,
+    sp_reason: Option<OffReason>,
     ld: LoudnessSettings,
     ld_kept: bool,
     ld_note: Option<String>,
@@ -201,7 +201,7 @@ impl EqControl {
             )
         })?;
         if part.eq_on {
-            check_playable(&correction, self.sent.rate.unwrap_or(CONFIG_RATE_HZ))?;
+            check_playable(&correction, self.sent_rate())?;
         }
         // Loudness: the numbers are held to their ranges, as a change from outside is.
         let loudness = match part.loudness {
@@ -246,18 +246,8 @@ impl EqControl {
             return Err(failure);
         }
         let stages = part.crossfeed_on || part.speakers_on;
-        if stages && self.legacy {
-            return Err(refusal(
-                "an older svolder's computer EQ is playing, and crossfeed and virtual speakers \
-                 cannot join it",
-                "Turn the computer EQ off and on, which replaces it",
-            ));
-        }
-        if stages && self.held {
-            return Err(refusal(
-                HELD_NOTE,
-                "Turn the computer EQ off, or change the output",
-            ));
+        if stages && let Some(failure) = self.cannot_join("crossfeed and virtual speakers") {
+            return Err(failure);
         }
         // Crossfeed: the values held to the model's ranges, and a stage the rate can play.
         let crossfeed = match (&part.crossfeed, part.crossfeed_on) {
@@ -318,7 +308,7 @@ impl EqControl {
             return Err(refused);
         }
         Ok(Plan {
-            points: points_of(correction.filters.clone()),
+            points: Points::from_filters(&correction.filters, &[]),
             crossfeed,
             loudness,
             tube,
@@ -420,7 +410,7 @@ impl EqControl {
             // A stage that costs less than the one it replaces, over slots that change in the
             // same line, holds the preamp low enough for both orders of the line (the line sets
             // that hold itself): a level held for a stream, to be lifted with it.
-            let rate = self.sent.rate.unwrap_or(CONFIG_RATE_HZ);
+            let rate = self.sent_rate();
             let node = self.params.node().await;
             let hold = match self.stage_dirty {
                 true => self.hold_for_stage(rate, node.as_ref()),
@@ -549,18 +539,12 @@ impl EqControl {
             self.look_output().await;
             self.recall_output();
         }
-        if self.stage_dirty && self.stage_by_live() && !self.send_dirty().await {
-            // The send did not take: the chain holds the stage in its config instead.
-            self.stage_dirty = false;
-            self.force_conf = true;
-            self.apply().await?;
-        }
-        Ok(())
+        self.send_stage_or_apply().await
     }
 
     /// The output a stage that is on plays into is the one last seen.
     fn recall_output(&mut self) {
-        let name = self.output.as_ref().map(|out| out.name.clone());
+        let name = self.output_name();
         if self.xf_on && self.xf_for.is_none() {
             self.xf_for = name.clone();
         }
@@ -575,14 +559,8 @@ impl EqControl {
         self.force_conf = false;
         self.stage_dirty = false;
         if !before.runs && self.runs {
-            // A chain built for this recall goes again; one that cannot be removed now is owed
-            // its removal.
-            if self.turn_off().await.is_err() {
-                self.owe(true);
-                if let Some(owed) = self.owed.as_mut() {
-                    owed.tried = Some(self.ticks);
-                }
-            }
+            // A chain built for this recall goes again.
+            self.take_chain_back(true).await;
         }
         self.points = before.points;
         self.stated = before.stated;

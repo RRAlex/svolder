@@ -217,6 +217,18 @@ impl Button {
 /// any more. The stream ends when the players can no longer be followed (the bus went away).
 pub type Changes = BoxStream<'static, Option<NowPlaying>>;
 
+/// Every change of `now` from here on.
+pub(crate) fn changes_of(now: &watch::Receiver<Option<NowPlaying>>) -> Changes {
+    let mut now = now.clone();
+    now.mark_unchanged();
+    futures::stream::unfold(now, |mut now| async move {
+        now.changed().await.ok()?;
+        let playing = now.borrow_and_update().clone();
+        Some((playing, now))
+    })
+    .boxed()
+}
+
 /// The host's media players, one of them followed.
 #[async_trait]
 pub trait Players: Send + Sync {
@@ -432,14 +444,7 @@ impl Players for Mpris {
     }
 
     fn changes(&self) -> Changes {
-        let mut now = self.now.clone();
-        now.mark_unchanged();
-        futures::stream::unfold(now, |mut now| async move {
-            now.changed().await.ok()?;
-            let playing = now.borrow_and_update().clone();
-            Some((playing, now))
-        })
-        .boxed()
+        changes_of(&self.now)
     }
 
     async fn press(&self, button: Button) -> bool {

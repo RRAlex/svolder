@@ -13,7 +13,7 @@ mod broker;
 use std::time::Duration;
 
 use serde_json::Value as Json;
-use svolder_ipc::{Client, MqttProblem, MqttStatus, Request, Response};
+use svolder_ipc::{Client, MqttProblem, MqttStatus, Request, Response, VersionInfo};
 
 use broker::{Seen, TestBroker, Watcher};
 use common::{
@@ -207,6 +207,91 @@ async fn watch_after(broker: &TestBroker, ready: impl Fn(&Json) -> bool) -> Watc
     watch(broker).await
 }
 
+/// A broker, a daemon bridged to it, with `extra` lines in its section and `envs` around it, and
+/// [`watch_settled`]'s watcher.
+async fn settled(extra: &str, envs: &[(&str, &str)]) -> (TestBroker, ChildGuard, Client, Watcher) {
+    let broker = TestBroker::start();
+    let (child, client) = daemon_on(&bridged(broker.port, extra), envs).await;
+    let watcher = watch_settled(&broker).await;
+    (broker, child, client, watcher)
+}
+
+/// Wait until `topic` carries `payload`.
+async fn until_says(watcher: &mut Watcher, topic: &str, payload: &str) {
+    watcher
+        .wait_for(topic, STEP, |s| s.payload == payload)
+        .await;
+}
+
+/// Wait until the daemon has logged `words` this many `times`.
+async fn until_said(child: &ChildGuard, words: &str, times: usize) {
+    let deadline = tokio::time::Instant::now() + STEP;
+    while child.said().matches(words).count() < times {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "{words:?} was not logged {times} times: {}",
+            child.said()
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// Everything a fresh subscription is given, by topic: the broker's retained copies, which come
+/// before anything published since. However long they take, all that [`Settle`] waits for is among
+/// them; where some of it never comes, what did.
+async fn by_topic(watcher: &mut Watcher) -> std::collections::BTreeMap<String, Seen> {
+    let mut given = std::collections::BTreeMap::new();
+    let mut settle = Settle::new();
+    let deadline = tokio::time::Instant::now() + STEP;
+    while !settle.done() {
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let Some(seen) = watcher.next(left).await else {
+            break;
+        };
+        settle.note(&seen.topic, &seen.payload);
+        given.entry(seen.topic.clone()).or_insert(seen);
+    }
+    given
+}
+
+/// What the broker still gives a fresh subscription of the messages `of` names.
+async fn left(broker: &TestBroker, of: impl Fn(&Seen) -> bool) -> Vec<Seen> {
+    let mut later = watch(broker).await;
+    let mut kept = later.collect(Duration::from_millis(500)).await;
+    kept.retain(of);
+    kept
+}
+
+/// Set `key` of the fake device to `value` over the socket.
+async fn set(client: &mut Client, key: &str, value: &str) -> Response {
+    client
+        .request(Request::Set {
+            device: None,
+            key: key.into(),
+            value: value.into(),
+            step: 1,
+            no_wait: false,
+            early: false,
+        })
+        .await
+        .expect("a set reply")
+}
+
+/// Where the bridge stands, as the `version` reply says it.
+async fn bridge_stands(client: &mut Client) -> MqttStatus {
+    let answer = client
+        .request(Request::Version)
+        .await
+        .expect("a version reply");
+    let Response::Version(VersionInfo {
+        mqtt: Some(mqtt), ..
+    }) = answer
+    else {
+        panic!("no bridge in {answer:?}");
+    };
+    mqtt
+}
+
 /// The topic under the device's own base.
 fn device_topic(leaf: &str) -> String {
     format!("svolder/{UNIT}/{leaf}")
@@ -228,17 +313,9 @@ fn json(seen: &Seen) -> Json {
 #[tokio::test]
 async fn the_retained_configs_and_state_are_on_the_broker() {
     tokio::time::timeout(TEST_TIMEOUT, async {
-        let broker = TestBroker::start();
-        let (_child, _client) = daemon_on(&bridged(broker.port, ""), &[]).await;
-        let mut watcher = watch_settled(&broker).await;
+        let (_broker, _child, _client, mut watcher) = settled("", &[]).await;
 
-        // Everything a fresh subscription is given, by topic: the broker's retained copies.
-        let given: std::collections::BTreeMap<String, Seen> = watcher
-            .collect(Duration::from_secs(1))
-            .await
-            .into_iter()
-            .map(|seen| (seen.topic.clone(), seen))
-            .collect();
+        let given = by_topic(&mut watcher).await;
         let at = |topic: &str| {
             given
                 .get(topic)
@@ -344,9 +421,7 @@ async fn the_diagnostic_sensors_are_announced_and_the_firmware_reported() {
 #[tokio::test]
 async fn an_identify_press_reaches_the_device() {
     tokio::time::timeout(TEST_TIMEOUT, async {
-        let broker = TestBroker::start();
-        let (_child, mut client) = daemon_on(&bridged(broker.port, "commands = true\n"), &[]).await;
-        let mut watcher = watch_settled(&broker).await;
+        let (_broker, _child, mut client, mut watcher) = settled("commands = true\n", &[]).await;
         let button = watcher
             .wait_for(&config_topic("button", "identify"), STEP, |s| s.retained)
             .await;
@@ -379,24 +454,12 @@ async fn an_identify_press_reaches_the_device() {
 #[tokio::test]
 async fn a_change_publishes_the_state() {
     tokio::time::timeout(TEST_TIMEOUT, async {
-        let broker = TestBroker::start();
-        let (_child, mut client) = daemon_on(&bridged(broker.port, ""), &[]).await;
-        let mut watcher = watch_settled(&broker).await;
+        let (_broker, _child, mut client, mut watcher) = settled("", &[]).await;
         watcher
             .wait_for(&device_topic("state"), STEP, |s| s.retained)
             .await;
 
-        let set = client
-            .request(Request::Set {
-                device: None,
-                key: "mute".into(),
-                value: "on".into(),
-                step: 1,
-                no_wait: false,
-                early: false,
-            })
-            .await
-            .expect("a set reply");
+        let set = set(&mut client, "mute", "on").await;
         assert!(matches!(set, Response::Value(_)), "got {set:?}");
         let state = watcher
             .wait_for(&device_topic("state"), STEP, |s| json(s)["mute"] == "ON")
@@ -415,9 +478,7 @@ async fn a_change_publishes_the_state() {
 #[tokio::test]
 async fn a_device_taken_out_of_the_file_has_its_topics_cleared() {
     tokio::time::timeout(TEST_TIMEOUT, async {
-        let broker = TestBroker::start();
-        let (child, mut client) = daemon_on(&bridged(broker.port, ""), &[]).await;
-        let mut watcher = watch_settled(&broker).await;
+        let (broker, child, mut client, mut watcher) = settled("", &[]).await;
         watcher
             .wait_for(&config_topic("sensor", "volume"), STEP, |s| s.retained)
             .await;
@@ -447,13 +508,7 @@ async fn a_device_taken_out_of_the_file_has_its_topics_cleared() {
             .await;
 
         // A fresh subscription is given nothing of the device's.
-        let mut later = watch(&broker).await;
-        let kept: Vec<Seen> = later
-            .collect(Duration::from_millis(500))
-            .await
-            .into_iter()
-            .filter(|s| s.topic.contains(UNIT))
-            .collect();
+        let kept = left(&broker, |s| s.topic.contains(UNIT)).await;
         assert!(kept.is_empty(), "left on the broker: {kept:#?}");
     })
     .await
@@ -477,13 +532,7 @@ async fn a_config_no_control_announces_any_more_is_cleared() {
         watcher
             .wait_for(&earlier, STEP, |s| s.payload.is_empty())
             .await;
-        let mut later = watch(&broker).await;
-        let kept: Vec<Seen> = later
-            .collect(Duration::from_millis(500))
-            .await
-            .into_iter()
-            .filter(|s| s.topic == earlier)
-            .collect();
+        let kept = left(&broker, |s| s.topic == earlier).await;
         assert!(kept.is_empty(), "left on the broker: {kept:#?}");
     })
     .await
@@ -560,17 +609,7 @@ async fn switching_the_meters_off_sends_one_payload_of_zeros_and_then_nothing() 
         watcher
             .wait_for(&device_topic("meters"), STEP, |_| true)
             .await;
-        let set = client
-            .request(Request::Set {
-                device: None,
-                key: "power_meters".into(),
-                value: "off".into(),
-                step: 1,
-                no_wait: false,
-                early: false,
-            })
-            .await
-            .expect("a set reply");
+        let set = set(&mut client, "power_meters", "off").await;
         assert!(matches!(set, Response::Value(_)), "got {set:?}");
         let zeros = |seen: &Seen| {
             json(seen)
@@ -597,9 +636,7 @@ async fn the_password_in_the_environment_wins_over_the_file() {
         let (_child, _client) = daemon_on(&config, &[("SVOLDER_MQTT_PASSWORD", "secret")]).await;
         let mut watcher =
             Watcher::connect_as(broker.port, &[bridge_topic()], Some(("svolder", "secret"))).await;
-        watcher
-            .wait_for(bridge_topic(), STEP, |s| s.payload == "online")
-            .await;
+        until_says(&mut watcher, bridge_topic(), "online").await;
     })
     .await
     .expect("test timed out");
@@ -611,9 +648,7 @@ async fn the_password_in_the_environment_wins_over_the_file() {
 #[tokio::test]
 async fn a_command_moves_the_device_with_commands_on() {
     tokio::time::timeout(TEST_TIMEOUT, async {
-        let broker = TestBroker::start();
-        let (_child, mut client) = daemon_on(&bridged(broker.port, "commands = true\n"), &[]).await;
-        let mut watcher = watch_settled(&broker).await;
+        let (_broker, _child, mut client, mut watcher) = settled("commands = true\n", &[]).await;
         let number = watcher
             .wait_for(&config_topic("number", "volume"), STEP, |s| s.retained)
             .await;
@@ -649,15 +684,199 @@ async fn a_command_moves_the_device_with_commands_on() {
     .expect("test timed out");
 }
 
+/// The raw step the device's volume is at, as `get` answers.
+async fn volume_step(client: &mut Client) -> i64 {
+    let raw = reading(client, "volume").await.raw;
+    raw.as_i64().expect("a raw step")
+}
+
+/// Wait until the device's volume is at raw step `wanted`, and see that it stays there.
+async fn until_step(client: &mut Client, wanted: i64) {
+    let deadline = tokio::time::Instant::now() + STEP;
+    while volume_step(client).await != wanted {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the volume is at step {}, not {wanted}",
+            volume_step(client).await
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(volume_step(client).await, wanted, "it went on");
+}
+
+/// The volume's two buttons, as Home Assistant finds and presses them: each press is one step, quick
+/// ones add up, and one sent right behind a slider's level goes from that level.
+#[tokio::test]
+async fn the_volume_buttons_step_the_volume() {
+    tokio::time::timeout(TEST_TIMEOUT, async {
+        let (_broker, _child, mut client, mut watcher) = settled("commands = true\n", &[]).await;
+        let given = by_topic(&mut watcher).await;
+        for key in ["volume_up", "volume_down"] {
+            let button = given
+                .get(&config_topic("button", key))
+                .unwrap_or_else(|| panic!("no {key} in {given:#?}"));
+            assert!(button.retained, "{button:?}");
+            let button = json(button);
+            assert_eq!(button["payload_press"], "PRESS");
+            assert_eq!(button["command_topic"], device_topic(&format!("{key}/set")));
+        }
+        let (up, down) = (
+            device_topic("volume_up/set"),
+            device_topic("volume_down/set"),
+        );
+        watcher.publish(&device_topic("volume/set"), "-40").await;
+        until_volume(&mut client, |db| (db + 40.0).abs() < 0.5).await;
+        let from = volume_step(&mut client).await;
+
+        watcher.publish(&up, "PRESS").await;
+        until_step(&mut client, from + 1).await;
+        watcher.publish(&down, "PRESS").await;
+        until_step(&mut client, from).await;
+        for _ in 0..5 {
+            watcher.publish(&up, "PRESS").await;
+        }
+        until_step(&mut client, from + 5).await;
+        for _ in 0..3 {
+            watcher.publish(&down, "PRESS").await;
+        }
+        until_step(&mut client, from + 2).await;
+
+        watcher.publish(&device_topic("volume/set"), "-60").await;
+        watcher.publish(&down, "PRESS").await;
+        let quiet = until_volume(&mut client, |db| db < -60.5).await;
+        let low = volume_step(&mut client).await;
+        until_step(&mut client, low).await;
+        assert!((quiet + 60.0).abs() < 3.0, "one step below -60 dB: {quiet}");
+    })
+    .await
+    .expect("test timed out");
+}
+
+/// With a cap a press up stops at it, and the daemon says so; a press down goes on from there.
+#[tokio::test]
+async fn max_volume_db_stops_the_volume_up_button() {
+    tokio::time::timeout(TEST_TIMEOUT, async {
+        let broker = TestBroker::start();
+        let config = bridged(broker.port, "commands = true\nmax_volume_db = -30.0\n");
+        let (child, mut client) = daemon_on(&config, &[]).await;
+        let watcher = watch_settled(&broker).await;
+        watcher.publish(&device_topic("volume/set"), "-5").await;
+        until_volume(&mut client, |db| (db + 30.0).abs() < 0.5).await;
+        let cap = volume_step(&mut client).await;
+        watcher
+            .publish(&device_topic("volume_up/set"), "PRESS")
+            .await;
+        let words = "fake: a press up over mqtt went no further than max_volume_db";
+        until_said(&child, words, 1).await;
+        until_step(&mut client, cap).await;
+        watcher
+            .publish(&device_topic("volume_down/set"), "PRESS")
+            .await;
+        until_step(&mut client, cap - 1).await;
+    })
+    .await
+    .expect("test timed out");
+}
+
+/// Twenty presses down and an unmute, one behind the other, on a muted device: the sound comes back
+/// once the volume is all the way down.
+#[tokio::test]
+async fn an_unmute_waits_for_the_presses_down_before_it() {
+    use futures::StreamExt;
+    tokio::time::timeout(TEST_TIMEOUT, async {
+        let broker = TestBroker::start();
+        let config = bridged(broker.port, "commands = true\n");
+        let (mut child, socket) = spawn_daemon_isolated(&config, &[]);
+        let mut client = connect(&mut child, &socket).await;
+        wait_until_connected(&mut child, &mut client).await;
+        let mut watcher = watch_settled(&broker).await;
+        let (volume, mute) = (device_topic("volume/set"), device_topic("mute/set"));
+        watcher.publish(&volume, "-30").await;
+        until_volume(&mut client, |db| (db + 30.0).abs() < 0.5).await;
+        watcher.publish(&mute, "ON").await;
+        let muted = |seen: &Seen| json(seen)["mute"] == "ON";
+        watcher.wait_for(&device_topic("state"), STEP, muted).await;
+        let from = volume_step(&mut client).await;
+
+        let listener = Client::connect(&socket).await.expect("a second connection");
+        let mut events = listener.subscribe(None).await.expect("a subscription");
+        for _ in 0..20 {
+            let down = device_topic("volume_down/set");
+            watcher.publish(&down, "PRESS").await;
+        }
+        watcher.publish(&mute, "OFF").await;
+        let mut at = from;
+        loop {
+            let event = tokio::time::timeout(STEP, events.next()).await;
+            let Some(event) = event.expect("the mute comes off") else {
+                panic!("the daemon went away");
+            };
+            let svolder_ipc::Event::Status { reading, .. } = event else {
+                continue;
+            };
+            match reading.key.as_deref() {
+                Some("volume") => at = reading.raw.as_i64().expect("a raw step"),
+                Some("mute") if reading.raw == serde_json::json!(false) => break,
+                _ => {}
+            }
+        }
+        assert_eq!(at, from - 20, "where the sound came back, from {from}");
+        until_step(&mut client, from - 20).await;
+    })
+    .await
+    .expect("test timed out");
+}
+
+/// The volume's buttons leave Home Assistant once commands are turned off, and with their device:
+/// nothing of theirs is left on the broker.
+#[tokio::test]
+async fn the_volume_buttons_leave_with_commands_and_with_their_device() {
+    tokio::time::timeout(TEST_TIMEOUT, async {
+        let configs = ["volume_up", "volume_down"].map(|key| config_topic("button", key));
+        for device_leaves in [false, true] {
+            let (broker, child, mut client, mut watcher) = settled("commands = true\n", &[]).await;
+            let there = by_topic(&mut watcher).await;
+            for topic in &configs {
+                assert!(there.contains_key(topic), "{topic}: {there:#?}");
+            }
+            let next = match device_leaves {
+                true => format!(
+                    "schema = 1\n[mqtt]\nenabled = true\nhost = \"127.0.0.1\"\nport = {}\n\
+                     commands = true\n",
+                    broker.port
+                ),
+                false => bridged(broker.port, ""),
+            };
+            std::fs::write(child.config_path(), next).expect("the config is written");
+            let reloaded = client.request(Request::Reload).await.expect("a reload");
+            assert!(
+                matches!(&reloaded, Response::Reloaded { .. }),
+                "{reloaded:?}"
+            );
+            let cleared: Vec<_> = configs.iter().map(|topic| (topic.as_str(), "")).collect();
+            watcher.wait_for_each(&cleared, STEP).await;
+            let kept = left(&broker, |seen| configs.contains(&seen.topic)).await;
+            assert!(
+                kept.is_empty(),
+                "the device leaves: {device_leaves}: {kept:#?}"
+            );
+        }
+    })
+    .await
+    .expect("test timed out");
+}
+
 /// Read-only, the default: a command on a control's topic moves nothing.
 #[tokio::test]
 async fn a_command_moves_nothing_read_only() {
     tokio::time::timeout(TEST_TIMEOUT, async {
-        let broker = TestBroker::start();
-        let (_child, mut client) = daemon_on(&bridged(broker.port, ""), &[]).await;
-        let mut watcher = watch_settled(&broker).await;
+        let (_broker, _child, mut client, mut watcher) = settled("", &[]).await;
         let before = reading(&mut client, "volume").await.raw;
         watcher.publish(&device_topic("volume/set"), "-20").await;
+        watcher
+            .publish(&device_topic("volume_down/set"), "PRESS")
+            .await;
         watcher.publish(&device_topic("mute/set"), "ON").await;
         let heard = watcher.collect(Duration::from_secs(1)).await;
         assert!(
@@ -736,13 +955,8 @@ async fn a_cap_below_every_step_logs_the_quietest_step() {
 #[tokio::test]
 async fn a_slider_at_the_top_climbs_through_the_daemon() {
     tokio::time::timeout(TEST_TIMEOUT, async {
-        let broker = TestBroker::start();
-        let (child, mut client) = daemon_on(
-            &bridged(broker.port, "commands = true\n"),
-            &[("RUST_LOG", "debug")],
-        )
-        .await;
-        let watcher = watch_settled(&broker).await;
+        let (_broker, child, mut client, watcher) =
+            settled("commands = true\n", &[("RUST_LOG", "debug")]).await;
         // The clock starts before the publish, so a late poll under load can only lengthen
         // what is measured: the climb from three quarters takes 2.52 s at best.
         let started = tokio::time::Instant::now();
@@ -794,13 +1008,8 @@ async fn a_control_on_a_restricted_function_stops_the_daemon_naming_it() {
 #[tokio::test]
 async fn a_burst_on_one_topic_coalesces_to_the_latest() {
     tokio::time::timeout(TEST_TIMEOUT, async {
-        let broker = TestBroker::start();
-        let (child, mut client) = daemon_on(
-            &bridged(broker.port, "commands = true\n"),
-            &[("RUST_LOG", "debug")],
-        )
-        .await;
-        let watcher = watch_settled(&broker).await;
+        let (_broker, child, mut client, watcher) =
+            settled("commands = true\n", &[("RUST_LOG", "debug")]).await;
         let burst: Vec<String> = (0..30).map(|n| format!("-{}", 60 - n)).collect();
         for value in &burst {
             watcher.publish(&device_topic("volume/set"), value).await;
@@ -852,16 +1061,7 @@ async fn a_broker_that_refuses_the_login_is_reported_as_refusing_it() {
         let (child, mut client) = daemon_on(&bridged(port, ""), &[]).await;
         let deadline = tokio::time::Instant::now() + STEP;
         loop {
-            let answer = client
-                .request(Request::Version)
-                .await
-                .expect("a version reply");
-            let Response::Version {
-                mqtt: Some(mqtt), ..
-            } = &answer
-            else {
-                panic!("no bridge in {answer:?}");
-            };
+            let mqtt = bridge_stands(&mut client).await;
             if matches!(
                 mqtt,
                 MqttStatus::Trouble {
@@ -899,18 +1099,10 @@ async fn a_retained_command_too_long_to_read_leaves_the_controls_unavailable() {
         let off = bridge_topic().replace("/availability", "/commands");
         let deadline = tokio::time::Instant::now() + STEP;
         let why = loop {
-            let answer = client
-                .request(Request::Version)
-                .await
-                .expect("a version reply");
-            if let Response::Version {
-                mqtt:
-                    Some(MqttStatus::Connected {
-                        commands_off: Some(why),
-                        ..
-                    }),
+            if let MqttStatus::Connected {
+                commands_off: Some(why),
                 ..
-            } = answer
+            } = bridge_stands(&mut client).await
             {
                 break why;
             }
@@ -955,11 +1147,7 @@ async fn a_retained_command_too_long_to_read_leaves_the_controls_unavailable() {
             .wait_for(&device_topic("state"), STEP, |s| s.retained)
             .await;
         let mut later = watch(&broker).await;
-        later
-            .wait_for(&device_topic("availability"), STEP, |s| {
-                s.payload == "online"
-            })
-            .await;
+        until_says(&mut later, &device_topic("availability"), "online").await;
         assert_eq!(
             child.said().matches("not taking commands").count(),
             1,
@@ -1046,17 +1234,8 @@ async fn the_version_reply_says_where_the_bridge_stands() {
             let (_child, mut client) = daemon_on(&config, &[]).await;
             let deadline = tokio::time::Instant::now() + STEP;
             loop {
-                let answer = client
-                    .request(Request::Version)
-                    .await
-                    .expect("a version reply");
-                let Response::Version {
-                    mqtt: Some(mqtt), ..
-                } = &answer
-                else {
-                    panic!("no bridge in {answer:?}");
-                };
-                if wanted(mqtt) {
+                let mqtt = bridge_stands(&mut client).await;
+                if wanted(&mqtt) {
                     break;
                 }
                 assert!(
@@ -1086,16 +1265,10 @@ fn signal(child: &ChildGuard, signal: &str) {
 #[tokio::test]
 async fn a_killed_daemon_leaves_the_last_will() {
     tokio::time::timeout(TEST_TIMEOUT, async {
-        let broker = TestBroker::start();
-        let (child, _client) = daemon_on(&bridged(broker.port, ""), &[]).await;
-        let mut watcher = watch_settled(&broker).await;
-        watcher
-            .wait_for(bridge_topic(), STEP, |s| s.payload == "online")
-            .await;
+        let (broker, child, _client, mut watcher) = settled("", &[]).await;
+        until_says(&mut watcher, bridge_topic(), "online").await;
         signal(&child, "KILL");
-        watcher
-            .wait_for(bridge_topic(), STEP, |s| s.payload == "offline")
-            .await;
+        until_says(&mut watcher, bridge_topic(), "offline").await;
         let mut later = Watcher::connect(broker.port, &[bridge_topic()]).await;
         let kept = later.wait_for(bridge_topic(), STEP, |s| s.retained).await;
         assert_eq!(kept.payload, "offline");
@@ -1110,14 +1283,8 @@ async fn a_killed_daemon_leaves_the_last_will() {
 async fn a_stop_says_offline_for_every_device_and_the_bridge() {
     tokio::time::timeout(TEST_TIMEOUT, async {
         for by_signal in [false, true] {
-            let broker = TestBroker::start();
-            let (mut child, mut client) = daemon_on(&bridged(broker.port, ""), &[]).await;
-            let mut watcher = watch_settled(&broker).await;
-            watcher
-                .wait_for(&device_topic("availability"), STEP, |s| {
-                    s.payload == "online"
-                })
-                .await;
+            let (_broker, mut child, mut client, mut watcher) = settled("", &[]).await;
+            until_says(&mut watcher, &device_topic("availability"), "online").await;
             match by_signal {
                 true => signal(&child, "TERM"),
                 false => {
@@ -1153,9 +1320,7 @@ async fn a_stop_says_offline_for_every_device_and_the_bridge() {
 #[tokio::test]
 async fn sighup_with_a_changed_section_restarts_the_bridge() {
     tokio::time::timeout(TEST_TIMEOUT, async {
-        let broker = TestBroker::start();
-        let (child, mut client) = daemon_on(&bridged(broker.port, ""), &[]).await;
-        let mut watcher = watch_settled(&broker).await;
+        let (broker, child, mut client, mut watcher) = settled("", &[]).await;
         watcher
             .wait_for(&config_topic("sensor", "volume"), STEP, |s| s.retained)
             .await;
@@ -1191,19 +1356,10 @@ async fn sighup_with_a_changed_section_restarts_the_bridge() {
         );
         later.publish(&device_topic("volume/set"), "-20").await;
         until_volume(&mut client, |db| (db + 20.0).abs() < 0.5).await;
-        let answer = client
-            .request(Request::Version)
-            .await
-            .expect("a version reply");
+        let mqtt = bridge_stands(&mut client).await;
         assert!(
-            matches!(
-                &answer,
-                Response::Version {
-                    mqtt: Some(MqttStatus::Connected { commands: true, .. }),
-                    ..
-                }
-            ),
-            "got {answer:?}"
+            matches!(mqtt, MqttStatus::Connected { commands: true, .. }),
+            "got {mqtt:?}"
         );
     })
     .await
@@ -1215,9 +1371,7 @@ async fn sighup_with_a_changed_section_restarts_the_bridge() {
 #[tokio::test]
 async fn sighup_with_the_same_section_keeps_the_connection() {
     tokio::time::timeout(TEST_TIMEOUT, async {
-        let broker = TestBroker::start();
-        let (child, _client) = daemon_on(&bridged(broker.port, ""), &[]).await;
-        let mut watcher = watch_settled(&broker).await;
+        let (broker, child, _client, mut watcher) = settled("", &[]).await;
         watcher.wait_for(bridge_topic(), STEP, |s| s.retained).await;
 
         let second = "[[device]]\nname = \"second\"\nudid = \"0908070605040302\"\n";
@@ -1253,14 +1407,8 @@ async fn sighup_with_the_same_section_keeps_the_connection() {
 #[tokio::test]
 async fn sighup_without_the_section_stops_the_bridge() {
     tokio::time::timeout(TEST_TIMEOUT, async {
-        let broker = TestBroker::start();
-        let (child, mut client) = daemon_on(&bridged(broker.port, ""), &[]).await;
-        let mut watcher = watch_settled(&broker).await;
-        watcher
-            .wait_for(&device_topic("availability"), STEP, |s| {
-                s.payload == "online"
-            })
-            .await;
+        let (_broker, child, mut client, mut watcher) = settled("", &[]).await;
+        until_says(&mut watcher, &device_topic("availability"), "online").await;
 
         std::fs::write(child.config_path(), CONFIG).expect("take the section out");
         signal(&child, "HUP");
@@ -1275,20 +1423,11 @@ async fn sighup_without_the_section_stops_the_bridge() {
             .await;
         let deadline = tokio::time::Instant::now() + STEP;
         loop {
-            let answer = client
-                .request(Request::Version)
-                .await
-                .expect("a version reply");
-            if matches!(
-                &answer,
-                Response::Version {
-                    mqtt: Some(MqttStatus::Off),
-                    ..
-                }
-            ) {
+            let mqtt = bridge_stands(&mut client).await;
+            if mqtt == MqttStatus::Off {
                 break;
             }
-            assert!(tokio::time::Instant::now() < deadline, "got {answer:?}");
+            assert!(tokio::time::Instant::now() < deadline, "got {mqtt:?}");
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
@@ -1330,15 +1469,7 @@ async fn a_retained_command_is_never_acted_on() {
         // and the bridge connects again after its wait.
         let kicker = Watcher::connect_with(broker.port, &["kick/#"], None, &id).await;
         drop(kicker);
-        let deadline = tokio::time::Instant::now() + STEP;
-        while child.said().matches("mqtt: connected to").count() < 2 {
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "the bridge never connected again: {}",
-                child.said()
-            );
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        until_said(&child, "mqtt: connected to", 2).await;
         tokio::time::sleep(Duration::from_millis(300)).await;
         assert_eq!(
             reading(&mut client, "volume").await.raw,
@@ -1369,12 +1500,8 @@ async fn a_retained_command_is_never_acted_on() {
 #[tokio::test]
 async fn a_device_renamed_in_the_file_goes_on_publishing() {
     tokio::time::timeout(TEST_TIMEOUT, async {
-        let broker = TestBroker::start();
-        let (child, mut client) = daemon_on(&bridged(broker.port, ""), &[]).await;
-        let mut watcher = watch_settled(&broker).await;
-        watcher
-            .wait_for(&device_topic("availability"), STEP, |s| s.payload == "online")
-            .await;
+        let (broker, child, mut client, mut watcher) = settled("", &[]).await;
+        until_says(&mut watcher, &device_topic("availability"), "online").await;
 
         let renamed = bridged(broker.port, "").replacen("name = \"fake\"", "name = \"dac\"", 1);
         std::fs::write(child.config_path(), renamed).expect("rename the device");
@@ -1395,21 +1522,9 @@ async fn a_device_renamed_in_the_file_goes_on_publishing() {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         let mut later = Watcher::connect(broker.port, &[&device_topic("availability")]).await;
-        later
-            .wait_for(&device_topic("availability"), STEP, |s| s.payload == "online")
-            .await;
+        until_says(&mut later, &device_topic("availability"), "online").await;
 
-        let set = client
-            .request(Request::Set {
-                device: None,
-                key: "mute".into(),
-                value: "on".into(),
-                step: 1,
-                no_wait: false,
-                early: false,
-            })
-            .await
-            .expect("a set reply");
+        let set = set(&mut client, "mute", "on").await;
         assert!(matches!(set, Response::Value(_)), "got {set:?}");
         watcher
             .wait_for(&device_topic("state"), STEP, |s| json(s)["mute"] == "ON")
@@ -1425,9 +1540,7 @@ async fn a_device_renamed_in_the_file_goes_on_publishing() {
 #[tokio::test]
 async fn a_device_taken_out_with_the_section_changed_is_cleared() {
     tokio::time::timeout(TEST_TIMEOUT, async {
-        let broker = TestBroker::start();
-        let (child, mut client) = daemon_on(&bridged(broker.port, ""), &[]).await;
-        let mut watcher = watch_settled(&broker).await;
+        let (broker, child, mut client, mut watcher) = settled("", &[]).await;
         watcher
             .wait_for(&config_topic("sensor", "volume"), STEP, |s| s.retained)
             .await;
@@ -1452,13 +1565,7 @@ async fn a_device_taken_out_with_the_section_changed_is_cleared() {
                 STEP,
             )
             .await;
-        let mut later = watch(&broker).await;
-        let kept: Vec<Seen> = later
-            .collect(Duration::from_millis(500))
-            .await
-            .into_iter()
-            .filter(|s| s.topic.contains(UNIT))
-            .collect();
+        let kept = left(&broker, |s| s.topic.contains(UNIT)).await;
         assert!(kept.is_empty(), "left on the broker: {kept:#?}");
     })
     .await
@@ -1470,9 +1577,7 @@ async fn a_device_taken_out_with_the_section_changed_is_cleared() {
 #[tokio::test]
 async fn a_bridge_being_restarted_is_never_reported_off() {
     tokio::time::timeout(TEST_TIMEOUT, async {
-        let broker = TestBroker::start();
-        let (child, mut client) = daemon_on(&bridged(broker.port, ""), &[]).await;
-        let mut watcher = watch_settled(&broker).await;
+        let (broker, child, mut client, mut watcher) = settled("", &[]).await;
         watcher.wait_for(bridge_topic(), STEP, |s| s.retained).await;
 
         std::fs::write(
@@ -1484,16 +1589,7 @@ async fn a_bridge_being_restarted_is_never_reported_off() {
         let deadline = tokio::time::Instant::now() + STEP;
         let mut seen = Vec::new();
         loop {
-            let answer = client
-                .request(Request::Version)
-                .await
-                .expect("a version reply");
-            let Response::Version {
-                mqtt: Some(mqtt), ..
-            } = answer
-            else {
-                panic!("no bridge in {answer:?}");
-            };
+            let mqtt = bridge_stands(&mut client).await;
             if matches!(mqtt, MqttStatus::Connected { commands: true, .. }) {
                 break;
             }
@@ -1561,13 +1657,7 @@ async fn a_device_taken_out_before_it_was_seen_leaves_no_configs() {
                 STEP,
             )
             .await;
-        let mut later = Watcher::connect(broker.port, &["homeassistant/#", "svolder/#"]).await;
-        let kept: Vec<Seen> = later
-            .collect(Duration::from_millis(500))
-            .await
-            .into_iter()
-            .filter(|s| s.topic.contains(away))
-            .collect();
+        let kept = left(&broker, |s| s.topic.contains(away)).await;
         assert!(kept.is_empty(), "left on the broker: {kept:#?}");
     })
     .await
@@ -1617,12 +1707,7 @@ async fn the_tone_control_is_announced_and_reported() {
                 true => ("select", "number"),
                 false => ("sensor", "sensor"),
             };
-            let given: std::collections::BTreeMap<String, Seen> = watcher
-                .collect(Duration::from_secs(1))
-                .await
-                .into_iter()
-                .map(|seen| (seen.topic.clone(), seen))
-                .collect();
+            let given = by_topic(&mut watcher).await;
             let at = |component: &str, key: &str| {
                 json(
                     given
@@ -1716,11 +1801,7 @@ async fn a_tone_command_moves_the_device_and_the_select_follows() {
         ] {
             watcher.publish(&device_topic(topic), payload).await;
         }
-        let deadline = tokio::time::Instant::now() + STEP;
-        while child.said().matches("dropped").count() < 5 {
-            assert!(tokio::time::Instant::now() < deadline, "{}", child.said());
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
+        until_said(&child, "dropped", 5).await;
         let said = child.said();
         assert!(
             said.contains("\"custom\" is not one of the presets"),
@@ -1915,26 +1996,12 @@ async fn a_loki_max_preset_select_over_the_broker_recalls_and_applies() {
         }
         watcher.publish(&device_topic("save/set"), "1").await;
         watcher.publish(&device_topic("recall/set"), "1").await;
-        let deadline = tokio::time::Instant::now() + STEP;
-        while child.said().matches("dropped").count() < 6 {
-            assert!(tokio::time::Instant::now() < deadline, "{}", child.said());
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
+        until_said(&child, "dropped", 6).await;
         // A recall frame would have set the bands from a slot never saved, which is flat.
         assert_eq!(reading(&mut client, "band1").await.raw, 28);
         // A save frame would have written these bands into slot 1; a recall over the socket
         // brings back flat, which is what an untouched slot holds.
-        let recalled = client
-            .request(Request::Set {
-                device: None,
-                key: "recall".into(),
-                value: "1".into(),
-                step: 1,
-                no_wait: false,
-                early: false,
-            })
-            .await
-            .expect("a reply");
+        let recalled = set(&mut client, "recall", "1").await;
         assert!(matches!(recalled, Response::Ack), "{recalled:?}");
         state_where(&mut watcher, |s| s["eq_preset"] == "Flat").await;
         assert_eq!(reading(&mut client, "band1").await.raw, 15);
@@ -1986,11 +2053,40 @@ async fn computer_eq(client: &mut Client) -> (bool, Option<String>) {
     (eq.on, eq.preset)
 }
 
+/// Recall the preset Warm on the computer, over the socket.
+async fn recall_warm(client: &mut Client) -> Response {
+    let op = svolder_ipc::HostEqOp::Preset {
+        name: "Warm".into(),
+        device: None,
+        confirm: true,
+    };
+    let recalled = client.request(Request::HostEq { op }).await;
+    recalled.expect("an answer")
+}
+
+/// Send `body` as the computer's `command` until `topic` carries `want`, ten times at most: one sent
+/// before the bridge's subscription is in place is lost.
+async fn send_until(
+    watcher: &mut Watcher,
+    command: &str,
+    body: &str,
+    topic: &str,
+    want: &str,
+) -> bool {
+    for _ in 0..10 {
+        watcher.publish(&computer_topic(command), body).await;
+        let got = watcher.collect(Duration::from_millis(700)).await;
+        if got.iter().any(|s| s.topic == topic && s.payload == want) {
+            return true;
+        }
+    }
+    false
+}
+
 /// The computer's EQ is one switch and one preset sensor, and the switch turns it on with the
 /// points the daemon keeps and off again, which keeps them.
 #[tokio::test]
 async fn the_computer_switch_follows_the_eq_and_turns_it_on_and_off() {
-    use svolder_ipc::HostEqOp;
     tokio::time::timeout(TEST_TIMEOUT, async {
         let broker = TestBroker::start();
         let (_child, mut client) =
@@ -2022,57 +2118,38 @@ async fn the_computer_switch_follows_the_eq_and_turns_it_on_and_off() {
         config("sensor", "computer_eq_preset");
 
         // A recall on the computer turns it on and names the preset.
-        let recall = Request::HostEq {
-            op: HostEqOp::Preset {
-                name: "Warm".into(),
-                device: None,
-                confirm: true,
-            },
-        };
-        assert_eq!(
-            client.request(recall).await.expect("an answer"),
-            Response::Ack
-        );
-        watcher
-            .wait_for(&computer_topic("computer_eq/state"), STEP, |s| {
-                s.payload == "ON"
-            })
-            .await;
-        watcher
-            .wait_for(&computer_topic("computer_eq_preset/state"), STEP, |s| {
-                s.payload == "Warm"
-            })
-            .await;
+        assert_eq!(recall_warm(&mut client).await, Response::Ack);
+        until_says(&mut watcher, &computer_topic("computer_eq/state"), "ON").await;
+        until_says(
+            &mut watcher,
+            &computer_topic("computer_eq_preset/state"),
+            "Warm",
+        )
+        .await;
 
         watcher
             .publish(&computer_topic("computer_eq/set"), "OFF")
             .await;
-        watcher
-            .wait_for(&computer_topic("computer_eq/state"), STEP, |s| {
-                s.payload == "OFF"
-            })
-            .await;
+        until_says(&mut watcher, &computer_topic("computer_eq/state"), "OFF").await;
         assert!(!computer_eq(&mut client).await.0);
         // The preset leaves the sensor: its retained message is taken off the broker.
-        watcher
-            .wait_for(&computer_topic("computer_eq_preset/state"), STEP, |s| {
-                s.payload.is_empty()
-            })
-            .await;
+        until_says(
+            &mut watcher,
+            &computer_topic("computer_eq_preset/state"),
+            "",
+        )
+        .await;
 
         watcher
             .publish(&computer_topic("computer_eq/set"), "ON")
             .await;
-        watcher
-            .wait_for(&computer_topic("computer_eq/state"), STEP, |s| {
-                s.payload == "ON"
-            })
-            .await;
-        watcher
-            .wait_for(&computer_topic("computer_eq_preset/state"), STEP, |s| {
-                s.payload == "Warm"
-            })
-            .await;
+        until_says(&mut watcher, &computer_topic("computer_eq/state"), "ON").await;
+        until_says(
+            &mut watcher,
+            &computer_topic("computer_eq_preset/state"),
+            "Warm",
+        )
+        .await;
         assert_eq!(
             computer_eq(&mut client).await,
             (true, Some("Warm".to_string()))
@@ -2106,8 +2183,6 @@ async fn the_crossfeed_states_reach_their_own_topics_over_the_broker() {
             .await;
         let mut watcher = watch(&broker).await;
 
-        // A command sent before the bridge's subscription is in place is lost, so it is sent
-        // again until its state comes.
         for (command, body, topic, want) in [
             (
                 "computer_crossfeed_preset/set",
@@ -2117,15 +2192,7 @@ async fn the_crossfeed_states_reach_their_own_topics_over_the_broker() {
             ),
             ("computer_crossfeed/set", "ON", &switch_state, "ON"),
         ] {
-            let mut seen = false;
-            for _ in 0..10 {
-                watcher.publish(&computer_topic(command), body).await;
-                let got = watcher.collect(Duration::from_millis(700)).await;
-                if got.iter().any(|s| &s.topic == topic && s.payload == want) {
-                    seen = true;
-                    break;
-                }
-            }
+            let seen = send_until(&mut watcher, command, body, topic, want).await;
             assert!(seen, "{want} never reached {topic}");
         }
 
@@ -2141,9 +2208,7 @@ async fn the_crossfeed_states_reach_their_own_topics_over_the_broker() {
             },
         };
         assert_eq!(client.request(off).await.expect("an answer"), Response::Ack);
-        watcher
-            .wait_for(&switch_state, STEP, |s| s.payload == "OFF")
-            .await;
+        until_says(&mut watcher, &switch_state, "OFF").await;
         // The preset stays: the settings it plays when turned on again.
         let held = watcher.collect(Duration::from_millis(500)).await;
         assert!(
@@ -2165,17 +2230,13 @@ async fn the_loudness_commands_reach_the_controller_over_the_broker() {
     tokio::time::timeout(TEST_TIMEOUT, async {
         let broker = TestBroker::start();
         let config = bridged(broker.port, "commands = true\n");
-        let (mut child, socket) = spawn_daemon_isolated(&config, &FAKE_COMPUTER);
-        let mut client = connect(&mut child, &socket).await;
-        wait_until_connected(&mut child, &mut client).await;
+        let (_child, mut client) = daemon_on(&config, &FAKE_COMPUTER).await;
         let switch_state = computer_topic("computer_loudness/state");
         let strength_state = computer_topic("computer_loudness_strength/state");
         let mut first = watch(&broker).await;
         first.wait_for_each(&[(&switch_state, "OFF")], STEP).await;
         let mut watcher = watch(&broker).await;
 
-        // A command sent before the bridge's subscription is in place is lost, so it is sent
-        // again until its state comes.
         for (command, body, topic, want) in [
             ("computer_loudness/set", "ON", &switch_state, "ON"),
             (
@@ -2185,15 +2246,7 @@ async fn the_loudness_commands_reach_the_controller_over_the_broker() {
                 "35",
             ),
         ] {
-            let mut seen = false;
-            for _ in 0..10 {
-                watcher.publish(&computer_topic(command), body).await;
-                let got = watcher.collect(Duration::from_millis(700)).await;
-                if got.iter().any(|s| &s.topic == topic && s.payload == want) {
-                    seen = true;
-                    break;
-                }
-            }
+            let seen = send_until(&mut watcher, command, body, topic, want).await;
             assert!(seen, "{want} never reached {topic}");
         }
 
@@ -2226,23 +2279,11 @@ async fn on_with_nothing_kept_stays_off_over_the_broker() {
         let (child, mut client) =
             daemon_on(&bridged(broker.port, "commands = true\n"), &FAKE_COMPUTER).await;
         let mut watcher = watch(&broker).await;
-        watcher
-            .wait_for(&computer_topic("computer_eq/state"), STEP, |s| {
-                s.payload == "OFF"
-            })
-            .await;
+        until_says(&mut watcher, &computer_topic("computer_eq/state"), "OFF").await;
         watcher
             .publish(&computer_topic("computer_eq/set"), "ON")
             .await;
-        let deadline = tokio::time::Instant::now() + STEP;
-        while !child.said().contains("ON left the EQ off") {
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "no log line: {}",
-                child.said()
-            );
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        until_said(&child, "ON left the EQ off", 1).await;
         assert!(!computer_eq(&mut client).await.0);
     })
     .await
@@ -2290,17 +2331,7 @@ async fn a_retained_computer_command_is_never_acted_on() {
         let (child, mut client) =
             daemon_on(&bridged(broker.port, "commands = true\n"), &FAKE_COMPUTER).await;
         // Kept points make an ON that would be acted on, were it not retained.
-        let recall = Request::HostEq {
-            op: HostEqOp::Preset {
-                name: "Warm".into(),
-                device: None,
-                confirm: true,
-            },
-        };
-        assert_eq!(
-            client.request(recall).await.expect("an answer"),
-            Response::Ack
-        );
+        assert_eq!(recall_warm(&mut client).await, Response::Ack);
         assert_eq!(
             client
                 .request(Request::HostEq {
@@ -2311,10 +2342,7 @@ async fn a_retained_computer_command_is_never_acted_on() {
             Response::Ack
         );
         let mut seen = watch(&broker).await;
-        seen.wait_for(&computer_topic("computer_eq/state"), STEP, |s| {
-            s.payload == "OFF"
-        })
-        .await;
+        until_says(&mut seen, &computer_topic("computer_eq/state"), "OFF").await;
         tokio::time::sleep(Duration::from_millis(300)).await;
         assert!(!computer_eq(&mut client).await.0);
         let said = child.said();
@@ -2345,6 +2373,8 @@ async fn a_start_with_host_off_clears_the_computers_retained_entities() {
             computer_topic("availability"),
             computer_topic("computer_eq/state"),
             computer_topic("computer_eq_preset/state"),
+            computer_topic("computer_level_chain/state"),
+            computer_topic("computer_level_chain/attributes"),
         ];
         for topic in &stale {
             watcher.retain(topic, "ghost").await;

@@ -10,7 +10,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use crate::{
-    Activity, Client, McpStatus, MqttStatus, Reason, Request, Response, TokenInfo, WebStatus,
+    Activity, Client, McpStatus, MqttStatus, Reason, Request, Response, TokenInfo, VersionInfo,
+    WebStatus,
 };
 
 /// How a daemon's version stands against this svolder's.
@@ -124,7 +125,7 @@ pub fn is_version(text: &str) -> bool {
 }
 
 /// What a daemon says of itself in its `version` reply.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DaemonInfo {
     /// The daemon's version.
     pub version: String,
@@ -251,7 +252,7 @@ impl std::fmt::Display for Unanswered {
 /// Ask the daemon `client` is connected to for its version. The caller bounds the wait.
 pub async fn version_on(client: &mut Client) -> Result<VersionReply, Unanswered> {
     match client.request(Request::Version).await {
-        Ok(Response::Version {
+        Ok(Response::Version(VersionInfo {
             version,
             mqtt,
             mcp,
@@ -266,7 +267,7 @@ pub async fn version_on(client: &mut Client) -> Result<VersionReply, Unanswered>
             adapter,
             adapter_pinned,
             activity,
-        }) => Ok(VersionReply {
+        })) => Ok(VersionReply {
             info: DaemonInfo {
                 version,
                 mqtt,

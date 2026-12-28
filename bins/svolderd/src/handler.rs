@@ -1,7 +1,25 @@
 // SPDX-FileCopyrightText: 2026 the svolder authors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Request routing: the `Handler` the IPC server calls, one device actor per request.
+//! Request routing: the `Handler` the IPC server calls, one device actor per request; and what
+//! brings the daemon in line with its configuration, from the start to the stop.
+//!
+//! - `adapter`: which Bluetooth adapter the daemon runs on, and the move to another.
+//! - `autoeq`: AutoEq's service: its repository and its jobs.
+//! - `bluetooth`: taking Bluetooth up in a daemon that started without it.
+//! - `computer`: the computer's volume, mute and EQ as requests.
+//! - `config_write`: the writes to the configuration file, and the snapshot a request reads.
+//! - `device_config`: the configured devices as requests.
+//! - `events`: the devices' events of one subscription.
+//! - `jobs`: the mechanism the families of long work stand on.
+//! - `mqtt_set`: the change of one `[mqtt]` key as a request.
+//! - `preset_write`: the user's preset library as a request.
+//! - `probe`: the walk's passphrase test, a short-lived device actor.
+//! - `scenes`: the scenes as the daemon serves them.
+//! - `server_switch`: the switches of the web UI, its guest view and the MCP server.
+//! - `servers`: the MQTT client, the MCP server and the web UI, brought in line with the file.
+//! - `speakers`: the service of the virtual speakers' sets.
+//! - `walk`: the service of the device walk.
 
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
@@ -11,54 +29,36 @@ use futures::StreamExt;
 use futures::stream::{self, BoxStream};
 use svolder_ble::Transport;
 use svolder_host::Button;
-use svolder_ipc::config::{DeviceConfig, HostConfig, McpConfig, MqttConfig, WebConfig};
+use svolder_ipc::config::{DeviceConfig, HostConfig};
 use svolder_ipc::host::FrameView;
 use svolder_ipc::{
-    Config, Event, Handler, MAX_SCAN_WINDOW, MqttStatus, NO_DEVICES_CONFIGURED, Request, Response,
-    ScanEntry,
+    Config, Event, Handler, MAX_SCAN_WINDOW, NO_DEVICES_CONFIGURED, Request, Response, ScanEntry,
+    VersionInfo,
 };
 use svolder_profiles::Registry;
-use svolder_profiles::tone::preset::Preset;
 use tokio::sync::oneshot;
 use tokio_stream::wrappers::WatchStream;
 
+use self::adapter::AdapterSwitch;
 use self::autoeq::AutoEqService;
+use self::servers::BridgeSlot;
 use self::speakers::SpeakersService;
 pub use self::speakers::pin_from_state;
 pub(crate) use self::speakers::room_of;
 use self::walk::WalkService;
 use crate::device::{self, Command, DeviceHandle, Refused};
-use crate::fleet::DaemonFleet;
 use crate::host::{FramesEvent, HostMode, HostService};
 use crate::http_slot::Slot;
-use crate::locks::{locked, read, written};
+use crate::locks::{read, written};
 use crate::log;
 use crate::mcp::McpServer;
 use crate::mcp::tools::Floors;
-use crate::mqtt_bridge::Bridge;
 use crate::scanner::Scanner;
 use crate::web::WebServer;
 use crate::writer::{Mode, Options, Origin, Outcome};
 use svolder_ipc::{
     CODE_LINK, CODE_NOT_FOUND, CODE_TIMEOUT, CODE_USAGE, JOB_STOP_BOUND, Reason, WRITE_SETTLE_BOUND,
 };
-
-/// What a reload needs to move the daemon to another adapter.
-struct AdapterSwitch {
-    /// What the actors and the scanner hold, pointed at the adapter in use.
-    switch: Arc<svolder_ble::SwitchableTransport>,
-    /// Opens the next one.
-    open: crate::transport::Opener,
-    /// Whether the command line named the adapter, which the file then cannot change.
-    pinned: bool,
-    /// The adapter as it was last asked for: `None` for the first one.
-    current: tokio::sync::Mutex<Option<String>>,
-}
-
-/// The longest a reload waits for Bluetooth to say where the address of the adapter in use is
-/// now: shorter than a configuration write waits for its reload, so that a Bluetooth that answers
-/// nothing holds back neither that answer nor the rest of the file.
-const LOOK_BOUND: Duration = Duration::from_secs(3);
 
 /// What a reload that meets the daemon's stop says.
 const STOPPING: &str = "the daemon is stopping";
@@ -145,16 +145,6 @@ pub struct Daemon {
     /// What the configured units have advertised, kept past their actors for the judgement of a
     /// pin ([`device_config`]).
     advertised: device_config::Advertised,
-}
-
-/// The MQTT client the daemon runs, the section the next one is started from while the one
-/// before it stops, and whether the daemon's own stop has begun — after which no bridge is
-/// started at all.
-#[derive(Default)]
-struct BridgeSlot {
-    running: Option<Bridge>,
-    starting: Option<MqttConfig>,
-    stopping: bool,
 }
 
 /// The devices a request resolves against: the running actors, the name of the one a request
@@ -298,190 +288,6 @@ impl Daemon {
         }
     }
 
-    /// Let a reload move the daemon to another adapter: `switch` is what every actor and the
-    /// scanner hold, `open` what opens the next one, `pinned` whether the
-    /// command line named the adapter (so the file's `adapter` is not the daemon's to follow),
-    /// and `adapter` the one it runs on now.
-    pub fn with_adapter_switch(
-        self,
-        switch: Arc<svolder_ble::SwitchableTransport>,
-        open: crate::transport::Opener,
-        pinned: bool,
-        adapter: Option<String>,
-    ) -> Self {
-        let _ = self.adapter_switch.set(AdapterSwitch {
-            switch,
-            open,
-            pinned,
-            current: tokio::sync::Mutex::new(adapter),
-        });
-        self
-    }
-
-    /// Follow a changed `adapter` of the configuration: build the transport it names, point
-    /// everything at it, and have every device connect again through it. A daemon whose command
-    /// line names the adapter goes by that name and not by the file's. An address is looked up
-    /// each time, so a dongle that came back under another `hciN` is followed there; one that did
-    /// not change is waited for no longer than [`LOOK_BOUND`]. Nothing happens when the adapter
-    /// did not change, or when the one named cannot be opened (said in the log; the daemon stays
-    /// on the adapter it has and tries again at the next reload). A daemon that runs without
-    /// Bluetooth looks for the adapter named instead ([`Daemon::look_for_adapter`]).
-    pub(crate) async fn adapter_to(&self, wanted: Option<&str>, registry: &Registry) {
-        let Some(switch) = self.adapter_switch.get() else {
-            return;
-        };
-        let mut current = switch.current.lock().await;
-        let pinned = switch.pinned.then(|| current.clone());
-        let wanted = pinned.as_ref().map_or(wanted, |named| named.as_deref());
-        if self.transport.missing().is_some() {
-            return self
-                .look_for_adapter(switch, &mut current, wanted, registry)
-                .await;
-        }
-        let unchanged = current.as_deref() == wanted;
-        if unchanged && !wanted.is_some_and(|a| svolder_ble::adapters::is_address(a.trim())) {
-            return;
-        }
-        let opening = (switch.open)(wanted, registry, crate::transport::IfOff::Start);
-        let opened = match unchanged {
-            true => tokio::time::timeout(LOOK_BOUND, opening)
-                .await
-                .unwrap_or_else(|_| {
-                    Err(format!(
-                        "Bluetooth did not say within {} s which adapter has the address",
-                        LOOK_BOUND.as_secs()
-                    ))
-                }),
-            false => opening.await,
-        };
-        let next = match opened {
-            Ok(next) => next,
-            Err(why) => {
-                log::warn(&format!(
-                    "adapter {}: {why}; staying on the one in use",
-                    wanted.unwrap_or("(the first)")
-                ));
-                return;
-            }
-        };
-        *current = wanted.map(str::to_string);
-        // The same adapter under another spelling (its name, then its address) moves nothing. One
-        // that does not name itself is told by what was asked for alone.
-        let same = match (self.transport.adapter(), next.adapter()) {
-            (Some(had), Some(now)) => had == now,
-            _ => unchanged,
-        };
-        if same {
-            return;
-        }
-        log::info(&format!(
-            "adapter changed to {}: every device connects again through it",
-            next.adapter().or(wanted).unwrap_or("(the first)")
-        ));
-        self.move_to(switch, next).await;
-    }
-
-    /// Point everything at `next` and have every device connect again through it. Called with the
-    /// lock on the adapter asked for held, as every swap is.
-    async fn move_to(&self, switch: &AdapterSwitch, next: Arc<dyn Transport>) {
-        switch.switch.swap(next);
-        let devices = self.devices();
-        futures::future::join_all(
-            devices
-                .iter()
-                .map(|device| self.ask(device, Command::Reconnect)),
-        )
-        .await;
-    }
-
-    /// The kernel name of the adapter the daemon holds, when its transport has one.
-    pub(crate) fn adapter_in_use(&self) -> Option<String> {
-        self.transport.adapter().map(str::to_string)
-    }
-
-    /// Make `address` the adapter every device connects through: written into the configuration
-    /// file as `adapter`, then followed as a reload follows it. A daemon its command line pins
-    /// refuses in words, and so does one that is still on another adapter afterwards, or still
-    /// without Bluetooth (it could not open the one named), so a walk never goes on over an adapter
-    /// it did not reach.
-    pub(crate) async fn switch_adapter_to(&self, address: &str, name: &str) -> Result<(), String> {
-        if let Some(switch) = self.adapter_switch.get()
-            && switch.pinned
-        {
-            return Err(format!(
-                "this daemon is pinned to {} by --adapter or SVOLDER_ADAPTER",
-                self.adapter_in_use()
-                    .unwrap_or_else(|| "its adapter".into())
-            ));
-        }
-        let wanted = address.to_string();
-        self.edit_file(Box::new(move |path| {
-            Config::set_adapter(path, Some(&wanted))
-        }))
-        .await
-        .map_err(|e| e.to_string())?;
-        // Waited for to its end, unlike after other writes: what the daemon is on is read next.
-        self.reload_all().await?;
-        // A file that named the adapter already gave the reload nothing to look for.
-        if !self.take_up_bluetooth().await {
-            let why = self.transport.missing().unwrap_or_default();
-            return Err(svolder_ipc::no_bluetooth(&why));
-        }
-        match self.adapter_in_use() {
-            Some(now) if now != name => Err(format!(
-                "the daemon stays on {now}: it could not use {name} (see its log)"
-            )),
-            _ => Ok(()),
-        }
-    }
-
-    /// Move to the adapter the configuration file names now, when a hand edit changed it: the
-    /// file is read once, and only its `adapter` is applied, through [`Daemon::adapter_to`] (the
-    /// reload's own step). A file that is gone (after one was read), empty or unreadable leaves the
-    /// daemon where it is, as a reload leaves its devices: no defaults load and no adapter moves.
-    /// One that does not parse leaves it too, with a warning naming the file and the error. An edit
-    /// that left `adapter` as it was asks Bluetooth nothing, and neither does any edit when the
-    /// command line names the adapter. Taken one at a time with the reloads, and nothing once the
-    /// stop began.
-    pub(crate) async fn follow_adapter_edit(&self) {
-        let _reloading = self.reloading.lock().await;
-        if self.is_stopping() {
-            return;
-        }
-        let path = self.config_path.clone();
-        let held = config_write::held_stamp(self);
-        let loaded = tokio::task::spawn_blocking(move || {
-            if held.is_some() && config_write::gone(&path) {
-                return None;
-            }
-            // An absent or empty file reads as the defaults, which is no edit of `adapter`.
-            match std::fs::read_to_string(&path) {
-                Ok(text) if !text.trim().is_empty() => {
-                    Some(Config::load_from(&path).map_err(|e| format!("{}: {e}", path.display())))
-                }
-                _ => None,
-            }
-        })
-        .await;
-        let config = match loaded {
-            Ok(Some(Ok(config))) => config,
-            Ok(Some(Err(why))) => {
-                log::warn(&format!(
-                    "{why}; the adapter is left as it is until the file reads"
-                ));
-                return;
-            }
-            _ => return,
-        };
-        if let Some(switch) = self.adapter_switch.get()
-            && (switch.pinned || *switch.current.lock().await == config.adapter)
-        {
-            return;
-        }
-        let registry = Arc::clone(&read(&self.registry));
-        self.adapter_to(config.adapter.as_deref(), &registry).await;
-    }
-
     /// The daemon with its host's sources taken from `mode` from the next
     /// [`Daemon::host_to`] on.
     pub fn with_host_mode(mut self, mode: HostMode) -> Self {
@@ -570,111 +376,6 @@ impl Daemon {
         Ok(devices)
     }
 
-    /// Bring the MQTT client in line with `mqtt` and the devices as they now stand: a bridge
-    /// already running that section keeps its connection and gets the current devices; one on
-    /// a changed section is stopped (`offline` for every device and for itself) and the one
-    /// `mqtt` describes, if any, started in its place.
-    ///
-    /// Stopping the old bridge first clears devices the file no longer names, so their
-    /// entities leave Home Assistant at once; `version` reports connecting until the next
-    /// bridge starts.
-    ///
-    /// A reload that meets the daemon's stop (a hangup, or a `reload` request racing SIGTERM)
-    /// starts nothing: [`Daemon::stop_bridge`] marks the stop under the same lock
-    /// [`Daemon::start_bridge`] checks, so a handover the stop overtook ends with the old
-    /// bridge stopped and no new one.
-    pub async fn bridge_to(&self, mqtt: &MqttConfig, presets: &[Preset]) {
-        let devices = self.devices();
-        let replaced = {
-            let mut slot = locked(&self.bridge);
-            if let Some(running) = slot.running.as_ref()
-                && running.config() == mqtt
-            {
-                running.presets(presets.to_vec());
-                running.devices(devices);
-                return;
-            }
-            slot.starting = Some(mqtt.clone());
-            slot.running.take()
-        };
-        if let Some(old) = replaced {
-            log::info("mqtt: the [mqtt] section changed; stopping the MQTT client it described");
-            old.stop(&devices).await;
-        }
-        self.start_bridge(mqtt, devices, presets);
-    }
-
-    /// Start the bridge `mqtt` describes in the slot, unless the daemon's stop has begun. The
-    /// check and the start are one step under the lock, so a stop marked a moment earlier is
-    /// always seen.
-    fn start_bridge(&self, mqtt: &MqttConfig, devices: Vec<Arc<DeviceHandle>>, presets: &[Preset]) {
-        let mut slot = locked(&self.bridge);
-        slot.starting = None;
-        if slot.stopping {
-            return;
-        }
-        let computer = crate::mqtt_bridge::ComputerLink {
-            view: self.host.changes(),
-            switch: self.host.eq_switch(),
-            slow: Some(self.host.slow_holds()),
-            scenes: self.scenes_link(),
-        };
-        slot.running = Bridge::start(
-            mqtt,
-            devices,
-            presets.to_vec(),
-            Some(computer),
-            &self.socket,
-            &crate::mqtt_bridge::read_hostname(std::path::Path::new(
-                crate::mqtt_bridge::HOSTNAME_FILE,
-            )),
-        );
-    }
-
-    /// Stop the MQTT client, if one runs, with `offline` for every device and for itself.
-    ///
-    /// Marks the stop first, so a reload running at the same time starts no bridge after it.
-    async fn stop_bridge(&self) {
-        let running = {
-            let mut slot = locked(&self.bridge);
-            slot.stopping = true;
-            slot.starting = None;
-            slot.running.take()
-        };
-        if let Some(bridge) = running {
-            bridge.stop(&self.devices()).await;
-        }
-    }
-
-    /// Bring both HTTP servers in line with their sections in one go: each slot releases what
-    /// it no longer serves before either starts a server, so servers that swapped ports find
-    /// them free rather than one failing until the next reload.
-    async fn servers_to(&self, mcp: &McpConfig, web: &WebConfig) {
-        let start_mcp = self.mcp.release(mcp, mcp.enabled).await;
-        let start_web = self.web.release(web, web.enabled).await;
-        if start_mcp {
-            self.start_mcp(mcp).await;
-        }
-        if start_web {
-            self.start_web(web).await;
-        }
-    }
-
-    /// Bring the MCP server in line with `mcp`: one already serving that section, whatever its
-    /// auth, keeps its port, and one with a token re-reads it (a rotated one takes effect at
-    /// once); a failed one is tried again; one on a changed section, or on a section that turns
-    /// it off, is stopped — its port closed — and the one `mcp` describes, if any, started in its
-    /// place.
-    ///
-    /// A server that cannot start is logged and reported by `version`, and never stops
-    /// anything else. A reload that meets the daemon's stop starts nothing, the way
-    /// [`Daemon::bridge_to`] does.
-    pub async fn mcp_to(&self, mcp: &McpConfig) {
-        if self.mcp.release(mcp, mcp.enabled).await {
-            self.start_mcp(mcp).await;
-        }
-    }
-
     /// Bring the host service in line with `host`: switched off by `enabled = false` or by the
     /// mode, it runs nothing and reports itself unavailable; otherwise it follows the player
     /// and, while someone watches, reads the route. A host already running what the section
@@ -686,75 +387,6 @@ impl Daemon {
     /// The host service, which the web UI reads and holds a watcher on.
     pub(crate) fn host(&self) -> &HostService {
         &self.host
-    }
-
-    /// Start the MCP server `mcp` describes in its slot.
-    async fn start_mcp(&self, mcp: &McpConfig) {
-        self.mcp
-            .start(|| async {
-                let Some(me) = self.me.get().cloned() else {
-                    log::error("mcp: the daemon was not made shared, so it serves no MCP");
-                    return None;
-                };
-                Some(
-                    McpServer::start(
-                        mcp,
-                        Arc::new(DaemonFleet::new(me, Origin::Mcp, Mode::Ordered)),
-                        Arc::clone(&self.mcp_floors),
-                        self.mcp.activity(),
-                    )
-                    .await,
-                )
-            })
-            .await;
-    }
-
-    /// Bring the web UI in line with `web`, as [`Daemon::mcp_to`] does the MCP server: one
-    /// already serving that section keeps its port and re-reads its token; a failed one is tried
-    /// again; one on a changed section, or on a section that turns it off, is stopped and the
-    /// one `web` describes, if any, started in its place.
-    ///
-    /// A server that cannot start is logged and reported by `version`, and never stops
-    /// anything else.
-    pub async fn web_to(&self, web: &WebConfig) {
-        if self.web.release(web, web.enabled).await {
-            self.start_web(web).await;
-        }
-    }
-
-    /// Start the web UI `web` describes in its slot.
-    async fn start_web(&self, web: &WebConfig) {
-        self.web
-            .start(|| async {
-                let Some(me) = self.me.get().cloned() else {
-                    log::error("web: the daemon was not made shared, so it serves no web UI");
-                    return None;
-                };
-                Some(
-                    WebServer::start(
-                        web,
-                        Arc::new(DaemonFleet::new(me, Origin::Web, Mode::Latest)),
-                        Arc::clone(&self.web_codes),
-                        self.web.activity(),
-                    )
-                    .await,
-                )
-            })
-            .await;
-    }
-
-    /// A code from the web UI the daemon runs, answered as `answer` builds it; the words of
-    /// [`svolder_ipc::WEB_OFF`] while it runs none.
-    fn web_code(
-        &self,
-        make: impl Fn(&WebServer) -> Result<(String, u64), String>,
-        answer: impl Fn(String, u64) -> Response,
-    ) -> Response {
-        match self.web.with(|server| server.map(make)) {
-            Some(Ok((code, secs))) => answer(code, secs),
-            Some(Err(message)) => Response::error(CODE_USAGE, message),
-            None => Response::error(CODE_USAGE, svolder_ipc::WEB_OFF.to_string()),
-        }
     }
 
     /// Whether the daemon's stop has begun ([`Daemon::shutdown`] marks it first).
@@ -866,52 +498,26 @@ impl Daemon {
         names
     }
 
-    /// Where the MQTT client stands: off while no section turns it on, and connecting while a
-    /// reload hands over from one section's bridge to the next one's.
-    fn mqtt_status(&self) -> MqttStatus {
-        let slot = locked(&self.bridge);
-        match (&slot.running, &slot.starting) {
-            (Some(bridge), _) => bridge.status(),
-            (None, Some(next)) if next.enabled => match &next.host {
-                Some(host) => MqttStatus::Connecting {
-                    host: host.clone(),
-                    port: next.port,
-                    retry_in_secs: None,
-                },
-                None => MqttStatus::Off,
-            },
-            (None, _) => MqttStatus::Off,
-        }
-    }
-
     /// Resolve once a `stop` request has been answered; this ends the accept loop.
     pub async fn stop_requested(&self) {
         self.stop.notified().await;
     }
 
-    /// Stop the jobs, then the servers, then the computer's player, then the MQTT client, then
-    /// ask every actor (the walk's probe among them) to close its session, so the radio is
-    /// released before the daemon exits; last, wait for a configuration write already under way,
-    /// so the end of the runtime never cuts one.
+    /// Stop the jobs, the servers, the computer's player and the MQTT client, then ask every actor
+    /// (the walk's probe among them) to close its session, so the radio is released before the
+    /// daemon exits; last, wait for a configuration write the daemon has under way, so the end of
+    /// the runtime never cuts one.
     ///
-    /// The longest this takes is the sum of its waits: [`JOB_STOP_BOUND`], then the servers (which
-    /// stop at once) and the bridge ([`svolder_ipc::BRIDGE_STOP_BOUND`], bounded inside
-    /// `stop_bridge`), then [`SHUTDOWN_DEADLINE`] for the actors (they are asked at once), then
-    /// [`WRITE_SETTLE_BOUND`]; `main` adds the transport's settle and
-    /// [`svolder_ipc::RUNTIME_STOP_BOUND`] after it. `svolder daemon restart` waits for all of it
-    /// (`LOCK_WAIT`). A step with a bound that is added here or in `main` enters `LOCK_WAIT` and
-    /// `docs/design/jobs.md`. `the_stop_has_the_steps_the_restart_wait_adds_up` is a tripwire for
-    /// the two bodies, not for what they call: a bound inside a called function is found by
-    /// reading what each step calls. The wait for writes covers the ones the daemon started, not
-    /// one a socket connection sends after it. The socket's lock is held to the end of the
-    /// process, so the sum is what a new daemon waits for.
+    /// `svolder daemon restart` waits for the sum of the bounds here and in `main` (`LOCK_WAIT`). A
+    /// step with a bound that is added to either enters `LOCK_WAIT` and `docs/design/jobs.md`,
+    /// which lists them. `the_stop_has_the_steps_the_restart_wait_adds_up` is a tripwire for the
+    /// two bodies, not for what they call: a bound inside a called function is found by reading it.
     ///
-    /// The servers (MCP, web) go before the player's source, so no open page is told on the
-    /// way down that the computer is no longer watched. The bridge goes before the actors, while
-    /// every device is still its own, and says `offline` for each of them and for itself before
-    /// disconnecting. Every actor is asked at once, each under
-    /// its own deadline — asking them one at a time could let an unreachable device delay the
-    /// exit past a service manager's SIGKILL, leaving its session open.
+    /// The servers go before the player's source, so no open page is told on the way down that the
+    /// computer is no longer watched. The bridge goes before the actors, while every device is
+    /// still its own, and says `offline` for each of them. The actors are asked at once: one at a
+    /// time, an unreachable device could delay the exit past a service manager's SIGKILL, leaving
+    /// its session open.
     pub async fn shutdown(&self) {
         // Marked before anything else: a reload from here on starts no actor, and one in flight
         // does not publish the actors it started (see [`Daemon::reconcile`]).
@@ -921,9 +527,9 @@ impl Daemon {
         // The jobs go first: they may hold the transport or a request of a front end, and no
         // server or actor below should be waited on behind them.
         let (walk, autoeq, speakers) = futures::join!(
-            self.walk.shutdown(JOB_STOP_BOUND),
-            self.autoeq.shutdown(JOB_STOP_BOUND),
-            self.speakers.shutdown(JOB_STOP_BOUND)
+            self.walk.jobs.stop_all(JOB_STOP_BOUND),
+            self.autoeq.jobs.stop_all(JOB_STOP_BOUND),
+            self.speakers.jobs.stop_all(JOB_STOP_BOUND)
         );
         if walk + autoeq + speakers > 0 {
             log::error(&format!(
@@ -1268,7 +874,7 @@ impl Daemon {
             },
             Request::Version => {
                 let (config_changed, config_missing) = self.config_state().await;
-                Response::Version {
+                Response::Version(VersionInfo {
                     config_changed,
                     config_missing,
                     adapter: self.transport.adapter().map(str::to_string),
@@ -1289,7 +895,7 @@ impl Daemon {
                         mcp: self.mcp.counts(),
                         web: self.web.counts(),
                     }),
-                }
+                })
             }
             Request::Stop => {
                 // The accept loop is woken here and the reply is written by the connection
@@ -1487,14 +1093,12 @@ impl Daemon {
     }
 
     /// The snapshot and the live events of the devices `device` selects, as the reloads leave them
-    /// for as long as the stream is open (see [`events`]). With `host` (a `Subscribe` that asked
-    /// for it) the host's view follows the snapshot, once and then on each change, whatever the
-    /// device filter: the view belongs to the daemon and not to a device. The stream then keeps
-    /// that hold, so the route is read for as long as the connection is open. With `with_scenes`
-    /// (every `Subscribe`) the scenes' view follows the snapshot, once and then each time it
-    /// differs, whatever the device filter: the view belongs to the daemon and not to a device. A
-    /// selector that names no device is the one error and the end of the stream, with no host and
-    /// no scenes.
+    /// for as long as the stream is open (see [`events`]). The host's view (with `host`, for a
+    /// `Subscribe` that asked for it) and the scenes' (with `with_scenes`, for every `Subscribe`)
+    /// follow the snapshot, once and then on each change, whatever the device filter: they belong
+    /// to the daemon and not to a device. The stream keeps the hold on the host, so the route is
+    /// read for as long as the connection is open. A selector that names no device is the one error
+    /// and the end of the stream, with no host and no scenes.
     fn events_of_devices(
         &self,
         device: Option<String>,
@@ -1564,6 +1168,7 @@ pub(crate) fn silence(name: &str) -> String {
     }
 }
 
+mod adapter;
 mod autoeq;
 mod bluetooth;
 mod computer;
@@ -1576,6 +1181,7 @@ mod preset_write;
 mod probe;
 mod scenes;
 mod server_switch;
+mod servers;
 mod speakers;
 mod walk;
 use config_write::note_narrowed;

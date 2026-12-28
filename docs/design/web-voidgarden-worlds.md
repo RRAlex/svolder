@@ -99,7 +99,7 @@ the camera, river and land in [web-voidgarden-flight.md](web-voidgarden-flight.m
   (the named tunables, `TUNING.kindFresh`, `othersFresh`, `groundLean`: judged at the look run). If the current world
   and the chosen one have a journey it is one candidate beside the warps in the change's pick; picked, it runs (`vj-journey`
   event; the world changes at its middle, `cover` `'journey'`), else the warp picked brings the world. A new track's fade takes the best of its first four worlds. Still
-  and reduced motion change nothing; Calm stretches a journey by 1.5. The `journey:<kind>` word from a world that
+  changes nothing; Calm stretches a journey by 1.5. The `journey:<kind>` word from a world that
   is not the journey's `from` chains through the worlds between (`ground`, `sky`, `space` for `climb-further`),
   one journey after the other.
 - **The budget**: the rung `wfx` (group `vj`, after `vjfx`) is the abstract worlds' own effects (`wfx` above).
@@ -121,7 +121,7 @@ the line and back), `plains` (15 %: no river, low open country), `open` (20 %: n
 - **Two lines.** `terrain.groundX(z)` is the flight line (the river's winding before the form moves the channel);
   `terrain.riverX(z)` is the channel: `groundX + off + away * sin(z * 0.0013 + phase)`. The mirror and the land seam carry
   `flightX = groundX`, `flightY = 0`, and the seam's `ground` object `{ flightX, flightY, groundY }` is what the ground world module
-  returns from `flight(seam)` (worlds/index.js, hook line `0.43.0 2.2a`); a world that returns null follows the ground's line (`seam.ground.flightX`, else the river). motion.js reads `flightX` everywhere (the swing's hero spot, `needAt`, hero.js), so the camera flies the line.
+  returns from `flight(seam)` (worlds/index.js); a world that returns null follows the ground's line (`seam.ground.flightX`, else the river). motion.js reads `flightX` everywhere (the swing's hero spot, `needAt`, hero.js), so the camera flies the line.
 - **No river** (`plains`, `open`): the channel's carve is replaced by a fixed place on the valley wall's rise (`reach`
   0.3 and 0.5), the fork is off (`riverS` 0), so there is no water; `plains` also cuts the relief (`flat` 0.82 to 0.92,
   of which `FLAT_CUT` 0.95 is taken from the height scale). The seam's `riverX` stays on the line. Marks, objects and beacons place by `flightX ?? riverX`; what is wet (pulses,
@@ -259,7 +259,7 @@ has a `word`.
   the build (a still has no frame), so the first frame never swaps the hook and the chain compiles it once.
 - **The flip** (`flipMove`): one full turn of the roll (the other way when reversed), the camera itself not moved; the
   picture is upside down at the middle, under the white cover. At Calm the conductor reaches the mirror by a covered
-  world change instead (no turn), at Still and with reduced motion by none.
+  world change instead (no turn), at Still by none.
 
 ## Tunnel
 
@@ -333,7 +333,7 @@ function, so the camera, the beacons and the hero stand on the ground the land s
 `ctx.land.mirror.height`, `dispose` puts the old one back; the land's GPU nodes never read that property). The
 function follows the journey's live mix (grid) or rise (data), 1 at build, so the CPU height is the drawn one at every
 step of a journey (`mirror.groundEase` carries it to the beacons, which rank their places by `rankHeight`, the same function at ease 1, so they stay put); the bed below the water is left as it was in both. Time is the scene's (`frame.u.time`):
-mute and pause hold the swell, the rings and the glyphs, Still and reduced motion stop them.
+mute and pause hold the swell, the rings and the glyphs, Still stops them.
 
 - **Grid.** The land's height is squashed to `relief` (0.08 to 0.22 by seed) above the water; the colour hook draws
   a lattice over the dark lit ground (the ground fades to the land's own fog colour toward the horizon, so no
@@ -342,7 +342,7 @@ mute and pause hold the swell, the rings and the glyphs, Still and reduced motio
   distance. A kick (a `beat` event; the downbeat full, the others 0.45) sends a ring out from the camera at 64 u/s
   for 2.6 s: the lines brighten in it and the ground swells (never where the ground is at the water, so the river
   stays); a slow swell of the bass rolls under the flight. The ring and the swell are the world's extras (`wfx`):
-  Calm halves them, Still, reduced motion and a shed `wfx` stop them. The flight is a slow S (`gridLine`).
+  Calm halves them, Still and a shed `wfx` stop them. The flight is a slow S (`gridLine`).
 - **Data.** The land is a fraction of its height (0.35 to 0.6) in terraces of 1.6 u, scaled by the rise. The colour
   hook shows one character of the marks atlas (`ctx.atlas`, the layer's signed-distance letters: this world makes
   no atlas, and a character stands upright for a camera looking toward -z) in each cell of 1.5 to 2.3 u. The
@@ -363,7 +363,7 @@ mute and pause hold the swell, the rings and the glyphs, Still and reduced motio
 - **Wave 3's homes.** The bike's light walls stand on the grid's flat ground; the terminal tower stands among the
   data columns.
 
-## Retuned looks (0.43.0 L2.3, from the look run)
+## Retuned looks
 
 The picks are `worlds/looks.js` (pure: `pickOf(seed, palette, salt, n)` hashes the seed and the palette's two hexes; `tinted`
 turns a palette colour toward a mood's hue by `1 - weight`, so a mood stays itself and still follows the palette). Each world

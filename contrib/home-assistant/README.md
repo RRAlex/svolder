@@ -55,6 +55,7 @@ punctuation. For a Gungnir 2 named `gungnir`:
 | Entity | What |
 |---|---|
 | `number.gungnir_volume` | volume slider, in dB, over the device's own range |
+| `button.gungnir_volume_up`, `button.gungnir_volume_down` | the volume one step up or down, for a remote or an automation; only with `commands = true` |
 | `number.gungnir_balance` | balance in steps from centre: 0 centred, -63 hard left, 63 hard right |
 | `switch.gungnir_mute` | mute |
 | `select.gungnir_input` | input, by its label (`USB 1`, `Optical`, …) |

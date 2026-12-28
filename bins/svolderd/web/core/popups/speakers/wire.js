@@ -19,6 +19,7 @@
 // the tab shows again.
 
 import { guarded } from '../../prefs.js';
+import { isOff, soundTab } from '../sound/tab.js';
 import {
   IDS, WORDS, VIEWS, namesOf, pageHtml, shownView, switchHtml,
 } from './draw.js';
@@ -41,8 +42,9 @@ export function base64(bytes) {
 
 /** The Virtual speakers part: `{ show(), hide(), onKey(event) }` over `core`, drawn into
  * `frame`. */
-export function wire({ core, frame, view: window = frame.el.ownerDocument.defaultView }) {
+export function wire({ core, frame }) {
   const doc = frame.el.ownerDocument;
+  const window = doc.defaultView;
   const store = core.model;
   const actions = core.actions.computer;
   const keep = guarded((() => {
@@ -52,10 +54,6 @@ export function wire({ core, frame, view: window = frame.el.ownerDocument.defaul
       return null;
     }
   })());
-  let open = false;
-  let refusal = null;
-  let offs = [];
-  let headed = false;
   /** The catalogue as last read (`{ sets, fetching, note, max_sets }`) and the read's token. */
   let cat = null;
   let reads = 0;
@@ -72,50 +70,47 @@ export function wire({ core, frame, view: window = frame.el.ownerDocument.defaul
   };
   let chip = chipAt();
 
-  const computerNow = () => store.page().host?.computer ?? null;
-  const spNow = () => computerNow()?.eq?.speakers ?? null;
-  const shown = () => shownView(spNow(), actions.speakersAsked());
-  const model = () => ({
-    sp: shown(), cat, filter, chip, refusal, importRoom, importing: importing !== null,
-    busy: job?.id ?? null, kind: job?.kind ?? null, computer: computerNow() !== null,
-    crossfeedOn: computerNow()?.eq?.crossfeed?.on === true,
+  const tab = soundTab({
+    core,
+    frame,
+    stage: 'speakers',
+    slot: SLOT,
+    shownView,
+    asked: actions.speakersAsked,
+    onRefusal: actions.onSpeakersRefusal,
+    html: (sp, said) => pageHtml({
+      sp, ...said, cat, filter, chip, importRoom, importing: importing !== null,
+      busy: job?.id ?? null, kind: job?.kind ?? null,
+      crossfeedOn: tab.computer()?.eq?.crossfeed?.on === true,
+    }),
+    head: switchHtml,
+    put() {
+      // the open file dialog's input and a typed name live in the page: keep them across a redraw
+      const typed = doc.getElementById(IDS.label)?.value ?? '';
+      tab.putPage();
+      const label = doc.getElementById(IDS.label);
+      if (label && typed) label.value = typed;
+    },
+    hears: () => [store.on('host', followSets)],
+    press,
   });
-  const slot = () => `<div id="${SLOT}">${pageHtml(model())}</div>`;
-
-  function draw() {
-    const sp = shown();
-    headed = Boolean(sp);
-    frame.draw({ page: 'speakers', body: slot(), head: switchHtml(sp) });
-  }
-
-  function refresh() {
-    if (!open) return;
-    const sp = shown();
-    if (Boolean(sp) !== headed) {
-      draw();
-      return;
-    }
-    // the open file dialog's input and a typed name live in the page: keep them across a redraw
-    const typed = doc.getElementById(IDS.label)?.value ?? '';
-    frame.put(SLOT, pageHtml(model()));
-    const label = doc.getElementById(IDS.label);
-    if (label && typed) label.value = typed;
-    frame.put(`popup-${frame.name}-head`, switchHtml(sp));
-  }
+  const { refresh } = tab;
+  /** The sets the view lists, as one string of their ids. */
+  const listedSets = () => (tab.computer()?.eq?.speakers?.sets ?? []).map((one) => one.id).join(',');
 
   /** Read the catalogue again; the newest read wins. */
   async function load() {
     const mine = ++reads;
-    seen = (spNow()?.sets ?? []).map((one) => one.id).join(',');
+    seen = listedSets();
     const answer = await actions.speakersCatalogue();
-    if (!open || mine !== reads) return;
+    if (!tab.isOpen() || mine !== reads) return;
     if (answer.ok) {
       cat = {
         sets: answer.sets ?? [], fetching: answer.fetching, note: answer.note ?? null,
         max_sets: answer.max_sets,
       };
     } else if (!answer.aborted && cat === null) {
-      refusal = answer.error || WORDS.noCatalogue;
+      tab.refusal = answer.error || WORDS.noCatalogue;
     }
     refresh();
   }
@@ -132,33 +127,24 @@ export function wire({ core, frame, view: window = frame.el.ownerDocument.defaul
 
   /** The view's list of sets changed: another front end fetched or forgot one. */
   function followSets() {
-    const ids = (spNow()?.sets ?? []).map((one) => one.id).join(',');
-    if (open && cat && ids !== seen) load();
+    if (tab.isOpen() && cat && listedSets() !== seen) load();
   }
 
-  function send(fields) {
-    refusal = null;
-    const sent = actions.setSpeakers(fields);
-    sent.then((answer) => {
-      if (!open || answer?.queued) return;
-      if (answer?.ok) refusal = null;
-      else if (answer?.reason === 'missing') load();
-      refresh();
-    });
-    return sent;
-  }
+  const send = (fields) => tab.send(() => actions.setSpeakers(fields), (answer) => {
+    if (answer?.reason === 'missing') load();
+  });
 
   /** The set to choose for the room `room`: the set in use if it is of that room, else the first
    * fetched one. */
   function setFor(room) {
     const sets = (cat?.sets ?? []).filter((one) => one.room === room && one.fetched && !one.damaged);
-    const now = shown()?.set;
+    const now = tab.view()?.set;
     return sets.find((one) => one.id === now)?.id ?? sets[0]?.id ?? null;
   }
 
   async function run(id, kind, call) {
     if (job) return;
-    refusal = null;
+    tab.refusal = null;
     const stop = new AbortController();
     job = { id, kind, stop };
     refresh();
@@ -169,18 +155,18 @@ export function wire({ core, frame, view: window = frame.el.ownerDocument.defaul
       return;
     }
     if (answer.ok) {
-      refusal = null;
+      tab.refusal = null;
       if (answer.set) patch(answer.set);
       for (const gone of answer.evicted ?? []) {
         const row = cat?.sets.find((one) => one.id === gone);
         if (row) patch({ ...row, fetched: false });
       }
     } else {
-      refusal = answer.error;
-      if (open && (answer.reason === 'missing' || answer.reason === 'not_listed')) load();
+      tab.refusal = answer.error;
+      if (tab.isOpen() && (answer.reason === 'missing' || answer.reason === 'not_listed')) load();
     }
     refresh();
-    if (answer.ok && open) load();
+    if (answer.ok && tab.isOpen()) load();
   }
 
   const fetchSet = (id) => run(id, 'fetch', (signal) => actions.speakersFetch(id, { signal }));
@@ -188,7 +174,7 @@ export function wire({ core, frame, view: window = frame.el.ownerDocument.defaul
   async function forgetSet(id) {
     await run(id, 'forget', (signal) => actions.speakersForget(id, { signal }));
     const row = cat?.sets.find((one) => one.id === id);
-    if (row && !refusal) {
+    if (row && !tab.refusal) {
       if (row.own) cat = { ...cat, sets: cat.sets.filter((one) => one.id !== id) };
       else patch({ ...row, fetched: false });
       refresh();
@@ -196,9 +182,9 @@ export function wire({ core, frame, view: window = frame.el.ownerDocument.defaul
   }
 
   async function readFile(file) {
-    refusal = null;
+    tab.refusal = null;
     if (file.size > IMPORT_MAX_MIB * 1024 * 1024) {
-      refusal = WORDS.fileTooBig(IMPORT_MAX_MIB);
+      tab.refusal = WORDS.fileTooBig(IMPORT_MAX_MIB);
       refresh();
       return;
     }
@@ -210,7 +196,7 @@ export function wire({ core, frame, view: window = frame.el.ownerDocument.defaul
       data = base64(new Uint8Array(await file.arrayBuffer()));
     } catch {
       importing = null;
-      refusal = WORDS.fileRead;
+      tab.refusal = WORDS.fileRead;
       refresh();
       return;
     }
@@ -224,13 +210,11 @@ export function wire({ core, frame, view: window = frame.el.ownerDocument.defaul
       const field = doc.getElementById(IDS.label);
       if (field) field.value = '';
     } else if (!answer.aborted) {
-      refusal = answer.error;
+      tab.refusal = answer.error;
     }
     refresh();
-    if (answer.ok && open) load();
+    if (answer.ok && tab.isOpen()) load();
   }
-
-  const off = (button) => button.getAttribute('aria-disabled') === 'true';
 
   /** Open the file dialog: an input of its own, made now, so that a redraw of the page while the
    * dialog is open cannot take it away. */
@@ -240,27 +224,26 @@ export function wire({ core, frame, view: window = frame.el.ownerDocument.defaul
     input.accept = '.sofa,.wav,audio/wav';
     input.addEventListener('change', () => {
       const [file] = input.files ?? [];
-      if (open && file) readFile(file);
+      if (tab.isOpen() && file) readFile(file);
     });
     input.click();
   }
 
-  frame.el.addEventListener('click', (event) => {
-    if (!open) return;
-    const button = event.target.closest?.('button');
-    if (!button || !frame.el.contains(button) || off(button)) return;
+  /** A click on one of the page's buttons, or on the header's switch. */
+  function press(button) {
+    if (isOff(button)) return;
     const { act } = button.dataset;
     if (act === 'on') {
-      const sp = shown();
+      const sp = tab.view();
       if (sp) send({ on: !sp.on });
     } else if (act === 'room') {
       const to = setFor(button.dataset.room);
       if (to === null) {
         filter = button.dataset.room;
-        const named = namesOf(shown(), cat)[button.dataset.room];
-        refusal = named ? WORDS.noneOf(named.name) : WORDS.noCatalogue;
+        const named = namesOf(tab.view(), cat)[button.dataset.room];
+        tab.refusal = named ? WORDS.noneOf(named.name) : WORDS.noCatalogue;
         refresh();
-      } else if (to !== shown()?.set) {
+      } else if (to !== tab.view()?.set) {
         send({ set: to });
       }
     } else if (act === 'use') {
@@ -285,40 +268,23 @@ export function wire({ core, frame, view: window = frame.el.ownerDocument.defaul
     } else if (act === 'import' && !importing) {
       chooseFile();
     }
-  });
+  }
 
   return {
     show() {
-      if (!open) {
-        open = true;
-        offs = [
-          store.on('model', refresh), store.on('host', () => { refresh(); followSets(); }),
-          core.computer.on(() => refresh()),
-          actions.onSpeakersRefusal((why) => {
-            refusal = why;
-            refresh();
-          }),
-        ];
-      } else {
-        refusal = null;
-      }
       chip = chipAt();
-      draw();
+      tab.show();
       load();
     },
     /** The tab goes: a fetch or an import runs on, and what it ends with waits for the tab. */
     hide() {
-      if (!open) return;
-      open = false;
-      reads++;
-      for (const stop of offs) stop();
-      offs = [];
-      refusal = null;
+      if (tab.isOpen()) reads++;
+      tab.hide();
     },
     /** Left and Right on a chip move to the next or the previous one. */
     onKey(event) {
       const on = doc.activeElement?.closest?.('.fps-chips');
-      if (!open || !on || (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight')) return false;
+      if (!tab.isOpen() || !on || (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight')) return false;
       const step = event.key === 'ArrowRight' ? 1 : -1;
       chip = (chip + step + VIEWS.length) % VIEWS.length;
       keep.write(CHIP_KEY, String(chip));

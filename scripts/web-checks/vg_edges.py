@@ -21,19 +21,12 @@ picture (the land, the sky and the first compile all in), and that is said when 
 `--base-ref` is a git ref whose `bins/svolderd/web` is the "before" tree (extracted with `git archive`); `--tip` the
 "after" web dir (default: this repo's). Needs numpy and PIL. Never touches ports 8737/8738/8747."""
 import argparse
-import asyncio
-import base64
 import io
 import json
 import os
-import re
 import shutil
-import subprocess
 import sys
-import tarfile
 import tempfile
-import urllib.error
-import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
@@ -66,114 +59,19 @@ ap.add_argument('--png-dir', help='also keep each still here as <feature>-<tier>
 ARGV = ap.parse_args()
 sys.path.insert(0, HERE)
 import common  # noqa: E402
+import vg_tree  # noqa: E402
+from vg_tree import BOOT, DRIVER, HIDE, dims, extract_base  # noqa: E402
 
 if not common.LIVE_ASSETS:
     sys.exit('vg_edges: SVOLDERD or SMOKE_EMBEDDED=1 is set, so the daemons would serve their embedded assets, not the '
              'two trees; unset them and run again')
-
-BOOT = """import(new URL('assets/core/boot.js', document.baseURI)).then(async (m) => {
-  await m.mounted; window.__core = m.core; return m.core.theme.id; })"""
-DRIVER = '__core.theme.driver'
-KEEP = ("try { localStorage.setItem('svolder.theme.voidgarden.fade-after', '600');"
-        " localStorage.setItem('svolder.theme.voidgarden.motion', '\"full\"'); } catch (e) {}")
-FLAGS = {'webgl2': [], 'webgpu': ['--enable-unsafe-webgpu', '--enable-features=Vulkan',
-                                  '--use-webgpu-adapter=swiftshader', '--use-angle=swiftshader']}
-HIDE = """(() => { const c = document.querySelector('#vg-scene');
-  for (const e of document.querySelectorAll('body *')) if (!e.contains(c)) e.style.visibility = 'hidden';
-  return 1; })()"""
-
-
-def dims(text):
-    w, _, h = text.partition('x')
-    return int(w), int(h)
-
-
-def extract_base(ref, dest):
-    """`bins/svolderd/web` of `ref`, as a web dir under dest."""
-    data = subprocess.run(['git', '-C', ARGV.git, 'archive', ref, 'bins/svolderd/web'], check=True,
-                          stdout=subprocess.PIPE).stdout
-    with tarfile.open(fileobj=io.BytesIO(data)) as t:
-        t.extractall(dest, filter='data')
-    return os.path.join(dest, 'bins/svolderd/web')
 
 
 def query(words, tier):
     return f'?theme=voidgarden&vg-gpu={tier}' + (f'&vg-debug={words}' if words else '')
 
 
-MIME = {'.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json'}
-
-
-class _Events(list):
-    """The browser's event list; a paused request for a file the daemon does not list is answered from the tree."""
-
-    def __init__(self, tree, browser):
-        super().__init__()
-        self.tree, self.browser = tree, browser
-
-    def append(self, msg):
-        super().append(msg)
-        if msg['method'] == 'Fetch.requestPaused':
-            asyncio.ensure_future(self.tree.fulfil(self.browser, msg['params']), loop=self.browser.loop)
-
-
-class Tree:
-    """One web dir served by its own fake daemon, with one browser per (size, tier) opened on demand.
-
-    A daemon serves only the files its own build lists, so the tip's daemon answers 404 for a file an older tree still
-    has (a module the tip renamed away) and the older page then falls back to another theme. Every such file is
-    answered to the browser from the tree itself (a CDP Fetch fulfil, only for those urls), and said on stdout."""
-
-    def __init__(self, web, label):
-        common.WEB = web
-        self.web, self.label = web, label
-        self.d = common.Daemon('gungnir2-v2', host=ARGV.host)
-        self.browsers = {}
-        self.filled = self.unserved()
-        if self.filled:
-            print(f'{label}: the daemon does not list {len(self.filled)} file(s) this tree has, answered from the tree: '
-                  + ', '.join(sorted(self.filled)), flush=True)
-
-    def unserved(self):
-        """Files of the tree (js, css, json below its top folder) the daemon answers 404 for: {url path: file}."""
-        out = {}
-        for dp, _, names in os.walk(self.web):
-            for n in names:
-                path = os.path.join(dp, n)
-                rel = os.path.relpath(path, self.web)
-                if os.path.dirname(rel) == '' or os.path.splitext(n)[1] not in MIME:
-                    continue
-                try:
-                    urllib.request.urlopen(f'{self.d.url}assets/{rel}').read()
-                except urllib.error.HTTPError as e:
-                    if e.code == 404:
-                        out[f'/assets/{rel}'] = path
-        return out
-
-    async def fulfil(self, b, params):
-        path = self.filled.get(re.sub(r'^https?://[^/]+', '', params['request']['url']).split('?')[0])
-        if path is None:
-            return
-        with open(path, 'rb') as f:
-            body = base64.b64encode(f.read()).decode()
-        mime = MIME[os.path.splitext(path)[1]]
-        await b._send('Fetch.fulfillRequest', {
-            'requestId': params['requestId'], 'responseCode': 200, 'body': body,
-            'responseHeaders': [{'name': 'Content-Type', 'value': f'{mime}; charset=utf-8'},
-                                {'name': 'Cache-Control', 'value': 'no-store'}]})
-
-    def browser(self, size, tier):
-        key = (size, tier)
-        if key not in self.browsers:
-            b = common.Chromium(size=size, args=FLAGS[tier])
-            b.preload(KEEP)
-            if self.filled:
-                b.events = _Events(self, b)
-                b.send('Fetch.enable', {'patterns': [
-                    {'urlPattern': f'*{u}*', 'requestStage': 'Request'} for u in self.filled]})
-            self.browsers[key] = b
-        return self.browsers[key]
-
+class Tree(vg_tree.Tree):
     def open(self, words, size, tier):
         b = self.browser(size, tier)
         b.goto(self.d.url + query(words, tier), settle=1.0)
@@ -188,17 +86,6 @@ class Tree:
         b.page(f'{DRIVER}.freeze()')
         b.page(f'{DRIVER}.hold(0, 60)')
         return b
-
-    def close(self):
-        for b in self.browsers.values():
-            try:
-                b.close()
-            except Exception as e:
-                print(f'browser close failed: {e}', file=sys.stderr)
-        try:
-            self.d.stop()
-        except Exception as e:
-            print(f'daemon stop failed: {e}', file=sys.stderr)
 
 
 def lum(png):
@@ -294,8 +181,8 @@ def main():
     tmp = tempfile.mkdtemp(prefix='vg-edges-', dir=os.environ.get('TMPDIR') or None)
     trees, out = {}, {}
     try:
-        trees['before'] = Tree(extract_base(ARGV.base_ref, tmp), 'before')
-        trees['after'] = Tree(os.path.abspath(ARGV.tip), 'after')
+        trees['before'] = Tree(extract_base(ARGV.git, ARGV.base_ref, tmp), 'before', ARGV.host)
+        trees['after'] = Tree(os.path.abspath(ARGV.tip), 'after', ARGV.host)
         print(f"{'feature':<12} {'tier':<7} {'harsh before':>12} {'after':>8} {'light before':>13} {'after':>8} "
               f"{'pairs before':>13} {'after':>8}", flush=True)
         for name in names:

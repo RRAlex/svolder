@@ -1,46 +1,24 @@
 // SPDX-FileCopyrightText: 2026 the svolder authors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use crossterm::event::{KeyCode, KeyEvent};
-use ratatui::Terminal;
-use ratatui::backend::TestBackend;
+use crossterm::event::KeyCode;
 use ratatui::buffer::Buffer;
 use svolder_ipc::TuiConfig;
 
 use crate::backend::DeviceRow;
-use crate::tui::render::{self, FrameAreas};
+use crate::tui::render::FrameAreas;
 use crate::tui::test_support::presets::hear_id;
-use crate::tui::test_support::{assert_rows, profile_named, text};
+use crate::tui::test_support::{
+    Drawn, assert_rows, boxed_rows, drawn_in, press, profile_named, text,
+};
 
 use super::*;
 
 /// One frame of `app` in a terminal `width` by `height` drawn with `theme`, and where it put its
 /// pieces.
 fn frame(app: &App, (width, height): (u16, u16), theme: &Theme) -> (Buffer, FrameAreas) {
-    let mut terminal =
-        Terminal::new(TestBackend::new(width, height)).expect("a test terminal opens");
-    let mut hits = HitMap::default();
-    let mut areas = FrameAreas::default();
-    terminal
-        .draw(|f| areas = render::draw(f, app, theme, &mut hits))
-        .expect("the frame draws");
-    (terminal.backend().buffer().clone(), areas)
-}
-
-/// The box's own rows, as text.
-fn boxed_rows(buffer: &Buffer, area: Rect) -> Vec<String> {
-    (area.top()..area.bottom())
-        .map(|y| {
-            (area.left()..area.right())
-                .filter_map(|x| buffer.cell((x, y)).map(|cell| cell.symbol()))
-                .collect()
-        })
-        .collect()
-}
-
-/// Press one key.
-fn press(app: &mut App, code: KeyCode) {
-    app.key(KeyEvent::from(code));
+    let Drawn { buffer, areas, .. } = drawn_in(app, (width, height), theme);
+    (buffer, areas)
 }
 
 /// A Loki Max on its device screen whose bands read Bass Boost, with the list open on it.

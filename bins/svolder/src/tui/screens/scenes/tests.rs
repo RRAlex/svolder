@@ -4,15 +4,14 @@
 //! The Scenes box and the Status pane's `Scene` line as drawn, at the two sizes the mockups use.
 
 use crossterm::event::{KeyCode, MouseButton, MouseEvent, MouseEventKind};
-use ratatui::Terminal;
-use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
 
 use crate::tui::app::{App, Screen};
 use crate::tui::mouse::{self, Hit, HitMap, MouseAction};
-use crate::tui::render::{self, FrameAreas};
+use crate::tui::render::FrameAreas;
 use crate::tui::test_support::{
-    app_showing, mockup_scenes, offering_scenes, press, scenes_view, text, true_colour, type_text,
+    Drawn, app_showing, boxed_rows, drawn_in, mockup_scenes, offering_scenes, press, scenes_view,
+    text, true_colour, type_text,
 };
 use crate::tui::theme::Role;
 
@@ -23,28 +22,20 @@ fn scenic() -> App {
 
 /// One frame of `app` at `width` by `height`.
 fn drawn(app: &App, width: u16, height: u16) -> (Buffer, FrameAreas, HitMap) {
-    let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("a test terminal");
-    let mut hits = HitMap::default();
-    let mut areas = FrameAreas::default();
-    terminal
-        .draw(|f| areas = render::draw(f, app, &true_colour(), &mut hits))
-        .expect("the frame draws");
-    (terminal.backend().buffer().clone(), areas, hits)
+    let Drawn {
+        buffer,
+        hits,
+        areas,
+        ..
+    } = drawn_in(app, (width, height), &true_colour());
+    (buffer, areas, hits)
 }
 
 /// The rows of the box the frame drew, border to border, trimmed of the cells outside it.
 fn box_rows(app: &App, width: u16, height: u16) -> Vec<String> {
     let (buffer, areas, _) = drawn(app, width, height);
     let area = areas.modal.expect("the Scenes box is a modal box");
-    text(&buffer)[usize::from(area.top())..usize::from(area.bottom())]
-        .iter()
-        .map(|row| {
-            row.chars()
-                .skip(usize::from(area.x))
-                .take(usize::from(area.width))
-                .collect()
-        })
-        .collect()
+    boxed_rows(&buffer, area)
 }
 
 fn click(x: u16, y: u16) -> MouseEvent {
@@ -168,15 +159,8 @@ fn the_name_prompt_takes_the_boxes_last_row_with_its_keys_and_the_terminal_curso
         assert!(last.contains("↵ save · esc cancel"), "{last:?}");
     }
     // The terminal's cursor stands right after the typed name.
-    let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("a test terminal");
-    let mut hits = HitMap::default();
-    terminal
-        .draw(|f| {
-            render::draw(f, &app, &true_colour(), &mut hits);
-        })
-        .expect("the frame draws");
-    let cursor = terminal.get_cursor_position().expect("a cursor position");
-    let screen = text(terminal.backend().buffer());
+    let Drawn { buffer, cursor, .. } = drawn_in(&app, (80, 24), &true_colour());
+    let screen = text(&buffer);
     let before: String = screen[usize::from(cursor.y)]
         .chars()
         .take(usize::from(cursor.x))

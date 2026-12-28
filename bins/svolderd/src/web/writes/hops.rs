@@ -24,7 +24,7 @@ use super::config_edit::{config_file, edit_then_reload};
 use super::writer;
 use crate::web::Web;
 use crate::web::model::fleet_model_of;
-use crate::web::router::{devices, error, parse};
+use crate::web::router::{Answered, devices, error, parse};
 
 /// What a refused write calls itself: `Saving hops is off: …`.
 const WHAT: &str = "hops";
@@ -58,16 +58,16 @@ fn refused(words: impl Into<String>) -> Response {
     error(StatusCode::UNPROCESSABLE_ENTITY, words)
 }
 
-/// The 404 for an id no hop carries.
-fn no_such_hop(id: &str) -> Response {
-    error(StatusCode::NOT_FOUND, format!("no hop named {id:?}"))
+/// The hop `asked` names, by its id as the configuration writes it, or the 404 of an id no hop
+/// carries.
+fn id_of(config: &Config, asked: &str) -> Result<String, Response> {
+    config
+        .hop(asked)
+        .map(|hop| hop.id().to_string())
+        .ok_or_else(|| error(StatusCode::NOT_FOUND, format!("no hop named {asked:?}")))
 }
 
 /// The kind `word` names, or the 422 that lists the words.
-#[allow(
-    clippy::result_large_err,
-    reason = "the refusal is the answer the handler returns as it is"
-)]
 fn kind_of(word: &str) -> Result<HopKind, Response> {
     HopKind::named(word)
         .ok_or_else(|| refused(format!("kind {word:?} is not one of {}", HopKind::words())))
@@ -105,11 +105,9 @@ async fn written(
     web: &Web,
     path: std::path::PathBuf,
     edit: impl FnOnce(&FilePath) -> Result<(), ConfigError> + Send + 'static,
-) -> Response {
-    match edit_then_reload(web, refusal, edit).await {
-        Ok(()) => answer(web, &path).await,
-        Err(refused) => refused,
-    }
+) -> Answered {
+    edit_then_reload(web, refusal, edit).await?;
+    Ok(answer(web, &path).await)
 }
 
 /// What `hops` takes: a name and a kind for a declared hop, or a configured device to link.
@@ -123,28 +121,19 @@ struct AddWrite {
 }
 
 /// Add a hop at the end of the list.
-async fn add(State(web): State<Web>, headers: HeaderMap, body: axum::body::Bytes) -> Response {
-    if let Err(refused) = writer(&web, &headers) {
-        return refused;
-    }
-    let asked = match parse::<AddWrite>(&body) {
-        Ok(asked) => asked,
-        Err(refused) => return *refused,
-    };
-    let (path, config) = match config_file(&web, WHAT).await {
-        Ok(found) => found,
-        Err(refused) => return refused,
-    };
+async fn add(State(web): State<Web>, headers: HeaderMap, body: axum::body::Bytes) -> Answered {
+    writer(&web, &headers)?;
+    let asked = parse::<AddWrite>(&body)?;
+    let (path, config) = config_file(&web, WHAT).await?;
     let what = match (asked.name, asked.kind, asked.device) {
-        (Some(name), Some(kind), None) => match kind_of(&kind) {
-            Ok(kind) => HopWhat::Declared { kind, name },
-            Err(refused) => return refused,
+        (Some(name), Some(kind), None) => HopWhat::Declared {
+            kind: kind_of(&kind)?,
+            name,
         },
-        (None, None, Some(device)) => match configured(&config, &device) {
-            Ok(device) => HopWhat::Linked { device },
-            Err(refused) => return refused,
+        (None, None, Some(device)) => HopWhat::Linked {
+            device: configured(&config, &device)?,
         },
-        _ => return refused("a hop takes a name and a kind, or a device"),
+        _ => return Err(refused("a hop takes a name and a kind, or a device")),
     };
     let hop = Hop {
         what,
@@ -155,10 +144,6 @@ async fn add(State(web): State<Web>, headers: HeaderMap, body: axum::body::Bytes
 }
 
 /// The name the configuration gives the device `device` it holds, or the 422 that lists them.
-#[allow(
-    clippy::result_large_err,
-    reason = "the refusal is the answer the handler returns as it is"
-)]
 fn configured(config: &Config, device: &str) -> Result<String, Response> {
     match config
         .devices
@@ -201,25 +186,12 @@ where
 }
 
 /// Change a hop.
-async fn edit(State(web): State<Web>, headers: HeaderMap, body: axum::body::Bytes) -> Response {
-    if let Err(refused) = writer(&web, &headers) {
-        return refused;
-    }
-    let asked = match parse::<EditWrite>(&body) {
-        Ok(asked) => asked,
-        Err(refused) => return *refused,
-    };
-    let (path, config) = match config_file(&web, WHAT).await {
-        Ok(found) => found,
-        Err(refused) => return refused,
-    };
-    if config.hop(&asked.id).is_none() {
-        return no_such_hop(&asked.id);
-    }
-    let kind = match asked.kind.as_deref().map(kind_of).transpose() {
-        Ok(kind) => kind,
-        Err(refused) => return refused,
-    };
+async fn edit(State(web): State<Web>, headers: HeaderMap, body: axum::body::Bytes) -> Answered {
+    writer(&web, &headers)?;
+    let asked = parse::<EditWrite>(&body)?;
+    let (path, config) = config_file(&web, WHAT).await?;
+    id_of(&config, &asked.id)?;
+    let kind = asked.kind.as_deref().map(kind_of).transpose()?;
     let (id, name, note, after) = (asked.id.clone(), asked.name, asked.note, asked.after);
     // The hop the change merges onto is read under the writer's lock, not here.
     written(&web, path, move |path| {
@@ -259,21 +231,11 @@ struct RemoveWrite {
 }
 
 /// Take a hop out.
-async fn remove(State(web): State<Web>, headers: HeaderMap, body: axum::body::Bytes) -> Response {
-    if let Err(refused) = writer(&web, &headers) {
-        return refused;
-    }
-    let asked = match parse::<RemoveWrite>(&body) {
-        Ok(asked) => asked,
-        Err(refused) => return *refused,
-    };
-    let (path, config) = match config_file(&web, WHAT).await {
-        Ok(found) => found,
-        Err(refused) => return refused,
-    };
-    let Some(id) = config.hop(&asked.id).map(|hop| hop.id().to_string()) else {
-        return no_such_hop(&asked.id);
-    };
+async fn remove(State(web): State<Web>, headers: HeaderMap, body: axum::body::Bytes) -> Answered {
+    writer(&web, &headers)?;
+    let asked = parse::<RemoveWrite>(&body)?;
+    let (path, config) = config_file(&web, WHAT).await?;
+    let id = id_of(&config, &asked.id)?;
     written(&web, path, move |path| Config::remove_hop(path, &id)).await
 }
 
@@ -285,21 +247,11 @@ struct MoveWrite {
 }
 
 /// Put a hop at a place in the list.
-async fn move_to(State(web): State<Web>, headers: HeaderMap, body: axum::body::Bytes) -> Response {
-    if let Err(refused) = writer(&web, &headers) {
-        return refused;
-    }
-    let asked = match parse::<MoveWrite>(&body) {
-        Ok(asked) => asked,
-        Err(refused) => return *refused,
-    };
-    let (path, config) = match config_file(&web, WHAT).await {
-        Ok(found) => found,
-        Err(refused) => return refused,
-    };
-    let Some(id) = config.hop(&asked.id).map(|hop| hop.id().to_string()) else {
-        return no_such_hop(&asked.id);
-    };
+async fn move_to(State(web): State<Web>, headers: HeaderMap, body: axum::body::Bytes) -> Answered {
+    writer(&web, &headers)?;
+    let asked = parse::<MoveWrite>(&body)?;
+    let (path, config) = config_file(&web, WHAT).await?;
+    let id = id_of(&config, &asked.id)?;
     let to = asked.to;
     written(&web, path, move |path| Config::move_hop(path, &id, to)).await
 }

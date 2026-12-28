@@ -6,7 +6,7 @@ use svolder_ipc::host::{HostView, SCHIIT_VENDOR_ID};
 
 use super::super::tests::{OPEN, info, read, shot};
 use super::*;
-use crate::test_support::profile_named;
+use crate::test_support::{passing_setup, profile_named};
 use crate::web::view::Access;
 
 /// A track playing, with a cover and a position.
@@ -238,7 +238,7 @@ fn the_track_carries_its_genres() {
 fn the_page_model_has_no_genre_key_without_a_genre() {
     let json = |view: PlayingView| {
         let card = card_on(&host(Some(view), None), None, OPEN).expect("a card");
-        serde_json::to_value(crate::web::model::PlayingModel::from(&card)).unwrap()
+        serde_json::to_value(&card).unwrap()
     };
     let none = PlayingView {
         genre: Vec::new(),
@@ -693,46 +693,6 @@ fn the_link_says_when_the_readings_are_from_before_a_drop() {
     );
 }
 
-/// The config facts of a sink that lets every line through: a USB DAC on `hw:Audio` taking
-/// 44.1 to 384 kHz in 32, 24 and 16 bits, every rate allowed, no dither and no filter.
-fn passing_setup() -> svolder_host::SetupFacts {
-    use svolder_host::{AlsaFacts, ClockFacts, Dither, Layout, Rates, SetupFacts, SinkOffer};
-    let stereo = Layout {
-        channels: 2,
-        positions: vec!["FL".into(), "FR".into()],
-    };
-    SetupFacts {
-        offer: Some(SinkOffer {
-            formats: vec!["S32LE".into(), "S24LE".into(), "S16LE".into()],
-            rates: Some(Rates::Range {
-                min: 44_100,
-                max: 384_000,
-            }),
-            layout: Some(stereo.clone()),
-        }),
-        clock: Some(ClockFacts {
-            rate: Some(48_000),
-            allowed_rates: vec![
-                44_100, 48_000, 88_200, 96_000, 176_400, 192_000, 352_800, 384_000,
-            ],
-            force_rate: None,
-        }),
-        sink_layout: Some(stereo.clone()),
-        stream_layout: Some(stereo),
-        dither: Some(Dither {
-            method: "none".into(),
-            noise: 0,
-        }),
-        sink_filter: Some(false),
-        stream_filter: Some(false),
-        alsa: Some(AlsaFacts {
-            path: Some("hw:Audio".into()),
-            ..AlsaFacts::default()
-        }),
-        ..SetupFacts::default()
-    }
-}
-
 /// A route on the DAC's own sink with `setup` on it.
 fn route_with(setup: Option<svolder_host::SetupFacts>) -> RouteFacts {
     RouteFacts {
@@ -891,9 +851,8 @@ fn the_key_holds_the_config_check() {
 /// limit, the sink and the lines, and no `config` key at all when there is no check.
 #[test]
 fn the_models_json_carries_the_config_check_or_none() {
-    use crate::web::model::PlayingModel;
     let card = setup_card(Some(passing_setup()));
-    let json = serde_json::to_value(PlayingModel::from(&card)).expect("json");
+    let json = serde_json::to_value(&card).expect("json");
     let setup = &json["path"]["config"];
     assert!(
         json["path"]["setup"].is_null(),
@@ -923,7 +882,7 @@ fn the_models_json_carries_the_config_check_or_none() {
 
     let none = host(Some(track_view()), None);
     let card = card_on(&none, Some("2"), OPEN).expect("a card");
-    let json = serde_json::to_value(PlayingModel::from(&card)).expect("json");
+    let json = serde_json::to_value(&card).expect("json");
     assert!(json["path"].get("config").is_none(), "{json}");
 }
 
@@ -997,8 +956,7 @@ fn the_themes_spell_the_judges_keys() {
 /// anything left to judge.
 #[test]
 fn the_models_json_carries_the_row_and_end_to_end() {
-    use crate::web::model::PlayingModel;
-    let json_of = |card: &Playing| serde_json::to_value(PlayingModel::from(card)).expect("json");
+    let json_of = |card: &Playing| serde_json::to_value(card).expect("json");
 
     let card = setup_card(Some(passing_setup()));
     let json = json_of(&card);
@@ -1054,10 +1012,9 @@ fn the_models_json_carries_the_row_and_end_to_end() {
 /// A sound that goes elsewhere, and a route not read yet, are rows with no hops and their words.
 #[test]
 fn a_row_with_no_hops_carries_the_short_words() {
-    use crate::web::model::PlayingModel;
     let view = host(Some(track_view()), Some(route("DELL S2721QS")));
     let card = card_on(&view, Some("2"), OPEN).expect("a card");
-    let json = serde_json::to_value(PlayingModel::from(&card)).expect("json");
+    let json = serde_json::to_value(&card).expect("json");
     assert_eq!(json["path"]["end_to_end"], "not_this_dac");
     assert_eq!(json["path"]["row"]["hops"], serde_json::json!([]));
     assert_eq!(json["path"]["row"]["label"]["tone"], "plain");
@@ -1065,7 +1022,7 @@ fn a_row_with_no_hops_carries_the_short_words() {
 
     let none = host(Some(track_view()), None);
     let card = card_on(&none, Some("2"), OPEN).expect("a card");
-    let json = serde_json::to_value(PlayingModel::from(&card)).expect("json");
+    let json = serde_json::to_value(&card).expect("json");
     assert_eq!(json["path"]["end_to_end"], "unknown");
     assert_eq!(json["path"]["row"]["words"], "route not read");
 }

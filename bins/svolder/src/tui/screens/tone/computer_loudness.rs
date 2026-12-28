@@ -25,8 +25,8 @@ const BAR_MAX: usize = 10;
 /// The narrowest.
 const BAR_MIN: usize = 3;
 
-/// A row put together: its line, the places in it a click lands on (cells from the line's start,
-/// the cursor included) and where its bar is drawn, if it has one.
+/// The strength row put together: its line, and the places in it a click lands on (cells from the
+/// line's start, the cursor included).
 pub(in crate::tui::screens) struct LdRow {
     /// The line, the cursor in front of it where focused.
     pub line: Line<'static>,
@@ -84,7 +84,7 @@ pub(in crate::tui::screens) fn strength_row(
     );
     built.put_spans(spans, bar, Some(Hit::LdBar));
     built.put(value, plain, Some(row));
-    let (line, spots) = built.finish_marked(focused, app.stale(), theme, width);
+    let (line, spots) = built.finish(focused, app.stale(), theme, width);
     LdRow { line, spots }
 }
 
@@ -94,28 +94,22 @@ pub(in crate::tui::screens) fn readout_row(
     view: &LoudnessView,
     theme: &Theme,
     width: usize,
-) -> LdRow {
+) -> Line<'static> {
     let room = width.saturating_sub(CURSOR_WIDTH);
     let text = readout(view, app.dac_loudness_on(), false, room);
-    dim_row(app, theme, width, 0, text)
+    dim_row(app, theme, width, text)
 }
 
 /// The dim line saying the device's own loudness plays too, under the Tone pane's readout.
-pub(in crate::tui::screens) fn hint_row(app: &App, theme: &Theme, width: usize) -> LdRow {
-    dim_row(app, theme, width, 0, DAC_HINT.to_string())
+pub(in crate::tui::screens) fn hint_row(app: &App, theme: &Theme, width: usize) -> Line<'static> {
+    dim_row(app, theme, width, DAC_HINT.to_string())
 }
 
-/// A dim line `indent` cells in from the cursor's column, a click on it being the strength row.
-fn dim_row(app: &App, theme: &Theme, width: usize, indent: usize, text: String) -> LdRow {
+/// A dim line from the cursor's column on.
+fn dim_row(app: &App, theme: &Theme, width: usize, text: String) -> Line<'static> {
     let mut built = Built::new();
-    built.put(
-        " ".repeat(indent),
-        Style::default(),
-        Some(Hit::Ld(Ld::Strength)),
-    );
-    built.put(text, theme.style(Role::Dim), Some(Hit::Ld(Ld::Strength)));
-    let (line, spots) = built.finish(false, app.stale(), theme, width);
-    LdRow { line, spots }
+    built.put(text, theme.style(Role::Dim), None);
+    built.finish(false, app.stale(), theme, width).0
 }
 
 #[cfg(test)]

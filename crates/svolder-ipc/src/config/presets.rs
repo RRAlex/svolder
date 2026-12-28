@@ -10,10 +10,23 @@ use svolder_profiles::tone::apo::SourceFilter;
 use svolder_profiles::tone::preset::{
     NameRefusal, Preset, PresetBand, checked_name, new_name, same_name,
 };
-use toml_edit::{ArrayOfTables, DocumentMut, Item, Table, Value};
+use toml_edit::{DocumentMut, InlineTable, Table, Value};
 
-use super::edit::{blocks_mut, detached, edit_file, hand_on, prefix_of, push_block, set_key};
-use super::{Config, ConfigError, missing, vanished};
+use super::edit::{Blocks, edit_file, rows, set_block_key, set_or_remove};
+use super::{Config, ConfigError};
+
+/// The `[[preset]]` blocks, found as [`Config::preset`] finds a preset: a block the file spells
+/// with blanks round its name is found by the name every front end shows.
+pub(super) const PRESETS: Blocks = Blocks {
+    kind: "preset",
+    name_of: trimmed_name,
+    same: same_name,
+};
+
+/// The `name` of a block, without the blanks round it.
+pub(super) fn trimmed_name(table: &Table) -> Option<&str> {
+    Some(table.get("name")?.as_str()?.trim())
+}
 
 impl Config {
     /// The preset named `name`, matching case and the blanks round it aside
@@ -64,7 +77,7 @@ impl Config {
             checked_new(doc, &preset.name, None)?;
             let mut table = Table::new();
             write_preset(&mut table, preset);
-            push_block(doc, PRESET, table)
+            PRESETS.push(doc, table)
         })
     }
 
@@ -81,13 +94,9 @@ impl Config {
     pub fn update_preset(path: &Path, name: &str, preset: &Preset) -> Result<(), ConfigError> {
         let preset = &named_as_written(preset)?;
         edit_file(path, |doc| {
-            let at = preset_at(doc, name)?;
-            let own = named_preset(doc, name).map(|(_, own)| own);
-            checked_new(doc, &preset.name, own.as_deref())?;
-            let table = presets_mut(doc)?
-                .get_mut(at)
-                .ok_or_else(|| vanished("preset", name))?;
-            write_preset(table, preset);
+            let (at, own) = PRESETS.named(doc, name)?;
+            checked_new(doc, &preset.name, Some(&own))?;
+            write_preset(PRESETS.at_mut(doc, at, name)?, preset);
             Ok(())
         })
     }
@@ -100,14 +109,9 @@ impl Config {
     pub fn rename_preset(path: &Path, old: &str, new: &str) -> Result<(), ConfigError> {
         let new = written_name(new)?;
         edit_file(path, |doc| {
-            let at = preset_at(doc, old)?;
-            let own = named_preset(doc, old).map(|(_, own)| own);
-            checked_new(doc, new, own.as_deref())?;
-            let table = presets_mut(doc)?
-                .get_mut(at)
-                .ok_or_else(|| vanished("preset", old))?;
-            let mut nothing = String::new();
-            set_key(table, &mut nothing, "name", Value::from(new));
+            let (at, own) = PRESETS.named(doc, old)?;
+            checked_new(doc, new, Some(&own))?;
+            set_block_key(PRESETS.at_mut(doc, at, old)?, "name", new);
             Ok(())
         })
     }
@@ -119,70 +123,14 @@ impl Config {
     /// file's, and are handed to whatever the document prints next. A name no block carries is
     /// refused.
     pub fn remove_preset(path: &Path, name: &str) -> Result<(), ConfigError> {
-        edit_file(path, |doc| {
-            let at = preset_at(doc, name)?;
-            let taken = presets_mut(doc)?.remove(at);
-            let carried = detached(prefix_of(&taken));
-            if !carried.is_empty() {
-                hand_on(doc, PRESET, at, carried)?;
-            }
-            Ok(())
-        })
+        edit_file(path, |doc| PRESETS.remove(doc, name))
     }
-}
-
-/// The key the `[[preset]]` blocks sit under.
-const PRESET: &str = "preset";
-
-/// The `[[preset]]` block of `doc` that carries `name` — where it sits and its name as the
-/// loaded configuration spells it — matching case and the blanks round either name aside, the
-/// way [`Config::preset`] finds one, so a block the file spells with blanks round its name is
-/// found by the name every front end shows.
-fn named_preset(doc: &DocumentMut, name: &str) -> Option<(usize, String)> {
-    doc.as_table()
-        .get(PRESET)?
-        .as_array_of_tables()?
-        .iter()
-        .enumerate()
-        .find_map(|(at, table)| {
-            let carried = table.get("name")?.as_str()?;
-            same_name(carried, name).then(|| (at, carried.trim().to_string()))
-        })
-}
-
-/// Which `[[preset]]` block of `doc` is named `name`, or the error that names none is.
-fn preset_at(doc: &DocumentMut, name: &str) -> Result<usize, ConfigError> {
-    named_preset(doc, name)
-        .map(|(at, _)| at)
-        .ok_or_else(|| missing("preset", name))
-}
-
-/// What a preset writer refuses a name another block already carries with.
-pub(super) fn preset_taken(name: &str) -> ConfigError {
-    ConfigError::Taken {
-        kind: "preset",
-        name: name.to_string(),
-    }
-}
-
-/// The names of the `[[preset]]` blocks of `doc`, without the blanks round them.
-fn preset_names(doc: &DocumentMut) -> Vec<String> {
-    doc.as_table()
-        .get(PRESET)
-        .and_then(Item::as_array_of_tables)
-        .map(|blocks| {
-            blocks
-                .iter()
-                .filter_map(|block| Some(block.get("name")?.as_str()?.trim().to_string()))
-                .collect()
-        })
-        .unwrap_or_default()
 }
 
 /// Refuse `name` for a `[[preset]]` block of `doc` where [`new_name`] refuses it, against the
 /// document just read; `renaming` is the block's own name, which it may take again.
 fn checked_new(doc: &DocumentMut, name: &str, renaming: Option<&str>) -> Result<(), ConfigError> {
-    new_name(name, preset_names(doc), renaming)
+    new_name(name, PRESETS.names(doc), renaming)
         .map(|_| ())
         .map_err(ConfigError::Name)
 }
@@ -202,105 +150,52 @@ fn named_as_written(preset: &Preset) -> Result<Preset, ConfigError> {
     })
 }
 
-/// The `[[preset]]` array of `doc`, for a writer that has already found a block in it.
-fn presets_mut(doc: &mut DocumentMut) -> Result<&mut ArrayOfTables, ConfigError> {
-    blocks_mut(doc, PRESET)
-}
-
 /// Write the keys a preset is configured by into `table`: five for a preset of bands, `name`,
 /// `origin`, `preamp` and `filter` for an imported one, and none of the other kind's.
 ///
 /// `name`, `bands`, `mode` and `loudness` are set where they already sit, keeping the comments
-/// around them, by [`set_key`]. `band` is always rewritten whole, as the array
+/// around them, by [`set_block_key`]. `band` is always rewritten whole, as the array
 /// [`band_array`] builds: an inline array of inline tables, one per line, exactly what a load
 /// reads back — nothing is gained by editing it entry by entry. `filter` is written the same
 /// way by [`filter_array`].
 fn write_preset(table: &mut Table, preset: &Preset) {
-    let mut nothing = String::new();
-    set_key(
-        table,
-        &mut nothing,
-        "name",
-        Value::from(preset.name.as_str()),
-    );
+    set_block_key(table, "name", preset.name.as_str());
     if let Some(imported) = &preset.source {
         for key in ["bands", "mode", "loudness", "band"] {
             table.remove(key);
         }
-        match &imported.origin {
-            Some(origin) => {
-                set_key(table, &mut nothing, "origin", Value::from(origin.as_str()));
-            }
-            None => {
-                table.remove("origin");
-            }
-        }
-        set_key(
-            table,
-            &mut nothing,
-            "preamp",
-            Value::from(imported.correction.preamp_db),
-        );
-        set_key(
-            table,
-            &mut nothing,
-            "filter",
-            filter_array(&imported.correction.filters),
-        );
+        set_or_remove(table, "origin", imported.origin.as_deref());
+        set_block_key(table, "preamp", imported.correction.preamp_db);
+        let filters = filter_array(&imported.correction.filters);
+        set_block_key(table, "filter", filters);
         return;
     }
     for key in ["origin", "preamp", "filter"] {
         table.remove(key);
     }
-    set_key(
-        table,
-        &mut nothing,
-        "bands",
-        Value::from(i64::from(preset.bands)),
-    );
-    set_key(table, &mut nothing, "mode", Value::from(preset.mode.name()));
-    set_key(
-        table,
-        &mut nothing,
-        "loudness",
-        Value::from(i64::from(preset.loudness)),
-    );
-    set_key(table, &mut nothing, "band", band_array(&preset.band));
+    set_block_key(table, "bands", i64::from(preset.bands));
+    set_block_key(table, "mode", preset.mode.name());
+    set_block_key(table, "loudness", i64::from(preset.loudness));
+    set_block_key(table, "band", band_array(&preset.band));
 }
 
-/// `band` as svolder writes it: an inline array of inline tables, one band per line, with a
-/// trailing comma on the last one and the closing bracket on a line of its own.
+/// `band` as svolder writes it ([`rows`]): one band per line, `f`, `g` and `q`.
 pub(super) fn band_array(band: &[PresetBand]) -> Value {
-    let mut array = toml_edit::Array::new();
-    for b in band {
-        let mut inline = toml_edit::InlineTable::new();
-        inline.insert("f", Value::from(b.f));
-        inline.insert("g", Value::from(b.g));
-        inline.insert("q", Value::from(b.q));
-        let mut value = Value::InlineTable(inline);
-        value.decor_mut().set_prefix("\n  ");
-        array.push_formatted(value);
-    }
-    array.set_trailing_comma(true);
-    array.set_trailing("\n");
-    Value::Array(array)
+    rows(
+        band.iter()
+            .map(|b| InlineTable::from_iter([("f", b.f), ("g", b.g), ("q", b.q)])),
+    )
 }
 
 /// `filter` as svolder writes it, laid out as [`band_array`] lays out `band`: `type` in upper
 /// case, then `f`, `g` and `q`.
 pub(super) fn filter_array(filters: &[SourceFilter]) -> Value {
-    let mut array = toml_edit::Array::new();
-    for filter in filters {
-        let mut inline = toml_edit::InlineTable::new();
-        inline.insert("type", Value::from(filter.kind.code()));
-        inline.insert("f", Value::from(filter.f));
-        inline.insert("g", Value::from(filter.g));
-        inline.insert("q", Value::from(filter.q));
-        let mut value = Value::InlineTable(inline);
-        value.decor_mut().set_prefix("\n  ");
-        array.push_formatted(value);
-    }
-    array.set_trailing_comma(true);
-    array.set_trailing("\n");
-    Value::Array(array)
+    rows(filters.iter().map(|filter| {
+        InlineTable::from_iter([
+            ("type", Value::from(filter.kind.code())),
+            ("f", Value::from(filter.f)),
+            ("g", Value::from(filter.g)),
+            ("q", Value::from(filter.q)),
+        ])
+    }))
 }

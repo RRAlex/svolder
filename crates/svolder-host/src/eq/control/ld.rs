@@ -344,7 +344,6 @@ impl EqControl {
     /// finds it there (a new owner over a node another left, a restarted node, a first line that
     /// failed or was lost), the stage the look saw is counted as one the node may hold.
     pub(super) fn ld_seen(&mut self, held: &HashMap<String, f64>) {
-        let same = |wanted: f64, held: f64| (wanted - held).abs() <= 1e-4 * wanted.abs() + 1e-6;
         let sent: Vec<(&String, &f64)> = self
             .last_values
             .iter()
@@ -370,12 +369,9 @@ impl EqControl {
         {
             return;
         }
-        let rate = self.sent.rate.unwrap_or(CONFIG_RATE_HZ);
+        let rate = self.sent_rate();
         let stage = self.ld_stage(self.ld.played, rate);
-        let same = |wanted: f64, held: f64| (wanted - held).abs() <= 1e-4 * wanted.abs() + 1e-6;
-        let exact = loudness_params(&stage.sections)
-            .iter()
-            .all(|(name, wanted)| held.get(name).is_none_or(|held| same(*wanted, *held)));
+        let exact = holds(held, &loudness_params(&stage.sections));
         let line = self.line_of.get("lld1:b0").map(|(line, _)| *line);
         if exact || line.is_none() || line == self.ld.remarked {
             return;
@@ -412,11 +408,8 @@ impl EqControl {
     /// Whether the node's stage ports hold the stage last played, at `rate` (a port the node
     /// does not list is no difference).
     pub(super) fn ld_holds_played(&mut self, held: &HashMap<String, f64>, rate: u32) -> bool {
-        let same = |wanted: f64, held: f64| (wanted - held).abs() <= 1e-4 * wanted.abs() + 1e-6;
         let stage = self.ld_stage(self.ld.played, rate);
-        loudness_params(&stage.sections)
-            .iter()
-            .all(|(name, wanted)| held.get(name).is_none_or(|held| same(*wanted, *held)))
+        holds(held, &loudness_params(&stage.sections))
     }
 
     /// No chain runs any more: nothing plays.
@@ -437,12 +430,9 @@ impl EqControl {
 
     /// Why loudness cannot follow the volume now, when it cannot.
     fn ld_unavailable(&self) -> Option<String> {
-        self.chain
-            .unavailable()
-            .map(|failure| format!("computer controls unavailable: {}", failure.what))
+        self.chain_unavailable()
             .or_else(|| self.unavailable.clone())
-            .or_else(|| self.legacy.then(|| LEGACY_NOTE.to_string()))
-            .or_else(|| self.held.then(|| HELD_NOTE.to_string()))
+            .or_else(|| self.chain_joins_nothing())
             .or_else(|| (!self.live).then(|| LIVE_UNAVAILABLE.to_string()))
     }
 
@@ -534,14 +524,9 @@ impl EqControl {
         if result.is_err() {
             (self.ld.settings, self.ld.kept, self.ld.note) = (was.0, was.1, was.2);
             self.ld.snap = false;
-            // A flat chain applied for this turn-on goes again; one that cannot be removed now
-            // is owed its removal.
-            let applied_flat = !was.3 && self.runs && self.flat && !self.space_on();
-            if applied_flat && self.turn_off().await.is_err() {
-                self.owed = Some(Owed {
-                    plays: false,
-                    tried: Some(self.ticks),
-                });
+            // A flat chain applied for this turn-on goes again.
+            if !was.3 && self.runs && self.flat && !self.space_on() {
+                self.take_chain_back(false).await;
             }
         }
         result
@@ -596,8 +581,7 @@ impl EqControl {
 
     /// Whether the running chain has the stage's controls, from a fresh look.
     pub(super) async fn has_loudness_ports(&mut self) -> bool {
-        self.params.forget_node();
-        let node = self.params.node().await;
+        let node = self.fresh_node().await;
         self.ld_look(true);
         let ports = node.is_some_and(|node| node.has_loudness_controls());
         self.ld.ports = ports;
@@ -624,9 +608,7 @@ fn sections_in_order(sections: &[[f64; 5]; 2], first: u8) -> Vec<(String, f64)> 
 
 /// Whether two sections are the same within what a read of the graph rounds.
 fn same_section(a: &[f64; 5], b: &[f64; 5]) -> bool {
-    a.iter()
-        .zip(b)
-        .all(|(a, b)| (a - b).abs() <= 1e-4 * b.abs() + 1e-6)
+    a.iter().zip(b).all(|(a, b)| same(*b, *a))
 }
 
 /// The high section `ports` hold on `channel` as `[b0, b1, b2, a1, a2]` (over `a0`), when they

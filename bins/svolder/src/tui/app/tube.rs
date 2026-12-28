@@ -26,7 +26,7 @@ use svolder_ipc::host::{
 use svolder_ipc::{HostEqOp, TubeChange};
 
 use super::crossfeed::{XfLine, plain};
-use super::{App, Intent, Screen, Stage, ToneRow};
+use super::{App, Intent, Screen, Stage, ToneRow, cycled_from};
 
 /// The headphone ratings `←→` step through, in ohms; a number typed with `Enter` may be any the
 /// plugin's range takes.
@@ -342,15 +342,7 @@ impl App {
         if !self.tube_shown() {
             return;
         }
-        let from = self.cursor_id();
-        if self.screen == Screen::Device {
-            self.frame_flags.pane_changed |= self.pane != super::Pane::Tone;
-            self.pane = super::Pane::Tone;
-        }
-        self.tone.xf_line = None;
-        self.tone.plays = None;
-        self.tone.row = ToneRow::Tube(row);
-        self.cursor_moved(from);
+        self.focus_stage_row(ToneRow::Tube(row));
     }
 
     /// A click on `row` (`step` 0: it is focused, a heading folds, and a double-click on a value
@@ -457,12 +449,8 @@ impl App {
         let Some(view) = self.tube() else {
             return Vec::new();
         };
-        let count = TUBE_VOICING_WORDS.len();
         let at = view.settings.voicing.index() as usize;
-        let next = match dir > 0 {
-            true => (at + 1) % count,
-            false => (at + count - 1) % count,
-        };
+        let next = cycled_from(Some(at), dir, TUBE_VOICING_WORDS.len());
         self.tube_send(TubeChange::Voicing {
             word: TUBE_VOICING_WORDS[next].to_string(),
         })
@@ -473,13 +461,9 @@ impl App {
         let Some(view) = self.tube() else {
             return Vec::new();
         };
-        let count = tube_type_words(view.settings.voicing).len();
+        let words = tube_type_words(view.settings.voicing);
         let at = usize::from(view.settings.knobs().tube);
-        let next = match dir > 0 {
-            true => (at + 1) % count,
-            false => (at + count - 1) % count,
-        };
-        let word = tube_type_words(view.settings.voicing)[next].to_string();
+        let word = words[cycled_from(Some(at), dir, words.len())].to_string();
         self.tube_send(TubeChange::TubeType { word })
     }
 
@@ -490,13 +474,7 @@ impl App {
             return Vec::new();
         };
         let presets = load_presets();
-        let count = presets.len();
-        let next = match (load_preset_now(view), dir > 0) {
-            (Some(at), true) => (at + 1) % count,
-            (Some(at), false) => (at + count - 1) % count,
-            (None, true) => 0,
-            (None, false) => count - 1,
-        };
+        let next = cycled_from(load_preset_now(view), dir, presets.len());
         let word = presets[next].0.to_string();
         self.tube_send(TubeChange::Preset { word })
     }

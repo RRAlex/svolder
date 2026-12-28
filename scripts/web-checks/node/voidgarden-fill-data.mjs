@@ -7,6 +7,7 @@
 // Run: node voidgarden-fill-data.mjs [part of a case's name].
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { cases, n } from './tally.mjs';
 
 const WEB = '../../../bins/svolderd/web/themes/voidgarden/';
 const {
@@ -22,20 +23,7 @@ const { createWorldRuntime, moduleOf, createModules } = await import(`${WEB}worl
 const { createData, DATA_STYLES, STREAM } = await import(`${WEB}worlds/data.js`);
 const tslData = await import(`${WEB}tsl/data.js`);
 
-let n = 0;
-const only = process.argv[2];
-const ok = (name, fn) => {
-  if (only && !name.includes(only)) return;
-  fn();
-  n++;
-  console.log('ok', name);
-};
-const okLater = async (name, fn) => {
-  if (only && !name.includes(only)) return;
-  await fn();
-  n++;
-  console.log('ok', name);
-};
+const { ok, okLater } = cases(process.argv[2]);
 
 const read = (f) => readFileSync(new URL(WEB + f, import.meta.url), 'utf8');
 const stripComments = (text) => text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');

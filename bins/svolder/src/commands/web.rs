@@ -18,7 +18,7 @@ use svolder_ipc::socket::daemon_version::{RESTART_COMMAND, VERSION_WAIT, version
 use svolder_ipc::token::Store;
 use svolder_ipc::{Client, Config, Request, Response, Server, WebStatus, normal_origin, socket};
 
-use crate::backend::Globals;
+use crate::backend::{Failure, Globals};
 use crate::cli::{GuestMode, WebCommand};
 use crate::commands::{server_switch, token};
 use crate::qr;
@@ -33,7 +33,7 @@ pub(crate) async fn run(
     g: &Globals<'_>,
     qr: bool,
     command: Option<WebCommand>,
-) -> Result<ExitCode, String> {
+) -> Result<ExitCode, Failure> {
     match command {
         None => open(g, qr).await,
         Some(WebCommand::On) => server_switch::run(g, Server::Web, true).await,
@@ -47,7 +47,7 @@ pub(crate) async fn run(
 }
 
 /// Open the web UI in this machine's browser, or with `qr` print the link for a phone.
-async fn open(g: &Globals<'_>, qr_code: bool) -> Result<ExitCode, String> {
+async fn open(g: &Globals<'_>, qr_code: bool) -> Result<ExitCode, Failure> {
     let config = Config::load().map_err(|e| e.to_string())?;
     let socket = socket::path::resolve(g.socket, config.socket.as_deref());
     let listen = served(&socket).await?;
@@ -87,7 +87,7 @@ fn qr_lines(link: &str, terminal: bool) -> Result<Vec<String>, String> {
 }
 
 /// Print a pairing code on stdout, and on stderr how long it lasts and where to type it.
-async fn pair(g: &Globals<'_>) -> Result<ExitCode, String> {
+async fn pair(g: &Globals<'_>) -> Result<ExitCode, Failure> {
     let config = Config::load().map_err(|e| e.to_string())?;
     let socket = socket::path::resolve(g.socket, config.socket.as_deref());
     let listen = served(&socket).await?;
@@ -250,16 +250,13 @@ pub(crate) fn lan_here() -> Option<Ipv4Addr> {
 
 /// [`lan_here`] with whether this is a container, the interfaces and the default gateway given.
 ///
-/// A container with host networking (`network_mode: host`) sees the host's interfaces, so the
-/// host's LAN address is right and nothing is refused, though `/.dockerenv` exists. A container on
-/// a bridge network has one interface whose address is in Docker's 172.16.0.0/12 or Podman's
-/// 10.88.0.0/16 and shares its /16 with its default gateway (the bridge), or the address of
-/// slirp4netns and pasta (10.0.2.0/24 behind the gateway 10.0.2.2, which rootless Docker's host
-/// networking has too): that address is no use to a phone, so none is offered and the caller says
-/// to set `[web] url`. A host whose own LAN is 172.16.0.0/12 and runs a host-networked container
-/// is told the same, wrongly, and `[web] url` then fixes it. Bridges in other ranges (Docker's
-/// pools continue at 192.168.0.0/20, and custom pools go anywhere) cannot be told from a real LAN
-/// with one `eth0` and a gateway, so they are offered and the documentation says to set `url`.
+/// A container with host networking sees the host's interfaces, so its LAN address is right,
+/// though `/.dockerenv` exists. One on a bridge network has an address of Docker's or Podman's
+/// default range next to its gateway, or slirp4netns's and pasta's (which rootless Docker's host
+/// networking has too): no use to a phone, so none is offered and the caller says to set `[web]
+/// url`. A host whose own LAN is 172.16.0.0/12 is told the same from a host-networked container,
+/// wrongly, and `[web] url` then fixes it. Bridges in other ranges cannot be told from a real LAN,
+/// so they are offered, and the documentation says to set `url`.
 pub(crate) fn lan_in(
     container: bool,
     interfaces: &[(String, Ipv4Addr, bool, bool)],

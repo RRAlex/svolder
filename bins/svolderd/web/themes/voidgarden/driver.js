@@ -5,8 +5,7 @@
 // the four `{ driver }` objects the scene, HUD, panel and dash wires return) in order, and the
 // first part that answers wins. While no part is bound, or none answers, every call refuses.
 // The scene part answers `tier`, `frame`, `pixels`, `perf`, `forceDrawMs` and `hold`; the HUD part
-// the
-// facts it shows (`shown`, `linkWords`); the dash part the controls it draws (`reach`, `operate`,
+// the facts it shows (`shown`, `linkWords`); the dash part the controls it draws (`reach`, `operate`,
 // `shown`) and how the page stands (`state`). A target the dash does not draw is not taken by the
 // dash part's own answer: it hands the target to the core's driver of the Device controls popup
 // (`core.driver.controls`), so every control of the device and of the computer is reached.
@@ -25,9 +24,8 @@
 //   freeze() -> boolean                 stops the live loop (scene part), for a still
 //   still(seed, t) -> any | null        one frame at a seed and time drawn on the canvas, under the
 //                                       budget's levels now (scene part)
-//                                       (scene part; the checks and the measure); false: refused
 //   heroAt() -> [x, y, front] | null   the hero's centre on the canvas, clip units (scene part)
-//   slowStart() -> number | null       the slow-start pace the VJ uses now, 1 when off (scene part, 0.46.0 5.2 hook)
+//   slowStart() -> number | null       the slow-start pace the VJ uses now, 1 when off (scene part)
 //   post() -> object | null             the post chain (tsl/post.js `createPost`: its `held` targets and
 //                                       `stages`), for a check's expression (scene part)
 //   textures() -> number | null         the renderer's texture count (`info.memory`, scene part)
@@ -78,10 +76,10 @@ export const driver = {
   freeze: () => first('freeze', [], false, false),
   still: (seed, t) => first('still', [seed, t], null, null),
   heroAt: () => first('heroAt', [], null, null),
-  slowStart: () => first('slowStart', [], null, null), // 0.46.0 5.2 hook
-  post: () => first('post', [], null, null), // 0.43.0 1.1 hook
-  textures: () => first('textures', [], null, null), // 0.43.0 1.1 hook
-  layerCtx: () => first('layerCtx', [], null, null), // 0.43.0 2.1 hook
-  prepare: (kind, seed) => first('prepare', [kind, seed], null, false), // 0.44.0 1.4 hook
-  waiting: (kind, seed) => first('waiting', [kind, seed], null, false), // 0.44.0 1.4 hook
+  slowStart: () => first('slowStart', [], null, null),
+  post: () => first('post', [], null, null),
+  textures: () => first('textures', [], null, null),
+  layerCtx: () => first('layerCtx', [], null, null),
+  prepare: (kind, seed) => first('prepare', [kind, seed], null, false),
+  waiting: (kind, seed) => first('waiting', [kind, seed], null, false),
 };

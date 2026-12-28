@@ -14,33 +14,17 @@ renderer. A picture is a hash of a 160 x 100 readback.
   no_console_error_or_warning        the cell's whole log, CSP and page errors
 With WEB_CHECK_SHOTS=<dir>, a still per kind and world is written there as centre-bars-<engine>-<cell>-<kind>-<world>.png.
 Usage: python3 voidgarden_centre_bars.py chromium|firefox [webgl2,webgpu]"""
-import base64
 import os
 import sys
-import time
 
 import common
+import voidgarden_base as vb
+from voidgarden_base import BOOT, check, done, engine, make_cell as make, poll_cases
 
-engine = sys.argv[1] if len(sys.argv) > 1 else 'chromium'
 CELLS = (sys.argv[2] if len(sys.argv) > 2 else 'webgl2,webgpu').split(',')
-fails = []
-passed = 0
-t0 = time.time()
 SHOTS = os.environ.get('WEB_CHECK_SHOTS')
 RUNS = int(os.environ.get('VG_BARS_RUNS', '2'))
 
-CHROMIUM_WEBGPU = ['--enable-unsafe-webgpu', '--enable-features=Vulkan',
-                   '--use-webgpu-adapter=swiftshader', '--use-angle=swiftshader']
-FIREFOX_WEBGPU = ['user_pref("dom.webgpu.enabled", true);']
-
-HOOK = """window.__vg = { logs: [], csp: [] };
-for (const k of ['warn', 'error']) { const o = console[k].bind(console);
-  console[k] = (...a) => { window.__vg.logs.push(k + ': ' + a.map(String).join(' ').slice(0, 300)); o(...a); }; }
-addEventListener('securitypolicyviolation', (e) => window.__vg.csp.push(e.violatedDirective + ' ' + e.blockedURI));
-addEventListener('error', (e) => window.__vg.logs.push('error: ' + e.message));
-addEventListener('unhandledrejection', (e) => window.__vg.logs.push('rejection: ' + e.reason));"""
-BOOT = """import(new URL('assets/core/boot.js', document.baseURI)).then(async (m) => {
-  await m.mounted; window.__core = m.core; return m.core.theme.id; })"""
 
 # the harness: a layer stack on a canvas of the page with the fixture's scope and a fixed spectrum, `frame(o)` the layers' frame,
 # `pic(layers, solo)` a 160 x 100 readback (hash and lit count), `ready(centre)` waits for a warm's compile
@@ -222,45 +206,7 @@ return { ms: t2 - t1, buildMs: t1 - t0, made: madeSwap, builtAhead, leaveMs: t4 
 })"""
 
 
-def check(name, cond, detail=''):
-    global passed
-    if cond:
-        passed += 1
-        print('ok  ', name)
-    else:
-        fails.append(name)
-        print('FAIL', name, detail)
-
-
-def make(cell):
-    if engine == 'chromium':
-        b = common.Chromium(size=(1280, 800), args=CHROMIUM_WEBGPU if cell == 'webgpu' else [])
-    else:
-        b = common.Firefox(size=(1280, 800), extra_prefs=FIREFOX_WEBGPU if cell == 'webgpu' else [])
-    b.preload(HOOK)
-    return b
-
-
-def poll_cases(b, js, tag, limit=1500.0):
-    b.page(f"(() => {{ window.__{tag}Done = null; window.__{tag}Err = null; ({js}).then((r) => {{ window.__{tag}Done = r; }}, "
-           f"(e) => {{ window.__{tag}Err = String((e && e.stack) || e); }}); return 1; }})()")
-    end = time.time() + limit
-    while time.time() < end:
-        err = b.page(f'window.__{tag}Err')
-        if err:
-            raise RuntimeError(err)
-        got = b.page(f'window.__{tag}Done')
-        if got:
-            return got
-        time.sleep(1.0)
-    raise RuntimeError(f'the cases did not finish in {limit:.0f} s')
-
-
-def save(name, data_url):
-    os.makedirs(SHOTS, exist_ok=True)
-    with open(f'{SHOTS}/{name}.png', 'wb') as f:
-        f.write(base64.b64decode(data_url.split(',')[1]))
-    print('still', f'{SHOTS}/{name}.png')
+save = vb.saver(SHOTS)
 
 
 def cases(b, cell):
@@ -316,7 +262,7 @@ def one_cell(cell):
                 leaveBuilds.setdefault(kind, []).append(r['leaveMade'])
                 if mode == 'prepared':
                     check(f'[{cell}] made_ahead_compiles_once: {kind} built {r["builtAhead"]} node graphs ahead', r['builtAhead'] > 0, r)
-                found += list(b.page('window.__vg.logs') or []) + [f'csp: {c}' for c in b.page('window.__vg.csp') or []]
+                found += vb.page_logs(b)
             print(f'info [{cell}] {kind}: first draw after the swap, ms: cold {[round(x) for x in ms["cold"]]}, prepared {[round(x) for x in ms["prepared"]]}; '
                   f'node builds at the swap: cold {made["cold"]}, prepared {made["prepared"]}; first draw after the leave: cold {[round(x) for x in leave["cold"]]}, prepared {[round(x) for x in leave["prepared"]]}')
             leaves[kind] = min(leaveIn)
@@ -337,15 +283,9 @@ def one_cell(cell):
         found += [e for e in errs if 'favicon' not in e]
         check(f'[{cell}] no console error or warning, no CSP violation, no page error', found == [], found[:4])
     finally:
-        try:
-            b.goto(f'{d.url}assets/core/frame.css', settle=0.2)
-            b.page('localStorage.clear()')
-        finally:
-            b.close()
-            d.stop()
+        vb.end_cell(b, d)
 
 
 for cell in CELLS:
     one_cell(cell)
-print(f'voidgarden_centre_bars.py {engine}: {passed} passed, {len(fails)} failed in {time.time() - t0:.0f} s')
-sys.exit(1 if fails else 0)
+done(f'voidgarden_centre_bars.py {engine}')

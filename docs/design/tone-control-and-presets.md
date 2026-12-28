@@ -327,7 +327,8 @@ action's ids overlap no control's, so neither can move a control that asks on ev
   `bins/svolderd/src/writer/tests.rs`.
 - Device presets: `crates/svolder-profiles/src/device_presets.rs` (tests in
   `device_presets/tests.rs`), the profile's `actions` and `[builtin_settings]` in `model.rs` and
-  `registry.rs`; the session's alias read and guard in `crates/svolder-ble/src/session.rs`.
+  `registry.rs`; the session's alias read in `crates/svolder-ble/src/session.rs`, its guard in
+  `session/guard.rs`.
 - Their writer batch: `Writer::apply`, `bins/svolderd/src/recall.rs` (`plan_setting`) and
   `writer.rs`; the fake's slots in `crates/svolder-fake/src/device.rs`.
 - Their front ends: `bins/svolder/src/commands/device/device_presets.rs`,

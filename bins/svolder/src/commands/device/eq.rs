@@ -12,23 +12,16 @@ use svolder_profiles::{EqMode, EqParam, EqSpec, ProfileError};
 use svolder_profiles::{tone::response, units};
 use svolder_proto::FunctionId;
 
-use crate::backend::{Backend, Globals, WriteError};
+use crate::backend::{Backend, Failure, Globals, WriteError};
 use crate::format::print_value;
 
-use super::{open, report};
+use super::{Stopped, confirmed, on_device};
 
 /// Reach the device and print the tone control's mode, loudness, and every band's
 /// frequency, gain, and Q from its confirmed readings. A band value the device has not yet
-/// reported prints as `?`. A profile with no `eq` block is an error. A direct session is
-/// closed before returning, on every path.
-pub async fn eq_show(g: &Globals<'_>, json: bool) -> Result<ExitCode, String> {
-    let mut backend = match open(g).await {
-        Ok(backend) => backend,
-        Err(code) => return Ok(code),
-    };
-    let outcome = print_eq(&mut backend, json).await;
-    backend.close().await;
-    outcome
+/// reported prints as `?`. A profile with no `eq` block is an error.
+pub async fn eq_show(g: &Globals<'_>, json: bool) -> Result<ExitCode, Failure> {
+    on_device(g, async |backend| print_eq(backend, json).await).await
 }
 
 /// Print the tone control's mode, loudness, and every band's frequency, gain, and Q, with the
@@ -37,12 +30,9 @@ pub async fn eq_show(g: &Globals<'_>, json: bool) -> Result<ExitCode, String> {
 /// As JSON: one object per reading of the tone control, then `{"preset":NAME}` (`custom` where
 /// none is on) and `{"peak":DB}`, the peak in dB to the tenth as the text's `peak` line has it,
 /// or `null` wherever the text prints no such line.
-async fn print_eq(backend: &mut Backend, json: bool) -> Result<ExitCode, String> {
+async fn print_eq(backend: &mut Backend, json: bool) -> Result<ExitCode, Stopped> {
     // As in `print_one_reading`: a backend with nothing to read reports that first.
-    let values = match backend.state().await {
-        Ok(values) => values,
-        Err(failure) => return Ok(failure.report()),
-    };
+    let values = backend.state().await?;
     let eq = backend
         .profile()
         .eq
@@ -168,63 +158,45 @@ fn eq_band_raw(values: &[ValueObject], eq: &EqSpec, band: usize, param: EqParam)
 }
 
 /// Reach the device, set one band's frequency (Hz), gain (dB), or Q, and print the confirmed
-/// value. `band` is 1-based on the command line. A direct session is closed before
-/// returning, on every path.
+/// value. `band` is 1-based on the command line.
 pub async fn eq_set(
     g: &Globals<'_>,
     band: usize,
     param: &str,
     value: f64,
     json: bool,
-) -> Result<ExitCode, String> {
-    let mut backend = match open(g).await {
-        Ok(backend) => backend,
-        Err(code) => return Ok(code),
-    };
+) -> Result<ExitCode, Failure> {
     // The verb prints the reading the device confirmed, so it waits for it.
-    let code = report(backend.eq_set(band, param, value, false).await, json);
-    backend.close().await;
-    Ok(code)
+    on_device(g, async |backend| {
+        confirmed(backend.eq_set(band, param, value, false).await, json)
+    })
+    .await
 }
 
-/// Reach the device, select the tone-control mode, and print the confirmed value. A direct
-/// session is closed before returning, on every path.
-pub async fn eq_mode(g: &Globals<'_>, mode: &str, json: bool) -> Result<ExitCode, String> {
-    let mut backend = match open(g).await {
-        Ok(backend) => backend,
-        Err(code) => return Ok(code),
-    };
+/// Reach the device, select the tone-control mode, and print the confirmed value.
+pub async fn eq_mode(g: &Globals<'_>, mode: &str, json: bool) -> Result<ExitCode, Failure> {
     // As in `eq_set`: the confirmed reading is what this prints.
-    let code = report(backend.eq_mode(mode, false).await, json);
-    backend.close().await;
-    Ok(code)
+    on_device(g, async |backend| {
+        confirmed(backend.eq_mode(mode, false).await, json)
+    })
+    .await
 }
 
 /// Reach the device and put every band on 0 dB at its centre frequency and centre Q, as the
 /// built-in Flat has them, leaving the mode and the loudness strength alone — except that, in
 /// Flat mode, the mode is written to EQ after the bands so the change is heard; in Loudness
 /// mode it is left alone. A curve already on Flat's values writes nothing, the mode included,
-/// and says [`ALREADY_FLAT`], as the TUI's `0` writes nothing there. A direct session is closed
-/// before returning, on every path.
-pub async fn eq_flatten(g: &Globals<'_>) -> Result<ExitCode, String> {
-    let mut backend = match open(g).await {
-        Ok(backend) => backend,
-        Err(code) => return Ok(code),
-    };
-    let outcome = do_flatten(&mut backend).await;
-    backend.close().await;
-    outcome
+/// and says [`ALREADY_FLAT`], as the TUI's `0` writes nothing there.
+pub async fn eq_flatten(g: &Globals<'_>) -> Result<ExitCode, Failure> {
+    on_device(g, async |backend| do_flatten(backend).await).await
 }
 
 /// What `eq flatten` says when every band is on Flat's values already.
 const ALREADY_FLAT: &str = "the curve is already flat (0 writes)";
 
 /// [`eq_flatten`]'s body, once a backend is open.
-pub(super) async fn do_flatten(backend: &mut Backend) -> Result<ExitCode, String> {
-    let values = match backend.state().await {
-        Ok(values) => values,
-        Err(failure) => return Ok(failure.report()),
-    };
+pub(super) async fn do_flatten(backend: &mut Backend) -> Result<ExitCode, Stopped> {
+    let values = backend.state().await?;
     let eq = backend
         .profile()
         .eq
@@ -253,7 +225,7 @@ pub(super) async fn do_flatten(backend: &mut Backend) -> Result<ExitCode, String
         }
         Err(failed) => {
             eprintln!("svolder: {}", partial_failure_line(failed.sent, total));
-            Ok(failed.err.failure().report())
+            Err(failed.err.failure().into())
         }
     }
 }

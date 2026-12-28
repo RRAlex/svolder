@@ -1034,7 +1034,7 @@ export function createObjectPlan({ takes = TAKEN, ready = READY } = {}) { // 0.4
     if (state.forced && !moment[state.forced].on) begin(state.forced, true);
     const frac = director ? director.beat - Math.floor(director.beat) : 0.5;
     // the pulse follows the beat events: a beat starts it and a beat later it is gone (nothing in silence, pause or
-    // mute, at light 0 (Still, reduced motion), or once a rewind of the clock puts the beat in the future)
+    // mute, at light 0 (Still), or once a rewind of the clock puts the beat in the future)
     react.pulse = (input.light ?? 1) > 0 && t >= state.beatAt && (t - state.beatAt) * state.beatBpm < 60
       ? Math.exp(-frac * 6) : 0;
     react.loud = clamp(live?.features?.loud ?? 0.4);

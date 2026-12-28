@@ -6,54 +6,15 @@
 //! presses itself.
 
 use std::cell::{Cell, RefCell};
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use svolder_ipc::checks::{self, State, SystemdFacts};
+use svolder_ipc::checks::State;
 
+use super::test_support::CountingHost;
 use super::*;
 use crate::commands::daemon::test_support::{Tools, a_daemon_on, no_units, units_in};
-use crate::test_support::short_dir;
-
-/// The host a stopped daemon would be started on: one with no daemon to start, which counts how
-/// often it was asked for one.
-struct CountingHost {
-    asked: Cell<usize>,
-    dir: PathBuf,
-}
-
-impl CountingHost {
-    fn new(dir: &Path) -> CountingHost {
-        CountingHost {
-            asked: Cell::new(0),
-            dir: dir.to_path_buf(),
-        }
-    }
-}
-
-impl Host for CountingHost {
-    fn units(&self) -> SystemdFacts {
-        checks::live::absent()
-    }
-
-    fn start_socket(&self) -> Result<(), String> {
-        Err("no systemd".to_string())
-    }
-
-    fn daemon_binary(&self) -> Option<PathBuf> {
-        self.asked.set(self.asked.get() + 1);
-        None
-    }
-
-    fn log(&self) -> PathBuf {
-        self.dir.join("svolderd.log")
-    }
-
-    fn daemon_env(&self) -> Vec<(OsString, OsString)> {
-        Vec::new()
-    }
-}
+use crate::test_support::{globals, short_dir};
 
 /// A doctor that finds one thing, naming the fake's unit and an adapter address, and says
 /// whether it was ever started.
@@ -171,11 +132,8 @@ fn fake_transport() -> Arc<dyn Transport> {
 
 fn fake<'a>(socket: &'a str, device: Option<&'a str>) -> Globals<'a> {
     Globals {
-        transport: "fake",
-        adapter: None,
-        socket: Some(socket),
         device,
-        verbose: false,
+        ..globals("fake", Some(socket))
     }
 }
 
@@ -349,10 +307,7 @@ async fn the_daemon_transport_is_refused() {
     let rig = Rig::new("capture-daemon");
     let socket = rig.socket();
     let out = rig.out("never.txt");
-    let g = Globals {
-        transport: "daemon",
-        ..fake(&socket, None)
-    };
+    let g = globals("daemon", Some(&socket));
 
     let report = rig.capture(&g, options(&out, 2, false), true, None).await;
 
@@ -369,10 +324,7 @@ async fn a_declined_question_captures_nothing() {
     let served = a_daemon_on(&socket).await;
     let socket_text = socket.display().to_string();
     let out = rig.out("never.txt");
-    let g = Globals {
-        transport: "auto",
-        ..fake(&socket_text, None)
-    };
+    let g = globals("auto", Some(&socket_text));
 
     let report = rig.capture(&g, options(&out, 2, false), false, None).await;
 
@@ -510,10 +462,7 @@ async fn an_idle_service_behind_a_listening_socket_is_never_connected_to() {
     let listener = std::os::unix::net::UnixListener::bind(&socket).expect("the socket binds");
     listener.set_nonblocking(true).expect("non-blocking");
     let socket_text = socket.display().to_string();
-    let g = Globals {
-        transport: "ble",
-        ..fake(&socket_text, None)
-    };
+    let g = globals("ble", Some(&socket_text));
 
     let report = rig
         .capture_over(
@@ -613,10 +562,7 @@ async fn ctrl_c_is_listened_for_only_after_the_question() {
     let socket = rig.dir.0.join("sv.sock");
     let served = a_daemon_on(&socket).await;
     let socket_text = socket.display().to_string();
-    let g = Globals {
-        transport: "auto",
-        ..fake(&socket_text, None)
-    };
+    let g = globals("auto", Some(&socket_text));
 
     rig.capture(&g, options(&rig.out("never.txt"), 1, false), false, None)
         .await;
@@ -631,10 +577,7 @@ async fn ctrl_c_is_listened_for_only_after_the_question() {
     let socket = rig.dir.0.join("sv.sock");
     let served = a_daemon_on(&socket).await;
     let socket_text = socket.display().to_string();
-    let g = Globals {
-        transport: "ble",
-        ..fake(&socket_text, None)
-    };
+    let g = globals("ble", Some(&socket_text));
     rig.capture_over(
         &g,
         options(&rig.out("yes.txt"), 1, false),

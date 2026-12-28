@@ -134,43 +134,20 @@ pub fn describe(profile: &Profile, message: &Message) -> Reading {
             && (1..=eq.bands.len()).contains(&usize::from(sub))
         {
             let band = usize::from(sub) - 1;
-            let (label, display, value, unit) = match (param, raw_u8) {
-                (EqParam::Frequency, Some(v)) => {
-                    let hz = eq.frequency(band, v).unwrap_or(0.0);
-                    (
-                        format!("EQ band {sub} frequency"),
-                        band_text(eq, band, param, i64::from(v)).unwrap_or_else(|| raw.to_string()),
-                        Some(hz),
-                        Some("Hz"),
-                    )
-                }
-                (EqParam::Gain, Some(v)) => (
-                    format!("EQ band {sub} gain"),
-                    band_text(eq, band, param, i64::from(v)).unwrap_or_else(|| raw.to_string()),
-                    Some(eq.gain_db(v)),
-                    Some("dB"),
-                ),
-                (EqParam::Q, Some(v)) => (
-                    format!("EQ band {sub} Q"),
-                    band_text(eq, band, param, i64::from(v)).unwrap_or_else(|| raw.to_string()),
-                    Some(eq.q(v)),
-                    None,
-                ),
-                (EqParam::Frequency, None) => (
-                    format!("EQ band {sub} frequency"),
-                    raw.to_string(),
-                    None,
-                    Some("Hz"),
-                ),
-                (EqParam::Gain, None) => (
-                    format!("EQ band {sub} gain"),
-                    raw.to_string(),
-                    None,
-                    Some("dB"),
-                ),
-                (EqParam::Q, None) => (format!("EQ band {sub} Q"), raw.to_string(), None, None),
+            let (name, unit) = match param {
+                EqParam::Frequency => ("frequency", Some("Hz")),
+                EqParam::Gain => ("gain", Some("dB")),
+                EqParam::Q => ("Q", None),
             };
-            return eq_reading(label, display, value, unit);
+            let value = raw_u8.map(|v| match param {
+                EqParam::Frequency => eq.frequency(band, v).unwrap_or(0.0),
+                EqParam::Gain => eq.gain_db(v),
+                EqParam::Q => eq.q(v),
+            });
+            let display = raw_u8
+                .and_then(|v| band_text(eq, band, param, i64::from(v)))
+                .unwrap_or_else(|| raw.to_string());
+            return eq_reading(format!("EQ band {sub} {name}"), display, value, unit);
         }
     }
     if let Some(label) = firmware_label(id) {

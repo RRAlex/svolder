@@ -311,9 +311,9 @@ allows. Browser storage is only through `core.prefs`, under `svolder.theme.signa
 | `signal.js` | the registration, the mount, what each kind of hop opens |
 | `line.js` | the hop list from the model (pure), the choice that survives a redraw, the followed URLs |
 | `live.js` | draws the sections, keeps them current, holds one while a hand is on it (the holds are counted by `core.freeze.keeper`) |
-| `draw/` | one file per section: `line.js` (the wire, dots, labels, box, strip, the loop), `volume.js`, `tone.js`, `choices.js`, `playing.js`, `shelf.js`, `facts.js`, `amp.js`, `hop.js`, `player.js`, `computer.js`, `card.js`, `vu.js` (the dials), `spectrum.js` (the line), and the small `word.js`, `esc.js` |
+| `draw/` | one file per section: `line.js` (the wire, dots, labels, box, strip, the loop), `volume.js`, `tone.js`, `choices.js`, `playing.js`, `shelf.js`, `facts.js`, `amp.js`, `hop.js`, `player.js`, `computer.js`, `card.js`, `vu.js` (the dials), `spectrum.js` (the line), and the small `word.js` |
 | `*-wire.js` (`vu-wire.js`: the glow, the reference, the streams and the clock), `strip-wire.js`, `lists.js`, `ask.js` (the core's list and inline ask in Signal's classes and words), `device-list.js` | the hands: what a tap, a drag, a key, a list or a question does |
-| `slim.js`, `place.js` (the core's `placeFractions` with Signal's fill class), `words.js`, `presets.js` | the slim bar, pure maths and fixed words; the drag and the keys of a track are the core's `gestures.js` |
+| `slim.js`, `place.js` (the core's `placeFractions` with Signal's fill class), `words.js` | the slim bar, pure maths and fixed words; the drag and the keys of a track are the core's `gestures.js` |
 | `palette.js` | the palettes' ids and names, the root's attribute and the menu's Palette rows ([web-signal-popups.md](web-signal-popups.md)) |
 | `driver.js`, `preview.js`, `style.css` | the test driver, the picker's picture, the tokens, the palettes, every section and the popups' look |
 

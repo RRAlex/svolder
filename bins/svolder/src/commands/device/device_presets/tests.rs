@@ -102,7 +102,7 @@ async fn a_refused_save_leaves_the_slot_as_the_last_save_left_it() {
     // No terminal and no --yes: the verb stops where the question would be.
     let refused = send_action_asking(&mut backend, &save, "1", false, (false, false, never)).await;
     assert!(
-        matches!(&refused, Err(words) if words.contains("--yes")),
+        matches!(&refused, Err(Stopped::After(failure)) if failure.what.contains("--yes")),
         "{refused:?}"
     );
 

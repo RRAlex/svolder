@@ -19,13 +19,12 @@
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Padding, Paragraph};
+use ratatui::widgets::Padding;
 
 use crate::tui::app::{App, Screen};
 use crate::tui::keys::{self, KeyContext, KeyHint, When};
 use crate::tui::theme::{Role, Theme};
 use crate::tui::widgets;
-use crate::tui::widgets::scroll::{MORE_DOWN, MORE_UP};
 
 /// The screens the overlay lists, in the order it lists them after the one being shown.
 const SCREENS: [Screen; 6] = [
@@ -109,15 +108,10 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) -> Rect {
             .collect::<Vec<Span<'static>>>();
         Line::from(spans)
     }));
-    let mut block = widgets::surfaces::modal_block(boxed(), TITLE, app, theme);
-    if at > 0 {
-        block = block.title(Line::from(MORE_UP).right_aligned());
-    }
-    if at < view.most {
-        block = block.title_bottom(Line::from(MORE_DOWN).right_aligned());
-    }
-    widgets::surfaces::modal_ground(frame, view.area, theme);
-    frame.render_widget(Paragraph::new(lines).block(block), view.area);
+    let block =
+        widgets::surfaces::modal_block(TITLE, app, theme).padding(Padding::horizontal(PADDING));
+    let block = widgets::scroll::say_hidden(block, (at > 0, at < view.most));
+    widgets::surfaces::draw_modal(frame, view.area, block, lines, theme);
     view.area
 }
 
@@ -133,11 +127,6 @@ fn shown(column: &[Entry], at: usize, row: usize, rows: usize) -> Option<&Entry>
         Entry::Heading(_) if row + 1 == rows && column.get(at + row + 1).is_some() => None,
         _ => Some(entry),
     }
-}
-
-/// The box's border and the [`PADDING`] inside it.
-fn boxed() -> Block<'static> {
-    Block::bordered().padding(Padding::horizontal(PADDING))
 }
 
 /// How far the overlay scrolls on the terminal `app` was last drawn in: one page, and the
@@ -230,14 +219,14 @@ fn view(area: Rect, app: &App) -> View {
         .unwrap_or(most_columns);
     let (width, rules, _, height) = layout(columns);
     let said = rules.len() + 1;
-    let box_area = centred(
+    let box_area = widgets::surfaces::boxed(
         area,
         u16::try_from(width).unwrap_or(room.width),
         u16::try_from(height + 2 + said)
             .unwrap_or(room.height)
             .min(room.height),
     );
-    let rows = usize::from(boxed().inner(box_area).height).saturating_sub(said);
+    let rows = usize::from(box_area.height).saturating_sub(2 + said);
     let columns = pack(&sections, height, if columns > 1 { lead } else { 0 });
     View {
         area: box_area,
@@ -334,16 +323,6 @@ fn pack(sections: &[Vec<Entry>], height: usize, lead: usize) -> Vec<Vec<Entry>> 
         }
     }
     columns
-}
-
-/// A box `width` by `height` in the middle of `area`.
-fn centred(area: Rect, width: u16, height: u16) -> Rect {
-    Rect {
-        x: area.x + (area.width.saturating_sub(width)) / 2,
-        y: area.y + (area.height.saturating_sub(height)) / 2,
-        width,
-        height,
-    }
 }
 
 /// One line of the overlay: a screen's name, or one of its keys.

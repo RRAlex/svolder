@@ -5,10 +5,14 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use svolder_host::fake::FakePlayers;
+use svolder_host::eq::{EqControl, Keep};
+use svolder_host::fake::{FakeChain, FakeParams, FakePlayers, FakeSink};
 use svolder_host::route::{PlayerMatch, SinkFacts, StreamFacts};
-use svolder_host::{Mpris, NoBus, Progress, Status};
+use svolder_host::{Mpris, NoBus, Progress, SinkState, Status};
+use tokio::time::Instant;
 
+use super::fake::{BUNDLED_COVER, FAKE_RATE_HZ, FakeEq, FakeRoute, fake_computer, fake_players};
+use super::follow::{ROUTE_EVERY, playing_of};
 use super::*;
 use crate::locks::locked;
 
@@ -97,17 +101,26 @@ impl Routes for Counting {
     }
 }
 
+/// What a host runs with that has the players `connect` finds and nothing else.
+fn players_from(connect: Connector) -> Parts {
+    Parts {
+        connect,
+        routes: None,
+        covers: covers(),
+        helpers: Vec::new(),
+        frames: Err("no capture in this test".to_string()),
+        computer: None,
+    }
+}
+
 /// A service following `players`, reading routes through `routes` and covers through `covers`.
 fn service(players: &FakePlayers, routes: Option<&Counting>, covers: CoverSource) -> HostService {
     let service = HostService::idle();
     let players: Arc<dyn Players> = Arc::new(players.clone());
     service.run_with(Parts {
-        connect: found(players),
         routes: routes.map(|routes| Arc::new(routes.clone()) as Arc<dyn Routes>),
         covers,
-        helpers: Vec::new(),
-        frames: Err("no capture in this test".to_string()),
-        computer: None,
+        ..players_from(found(players))
     });
     service
 }
@@ -392,20 +405,13 @@ async fn a_disabled_section_reports_unavailable() {
 #[tokio::test(start_paused = true)]
 async fn an_unreachable_bus_reports_unavailable() {
     let service = HostService::idle();
-    service.run_with(Parts {
-        connect: Arc::new(|| {
-            Box::pin(async {
-                Mpris::look("unix:path=/nonexistent/svolderd-test-bus")
-                    .await
-                    .map(|mpris| Arc::new(mpris) as Arc<dyn Players>)
-            })
-        }),
-        routes: None,
-        covers: covers(),
-        helpers: Vec::new(),
-        frames: Err("no capture in this test".to_string()),
-        computer: None,
-    });
+    service.run_with(players_from(Arc::new(|| {
+        Box::pin(async {
+            Mpris::look("unix:path=/nonexistent/svolderd-test-bus")
+                .await
+                .map(|mpris| Arc::new(mpris) as Arc<dyn Players>)
+        })
+    })));
     for _ in 0..5 {
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
@@ -511,12 +517,8 @@ async fn a_route_that_cannot_be_read_is_no_route() {
     let service = HostService::idle();
     let shared: Arc<dyn Players> = Arc::new(players);
     service.run_with(Parts {
-        connect: found(shared),
         routes: Some(Arc::new(Nothing)),
-        covers: covers(),
-        helpers: Vec::new(),
-        frames: Err("no capture in this test".to_string()),
-        computer: None,
+        ..players_from(found(shared))
     });
     let _watcher = service.watching();
     tokio::time::sleep(Duration::from_secs(5)).await;
@@ -1039,15 +1041,12 @@ async fn stop_ends_a_route_read_and_the_helper_tasks() {
     let players: Arc<dyn Players> = Arc::new(FakePlayers::new(Some(track("So What", None))));
     let service = HostService::idle();
     service.run_with(Parts {
-        connect: found(players),
         routes: Some(Arc::new(Hanging(Arc::clone(&read_dropped)))),
-        covers: covers(),
         helpers: vec![tokio::spawn(async move {
             let _guard = guard;
             std::future::pending::<()>().await;
         })],
-        frames: Err("no capture in this test".to_string()),
-        computer: None,
+        ..players_from(found(players))
     });
     let _watcher = service.watching();
     settle().await;
@@ -1173,14 +1172,7 @@ async fn a_bus_that_goes_away_is_looked_for_again_every_10_s() {
         Box::pin(async move { found })
     });
     let service = HostService::idle();
-    service.run_with(Parts {
-        connect,
-        routes: None,
-        covers: covers(),
-        helpers: Vec::new(),
-        frames: Err("no capture in this test".to_string()),
-        computer: None,
-    });
+    service.run_with(players_from(connect));
     settle().await;
     assert_eq!(title_of(&service), Some("So What".to_string()));
     pass(Duration::from_secs(30)).await;
@@ -1247,14 +1239,7 @@ async fn a_stopped_host_does_not_look_for_the_lost_bus() {
         Box::pin(async move { Ok(first) })
     });
     let service = HostService::idle();
-    service.run_with(Parts {
-        connect,
-        routes: None,
-        covers: covers(),
-        helpers: Vec::new(),
-        frames: Err("no capture in this test".to_string()),
-        computer: None,
-    });
+    service.run_with(players_from(connect));
     settle().await;
     lose.send(()).expect("the bus is followed");
     pass(Duration::from_secs(5)).await;
@@ -1288,14 +1273,7 @@ async fn a_bus_that_has_not_answered_yet_is_looked_for_again() {
         })
     });
     let service = HostService::idle();
-    service.run_with(Parts {
-        connect,
-        routes: None,
-        covers: covers(),
-        helpers: Vec::new(),
-        frames: Err("no capture in this test".to_string()),
-        computer: None,
-    });
+    service.run_with(players_from(connect));
     settle().await;
     assert!(!service.view().available, "a silent bus made it available");
     pass(Duration::from_secs(9)).await;
@@ -1324,14 +1302,7 @@ async fn a_bus_that_is_not_there_is_not_looked_for_again() {
         Box::pin(async { Err(NoBus::Absent) })
     });
     let service = HostService::idle();
-    service.run_with(Parts {
-        connect,
-        routes: None,
-        covers: covers(),
-        helpers: Vec::new(),
-        frames: Err("no capture in this test".to_string()),
-        computer: None,
-    });
+    service.run_with(players_from(connect));
     pass(Duration::from_secs(60)).await;
     assert_eq!(looked.load(Ordering::SeqCst), 1);
     assert!(!service.view().available);
@@ -1356,14 +1327,7 @@ async fn a_silent_bus_that_then_looks_absent_is_still_looked_for() {
         })
     });
     let service = HostService::idle();
-    service.run_with(Parts {
-        connect,
-        routes: None,
-        covers: covers(),
-        helpers: Vec::new(),
-        frames: Err("no capture in this test".to_string()),
-        computer: None,
-    });
+    service.run_with(players_from(connect));
     for _ in 0..4 {
         pass(Duration::from_secs(11)).await;
     }
@@ -1910,12 +1874,9 @@ async fn a_stalled_route_read_costs_a_one_shot_request_its_route_only() {
     let service = HostService::idle();
     let shared: Arc<dyn Players> = Arc::new(players);
     service.run_with(Parts {
-        connect: found(shared),
         routes: Some(Arc::new(Stalled)),
-        covers: covers(),
-        helpers: Vec::new(),
-        frames: Err("no capture in this test".to_string()),
         computer: Some(Arc::new(fake_computer("Gungnir 2", FakeEq::Live, 42, None))),
+        ..players_from(found(shared))
     });
     settle().await;
     let started = Instant::now();
@@ -2013,12 +1974,9 @@ async fn the_route_and_volume_reads_of_a_one_shot_request_run_together() {
     let service = HostService::idle();
     let shared: Arc<dyn Players> = Arc::new(players);
     service.run_with(Parts {
-        connect: found(shared),
         routes: Some(Arc::new(Stalled)),
-        covers: covers(),
-        helpers: Vec::new(),
-        frames: Err("no capture in this test".to_string()),
         computer: Some(Arc::new(computer)),
+        ..players_from(found(shared))
     });
     settle().await;
     let started = Instant::now();

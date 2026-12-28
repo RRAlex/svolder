@@ -21,16 +21,16 @@ async fn a_settings_change_is_applied_to_the_screen_and_written_to_the_file() {
     let flow = take_intent(
         Intent::Tui(TuiChange::Palette("neon".into())),
         &opener_over(never_opens()),
-        watching,
+        &mut watching,
         &mut mouse,
         &mut look,
         &mut (),
     )
     .await;
-    let Flow::Continue(watching) = flow else {
-        panic!("a settings change does not end the loop");
-    };
-    let mut watching = watching;
+    assert!(
+        matches!(flow, Flow::Continue),
+        "a settings change does not end the loop"
+    );
     look.settle(&mut watching).await;
 
     assert_eq!(look.tui.palette, "neon");
@@ -57,16 +57,16 @@ async fn a_settings_change_is_applied_to_the_screen_and_written_to_the_file() {
     let flow = take_intent(
         Intent::Tui(TuiChange::Mouse(false)),
         &opener_over(never_opens()),
-        watching,
+        &mut watching,
         &mut mouse,
         &mut look,
         &mut (),
     )
     .await;
-    let Flow::Continue(watching) = flow else {
-        panic!("a settings change does not end the loop");
-    };
-    let mut watching = watching;
+    assert!(
+        matches!(flow, Flow::Continue),
+        "a settings change does not end the loop"
+    );
     look.settle(&mut watching).await;
     assert_eq!(mouse.on, Some(false));
     assert!(!watching.app.mouse);
@@ -349,7 +349,6 @@ async fn a_change_to_another_key_leaves_a_bare_accent_on_file() {
 #[tokio::test(start_paused = true)]
 async fn a_settings_change_that_cannot_be_saved_is_reported_and_still_applies() {
     let (backend, _gate, app) = fake(SHORT_DEADLINE).await;
-    let mut mouse = SpyMouse::default();
     let mut look = look();
     // The parent of this path is a file, so neither the directory nor the file under it
     // can be made.
@@ -358,19 +357,13 @@ async fn a_settings_change_that_cannot_be_saved_is_reported_and_still_applies() 
     let blocked = look.path.clone();
     look.path = blocked.join("nested/config.toml");
 
-    let flow = take_intent(
+    let mut watching = taken(
         Intent::Tui(TuiChange::Set(&INTRO, TuiValue::Bool(false))),
         &opener_over(never_opens()),
         watching(backend, app, None),
-        &mut mouse,
         &mut look,
-        &mut (),
     )
     .await;
-    let Flow::Continue(watching) = flow else {
-        panic!("a settings change does not end the loop");
-    };
-    let mut watching = watching;
     look.settle(&mut watching).await;
 
     assert!(!look.tui.intro, "the setting stands for the session");
@@ -391,29 +384,14 @@ async fn a_change_made_in_the_settings_box_sweeps_nothing() {
     let (backend, _gate, mut app) = fake(SHORT_DEADLINE).await;
     app.key(crossterm::event::KeyEvent::from(KeyCode::Char('s')));
     assert!(app.overlays.settings.is_some());
-    let mut mouse = SpyMouse::default();
     let mut look = look();
     let mut watching = watching(backend, app, None);
     watching.app.frame_flags.screen_changed = false;
-    for change in [
+    for wanted in [
         TuiChange::Palette("neon".into()),
         TuiChange::Colors(ColorDepth::Ansi256),
     ] {
-        let flow = take_intent(
-            Intent::Tui(change),
-            &opener_over(never_opens()),
-            watching,
-            &mut mouse,
-            &mut look,
-            &mut (),
-        )
-        .await;
-        let Flow::Continue(next) = flow else {
-            panic!("a settings change does not end the loop");
-        };
-        let mut next = next;
-        look.settle(&mut next).await;
-        watching = next;
+        watching = change(&mut look, watching, wanted).await;
         assert!(
             !watching.app.frame_flags.screen_changed,
             "the box swept for a change"
@@ -429,25 +407,19 @@ async fn a_change_made_in_the_settings_box_sweeps_nothing() {
 async fn a_failed_save_inside_the_settings_box_is_a_toast_over_the_box_taking_no_key() {
     let (backend, _gate, mut app) = fake(SHORT_DEADLINE).await;
     app.key(crossterm::event::KeyEvent::from(KeyCode::Char('s')));
-    let mut mouse = SpyMouse::default();
     let mut look = look();
     std::fs::create_dir_all(look.path.parent().expect("the file has a directory")).unwrap();
     std::fs::write(&look.path, "schema = 1\n").unwrap();
     let blocked = look.path.clone();
     look.path = blocked.join("nested/config.toml");
 
-    let flow = take_intent(
+    let mut watching = taken(
         Intent::Tui(TuiChange::Set(&INTRO, TuiValue::Bool(false))),
         &opener_over(never_opens()),
         watching(backend, app, None),
-        &mut mouse,
         &mut look,
-        &mut (),
     )
     .await;
-    let Flow::Continue(mut watching) = flow else {
-        panic!("a settings change does not end the loop");
-    };
     look.settle(&mut watching).await;
     let toast = watching
         .app
@@ -514,25 +486,18 @@ async fn a_refused_mouse_toggle_leaves_the_capture_as_it_was_and_says_so() {
 async fn the_autoeq_refresh_is_applied_and_written_to_the_file() {
     use svolder_ipc::config::RefreshWeeks;
     let (backend, _gate, app) = fake(SHORT_DEADLINE).await;
-    let mut mouse = SpyMouse::default();
     let mut look = look();
     let path = look.path.clone();
     std::fs::create_dir_all(path.parent().expect("a directory")).unwrap();
     std::fs::write(&path, "schema = 1\n# my own note\n[tui]\nintro = false\n").unwrap();
 
-    let flow = take_intent(
+    let mut watching = taken(
         Intent::AutoEqRefresh(RefreshWeeks::Weeks(26)),
         &opener_over(never_opens()),
         watching(backend, app, None),
-        &mut mouse,
         &mut look,
-        &mut (),
     )
     .await;
-    let Flow::Continue(watching) = flow else {
-        panic!("a setting does not end the loop");
-    };
-    let mut watching = watching;
     look.settle(&mut watching).await;
     assert_eq!(watching.app.presets.autoeq_weeks, RefreshWeeks::Weeks(26));
     assert_eq!(watching.app.toast().map(|toast| toast.text.clone()), None);
@@ -552,22 +517,15 @@ async fn the_autoeq_refresh_is_applied_and_written_to_the_file() {
 async fn the_autoeq_refresh_never_is_a_word_and_a_failed_save_is_said() {
     use svolder_ipc::config::RefreshWeeks;
     let (backend, _gate, app) = fake(SHORT_DEADLINE).await;
-    let mut mouse = SpyMouse::default();
     let mut look = look();
     let path = look.path.clone();
-    let flow = take_intent(
+    let mut first = taken(
         Intent::AutoEqRefresh(RefreshWeeks::Never),
         &opener_over(never_opens()),
         watching(backend, app, None),
-        &mut mouse,
         &mut look,
-        &mut (),
     )
     .await;
-    let Flow::Continue(first) = flow else {
-        panic!("a setting does not end the loop");
-    };
-    let mut first = first;
     look.settle(&mut first).await;
     let saved = Config::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
     assert_eq!(saved.autoeq.refresh_weeks, RefreshWeeks::Never);
@@ -576,19 +534,13 @@ async fn the_autoeq_refresh_never_is_a_word_and_a_failed_save_is_said() {
     let (backend, _gate, app) = fake(SHORT_DEADLINE).await;
     let blocked = look.path.clone();
     look.path = blocked.join("nested/config.toml");
-    let flow = take_intent(
+    let mut watching = taken(
         Intent::AutoEqRefresh(RefreshWeeks::Weeks(3)),
         &opener_over(never_opens()),
         watching(backend, app, None),
-        &mut mouse,
         &mut look,
-        &mut (),
     )
     .await;
-    let Flow::Continue(watching) = flow else {
-        panic!("a setting does not end the loop");
-    };
-    let mut watching = watching;
     look.settle(&mut watching).await;
     assert_eq!(watching.app.presets.autoeq_weeks, RefreshWeeks::Weeks(3));
     assert!(
@@ -627,7 +579,6 @@ async fn a_settings_write_waiting_for_the_lock_does_not_hold_the_loop() {
     use std::time::{Duration, Instant};
 
     let (backend, _gate, app) = fake(SHORT_DEADLINE).await;
-    let mut mouse = SpyMouse::default();
     let mut look = look();
     std::fs::create_dir_all(look.path.parent().expect("the file has a directory")).unwrap();
     std::fs::write(&look.path, "schema = 1\n").unwrap();
@@ -644,18 +595,13 @@ async fn a_settings_write_waiting_for_the_lock_does_not_hold_the_loop() {
     held(&lock).await;
 
     let began = Instant::now();
-    let flow = take_intent(
+    let mut watching = taken(
         Intent::Tui(TuiChange::Set(&INTRO, TuiValue::Bool(false))),
         &opener_over(never_opens()),
         watching(backend, app, None),
-        &mut mouse,
         &mut look,
-        &mut (),
     )
     .await;
-    let Flow::Continue(mut watching) = flow else {
-        panic!("a settings change does not end the loop");
-    };
     assert!(
         began.elapsed() < Duration::from_millis(500),
         "the loop waited {:?} for the lock",

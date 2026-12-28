@@ -6,7 +6,7 @@
 //! back to.
 
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use svolder_profiles::convert::{frequency_text, gain_text};
 use svolder_profiles::tone::apo::Correction;
@@ -19,7 +19,7 @@ use svolder_proto::FunctionId;
 use crate::tui::app::curve_drag;
 use crate::tui::boxes::edit_line::EditLine;
 
-use super::{ANSWER_LIFETIME, App, Intent, ToneRow};
+use super::{ANSWER_LIFETIME, App, Intent, STEP_LIFETIME, ToneRow};
 
 /// How many points the target curve is kept at, log-spaced from 20 Hz to 20 kHz: fine enough
 /// that a column of the widest terminal reads the line between two of them.
@@ -234,19 +234,19 @@ pub struct Pending {
     pub step: u8,
     /// How many of the writes asking for this function have not been answered.
     pub outstanding: u32,
-    /// When the step was asked for last, which [`ANSWER_LIFETIME`] is measured from.
-    pub since: Instant,
+    /// When the step is given up, answered or not: [`STEP_LIFETIME`] after it was asked for, or
+    /// [`ANSWER_LIFETIME`] for a level bar's.
+    pub until: Instant,
 }
 
 impl Pending {
-    /// Whether the device has left this step unanswered for [`ANSWER_LIFETIME`], as of `now`.
+    /// Whether the step is given up as of `now`.
     pub(super) fn expired(&self, now: Instant) -> bool {
-        now.saturating_duration_since(self.since) >= ANSWER_LIFETIME
+        now >= self.until
     }
 
     /// Take one reading of the function as an answer, and say whether that ends the wait: the
-    /// device reads the step asked for last, or this reading answers the last write
-    /// outstanding.
+    /// device reads the step asked for last, or this reading answers the last write outstanding.
     pub(super) fn answered(&mut self, reading: Option<i64>) -> bool {
         self.outstanding = self.outstanding.saturating_sub(1);
         self.outstanding == 0 || reading == Some(i64::from(self.step))
@@ -394,7 +394,7 @@ impl App {
             })
             .collect();
         for (id, step) in steps {
-            self.expect(id, step);
+            self.expect(id, step, STEP_LIFETIME);
         }
     }
 
@@ -406,7 +406,7 @@ impl App {
     pub(crate) fn note_writes(&mut self, eq: &EqSpec, writes: &[Write]) {
         for write in writes {
             if let Some(id) = write.id(eq) {
-                self.expect(id, write.raw());
+                self.expect(id, write.raw(), STEP_LIFETIME);
             }
             if let Write::Mode(mode) = write {
                 self.note_mode(*mode);
@@ -427,13 +427,21 @@ impl App {
     /// value fits the step a pending write counts in; a value that does not is not tracked.
     pub(crate) fn expect_raw(&mut self, id: FunctionId, raw: i64) {
         if let Ok(step) = u8::try_from(raw) {
-            self.expect(id, step);
+            self.expect(id, step, STEP_LIFETIME);
         }
     }
 
-    /// Note one more write asking function `id` for raw step `step`, the step asked for last, as
-    /// of this app's clock.
-    fn expect(&mut self, id: FunctionId, step: u8) {
+    /// [`App::expect_raw`] for a write of a level bar, which is given up [`ANSWER_LIFETIME`] after it
+    /// was asked for: no climb waits for longer.
+    pub(super) fn expect_level(&mut self, id: FunctionId, raw: i64) {
+        if let Ok(step) = u8::try_from(raw) {
+            self.expect(id, step, ANSWER_LIFETIME);
+        }
+    }
+
+    /// Note one more write asking function `id` for raw step `step`, the step asked for last, given
+    /// up `lifetime` from now.
+    fn expect(&mut self, id: FunctionId, step: u8, lifetime: Duration) {
         let outstanding = self
             .readings
             .pending
@@ -444,21 +452,21 @@ impl App {
             Pending {
                 step,
                 outstanding: outstanding + 1,
-                since: self.now,
+                until: self.now + lifetime,
             },
         );
     }
 
     /// The raw value one function is on its way to: the step asked for last while the device has
     /// not answered every write asking for it (see [`super::Readings::pending`]), and otherwise the
-    /// one it reads ([`App::current_raw`]: none from before the link that is up). Every plan of a
+    /// one it reads or ends at ([`App::ends_raw`]: none from before the link that is up). Every plan of a
     /// band edit, a flatten or a recall is made from this, as is a step of the tone control's mode
     /// or loudness, so a write made before the device has answered the ones before it follows on
     /// from what they asked for rather than from the readings they are about to replace.
     pub(crate) fn planned_raw(&self, id: FunctionId) -> Option<i64> {
         match self.readings.pending.get(&id) {
             Some(pending) => Some(i64::from(pending.step)),
-            None => self.current_raw(id),
+            None => self.ends_raw(id),
         }
     }
 

@@ -15,23 +15,11 @@ import sys
 import common
 import parts
 from smoke_probe import PROBE
+from tally import done
+from parts import check
 
 CALM_SECS = 6.0  # how long the amp's signal is watched for meter splats (s)
 browser = sys.argv[1] if len(sys.argv) > 1 else 'chromium'
-fails = []
-passed = 0
-
-
-def check(name, cond, detail='', timing=False):
-    global passed
-    if not parts.counts(timing):
-        return
-    if cond:
-        passed += 1
-        print('ok  ', name)
-    else:
-        fails.append(name)
-        print('FAIL', name, detail)
 
 
 def make(**kw):
@@ -591,5 +579,4 @@ for section in sections:
         continue
     if parts.part_has('logic') or section.__name__ in TIMING_SECTIONS:
         section()
-print(f'smoke_page.py {browser}{parts.part_tag()}: {passed} passed, {len(fails)} failed')
-sys.exit(1 if fails else 0)
+done(f'smoke_page.py {browser}{parts.part_tag()}', timed=False)

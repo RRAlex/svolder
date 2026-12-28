@@ -247,16 +247,26 @@ fn the_first_wrong_key_is_the_one_the_error_names() {
     assert!(Config::parse(&text).is_ok());
 }
 
-/// A word where a switch belongs is toml's own message with its line and column, without the
-/// excerpt of the file or the word it found.
+/// A word where a switch belongs is refused with the key, what it must be and where it stands,
+/// without the excerpt of the file or the word it found.
 #[test]
-fn a_word_for_a_switch_is_tomls_own_error() {
-    match Config::parse("schema = 1\n[tui]\ntitle_meter = \"yes\"\n") {
-        Err(ConfigError::Parse(found)) => assert_eq!(
-            found,
-            "TOML parse error at line 3, column 15: invalid type: string, expected a boolean"
-        ),
-        other => panic!("expected a parse error, got {other:?}"),
+fn a_word_for_a_switch_names_the_key() {
+    for key in TUI_SETTINGS {
+        let TuiSettingKind::Bool { .. } = key.kind else {
+            continue;
+        };
+        let before = format!("{} = ", key.key);
+        match Config::parse(&format!("schema = 1\n[tui]\n{before}\"yes\"\n")) {
+            Err(ConfigError::Parse(found)) => assert_eq!(
+                found,
+                format!(
+                    "tui.{} must be true or false, not text (line 3, column {})",
+                    key.key,
+                    before.len() + 1
+                )
+            ),
+            other => panic!("expected a parse error, got {other:?}"),
+        }
     }
 }
 

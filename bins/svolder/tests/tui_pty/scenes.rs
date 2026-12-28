@@ -13,10 +13,6 @@ use crate::tap::*;
 const SMALL: (u16, u16) = (80, 24);
 const LARGE: (u16, u16) = (120, 40);
 
-fn has(tui: &Tui, needle: &str) -> bool {
-    tui.screen_text().contains(needle)
-}
-
 /// The file's text, or nothing while it has none.
 fn config_of(tui: &Tui) -> String {
     std::fs::read_to_string(demo_config(tui)).unwrap_or_default()

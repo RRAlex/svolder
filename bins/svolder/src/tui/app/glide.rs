@@ -54,13 +54,17 @@
 //! nothing has muted the device: a step already on its way never undoes someone else's lowering or
 //! mute. A lowering is held to a deeper one, and is no write at all where the device reads lower by
 //! then.
+//!
+//! A device may walk its Volume a step at a time and report each. Where the level is on its way to
+//! stands for its reading in all of this ([`App::ends_raw`]), so no step of the walk is another
+//! hand's, and a climb waits for the end of it.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::Rect;
-use svolder_profiles::ControlKind;
 use svolder_profiles::safety::{self, Climb, Motion, Rules, Situation, Step};
+use svolder_profiles::{ControlKind, roles};
 use svolder_proto::FunctionId;
 
 use super::{App, Intent, LOUDNESS_MAX, Pane};
@@ -208,7 +212,7 @@ impl App {
         }
     }
 
-    /// The device says function `id` is at `raw`. Where that is a step sent to the Volume, it is this
+    /// The device says function `id` is at `raw`, or on its way there. Where that is a step sent to the Volume, it is this
     /// hand's, and so is a level said again; anything else is another hand's, and ends a climb that
     /// is on. Another hand's level stands until the pointer has gone below it and the device with
     /// it: a step of a held bar that lands above it was on its way before that hand moved it, and
@@ -222,7 +226,7 @@ impl App {
         if self.volume().is_none_or(|volume| volume.id != id) {
             return;
         }
-        let before = self.current_raw(id);
+        let before = self.ends_raw(id);
         if let Some(waited) = self.pointer.waiting.take()
             && self.now < waited.until
         {
@@ -231,7 +235,7 @@ impl App {
                 drag.ceiling = Some(raw);
             }
             if waited.raw < raw && !self.readings.sent.contains_key(&id) {
-                self.expect_raw(id, waited.raw);
+                self.expect_level(id, waited.raw);
                 self.readings.sent.insert(id, waited.raw);
                 self.pointer.wrote.push_back(waited.raw);
             }
@@ -350,7 +354,7 @@ fn permitted(app: &App, spec: &Spec, want: i64) -> bool {
 /// value a write asked for, so a lowering not yet confirmed (or whose echo was lost) is never
 /// undone by the older, louder reading.
 fn base(app: &App, id: FunctionId) -> Option<i64> {
-    let reading = app.current_raw(id)?;
+    let reading = app.ends_raw(id)?;
     Some(
         app.readings
             .sent
@@ -431,7 +435,7 @@ fn write(app: &mut App, spec: &Spec, raw: i64) -> Intent {
             None => Intent::Refresh,
         },
     };
-    app.expect_raw(spec.id, raw);
+    app.expect_level(spec.id, raw);
     app.readings.sent.insert(spec.id, raw);
     if spec.volume {
         app.pointer.wrote.push_back(raw);
@@ -480,8 +484,8 @@ pub(in crate::tui) fn press(app: &mut App, bar: Bar, area: Rect, col: u16) -> Ve
         held: None,
         last: None,
         kept: None,
-        start: app.raw_of(spec.id),
-        level: app.current_raw(spec.id),
+        start: app.raw_of(spec.id).max(app.ends_raw(spec.id)),
+        level: app.ends_raw(spec.id),
         other: None,
         below: false,
         ceiling: None,
@@ -604,7 +608,7 @@ fn aim(app: &mut App, spec: &Spec, held: &mut Option<i64>, want: i64, forced: bo
         // A volume that has not been read at all is not raised from, or lowered blind.
         let motion = app.volume().map(|volume| {
             let situation = Situation {
-                reading: app.current_raw(spec.id),
+                reading: app.ends_raw(spec.id),
                 kept: app.kept_raw(spec.id),
                 base: base(app, spec.id),
                 floor_db: None,
@@ -725,14 +729,15 @@ fn unconfirmed(app: &App, spec: &Spec) -> Option<i64> {
     if app.readings.pending.contains_key(&spec.id) {
         return None;
     }
-    let reading = app.current_raw(spec.id)?;
+    let reading = app.ends_raw(spec.id)?;
     base(app, spec.id).filter(|base| (safety::safe_step(spec.range)..reading).contains(base))
 }
 
 /// The climb's next step ([`Climb::next`]), if the device has answered the writes before it. Below
 /// [`safety::SAFE_FRACTION`] of the range it is [`safety::safe_step`] itself, at once. Above, it is
 /// one step above the last reading the device sent, once the rate has paid for the step
-/// ([`safety::CREDIT_CAP`]), held at the target. A reading that is not the last step written ends
+/// ([`safety::CREDIT_CAP`]), held at the target. While the level is on its way nothing is written. A
+/// reading that is not the last step written ends
 /// the climb, and so does writing its target. On a [`silent`] device only the step up to
 /// [`safety::SAFE_FRACTION`] is written, and the climb ends there.
 fn flush_climb(app: &mut App) -> Vec<Intent> {
@@ -743,8 +748,8 @@ fn flush_climb(app: &mut App) -> Vec<Intent> {
         app.pointer.climb = None;
         return Vec::new();
     };
-    let pending = app.readings.pending.contains_key(&climb.id);
-    let reading = app.current_raw(climb.id);
+    let pending = app.readings.pending.contains_key(&climb.id) || app.on_way(climb.id).is_some();
+    let reading = app.ends_raw(climb.id);
     let base = base(app, climb.id);
     let safe = safety::safe_step(spec.range);
     let silent = silent(app);
@@ -786,14 +791,21 @@ pub struct StepPace {
     ahead: i64,
     /// The reading `ahead` is counted from.
     seen: Option<i64>,
+    /// When a raise was last asked for.
+    raised: Option<Instant>,
 }
+
+/// How long after the last raise of the Volume its reading shows every one that was sent, on a device
+/// that takes its time: what it has not shown by then was lost.
+const SHOWN: Duration = Duration::from_secs(1);
 
 impl App {
     /// Whether `intent` may go to the device at `now`. A raise of the Volume that lands above
     /// [`safety::SAFE_FRACTION`] of its range — counted from the reading and the raises let
     /// through ahead of it — spends a step of the glide's credit, a tenth of the range a second,
-    /// for each notch it raises by, and is dropped, whole, while they are not paid for; every
-    /// other intent goes.
+    /// for each notch it raises by, and is dropped, whole, while they are not paid for. So is a raise
+    /// of a key held down that a Volume which takes its time is too far behind for
+    /// ([`roles::held_ahead`]). Every other intent goes.
     pub(crate) fn paces(&mut self, intent: &Intent, now: Instant) -> bool {
         let Intent::Set { key, value, step } = intent else {
             return true;
@@ -801,10 +813,15 @@ impl App {
         if !value.eq_ignore_ascii_case("up") {
             return true;
         }
-        let Some((range, reading)) = self
+        let Some((range, stands, reading, walks)) = self
             .volume()
             .filter(|volume| volume.key.eq_ignore_ascii_case(key))
-            .and_then(|volume| Some((volume.range?, self.raw_of(volume.id)?)))
+            .and_then(|volume| {
+                let stands = self.raw_of(volume.id)?;
+                let ends = self.on_way(volume.id).unwrap_or(stands);
+                let walks = self.profile.takes_time(volume.id);
+                Some((volume.range?, stands, ends, walks))
+            })
         else {
             return true;
         };
@@ -813,6 +830,7 @@ impl App {
             at: now,
             ahead: 0,
             seen: None,
+            raised: None,
         });
         pace.credit
             .advance(now.saturating_duration_since(pace.at), range.1 - range.0);
@@ -824,6 +842,16 @@ impl App {
         }
         pace.seen = Some(reading);
         let step = (*step).max(1);
+        let raised = pace.raised.replace(now);
+        let since = raised.map(|at| now.saturating_duration_since(at));
+        if walks {
+            if since.is_none_or(|since| since > SHOWN) {
+                pace.ahead = 0;
+            }
+            if roles::held_ahead(since, (stands, reading + pace.ahead), step) {
+                return false;
+            }
+        }
         let mut credit = pace.credit;
         let goes = reading + pace.ahead + step <= safety::safe_step(range)
             || (0..step).all(|_| credit.spend());

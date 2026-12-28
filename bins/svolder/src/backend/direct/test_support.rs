@@ -10,8 +10,10 @@ use std::sync::atomic::{AtomicU64, AtomicUsize};
 
 use futures::StreamExt;
 use svolder_ble::{Advertisements, Link, Notifications, SessionConfig};
+use svolder_fake::FakeDevice;
 
 use super::*;
+use crate::test_support::globals;
 
 /// A transport over one fake device whose `connect` can be closed, so a test can sever
 /// the link and leave a reconnect no way to succeed until it says otherwise.
@@ -95,10 +97,16 @@ impl Link for GatedLink {
 }
 
 impl FakeGate {
-    /// A gate over a freshly seeded fake device, open.
+    /// A gate over a freshly seeded fake device, open: one that takes its time where its profile says
+    /// so, and ignores what is written in the first four fifths of the time it is given to settle.
     pub(super) fn new(profile: &Profile, unit: UnitId, passphrase: Passphrase) -> FakeGate {
+        let pace = profile.pace;
+        let device = FakeDevice::from_profile(profile, unit, 3, passphrase)
+            .walk(Duration::from_millis(pace.walk_step_ms.into()))
+            .deaf(Duration::from_millis(pace.write_settle_ms.into()) * 4 / 5)
+            .quiet_same(!pace.echoes_unchanged);
         FakeGate {
-            inner: FakeTransport::from_profile(profile, unit, 3, passphrase),
+            inner: FakeTransport::from_device(device, unit),
             connects: AtomicBool::new(true),
             connect_ms: AtomicU64::new(0),
             scans: AtomicBool::new(true),
@@ -128,9 +136,14 @@ impl FakeGate {
 
     /// The volume the device was last set to, which a [`FakeGate::turn_knob`] does not change.
     pub(super) fn volume(&self) -> Option<i64> {
+        self.stands(FunctionId::one(10))
+    }
+
+    /// The step the function `id` of the device stands at, whatever it has reported.
+    pub(super) fn stands(&self, id: FunctionId) -> Option<i64> {
         let device = self.inner.device();
         let device = device.lock().expect("the device");
-        device.reading(FunctionId::one(10))?.as_i64()
+        device.reading(id)?.as_i64()
     }
 
     /// The device answers this many milliseconds late from now on.
@@ -534,11 +547,8 @@ pub(crate) async fn opened_over(air: &Arc<Stray>, passphrase: &str) -> DirectBac
         inputs: Default::default(),
     });
     let g = Globals {
-        transport: "fake",
-        adapter: None,
-        socket: None,
         device: Some("desk"),
-        verbose: false,
+        ..globals("fake", None)
     };
     let air = Arc::clone(air) as Arc<dyn Transport>;
     open_over(&g, &config, air, true, Wire::Fake, None)

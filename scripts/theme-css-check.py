@@ -149,9 +149,17 @@ ALL = None
 PURE = {
     # whole modules
     "act.js": ALL,  # createAct(core) over the core it is given; MINE_MS
+    "band-curve.js": ALL,
+    "band-hand.js": ALL,  # over the core and the holds it is given
     "contract.js": ALL,  # the lists the checks and the drivers ask for
+    "control-hands.js": ALL,  # over the core, the holds and the list it is given
+    "driver-hands.js": ALL,  # the test drivers' hands: on the page and the core they are given
+    "preset-asks.js": ALL,  # `list.js` and `inline-ask.js` in a theme's look, and the presets' flows
+    "idle-fade.js": ALL,  # the fade of controls drawn over a scene: on the page it is given
+    "page-mood.js": ALL,  # how the page stands and the card of a device out of reach
+    "holds.js": ALL,  # over the store, the signal and the drawing it is given
     "gestures.js": ALL,  # dragAlong, sliderKeys: listen on the element they are handed (the check no
-    # longer follows `sliderKeys`'s receiver: its callers, `*/controls-wire.js`, `*/volume-wire.js`
+    # longer follows `sliderKeys`'s receiver: its callers, `core/control-hands.js`, `*/volume-wire.js`
     # and `*/computer-wire.js`, all pass a section's box)
     "html.js": ALL,
     "path-words.js": ALL,  # computerOf, dacOf, changedOf: the path's stages picked out of a page
@@ -159,6 +167,7 @@ PURE = {
     "place.js": ALL,
     "plot.js": ALL,
     "tone-curve.js": ALL,
+    "track.js": ALL,
     "viz-model.js": ALL,
     "vu-model.js": ALL,
     "volume-ask.js": ALL,  # the ask's rules; `askExpiry` holds one timer, its own, per call
@@ -180,7 +189,8 @@ PURE = {
                 "zoneOf", "zonesOf"},
     "old-readings.js": {"deviceOld"},  # a pure function of one device's model (the frame owns the badge)
     "registry.js": {"registerTheme"},  # how a theme tells the page it exists
-    "repeat.js": {"REPEAT_AFTER_MS", "REPEAT_CAP_MS", "REPEAT_EVERY_MS"},
+    # `keyClicks` keeps one flag, its own, per call; stepping a held button is `core.repeat`
+    "repeat.js": {"REPEAT_AFTER_MS", "REPEAT_CAP_MS", "REPEAT_EVERY_MS", "keyClicks"},
     "table.js": {"isLong"},
     "title.js": {"TITLE", "statusOf"},
     "tone-drag.js": {"BAND_PARAM", "LABEL_GAP_PX", "REACH", "grab", "labelAt", "wheelSteps"},
@@ -212,12 +222,8 @@ LISTENERS = [
      "the release of `↑` or `↓`, which ends the repeat of the held key `bind` dispatched"),
     ("themes/nightdrive/dash-fade.js", "keydown", None,
      "any key press ends the deaf time after the press that woke the dash; no key is read"),
-    ("themes/nightdrive/hud-wire.js", "keydown", None,
-     "any input wakes the faded HUD (the list of waking events); no key is read"),
     ("themes/voidgarden/voidgarden.js", "keyup", "volume",
      "the release of `↑` or `↓`, which ends the repeat of the held key `bind` dispatched"),
-    ("themes/voidgarden/states.js", "keydown", None,
-     "any input wakes the faded dash (the list of waking events); no key is read"),
 ]
 # The key listeners on a receiver the check cannot follow: `(file under bins/svolderd/web, the
 # function, its parameter, reason)`. The receiver is a parameter of a function whose callers the
@@ -1352,8 +1358,8 @@ def self_test():
             "LISTENERS in scripts/theme-css-check.py allows 1 here, 2 found"),
         "a listener LISTENERS allows is gone": (
             lambda web: edit(web / "themes" / "nightdrive" / "dash-fade.js",
-                             "doc.addEventListener('keydown', () => { deaf = false; }",
-                             "dash.addEventListener('keydown', () => { deaf = false; }"),
+                             "doc.addEventListener('keydown', () => press.end()",
+                             "dash.addEventListener('keydown', () => press.end()"),
             "dash-fade.js: LISTENERS allows 1 key listeners"),
         "an entry that says own with no listener on the list": (
             lambda web: edit(web / "themes" / "paper" / "key-table.js",

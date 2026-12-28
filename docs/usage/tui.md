@@ -522,8 +522,9 @@ neither draws its bare number.
   the transport button under the cursor
 - `+`/`-` nudge volume up or down, from any row; `=`, the same key as `+` without Shift on most
   layouts, raises it too. Above 75 % of the Volume's range a key held down raises it no faster than
-  a bar's glide, a tenth of the range a second: presses that come faster go nowhere. `→` on the
-  Volume row is paced the same way
+  a bar's glide, a tenth of the range a second: presses that come faster go nowhere. On a device
+  that walks its volume, the Kara, a held `+` stays two steps ahead of it at most, so the volume
+  stops soon after you let go. `→` on the Volume row is paced the same way
 - `m` flip mute, from any row
 - `i` flip phase and `o` flip NOS, from any row, on a device whose profile has the toggle; dimmed on
   one that has none, like `m`
@@ -1062,8 +1063,8 @@ it the same way.
 Until the device has answered a write, the band keys — `←→`, the wheel, `,` `.` `[` `]` — step that
 parameter from the value last asked for rather than from the reading, so two presses before the
 first echo move two steps and a key held down moves at its own repeat rate rather than the device's;
-the device answering the last write, a refresh (`r`), a failed write, or 5 s passing since the step
-was asked for with no answer ends that, the keys then stepping from the reading again.
+the device answering the last write, a refresh (`r`), a failed write, a lost link, or 10 s passing
+since the last press on that parameter ends that, the keys then stepping from the reading again.
 
 The same holds for a preset's load, whose writes — each band parameter, the mode and the loudness
 strength it sends — count as asked for as it is sent: a band key, `0`, the edit line and another
@@ -1086,7 +1087,8 @@ whatever its frequency and Q — and, for a preset in Loudness mode alone, the l
 the preset's too. After a change from the preset loaded last the header reads `Preset NAME*`, until
 the curve matches it again or another preset is loaded; with no preset matching and none loaded it
 reads `Preset custom`; and while a load's writes are on their way it reads `loading NAME`, until the
-device answers the last of them, or for 5 s at most, when the load's steps give up with it.
+device answers the last of them, or for 5 s at most; the steps of a load the device has not
+answered by then stand until 10 s after it was sent, as a press's do.
 
 The name loaded is told to the daemon, which keeps it for every front end while it runs and writes
 it nowhere (see ["Presets"](eq.md#presets)). A name longer than the room the rest of the header
@@ -2405,7 +2407,7 @@ version, and three entries (four while the daemon keeps scenes, below):
 │                                  │
 │  █▀▀▀ █  █ █▀▀█ █ ▄▄▄█ ████ █▀▀  │
 │  ▄▄▄█  ██  █▄▄█ █ █▄▄█ █▄▄▄ █    │
-│                          v0.48.0 │
+│                          v0.49.0 │
 │                                  │
 │             Settings             │
 │               Help               │
@@ -2425,7 +2427,7 @@ nothing in the menu there.
 │                                  │
 │  █▀▀▀ █  █ █▀▀█ █ ▄▄▄█ ████ █▀▀  │
 │  ▄▄▄█  ██  █▄▄█ █ █▄▄█ █▄▄▄ █    │
-│                          v0.48.0 │
+│                          v0.49.0 │
 │                                  │
 │             Settings             │
 │             Scenes z             │

@@ -11,14 +11,19 @@
 //!
 //! - [`client`]: the connection to the broker.
 //! - [`command`]: turning one MQTT command payload into the message the set path sends.
-//! - [`computer`]: the computer's EQ switch and preset sensor.
+//! - [`computer`]: the computer's own entities: its EQ, crossfeed, tube stage, virtual speakers,
+//!   loudness, levels, path to the DAC and scenes.
 //! - [`device_presets`]: the preset select of a device with slots and built-in settings.
 //! - [`discovery`]: Home Assistant discovery: one retained config per exposed control.
 //! - [`eq`]: the tone control over MQTT beyond its mode.
 //! - [`payload`]: the JSON published on the state and meters topics.
 //! - [`topics`]: the topic names the bridge publishes and subscribes to.
+//! - [`volume_buttons`]: the volume's two buttons, and what their presses come to.
 
 #![warn(missing_docs)]
+
+#[cfg(feature = "broker-tests")]
+use rumqttd as _;
 
 pub mod client;
 pub mod command;
@@ -30,6 +35,7 @@ pub mod payload;
 #[cfg(test)]
 pub(crate) mod test_support;
 pub mod topics;
+pub mod volume_buttons;
 
 pub use client::{Client, ClientEvent, Link, Settings, Trouble};
 pub use command::{ParsedCommand, parse as parse_command};

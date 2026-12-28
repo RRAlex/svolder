@@ -16,26 +16,10 @@ fn state(filters: Vec<SourceFilter>, slots: Vec<u8>) -> HostEqState {
     HostEqState {
         on: true,
         name: "x".into(),
-        origin: None,
         target: "sink".into(),
-        route: super::super::Route::Smart,
-        manager: super::super::Manager::Child,
-        previous_default: None,
-        preamp_db: 0.0,
         filters,
         slots,
-        crossfeed: None,
-        crossfeed_on: false,
-        flat: false,
-        speakers: None,
-        speakers_on: false,
-        speakers_loaded: None,
-        crossfeed_loaded: None,
-        tube: None,
-        tube_on: false,
-        tube_loaded: false,
-        loudness: None,
-        bypass: None,
+        ..HostEqState::blank()
     }
 }
 

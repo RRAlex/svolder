@@ -22,7 +22,7 @@ fn base_request() -> ApplyRequest {
 
 /// The config text `asked` makes, as an apply writes it.
 fn rendered(mut asked: ApplyRequest) -> String {
-    let held = checked_request(&mut asked, Manager::Child).unwrap();
+    let held = checked_request(&mut asked).unwrap();
     conf_text(
         &held,
         asked.correction.preamp_db,

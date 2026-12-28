@@ -7,13 +7,12 @@
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ureq::Agent;
 use ureq::http::Uri;
-use ureq::tls::{Certificate, RootCerts, TlsConfig, TlsProvider};
 
+use crate::http;
 use crate::index::{Entry, Index, Refresh, parse_index};
 
 /// Where the index is fetched from unless `SVOLDER_AUTOEQ_URL` names another base.
@@ -199,12 +198,7 @@ impl Client {
     /// Whether the base is this machine's discard port, where nothing listens: AutoEq is off, and
     /// the index and files are refused without a request.
     pub fn is_off(&self) -> bool {
-        let rest = self
-            .base
-            .split_once("://")
-            .map_or(&*self.base, |(_, rest)| rest);
-        let host = rest.split('/').next().unwrap_or_default();
-        matches!(host, "127.0.0.1:9" | "localhost:9" | "[::1]:9")
+        http::is_off(&self.base)
     }
 
     /// The base URL entries' files are under.
@@ -364,33 +358,8 @@ impl Client {
     }
 
     fn agent(&self, total: Duration) -> Agent {
-        // Only an HTTPS base needs the system's roots read.
-        let roots = match self.base.starts_with("https://") {
-            true => system_roots(),
-            false => Arc::new(Vec::new()),
-        };
-        let provider = tls_provider();
-        let tls = TlsConfig::builder()
-            .provider(TlsProvider::Rustls)
-            .root_certs(RootCerts::Specific(roots))
-            .unversioned_rustls_crypto_provider(Arc::new(provider))
-            .build();
-        let mut config = Agent::config_builder()
-            .tls_config(tls)
-            // `get_text` follows them, and says where they may go.
-            .max_redirects(0)
-            .max_redirects_will_error(false)
-            .user_agent(concat!("svolder/", env!("CARGO_PKG_VERSION")))
-            .timeout_connect(Some(self.limits.connect))
-            .timeout_global(Some(total));
-        if self.base.starts_with("https://") {
-            // A redirect from an https base to plain http is refused.
-            config = config.https_only(true);
-        }
-        if is_loopback(&self.base) {
-            config = config.proxy(None);
-        }
-        config.build().new_agent()
+        static ROOTS: http::Roots = http::Roots::new();
+        http::agent(&self.base, self.limits.connect, total, &ROOTS)
     }
 
     /// Put `text` in the cache through a temporary file beside it, renamed into place.
@@ -478,32 +447,6 @@ fn default_base(fake: bool) -> &'static str {
     }
 }
 
-/// The operating system's trusted root certificates, read once. A store that cannot be read
-/// leaves the list empty, and every HTTPS request then fails verification.
-fn system_roots() -> Arc<Vec<Certificate<'static>>> {
-    static ROOTS: OnceLock<Arc<Vec<Certificate<'static>>>> = OnceLock::new();
-    ROOTS
-        .get_or_init(|| {
-            let loaded = rustls_native_certs::load_native_certs();
-            let certs = loaded
-                .certs
-                .iter()
-                .map(|der| Certificate::from_der(der.as_ref()).to_owned())
-                .collect();
-            Arc::new(certs)
-        })
-        .clone()
-}
-
-/// Whether `url` names this machine, which a proxy is never asked to reach.
-fn is_loopback(url: &str) -> bool {
-    let Some(rest) = url.strip_prefix("http://") else {
-        return false;
-    };
-    let host = rest.split(['/', ':']).next().unwrap_or_default();
-    host == "localhost" || host.starts_with("127.") || rest.starts_with("[::1]")
-}
-
 /// `time` as `YYYY-MM-DD` in UTC.
 fn date(time: SystemTime) -> String {
     let days = time
@@ -520,12 +463,6 @@ fn date(time: SystemTime) -> String {
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = yoe + era * 400 + i64::from(month <= 2);
     format!("{year:04}-{month:02}-{day:02}")
-}
-
-/// The TLS crypto provider of the download: aws-lc-rs, which prefers the hybrid post-quantum
-/// key exchange (X25519MLKEM768).
-fn tls_provider() -> rustls::crypto::CryptoProvider {
-    rustls::crypto::aws_lc_rs::default_provider()
 }
 
 #[cfg(test)]

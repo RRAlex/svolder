@@ -6,7 +6,7 @@
 // one instanced draw each; the visit's seed sets which neon colours dominate and where the lamps stand. The body writes
 // the sky dark and violet (the lights, the fog, the stars up, the sun down) each frame, so a phone with the effects shed
 // still reads a rainy night. The sheen pulses on the beat events (`frame.events`), never on a free clock: nothing
-// pulses in silence, and nothing at Motion Still or in reduced motion (the frame's level is 0), half as much in Calm.
+// pulses in silence, and nothing at Motion Still (the frame's level is 0), half as much in Calm.
 // A noir-like hook that rolls into a visit at a section change is left out (a hook changed mid-visit would compile
 // at once): a rolled neon rain is the body only.
 //

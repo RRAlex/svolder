@@ -9,7 +9,7 @@
 import { SHEET } from '../words.js';
 import { bandTable, pointsTable } from './bands.js';
 import { inputRow, modeRow } from './modes.js';
-import { inertOf } from '../inert.js';
+import { inertOf } from '../../../core/page-mood.js';
 import { presetBox } from './presets.js';
 import { drawControls } from './controls.js';
 import { drawFaults, drawFoot } from './facts.js';

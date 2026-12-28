@@ -4,24 +4,26 @@
 //! Reading `config.toml`: the shapes the file is deserialized into, [`Config::parse`] that
 //! turns them into a checked configuration, and the checks each key and `[[preset]]` block
 //! must pass. The `[mqtt]`, `[mcp]` and `[web]` tables are read in `net`, the `[tui]` table in
-//! `tui_table`, and the `[[hop]]` and `[[preset]]` blocks in `blocks`.
+//! `tui_table`, and the `[[hop]]` and `[[preset]]` blocks in `blocks`; `shape` words a value of the
+//! wrong shape.
 
 use std::collections::BTreeMap;
 
 use super::scenes::read_scenes;
+#[cfg(test)]
+pub(super) use super::tui_config::EFFECT_KEYS;
 use super::{
     AutoEqConfig, Config, ConfigError, DaemonConfig, DeviceConfig, HostConfig, RefreshWeeks,
 };
 
 mod blocks;
 mod net;
+pub(super) mod shape;
 mod tui_table;
 
 use blocks::{hops, presets};
 pub use net::ListenDefaults;
 use net::{RawMcp, RawMqtt, RawWeb, mcp, mqtt, web};
-#[cfg(test)]
-pub(super) use tui_table::EFFECT_KEYS;
 pub(super) use tui_table::{DEFAULT_PALETTE, PALETTES};
 use tui_table::{RawTui, tui};
 
@@ -260,15 +262,19 @@ fn validate_passphrase(name: &str, p: &str) -> Result<(), ConfigError> {
     }
 }
 
-/// The refusal for a file the TOML parser rejected: its message and where it stopped, without
-/// the lines of the file that the parser's own text quotes (a quoted line may be the passphrase)
-/// and without the value that did not fit.
+/// The refusal for a file the TOML parser rejected: what is wrong with a value in the words of
+/// [`shape`], else the parser's message, and where it stopped. The lines of the file that the
+/// parser's own text quotes are left out (a quoted line may be the passphrase), as is the value
+/// that did not fit.
 pub(super) fn toml_error(e: &toml::de::Error, text: &str) -> ConfigError {
     let message = crate::error::without_value(e.message());
     ConfigError::Parse(match e.span() {
         Some(span) => {
             let (line, column) = crate::error::line_and_column(text, span.start);
-            format!("TOML parse error at line {line}, column {column}: {message}")
+            match shape::wrong_shape::<RawConfig>(e, text) {
+                Some(words) => format!("{words} (line {line}, column {column})"),
+                None => format!("TOML parse error at line {line}, column {column}: {message}"),
+            }
         }
         None => format!("TOML parse error: {message}"),
     })

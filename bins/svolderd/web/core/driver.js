@@ -21,11 +21,23 @@
 // popup.
 
 import { computerTargetsOf, deviceFactsOf, targetsOf } from './contract.js';
+import { controlIn, later, stepTo, toastsIn } from './driver-hands.js';
 import { CONTROLS, DEVICES, devicePage } from './popups/listed.js';
 
 /** How long a thing the popup draws is waited for, and how often it is looked for again (ms). */
 const WAIT_MS = 3000;
 const EVERY_MS = 25;
+
+/** The first truthy answer of `look()` within the wait, looked for again as it goes. */
+async function until(look) {
+  const end = Date.now() + WAIT_MS;
+  let got = look();
+  while (!got && Date.now() < end) {
+    await later(EVERY_MS);
+    got = look();
+  }
+  return got;
+}
 
 /** `text` as the value of an attribute in a selector. */
 const quoted = (text) => `"${String(text).replace(/["\\]/g, '\\$&')}"`;
@@ -55,17 +67,6 @@ export function createDriver({ store, router, document }) {
     if (!on) return null;
     return on.querySelector(`dd[data-fact=${quoted(label)}]`)
       ?? on.querySelector(`tr[data-reading=${quoted(label)}] td`);
-  }
-
-  /** The first truthy answer of `look()` within the wait, looked for again as it goes. */
-  async function until(look) {
-    const end = Date.now() + WAIT_MS;
-    let got = look();
-    while (!got && Date.now() < end) {
-      await new Promise((resolve) => view.setTimeout(resolve, EVERY_MS));
-      got = look();
-    }
-    return got;
   }
 
   return {
@@ -118,18 +119,7 @@ function same(a, b) {
 function createControlsDriver({ store, router, document }) {
   const view = document.defaultView;
   const popupId = 'popup-controls';
-  const settle = () => new Promise((resolve) => view.setTimeout(resolve, 30));
-
-  /** The first truthy answer of `look()` within the wait, looked for again as it goes. */
-  async function until(look) {
-    const end = Date.now() + WAIT_MS;
-    let got = look();
-    while (!got && Date.now() < end) {
-      await new Promise((resolve) => view.setTimeout(resolve, EVERY_MS));
-      got = look();
-    }
-    return got;
-  }
+  const settle = () => later(30);
 
   /** The popup's box once its page is drawn, else nothing (not open, or still loading). */
   const popup = () => {
@@ -149,16 +139,7 @@ function createControlsDriver({ store, router, document }) {
   }
 
   /** What a control key stands for in the shown device's model. */
-  function controlOf(key) {
-    const device = store.device(store.shown());
-    if (device?.volume && key === device.volume.key) return { kind: 'volume' };
-    if (device?.volume && key === device.volume.mute) return { kind: 'mute' };
-    if (device?.power && key === device.power.key) return { kind: 'power' };
-    const toggles = device?.power?.toggles ?? [];
-    const found = [...(device?.controls ?? []), ...toggles, ...(device?.power?.readouts ?? [])]
-      .find((control) => control.key === key);
-    return found ? { kind: found.kind, power: toggles.includes(found) } : null;
-  }
+  const controlOf = (key) => controlIn(store.device(store.shown()), key);
 
   /** The element of `target` as the popup draws it, or nothing. */
   function find(target) {
@@ -270,22 +251,6 @@ function createControlsDriver({ store, router, document }) {
     return el.textContent.trim();
   }
 
-  /** Step the volume to `raw` by taps on its keys, each waiting for the model to show the one before. */
-  async function volumeTo(read, up, down, raw) {
-    for (let n = 0; n < 140; n++) {
-      const at = read();
-      if (at === raw || typeof at !== 'number') return;
-      (raw > at ? up : down)().click();
-      let waited = 0;
-      while (read() === at && waited < 40) {
-        await new Promise((resolve) => view.setTimeout(resolve, 25));
-        waited += 1;
-      }
-      // a step that cannot move it (the cap) is a quiet stop
-      if (read() === at) return;
-    }
-  }
-
   async function operate(target, how = {}) {
     if (!(await reach(target))) return false;
     const root = popup();
@@ -306,7 +271,7 @@ function createControlsDriver({ store, router, document }) {
         await click(key);
       } else if (computer === 'volume') {
         const read = () => store.page().host?.computer?.volume?.pct ?? null;
-        if ('raw' in how) await volumeTo(read, byAct('c-volume-up'), byAct('c-volume-down'), how.raw);
+        if ('raw' in how) await stepTo(read, how.raw, (up) => byAct(up ? 'c-volume-up' : 'c-volume-down')().click());
         else await click(byAct(how.step < 0 ? 'c-volume-down' : 'c-volume-up')());
       } else if (computer === 'mute' || computer === 'bypass') {
         if (!('on' in how) || pressed(el) !== how.on) await click(el);
@@ -330,7 +295,7 @@ function createControlsDriver({ store, router, document }) {
       const device = store.device(url);
       if (kind === 'volume') {
         const read = () => store.device(url)?.volume?.raw;
-        if ('raw' in how) await volumeTo(read, byAct('volume-up'), byAct('volume-down'), how.raw);
+        if ('raw' in how) await stepTo(read, how.raw, (up) => byAct(up ? 'volume-up' : 'volume-down')().click());
         else await click(byAct(how.step < 0 ? 'volume-down' : 'volume-up')());
       } else if (kind === 'mute') {
         if (!('on' in how) || Boolean(device.volume.muted) !== how.on) await click(el);
@@ -344,7 +309,7 @@ function createControlsDriver({ store, router, document }) {
         const key = target.control;
         const read = () => (device && store.device(url)?.controls.find((c) => c.key === key)?.raw);
         const slide = (dir) => root.querySelector(`[data-act="slider"][data-key=${quoted(key)}][data-step="${dir}"]`);
-        if ('raw' in how) await volumeTo(read, () => slide(1), () => slide(-1), how.raw);
+        if ('raw' in how) await stepTo(read, how.raw, (up) => slide(up ? 1 : -1).click());
         else await click(slide(how.step < 0 ? -1 : 1));
       }
       return true;
@@ -383,8 +348,7 @@ function createControlsDriver({ store, router, document }) {
         pressed: press === null ? null : press === 'true',
         inert: el.getAttribute('aria-disabled') === 'true',
         said: document.getElementById('ctl-say')?.textContent.trim() || null,
-        toasts: [...document.querySelectorAll('#toasts .toast')]
-          .filter((box) => !box.dataset.leaving).map((box) => box.dataset.text),
+        toasts: toastsIn(document),
       };
     },
   };

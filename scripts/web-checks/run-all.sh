@@ -28,7 +28,7 @@
 #
 # Which gate when (the coverage map, COVERAGE.md, says what each check proves and where):
 #   run-all.sh --cold   the full gate with nothing reused (make web-checks-cold): before a version is tagged;
-#   run-all.sh          the full gate (make web-checks, 47 minutes in 0.32.0 at 6 jobs): required before every merge, and whenever a smoke
+#   run-all.sh          the full gate (make web-checks, over an hour cold): required before every merge, and whenever a smoke
 #                       file (smoke.js, smoke-model.js, smoke-director.js, smoke-engine.js,
 #                       smoke-notes.js, effects.js, under bins/svolderd/web/themes/ember/) or one
 #                       of the smoke's own checks changed;
@@ -79,11 +79,11 @@ smoke_files=(
     $w/effects.js
     $c/smoke_core.py $c/smoke_page.py $c/smoke_quick.py $c/smoke_probe.py $c/notes.py
     $c/notes_tune.py $c/haze.py $c/scroll.py $c/sources.py $c/sweep.py $c/touch.py
-    $c/effects_cycle.py $c/tune.py $c/common.py $c/parts.py $c/fingerprint.py $c/gate_cache.sh $c/lockwait.sh $c/gate_wait.sh $c/run-all.sh $c/COVERAGE.md $c/soak.py
+    $c/effects_cycle.py $c/tune.py $c/common.py $c/parts.py $c/tally.py $c/smoke_base.py $c/fingerprint.py $c/gate_cache.sh $c/lockwait.sh $c/gate_wait.sh $c/run-all.sh $c/COVERAGE.md $c/soak.py
     $c/mutate_smoke.py $c/mutate_notes.py $c/mutate_haze.py $c/mutate_scroll.py
     $c/mutate_sources.py $c/mutate_effects.py $c/mutate_registry.py $c/mutpool.py
     $n/director.mjs $n/effects.mjs $n/look-values.mjs $n/model.mjs $n/notes.mjs $n/sources.mjs
-    $n/mutate_director.sh $n/mutate_model.sh $n/mutate_notes.sh $n/mutate_sources.sh
+    $n/mutate_run.py $n/mutate_director.sh $n/mutate_model.sh $n/mutate_notes.sh $n/mutate_sources.sh
 )
 
 # refuse_if_smoke_changed: the quick gate says the full gate is needed and exits 1 when a smoke
@@ -110,7 +110,7 @@ refuse_if_smoke_changed() {
             case $line in
                 "$f" | "$f"/*)
                     case $line in
-                        $c/common.py | $c/parts.py | $c/run-all.sh | $c/COVERAGE.md | $c/fingerprint.py | $c/gate_cache.sh | $c/lockwait.sh | $c/gate_wait.sh)
+                        $c/common.py | $c/parts.py | $c/tally.py | $c/run-all.sh | $c/COVERAGE.md | $c/fingerprint.py | $c/gate_cache.sh | $c/lockwait.sh | $c/gate_wait.sh)
                             what="the gate's own harness changed ($line); every check reads it"
                             ;;
                         *) what="a smoke file or one of the smoke's checks changed ($line)" ;;
@@ -396,7 +396,7 @@ run_pool() {
     wait
 }
 
-# Mean seconds a check took in the 0.39.4 and 0.39.5 release gates: the longest start first so
+# Mean seconds a check took in two release gates: the longest start first so
 # the long browser checks are not left for the end. A check not listed counts as 60.
 declare -A weight=(
     [nightdrive_theme]=535 [signal_theme]=440 [paper]=265 [visualizer]=255 [effects_menu]=200
@@ -422,7 +422,7 @@ by_weight() {
 node_entries=()
 for name in effects facts model sources notes director keep tone-curve plot tone-drag playing viz vu \
     voidgarden-budget voidgarden-scene voidgarden-pointer \
-    core-boot core-store core-api core-stream core-actions core-device-config core-device-settings core-device-readings core-device-facts core-device-wire core-device-walk core-computer core-words core-table core-point-drag core-prefs core-registry core-climb core-loop core-title core-old-readings core-repeat core-freeze core-names core-html core-inline-ask core-list core-driver core-clock core-volume-ask core-volume-press theme-row-refs core-mounted core-menu-rows core-menu core-popups core-stay core-devices core-eq-library core-loudness core-crossfeed core-tube core-speakers core-scenes core-help core-setup dom-skip core-keys theme-keys ember-parts ember-keys \
+    core-boot core-store core-api core-stream core-actions core-device-config core-device-settings core-device-readings core-device-facts core-device-wire core-device-walk core-computer core-words core-table core-point-drag core-prefs core-registry core-climb core-loop core-title core-old-readings core-repeat core-freeze core-names core-html core-inline-ask core-list core-driver core-clock core-volume-ask core-volume-press core-volume-held theme-row-refs core-mounted core-menu-rows core-menu core-popups core-stay core-devices core-eq-library core-loudness core-crossfeed core-tube core-speakers core-scenes core-help core-setup dom-skip core-keys theme-keys ember-parts ember-keys \
     voidgarden-mount \
     core-popups-controls core-path-words \
     level-write toast frame-keys core-modal core-router switch ember-order contract \
@@ -460,7 +460,7 @@ split_scripts=(smoke_core smoke_page haze effects_cycle scroll smoke_quick sourc
 # (fakeclock.py: nightdrive_theme's Still and readout rates) stay in the pool. voidgarden_theme, voidgarden_gpu and voidgarden_fx
 # draw the live scene in software rendering on Chromium, which takes every core while it draws: voidgarden_theme's live `webgl2` cell
 # (its `--part timing`, NAME_timing-ENGINE) failed its fade case in a pool of six even run again alone, so it runs here; its `none` cell
-# (`--part logic`), voidgarden_gpu and voidgarden_fx (419 s and 921 s under the pool, passing) stay in the pool.
+# (`--part logic`), voidgarden_gpu and voidgarden_fx stay in the pool.
 serial_scripts=(nightdrive_timing voidgarden_timing notes)
 
 # contrast and phone_sweep (the sweeps, minutes of wall time each) are in the full gate only

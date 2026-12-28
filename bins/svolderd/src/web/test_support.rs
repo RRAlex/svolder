@@ -10,13 +10,15 @@ use std::time::Duration;
 use axum::body::{Body, Bytes, HttpBody};
 use futures::StreamExt;
 use http_body_util::{BodyExt, BodyStream};
+use hyper::header::HeaderValue;
 use hyper::{Request, StatusCode};
-use svolder_ipc::config::WebConfig;
+use svolder_ipc::config::{WebConfig, WebGuest};
 use tower::ServiceExt;
 
 use super::*;
 use crate::fleet::Fleet;
 
+pub(crate) mod relay;
 pub(crate) mod stub;
 
 /// The address every test's server says it is bound to.
@@ -38,6 +40,37 @@ pub(crate) fn web_with(config: WebConfig, fleet: Arc<dyn Fleet>, token: Option<&
 /// [`web_with`] with no token.
 pub(crate) fn web(config: WebConfig, fleet: Arc<dyn Fleet>) -> Web {
     web_with(config, fleet, None)
+}
+
+/// The token of the pages that ask for one.
+pub(crate) const TOKEN: &str = "a-test-token-0123456789abcdefghijklmn";
+
+/// A page that asks for [`TOKEN`] and shows nothing without it.
+pub(crate) fn closed_page(fleet: Arc<dyn Fleet>) -> Web {
+    let config = WebConfig {
+        enabled: true,
+        ..WebConfig::default()
+    };
+    web_with(config, fleet, Some(TOKEN))
+}
+
+/// A page that asks for [`TOKEN`] and that a visitor without it may read.
+pub(crate) fn guest_page(fleet: Arc<dyn Fleet>) -> Web {
+    let config = WebConfig {
+        enabled: true,
+        guest: WebGuest::Read,
+        ..WebConfig::default()
+    };
+    web_with(config, fleet, Some(TOKEN))
+}
+
+/// A page with no sign-in and `[web] writes` off.
+pub(crate) fn read_only_page(fleet: Arc<dyn Fleet>) -> Web {
+    let config = WebConfig {
+        writes: false,
+        ..open()
+    };
+    web(config, fleet)
 }
 
 /// A [`Web`] over `daemon`'s fleet with no sign-in.
@@ -101,6 +134,48 @@ pub(crate) fn data_block(body: &str, id: &str) -> serde_json::Value {
 /// The model of the page `body` carries.
 pub(crate) fn page_model(body: &str) -> serde_json::Value {
     data_block(body, "svolder-page")
+}
+
+/// `body` parsed as JSON.
+pub(crate) fn json(body: &str) -> serde_json::Value {
+    serde_json::from_str(body).unwrap_or_else(|e| panic!("{e}: {body}"))
+}
+
+/// `request` from a browser signed in to a page that asks for [`TOKEN`].
+pub(crate) fn signed_in(mut request: Request<Body>) -> Request<Body> {
+    let value = auth::mint(TOKEN, auth::now_secs());
+    let cookie = format!("{}={value}", auth::cookie_name(8738));
+    request
+        .headers_mut()
+        .insert("cookie", cookie.parse().unwrap());
+    request
+}
+
+/// Open the stream at `path` as a browser signed in to [`closed_page`] of `fleet`, and see it end
+/// at once when the token is rotated: the page and the body of the ended stream, still held, and
+/// the cookie that had opened it.
+pub(crate) async fn stream_ends_with_the_token(
+    fleet: Arc<dyn Fleet>,
+    path: &str,
+) -> (Web, axum::body::BodyDataStream, HeaderValue) {
+    let web = closed_page(fleet);
+    let request = signed_in(get(path));
+    let cookie = request.headers()["cookie"].clone();
+    let response = router::router(web.clone())
+        .oneshot(request)
+        .await
+        .expect("the router never fails");
+    assert_eq!(response.status(), 200);
+    let mut body = response.into_body().into_data_stream();
+    let first = tokio::time::timeout(Duration::from_secs(5), body.next()).await;
+    assert!(matches!(first, Ok(Some(Ok(_)))), "no first event");
+    web.rekey_value("a-new-token-0123456789abcdefghijklmn", None);
+    let ended = tokio::time::timeout(Duration::from_secs(1), async {
+        while let Some(Ok(_)) = body.next().await {}
+    })
+    .await;
+    assert!(ended.is_ok(), "the stream outlived the rotation");
+    (web, body, cookie)
 }
 
 /// A POST of `body` to `path` with the server's own `Host`, the `Origin` its page would send and
@@ -235,17 +310,21 @@ pub(crate) async fn relinked(
     assert!(!feed.borrow().kept.is_empty());
 }
 
-/// The fake device `(profile, name, unit id)` on the air, its code `1234`.
+/// The fake device `(profile, name, unit id)` on the air, its code `1234`: one that takes its time
+/// where its profile says so.
 fn fake_device(
     registry: &svolder_profiles::Registry,
     (profile, _, udid): &(&str, &str, &str),
 ) -> svolder_ble::FakeTransport {
-    svolder_ble::FakeTransport::from_profile(
-        registry.get(profile).expect("a built-in"),
-        udid.parse().unwrap(),
-        3,
-        svolder_proto::Passphrase::from_text("1234").unwrap(),
-    )
+    let profile = registry.get(profile).expect("a built-in");
+    let unit = udid.parse().unwrap();
+    let code = svolder_proto::Passphrase::from_text("1234").unwrap();
+    let pace = profile.pace;
+    let device = svolder_fake::FakeDevice::from_profile(profile, unit, 3, code)
+        .walk(Duration::from_millis(pace.walk_step_ms.into()))
+        .deaf(Duration::from_millis(pace.write_settle_ms.into()) * 4 / 5)
+        .quiet_same(!pace.echoes_unchanged);
+    svolder_ble::FakeTransport::from_device(device, unit)
 }
 
 /// The fake daemon over `devices`, with the lines of `extra` appended to its `config.toml`.

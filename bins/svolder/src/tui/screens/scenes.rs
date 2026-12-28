@@ -10,21 +10,20 @@
 //! box's last row stays free for what it asks: the `[y/N]` question and the name prompt.
 
 use ratatui::Frame;
-use ratatui::layout::{Position, Rect};
+use ratatui::layout::Rect;
 use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Paragraph};
 use svolder_ipc::socket::protocol::{SceneRow, ScenesView};
 
 use crate::tui::app::App;
 use crate::tui::boxes::scenes::{NameLine, Question, Step};
 use crate::tui::mouse::{Hit, HitMap, Selected};
 use crate::tui::theme::{Role, Theme};
-use crate::tui::widgets::scroll::{MORE_DOWN, MORE_UP};
+use crate::tui::widgets::scroll::{ListWindow, MORE_DOWN, MORE_UP};
+use crate::tui::widgets::surfaces::{boxed, draw_modal, modal_block, put_cursor};
 use crate::tui::widgets::{self, CURSOR_WIDTH};
 
 use super::device::row_style;
-use super::devices::boxed;
 
 /// The box's title.
 const TITLE: &str = " Scenes ";
@@ -218,9 +217,7 @@ pub fn draw(
     };
     let room = usize::from(area.height).saturating_sub(3 + ask_rows).max(1);
     let shown = count.max(MIN_ROWS).min(room);
-    let top = (row + 1)
-        .saturating_sub(shown)
-        .min(count.saturating_sub(shown));
+    let window = ListWindow::of(count, room, row);
     let name_width = longest_name.min(inner_width.saturating_sub(CURSOR_WIDTH + 2 + GAP + 8));
     let mut lines: Vec<Line<'static>> = vec![Line::default()];
     if count == 0 {
@@ -229,7 +226,13 @@ pub fn draw(
             theme.style(Role::Dim),
         )));
     }
-    for (at, scene) in view.scenes.iter().enumerate().skip(top).take(shown) {
+    for (at, scene) in view
+        .scenes
+        .iter()
+        .enumerate()
+        .skip(window.top)
+        .take(window.shown)
+    {
         lines.push(scene_line(
             view,
             scene,
@@ -263,42 +266,29 @@ pub fn draw(
     }
     let height = u16::try_from(lines.len() + 2).unwrap_or(u16::MAX);
     let box_area = boxed(area, width, height);
-    let mut block = widgets::surfaces::modal_block(Block::bordered(), TITLE, app, theme)
-        .title(keys.right_aligned());
-    if top > 0 {
+    let mut block = modal_block(TITLE, app, theme).title(keys.right_aligned());
+    let (above, below) = window.hidden();
+    if above {
         block = block.title_bottom(Line::from(MORE_UP).right_aligned());
-    } else if top + shown < count {
+    } else if below {
         block = block.title_bottom(Line::from(MORE_DOWN).right_aligned());
     }
-    widgets::surfaces::modal_ground(frame, box_area, theme);
-    frame.render_widget(Paragraph::new(lines).block(block), box_area);
-    let inner = Block::bordered().inner(box_area);
-    for (at, index) in (top..(top + shown).min(count)).enumerate() {
-        let line = Rect {
-            y: inner.y + 1 + u16::try_from(at).unwrap_or(u16::MAX),
-            height: 1,
-            ..inner
-        };
-        hits.push(line.intersection(inner), Hit::SceneRow(index));
-    }
-    if count > 0 && row >= top {
-        let at = Rect {
-            y: inner.y + 1 + u16::try_from(row - top).unwrap_or(0),
-            height: 1,
-            ..inner
-        };
-        hits.select(Selected::Scenes, row, at.intersection(inner));
-    }
+    let inner = draw_modal(frame, box_area, block, lines, theme);
+    // A blank row comes before the first scene.
+    window.record(hits, (inner, 1), Selected::Scenes, |at| {
+        Some(Hit::SceneRow(at))
+    });
     // The name prompt's terminal cursor stands where the next letter goes.
     if let Step::Naming(line) = &list.step {
         let label = prompt_label(line);
         let room = prompt_room(line, inner_width);
         let (_, column) = widgets::text::typed_window(&line.text, line.caret, room);
-        let x = inner.x + u16::try_from(1 + widgets::text::cells(&label) + column).unwrap_or(0);
-        let y = inner.y + u16::try_from(last).unwrap_or(0);
-        if x < inner.right() && y < inner.bottom() {
-            frame.set_cursor_position(Position { x, y });
-        }
+        put_cursor(
+            frame,
+            inner,
+            1 + widgets::text::cells(&label) + column,
+            last,
+        );
     }
     Some(box_area)
 }

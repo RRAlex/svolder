@@ -24,9 +24,9 @@
 //                table's hands; what the drawing reads of it is the core's `computer.view()`
 //   sky.js       the sky's rare events, by the clock; motion.js the Full, Calm and Still levels
 //   rest.js      the cursor over the scene hiding after 2 s without a move
-//   states.js    how the page stands (ok, out of reach, lost, reading again, no analysis) and the quiet line's words;
-//                draw/card.js the card of a device out of reach, card-wire.js the card
-//                in the scene, the quiet line and what goes out of reach, with Try now
+//   states.js    what the scene shows of the page's mood (dull, the mountains flat); the moods, their words and the
+//                card of a device out of reach are core/page-mood.js; card-wire.js puts the card in the
+//                scene, the quiet line and what goes out of reach on the page, with Try now
 //   hud.js       the HUD's words from the model; draw/hud.js and draw/volume.js its markup and the
 //                outrun volume; hud-wire.js draws them and fades them after the idle time
 //   draw/dash.js the dash's markup (the keys, the input, the track, the transport); dash-wire.js draws
@@ -82,7 +82,7 @@ function mount(root, core, { signal }) {
     phone: () => innerWidth <= PHONE_MAX_PX || innerHeight < 500,
     portrait: () => innerHeight > innerWidth,
     /** The motion level: `full`, `calm` or `still` (the menu's rows, kept per browser). */
-    motion: motionOf(core.prefs, globalThis.matchMedia('(prefers-reduced-motion: reduce)').matches),
+    motion: motionOf(core.prefs),
     state: core.model.state(),
     /** The music analysis's state as the stream said it, `{ state, why }`, `null` before it has (scene-wire.js). */
     capture: null,

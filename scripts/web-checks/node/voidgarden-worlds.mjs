@@ -1,13 +1,13 @@
 /* SPDX-FileCopyrightText: 2026 the svolder authors */
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-// Node harness for Void Garden's world seams (0.43.0 task 2.1: themes/voidgarden/worlds/*.js,
+// Node harness for Void Garden's world seams (themes/voidgarden/worlds/*.js,
 // vj/journey.js, the conductor's world picks, the land's flight hooks in motion.js, the moved flora and
 // water tables, debug.js's `world:` and `journey:`): the world sequence of a seed is pure and about two in
 // three ground, `kindWeights` follow the part and the energy, every module has the contract's shape, the
 // runtime hides a world's `off` layers and installs its flight line and land hooks, a journey hands the
 // camera through continuously, the conductor chooses a world's kind fresh-first and weighted by the music
 // and changes through a journey when the two worlds have one (else a warp), and the flight reads
-// `flightX` / `flightY`; and the review's fixes: a forced world is built once, the camera is continuous through
+// `flightX` / `flightY`; a forced world is built once, the camera is continuous through
 // a terrain swap on a real rig, the post hook and the journey's cover, the swing follows the flight line, the
 // ground is about a quarter of the time over a song (2 h of the song fixtures, about 50 s), one camera path, a
 // module for each mount with its context, `wfx` read once a visit, a forced journey chained. Run: node voidgarden-worlds.mjs [part of a case's name]
@@ -36,15 +36,9 @@ import { createTunnel } from '../../../bins/svolderd/web/themes/voidgarden/world
 import { songOf } from './fixtures/vj-songs.mjs';
 import { debugOf } from '../../../bins/svolderd/web/themes/voidgarden/debug.js';
 import { BUDGET, ladderOf } from '../../../bins/svolderd/web/themes/voidgarden/budget.js';
+import { cases, n } from './tally.mjs';
 
-let n = 0;
-const only = process.argv[2];
-const ok = (name, fn) => {
-  if (only && !name.includes(only)) return;
-  fn();
-  n++;
-  console.log('ok', name);
-};
+const { ok, okLater } = cases(process.argv[2]);
 
 const LAYERS = ['sky', 'land', 'river', 'flora', 'beacons', 'hero', 'particles', 'marks', 'objects', 'post'];
 const ABSTRACT = WORLD_KINDS.filter((k) => k !== 'ground');
@@ -171,7 +165,7 @@ ok('the_runtime_hides_off_layers_and_installs_the_flight_and_land_hooks', () => 
   assert.equal(terrain.flightY(3), 0);
   assert.deepEqual([...rt.off], []);
   assert.equal(rt.kind, 'ground');
-  rt.select('sky'); // 0.43.0 2.5 hook: the sky's body needs the layers' context (voidgarden-worlds-skyspace.mjs builds it)
+  rt.select('sky'); // the sky's body needs the layers' context (voidgarden-worlds-skyspace.mjs builds it)
   assert.deepEqual([...rt.off], moduleOf('sky').off);
   assert.equal(rt.kind, 'sky');
   // a module of its own: a flight line, land hooks, a body
@@ -411,7 +405,7 @@ okGap('a_world_change_with_a_journey_runs_it_and_changes_at_its_middle', () => {
   assert.equal(s.jumps[0].cover, 'journey');
   assert.equal(s.d.worldKind, 'sky');
   const here = camAt(2);
-  const moved = journeyPose(here, s.vj.V.journey); // 0.43.0 2.5 hook: the climb is a lift, no longer a straight pass
+  const moved = journeyPose(here, s.vj.V.journey); // the climb is a lift, no longer a straight pass
   assert.ok(moved.x === here.x && moved.z === here.z && moved.y > here.y, 'the camera is handed through the journey');
   assert.equal(s.vj.V.journey.reverse, false);
   s.run(JOURNEYS.climb.dur);
@@ -544,7 +538,7 @@ ok('the_flight_reads_flight_x_and_flight_y_and_defaults_to_the_river', () => {
   assert.ok(up.y - ref.y > 30, `the flight line's height lifts the camera: ${up.y - ref.y}`);
 });
 
-// ---- review fixes (fix round 1) --------------------------------------------------------------------
+// ---- a forced world, the terrain swap, the post hook and the cover ----
 
 ok('a_forced_world_is_built_once_not_each_step', () => {
   // the scene rebuilds the layers when the seed or the KIND ASKED changes; a forced `world:<kind>` shows that
@@ -906,12 +900,6 @@ ok('the_abstract_worlds_have_a_rung_on_the_ladder', () => {
 
 /** Waits for the promise callbacks queued so far. */
 const settle = () => new Promise((resolve) => { setImmediate(resolve); });
-const okLater = async (name, fn) => {
-  if (only && !name.includes(only)) return;
-  await fn();
-  n++;
-  console.log('ok', name);
-};
 
 /** A runtime over fake modules `a`, `b` and `c` with a log of what the context's land, chain and gpu were asked.
  * `hold`: the compile stays pending until `gate.open()`; `c` adds a mesh (with a shared sprite geometry) to its scene. */

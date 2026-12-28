@@ -193,19 +193,22 @@ export function createStore(page, { fetch, signedOut = apiSignedOut }) {
 
     /**
      * Read the device's model again and publish its parts: each one that differs, and the ones a
-     * refused write leaves showing what was chosen. Resolves `{ok, status, error?}`.
+     * refused write leaves showing what was chosen. A part that came while the answer was on its way
+     * stays: the answer may be from before it. Resolves `{ok, status, error?}`.
      */
     async refresh(url = shown()) {
       if (!device(url)) return { ok: false, status: 0 };
+      const held = PARTS.map((name) => part(name, url));
       const answer = await read(url);
       if (answer.status !== 200 || !answer.device) {
         return { ok: false, status: answer.status, error: answer.error };
       }
-      for (const name of PARTS) {
-        const next = answer.device[name] ?? null;
-        const changed = JSON.stringify(next) !== JSON.stringify(part(name, url));
+      PARTS.forEach((name, i) => {
+        const has = part(name, url);
+        const next = has === held[i] ? answer.device[name] ?? null : has;
+        const changed = JSON.stringify(next) !== JSON.stringify(has);
         if (changed || REREAD.has(name)) applyPart(url, name, next);
-      }
+      });
       return { ok: true, status: 200 };
     },
   };

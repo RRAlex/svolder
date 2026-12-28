@@ -147,10 +147,11 @@ For a device with unit id `U` (its sixteen hex characters) and the default `base
   build the device reported, each a plain number (`3`), retained, published once the device has
   reported it.
 - `svolder/U/<key>/set` — the command topics, subscribed to only with `commands = true`: one per
-  writable control, one per tone-control entity and `identify`, the button's.
+  writable control, one per tone-control entity, and the buttons': `volume_up`, `volume_down` and
+  `identify`.
 - `homeassistant/<component>/svolder_U/<key>/config` — one retained discovery config per control,
   one per tone-control entity, one for the link, the diagnostic sensors and, with
-  `commands = true`, the identify button.
+  `commands = true`, the volume's two buttons and the identify button.
 
 ### Watching it
 
@@ -170,12 +171,13 @@ The state lines in this section leave out the tone-control keys (`eq_preset`, `e
 `eq_band_…` ones, which sort among the others) for length; see "The tone control" below. Among the
 retained messages, in whatever order the broker keeps them, are the thirty-two discovery configs a
 Gungnir 2 announces read-only, twelve for its controls and the link, seventeen for the tone control
-and three diagnostic sensors (a thirty-third, the identify button, with `commands = true`). The
-twelve are: `homeassistant/sensor/svolder_0102030405060708/volume/config` and its like
-for `balance`, `input`, `eq_mode` and `sample_rate`, and `homeassistant/binary_sensor/…/config` for
-`mute`, `nos`, `phase`, `usb1_connected`, `usb2_connected`, `spdif_locked` and `link`; the seventeen
-are sensors, listed under "The tone control"; the three are `signal`, `firmware` and
-`dsp_firmware`, under "Signal, firmware and Identify".
+and three diagnostic sensors (three more with `commands = true`: the volume's two buttons and the
+identify button). The twelve are: `homeassistant/sensor/svolder_0102030405060708/volume/config` and
+its like for `balance`, `input`, `eq_mode` and `sample_rate`, and
+`homeassistant/binary_sensor/…/config` for `mute`, `nos`, `phase`, `usb1_connected`,
+`usb2_connected`, `spdif_locked` and `link`; the seventeen are sensors, listed under "The tone
+control"; the three are `signal`, `firmware` and `dsp_firmware`, under "Signal, firmware and
+Identify".
 
 Each is one JSON object: the entity's `name` and `unique_id` (`svolder_0102030405060708_volume`),
 the state topic and a `value_template` that reads its key out of the state (`{{ value_json.volume
@@ -205,9 +207,9 @@ device with a tone control also gets the preset, the loudness strength and every
 frequency and Q (see "The tone control"). Nothing in the firmware-update family or the passphrase
 function can be written or commanded, and the only things published from that family are the two
 version readings (the `Firmware` and `DSP firmware` sensors of "Signal, firmware and Identify"),
-read-only. The eight keys `link`, `signal`, `firmware`, `dsp_firmware`, `identify`, `eq_mode`,
-`eq_preset` and `eq_loudness` belong to the MQTT client's own entities, so a profile file whose
-control takes one fails to load, naming the key.
+read-only. The ten keys `link`, `signal`, `firmware`, `dsp_firmware`, `identify`, `volume_up`,
+`volume_down`, `eq_mode`, `eq_preset` and `eq_loudness` belong to the MQTT client's own entities, so
+a profile file whose control takes one fails to load, naming the key.
 
 A device taken out of the configuration has its discovery configs, its state and its availability
 cleared at the next reload, so its entities leave Home Assistant. A discovery config the broker
@@ -261,6 +263,7 @@ writes to its own `svolder/U/<key>/set` topic:
 - a select takes one of its labels, `Coaxial` say, and the tone-control mode `flat`, `eq` or
   `loudness`;
 - the tone control's preset, loudness strength and bands take what "The tone control" below says;
+- the topics of the `Volume up` and `Volume down` buttons take `PRESS` (see "Stepping the volume");
 - the `Identify` button's topic takes `PRESS` (see "Signal, firmware and Identify").
 
 A command is acted on only as it is published: one someone published retained, which the broker
@@ -274,11 +277,12 @@ the latest value is the one sent next.
 
 Commands that arrive faster than they are carried out never queue up without end. A slot's pick
 replaces the one waiting; of the tube amount and the loudness strength only the newest value waits;
-and an identify press while one is still out is dropped. Commands to the computer take their place as
-they arrive, among what the other front ends ask for, and so do scene recalls and saves. Past eight
-switches and selects, or eight scenes, still unanswered, the next ones wait: one per control or
-scene, the newest, and 64 at most, past which the oldest is dropped and the daemon's log names it. A
-command longer than 4096 bytes is dropped unread.
+an identify press while one is still out is dropped; and presses of the volume's buttons that wait
+are added up and go out as one. Commands to the computer take their place as they arrive, among what
+the other front ends ask for, and so do scene recalls and saves. Past eight switches and selects, or
+eight scenes, still unanswered, the next ones wait: one per control or scene, the newest, and 64 at
+most, past which the oldest is dropped and the daemon's log names it. A command longer than 4096
+bytes is dropped unread.
 
 No message goes over 256 KiB either way. A longer one of svolder's own (a list of thousands of
 scenes) is not published, and the daemon's log names its topic. A longer one from the broker ends
@@ -297,16 +301,19 @@ single such message, or two with a connection lost for another reason between th
 
 Commands for different controls reach the device in the order they arrive, and a command that has to
 wait for the one in flight on its control is not overtaken by a later command for another control: a
-volume and a `mute ON` published after it are written in that order, even while an earlier volume is
-still in flight, and a newer slider value takes the place of the one it replaces in that order. Two
-things are exceptions. A preset recall can start ahead of a command waiting on another control. And
-just after the device is switched on, or on a new link, a lower volume waits until the device has
-said where its volume is: a mute, a balance or an input published after it goes out before it, while
-a `mute OFF`, a higher gain or a power-on goes out behind it. Above
-three quarters of its range the volume climbs rather than jumps, as the TUI's bar does: from below
-three quarters, a command above it writes three quarters of the range at once — at most that, for a
-volume the daemon has not read yet — and then climbs; from above it nothing is written at once and
-the climb starts from the reading.
+volume and an input published after it are written in that order, even while an earlier volume is
+still in flight, and a newer slider value takes the place of the one it replaces in that order.
+Three things are exceptions. A `mute ON` and a power `OFF` go ahead of the commands that wait, but
+for one that switches the mute, the power or a gain, and the power `OFF` lets one that lowers the
+volume go first and drops the raises of the volume that wait; a power `ON` then goes ahead of what
+that `OFF` went ahead of. A preset recall can start ahead of a command waiting on another control.
+And just after the device is switched on, or on a new link, a lower volume waits until the device
+has said where its volume is: a mute, a balance or an input published after it goes out before it,
+while a `mute OFF`, a higher gain or a power-on goes out behind it.
+Above three quarters of its range the volume climbs rather than jumps, as the TUI's bar does: from
+below three quarters, a command above it writes three quarters of the range at once — at most that,
+for a volume the daemon has not read yet — and then climbs; from above it nothing is written at once
+and the climb starts from the reading.
 
 The climb is a raw step at a time, a tenth of the range a second, so a slider dragged to the top
 takes about 2.5 s from there. A newer command steers the climb, one below where it has reached lands
@@ -339,6 +346,32 @@ state it left the device in, as the `mosquitto_sub` above prints them:
 svolder/0102030405060708/volume/set -20
 svolder/0102030405060708/state {"balance":0,"eq_mode":"flat","input":"USB 1","mute":"OFF","nos":"OFF","phase":"OFF","sample_rate":"48 kHz","spdif_locked":"OFF","usb1_connected":"ON","usb2_connected":"OFF","volume":-20.069}
 ```
+
+### Stepping the volume
+
+With `commands = true` a device with a volume also has two buttons beside its slider, `Volume up`
+and `Volume down` (`button.gungnir_volume_up` and `button.gungnir_volume_down`), for a remote or an
+automation that has no level to send. A press publishes `PRESS` on `svolder/U/volume_up/set` or
+`svolder/U/volume_down/set`, and moves the volume by one step of the device. Anything else on those
+topics is dropped, and so is a retained press. Read-only, the buttons are not offered.
+
+- **Where a press goes from.** From where the volume is heading: a slider's level still on its way
+  counts, whoever sent it, and so does a knob turned meanwhile. A change that was sent without
+  waiting for its answer, as the terminal sends its own, and a `svolder set` to above three quarters
+  of the range count once the device has reported them. Presses add up, so three quick ones are
+  three steps. The last thing asked wins: a level another front end asks for while presses still
+  wait takes their place.
+- **Above three quarters of the range** presses up climb, at the pace of every other raise. A press
+  up during a climb moves its target one step on, and a press down ends the climb one step below
+  where the volume is. On a device that walks to its volume a step at a time, such as the Kara, a
+  press down does the same in the middle of any way up that has more than two steps to go.
+- **`max_volume_db`.** A press up goes no further than the cap, and the daemon's log says so:
+  `gungnir: a press up over mqtt went no further than max_volume_db`, once for a run of presses. A
+  press down always goes; from above the cap, where the device's knob can put the volume, it lands
+  on the cap, as a slider's level does.
+- **Before the device has said where its volume is**, just after a new link, a press writes
+  nothing: the daemon asks the device for its volume, the log says `no current value for volume`,
+  and the next press works.
 
 ### The tone control
 

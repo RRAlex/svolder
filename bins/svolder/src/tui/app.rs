@@ -121,11 +121,14 @@ pub use tone_state::Pending;
 pub(crate) use tone_state::{TargetCache, TargetView, ToneEdit};
 pub use tube::{Fold, TubeRow};
 
-/// How long a write the device has not answered is waited on: long enough for any device to
-/// have answered, short enough that a step the device never confirms does not stand for the rest
-/// of the session. A band step asked for ([`Readings::pending`]) and a recall's `loading` both give
-/// up after it, in the [`App::tick`] that finds it past.
+/// How long a level bar's step ([`Readings::pending`]) and a recall's `loading` wait for the device
+/// after they were sent: long enough for any device to have answered. The [`App::tick`] that finds
+/// it past gives them up.
 pub(crate) const ANSWER_LIFETIME: Duration = Duration::from_secs(5);
+/// The same for a step of the tone control, after the last press: longer, as the reading is from
+/// before the presses and the next one counted from there would leave them out, and short enough
+/// that a step the device never confirms does not stand for the rest of the session.
+pub(crate) const STEP_LIFETIME: Duration = Duration::from_secs(10);
 /// The terminal an app assumes until the loop measures the real one, which is the smallest
 /// any screen is drawn in.
 const DEFAULT_SIZE: (u16, u16) = (80, 24);
@@ -737,8 +740,8 @@ impl App {
     }
 
     /// Advance the clock every age and rate is measured against, drop a toast that has had
-    /// its time, and a band step and a load the device has not confirmed in theirs
-    /// ([`ANSWER_LIFETIME`]), forget the easings that have landed, and carry the `Now playing`
+    /// its time, and a step and a load the device has not confirmed in theirs
+    /// ([`STEP_LIFETIME`], [`ANSWER_LIFETIME`]), forget the easings that have landed, and carry the `Now playing`
     /// row's words too wide for the row on by a cell, and the Volume's climb on by the time that
     /// has passed ([`glide`]).
     pub fn tick(&mut self, now: Instant) {
@@ -752,8 +755,7 @@ impl App {
         {
             self.notices.toast = None;
         }
-        // A step the device has not answered in its time is not stepped from any more, and a
-        // recall's own steps give up with its `loading`, which is timed from the same moment.
+        // A step the device has not confirmed in its time is not stepped from any more.
         self.readings
             .pending
             .retain(|_, pending| !pending.expired(now));
@@ -1065,6 +1067,17 @@ pub(super) fn cycled(index: usize, dir: isize, len: usize) -> usize {
     }
     let index = isize::try_from(index).unwrap_or(0);
     usize::try_from((index + dir).rem_euclid(len)).unwrap_or(0)
+}
+
+/// The choice one step from `at` round a list `len` long, forward for a `dir` above zero and back
+/// otherwise; with nothing chosen yet, the end of the list a step that way starts from.
+pub(super) fn cycled_from(at: Option<usize>, dir: i64, len: usize) -> usize {
+    match (at, dir > 0) {
+        (Some(at), true) => cycled(at, 1, len),
+        (Some(at), false) => cycled(at, -1, len),
+        (None, true) => 0,
+        (None, false) => len.saturating_sub(1),
+    }
 }
 
 /// `index` moved by `delta` and held inside `0..len`.

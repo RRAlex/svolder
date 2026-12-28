@@ -15,11 +15,12 @@
 //! and offered once at the end, on a terminal, or applied without asking under `--yes`.
 
 use std::io::IsTerminal;
+use std::net::SocketAddr;
 use std::path::Path;
 use std::process::ExitCode;
 
 use svolder_ipc::checks::{self, DAEMON_INSTALL, Fix, Outcome, Probes, SETUP, State};
-use svolder_ipc::config::{McpConfig, MqttConfig, WebAuth, WebConfig};
+use svolder_ipc::config::{McpAuth, McpConfig, MqttConfig, WebAuth, WebConfig};
 use svolder_ipc::socket::daemon_version;
 use svolder_ipc::{Config, McpStatus, MqttStatus, ScanEntry, WebStatus, socket, token};
 
@@ -104,7 +105,8 @@ pub async fn run(g: &Globals<'_>, opts: DoctorOpts) -> ExitCode {
             // The wizard says what it did and what it could not; this verb leaves with the code
             // its own checks earned, which is what the rows above printed.
             true => {
-                let _ = crate::wizard::adding(g, crate::wizard::Given::default()).await;
+                let walk = crate::wizard::adding(g, crate::wizard::Given::default()).await;
+                let _ = walk.map_err(Failure::report);
             }
             false => {
                 eprintln!("svolder: run `svolder setup` on a terminal to add the first device")
@@ -271,87 +273,111 @@ fn web_row(
     generated: &Path,
     reported: Option<&WebStatus>,
 ) -> Option<Outcome> {
-    use std::os::unix::fs::PermissionsExt;
-    let running = matches!(
-        reported,
-        Some(WebStatus::Listening { .. } | WebStatus::Failed { .. })
-    );
-    if !web.enabled && !running {
-        return None;
-    }
-    let row = |state, reason: String| {
+    let unread = web.enabled && matches!(reported, Some(WebStatus::Off));
+    let network = !web.listen.ip().is_loopback();
+    let server = ServerRow {
+        check: WEB_UI,
+        enabled: web.enabled,
+        listen: web.listen,
+        open: web.auth == WebAuth::None,
+        token_file: web.token_file.as_deref(),
+        generated,
+        env_token,
+        running: match reported {
+            Some(WebStatus::Failed { listen, error }) => Some(Err((*listen, error))),
+            Some(status @ WebStatus::Listening { .. }) => {
+                Some(Ok(status.line().trim_start_matches("web: ").to_string()))
+            }
+            _ => None,
+        },
+    };
+    server.outcome([
+        unread.then_some((State::Warn, UNREAD)),
+        network.then_some((State::Note, PLAIN_HTTP)),
+    ])
+}
+
+/// What a web UI off loopback is told.
+const PLAIN_HTTP: &str = "served over plain HTTP on your network: anyone who can watch it can \
+     copy a sign-in; a TLS proxy in front closes that";
+
+/// What a section that is on is told while the daemon answers that its server is off.
+const UNREAD: &str =
+    "on in the config, but the daemon has not read it: svolder daemon restart (or SIGHUP)";
+
+/// One of the daemon's servers, the web UI or the MCP server, as its row looks at it.
+struct ServerRow<'a> {
+    check: &'static str,
+    enabled: bool,
+    listen: SocketAddr,
+    /// Whether it lets anyone in (`auth = "none"`).
+    open: bool,
+    token_file: Option<&'a str>,
+    /// Where the token is kept when the config names no file.
+    generated: &'a Path,
+    env_token: bool,
+    /// Where the daemon says it serves, or where it could not listen and why; `None` when the
+    /// daemon says neither.
+    running: Option<Result<String, (SocketAddr, &'a String)>>,
+}
+
+impl ServerRow<'_> {
+    /// The row, with none for a server that is off: what keeps it from serving safely, else the
+    /// first of `remarks` that applies, else how it stands.
+    fn outcome(&self, remarks: [Option<(State, &str)>; 2]) -> Option<Outcome> {
+        if !self.enabled && self.running.is_none() {
+            return None;
+        }
+        let remark = remarks.into_iter().flatten().next();
+        let (state, reason) = match (self.fault(), remark, &self.running) {
+            (Some(words), ..) => (State::Fail, words),
+            (None, Some((state, words)), _) => (state, words.to_string()),
+            (None, None, Some(Ok(line))) => (State::Pass, line.clone()),
+            _ => (
+                State::Note,
+                format!(
+                    "on in the config, on {}; the daemon is not asked",
+                    self.listen
+                ),
+            ),
+        };
         Some(Outcome {
-            check: WEB_UI,
+            check: self.check,
             state,
             reason,
             fix: None,
         })
-    };
-    if let Some(WebStatus::Failed { listen, error }) = reported {
-        return row(State::Fail, format!("cannot listen on {listen}: {error}"));
     }
-    if web.enabled && web.auth == WebAuth::None && !web.listen.ip().is_loopback() {
-        return row(
-            State::Fail,
-            format!(
-                "{} is not a loopback address and auth is \"none\"",
-                web.listen
-            ),
-        );
-    }
-    if web.enabled && web.auth == WebAuth::Token && !env_token {
-        let file = web
-            .token_file
-            .as_deref()
-            .map(Path::new)
-            .unwrap_or(generated);
-        match std::fs::metadata(file) {
-            Ok(meta) if meta.permissions().mode() & 0o077 != 0 => {
-                return row(
-                    State::Fail,
-                    format!(
-                        "the token file {} has mode {:04o}; chmod 600 it",
-                        file.display(),
-                        meta.permissions().mode() & 0o777
-                    ),
-                );
-            }
-            Err(e) if web.token_file.is_some() => {
-                return row(
-                    State::Fail,
-                    format!("the token file {}: {e}", file.display()),
-                );
-            }
-            _ => {}
+
+    /// Why it does not serve, or would serve someone it should not.
+    fn fault(&self) -> Option<String> {
+        use std::os::unix::fs::PermissionsExt;
+
+        if let Some(Err((listen, error))) = &self.running {
+            return Some(format!("cannot listen on {listen}: {error}"));
         }
-    }
-    if web.enabled && matches!(reported, Some(WebStatus::Off)) {
-        return row(
-            State::Warn,
-            "on in the config, but the daemon has not read it: svolder daemon restart (or SIGHUP)"
-                .to_string(),
-        );
-    }
-    if !web.listen.ip().is_loopback() {
-        return row(
-            State::Note,
-            "served over plain HTTP on your network: anyone who can watch it can copy a sign-in; \
-             a TLS proxy in front closes that"
-                .to_string(),
-        );
-    }
-    match reported {
-        Some(status @ WebStatus::Listening { .. }) => row(
-            State::Pass,
-            status.line().trim_start_matches("web: ").to_string(),
-        ),
-        _ => row(
-            State::Note,
-            format!(
-                "on in the config, on {}; the daemon is not asked",
-                web.listen
-            ),
-        ),
+        if self.enabled && self.open && !self.listen.ip().is_loopback() {
+            return Some(format!(
+                "{} is not a loopback address and auth is \"none\"",
+                self.listen
+            ));
+        }
+        if !self.enabled || self.open || self.env_token {
+            return None;
+        }
+        let file = self.token_file.map_or(self.generated, Path::new);
+        match std::fs::metadata(file) {
+            Ok(meta) if meta.permissions().mode() & 0o077 != 0 => Some(format!(
+                "the token file {} has mode {:04o}; chmod 600 it",
+                file.display(),
+                meta.permissions().mode() & 0o777
+            )),
+            Err(e) if self.token_file.is_some() => {
+                Some(format!("the token file {}: {e}", file.display()))
+            }
+            // A generated token not made yet is made by the daemon's first start.
+            _ => None,
+        }
     }
 }
 
@@ -422,11 +448,7 @@ fn mqtt_row(
             State::Note,
             mqtt_line(status).trim_start_matches("mqtt: ").to_string(),
         ),
-        Some(MqttStatus::Off) if mqtt.enabled => row(
-            State::Warn,
-            "on in the config, but the daemon has not read it: svolder daemon restart (or SIGHUP)"
-                .to_string(),
-        ),
+        Some(MqttStatus::Off) if mqtt.enabled => row(State::Warn, UNREAD.to_string()),
         _ => row(
             State::Note,
             format!(
@@ -452,90 +474,41 @@ fn mcp_row(
     generated: &Path,
     reported: Option<&McpStatus>,
 ) -> Option<Outcome> {
-    use std::os::unix::fs::PermissionsExt;
-
-    let running = matches!(
-        reported,
-        Some(McpStatus::Listening { .. } | McpStatus::Failed { .. })
-    );
-    if !mcp.enabled && !running {
-        return None;
-    }
-    let row = |state, reason: String| {
-        Some(Outcome {
-            check: MCP_SERVER,
-            state,
-            reason,
-            fix: None,
-        })
-    };
-    if let Some(McpStatus::Failed { listen, error }) = reported {
-        return row(State::Fail, format!("cannot listen on {listen}: {error}"));
-    }
-    if mcp.enabled
-        && mcp.auth == svolder_ipc::config::McpAuth::None
-        && !mcp.listen.ip().is_loopback()
-    {
-        return row(
-            State::Fail,
-            format!(
-                "{} is not a loopback address and auth is \"none\"",
-                mcp.listen
-            ),
-        );
-    }
-    if mcp.enabled && mcp.auth == svolder_ipc::config::McpAuth::Token && !env_token {
-        let file = mcp
-            .token_file
-            .as_deref()
-            .map(Path::new)
-            .unwrap_or(generated);
-        match std::fs::metadata(file) {
-            Ok(meta) if meta.permissions().mode() & 0o077 != 0 => {
-                return row(
-                    State::Fail,
-                    format!(
-                        "the token file {} has mode {:04o}; chmod 600 it",
-                        file.display(),
-                        meta.permissions().mode() & 0o777
-                    ),
-                );
-            }
-            Err(e) if mcp.token_file.is_some() => {
-                return row(
-                    State::Fail,
-                    format!("the token file {}: {e}", file.display()),
-                );
-            }
-            // A generated token not made yet is made by the daemon's first start.
-            _ => {}
-        }
-    }
     // A model that can write should have a ceiling on the volume it can set.
-    if mcp.enabled && mcp.writes && mcp.max_volume_db.is_none() {
-        return row(
-            State::Warn,
-            "writes are on and max_volume_db is not set, so a model may set any volume once the user agrees; set [mcp] max_volume_db to a ceiling".to_string(),
-        );
-    }
-    match reported {
-        Some(status @ McpStatus::Listening { .. }) => row(
-            State::Pass,
-            status.line().trim_start_matches("mcp: ").to_string(),
-        ),
-        Some(McpStatus::Off) if mcp.enabled => row(
-            State::Warn,
-            "on in the config, but the daemon has not read it: svolder daemon restart (or SIGHUP)"
-                .to_string(),
-        ),
-        _ => row(
-            State::Note,
-            format!(
-                "on in the config, on {}; the daemon is not asked",
-                mcp.listen
-            ),
-        ),
-    }
+    let no_ceiling = mcp.enabled && mcp.writes && mcp.max_volume_db.is_none();
+    let unread = mcp.enabled && matches!(reported, Some(McpStatus::Off));
+    let server = ServerRow {
+        check: MCP_SERVER,
+        enabled: mcp.enabled,
+        listen: mcp.listen,
+        open: mcp.auth == McpAuth::None,
+        token_file: mcp.token_file.as_deref(),
+        generated,
+        env_token,
+        running: match reported {
+            Some(McpStatus::Failed { listen, error }) => Some(Err((*listen, error))),
+            Some(status @ McpStatus::Listening { .. }) => {
+                Some(Ok(status.line().trim_start_matches("mcp: ").to_string()))
+            }
+            _ => None,
+        },
+    };
+    server.outcome([
+        no_ceiling.then_some((State::Warn, NO_CEILING)),
+        unread.then_some((State::Warn, UNREAD)),
+    ])
+}
+
+/// What an MCP server that writes with no `max_volume_db` is told.
+const NO_CEILING: &str = "writes are on and max_volume_db is not set, so a model may set any \
+     volume once the user agrees; set [mcp] max_volume_db to a ceiling";
+
+/// Make `row` at least a warning and give it `words`, after the reason it was one already.
+fn worsen(row: &mut Outcome, words: String) {
+    (row.state, row.reason) = match row.state {
+        State::Pass | State::Note => (State::Warn, words),
+        State::Warn | State::Fail => (row.state, format!("{}; {words}", row.reason)),
+    };
 }
 
 /// Grade the daemon check for the version of the daemon that answers: a version other than this
@@ -549,14 +522,7 @@ fn grade_daemon_version(outcomes: &mut [Outcome], daemon: &str) {
     let Some(row) = outcomes.iter_mut().find(|o| o.check == checks::DAEMON) else {
         return;
     };
-    let words = skew.words(daemon, OWN_VERSION);
-    row.reason = match row.state {
-        State::Pass | State::Note => words,
-        State::Warn | State::Fail => format!("{}; {words}", row.reason),
-    };
-    if matches!(row.state, State::Pass | State::Note) {
-        row.state = State::Warn;
-    }
+    worsen(row, skew.words(daemon, OWN_VERSION));
     if row.fix.is_none() && skew == daemon_version::Skew::Older {
         row.fix = Some(Fix {
             command: daemon_version::RESTART_COMMAND.to_string(),
@@ -588,13 +554,7 @@ fn grade_config_changed(outcomes: &mut [Outcome], words: Option<String>, missing
     let Some(row) = outcomes.iter_mut().find(|o| o.check == checks::DAEMON) else {
         return;
     };
-    row.reason = match row.state {
-        State::Pass | State::Note => words,
-        State::Warn | State::Fail => format!("{}; {words}", row.reason),
-    };
-    if matches!(row.state, State::Pass | State::Note) {
-        row.state = State::Warn;
-    }
+    worsen(row, words);
     if row.fix.is_none() && !missing {
         row.fix = Some(Fix {
             command: daemon_version::RELOAD_COMMAND.to_string(),

@@ -17,19 +17,13 @@ import gridFill, { gridInk } from '../../../bins/svolderd/web/themes/voidgarden/
 import { GRID_SURFACES, wireMaterial } from '../../../bins/svolderd/web/themes/voidgarden/tsl/grid.js';
 import { debugOf } from '../../../bins/svolderd/web/themes/voidgarden/debug.js';
 import { terrainNodes, createTerrain } from '../../../bins/svolderd/web/themes/voidgarden/layers/land.js';
+import { cases, n } from './tally.mjs';
 
 const WEB = '../../../bins/svolderd/web/themes/voidgarden/';
 const T0 = await import(`${WEB}vendor/three.webgpu.js`);
 const S = await import(`${WEB}vendor/three.tsl.js`);
 
-let n = 0;
-const only = process.argv[2];
-const ok = async (name, fn) => {
-  if (only && !name.includes(only)) return;
-  await fn();
-  n++;
-  console.log('ok', name);
-};
+const { okLater: ok } = cases(process.argv[2]);
 const read = (f) => readFileSync(new URL(WEB + f, import.meta.url), 'utf8');
 const settle = () => new Promise((resolve) => { setImmediate(resolve); });
 

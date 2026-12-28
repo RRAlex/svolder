@@ -3,7 +3,8 @@
 // Node harness for core/list.js, the panel of options next to a chip or a word that opens one: the
 // classes passed are the ones drawn, the opener's `aria-expanded` follows it, a tap or Enter on an
 // option chooses (the list closes first), a press outside closes it, one list at a time, the place
-// is under the opener or, with `auto`, over it in the lower half of the box, and the keys are handed
+// is under the opener or, with `auto`, over it in the lower half of the box (and in a popup's page
+// pane, which scrolls), and the keys are handed
 // in (`key`, `listen`, a modal of the real stack). jsdom lays nothing out: the harness gives the
 // elements their boxes. Needs jsdom (apt `node-jsdom`). Run: node core-list.mjs
 import assert from 'node:assert/strict';

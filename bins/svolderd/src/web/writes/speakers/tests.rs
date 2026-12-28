@@ -11,14 +11,13 @@ use std::time::Duration;
 
 use futures::StreamExt;
 use svolder_autoeq::test_server::{Reply, Server};
-use svolder_ipc::config::{WebConfig, WebGuest};
 use svolder_ipc::{Event, JobState, Request, SpeakersOp};
 use svolder_speakers::{Client, Limits, Store, wav};
 
 use super::*;
-use crate::fleet::DaemonFleet;
+use crate::fleet::{DaemonFleet, Fleet};
 use crate::handler::Daemon;
-use crate::web::test_support::{Code, call, open, post, web, web_with};
+use crate::web::test_support::{Code, call, guest_page, json, open, post, read_only_page, web};
 
 /// A daemon with no device whose speakers live in `dir`, and the fleet that reaches it.
 struct Rig {
@@ -126,10 +125,6 @@ fn walk(dir: &std::path::Path) -> Vec<std::ffi::OsString> {
         }
     }
     found
-}
-
-fn json(body: &str) -> serde_json::Value {
-    serde_json::from_str(body).unwrap_or_else(|e| panic!("{body}: {e}"))
 }
 
 fn base64(bytes: &[u8]) -> String {
@@ -305,23 +300,8 @@ async fn a_path_in_the_import_body_is_refused_and_the_daemon_reads_no_file_of_th
 async fn only_a_signed_in_writer_reaches_the_sets() {
     let server = Server::start(|_| Reply::Status(404));
     let rig = Rig::new(Some(server.url.clone()));
-    let token = "a-test-token-0123456789abcdefghijklmn";
-    let guests = web_with(
-        WebConfig {
-            enabled: true,
-            guest: WebGuest::Read,
-            ..WebConfig::default()
-        },
-        Arc::clone(&rig.fleet),
-        Some(token),
-    );
-    let read_only = web(
-        WebConfig {
-            writes: false,
-            ..open()
-        },
-        Arc::clone(&rig.fleet),
-    );
+    let guests = guest_page(Arc::clone(&rig.fleet));
+    let read_only = read_only_page(Arc::clone(&rig.fleet));
     for path in ["catalogue", "fetch", "import", "forget"] {
         let url = format!("/api/v1/speakers/{path}");
         assert_eq!(
@@ -437,23 +417,8 @@ async fn the_job_is_cancelled_when_the_client_goes() {
 async fn only_a_writer_may_send_a_large_import_body() {
     let _turn = IMPORTS.lock().await;
     let rig = Rig::new(None);
-    let token = "a-test-token-0123456789abcdefghijklmn";
-    let signed_out = web_with(
-        WebConfig {
-            enabled: true,
-            guest: WebGuest::Read,
-            ..WebConfig::default()
-        },
-        Arc::clone(&rig.fleet),
-        Some(token),
-    );
-    let read_only = web(
-        WebConfig {
-            writes: false,
-            ..open()
-        },
-        Arc::clone(&rig.fleet),
-    );
+    let signed_out = guest_page(Arc::clone(&rig.fleet));
+    let read_only = read_only_page(Arc::clone(&rig.fleet));
     let large = format!(r#"{{"data":"{}"}}"#, "QUJD".repeat(8 * 1024));
     assert!(large.len() > crate::web::auth::MAX_BODY);
     for page in [&signed_out, &read_only] {
@@ -464,6 +429,34 @@ async fn only_a_writer_may_send_a_large_import_body() {
     let writer = web(open(), Arc::clone(&rig.fleet));
     let reply = call(&writer, post("/api/v1/speakers/import", &large)).await;
     assert_eq!(reply.status, Code::UNPROCESSABLE_ENTITY, "{}", reply.body);
+}
+
+/// An import says what is wrong with a body it does not take.
+#[tokio::test]
+async fn an_import_says_what_is_wrong_with_its_body() {
+    let _turn = IMPORTS.lock().await;
+    let rig = Rig::new(None);
+    let web = web(open(), Arc::clone(&rig.fleet));
+    for (body, why) in [
+        ("nope", "expected ident at line 1 column 2"),
+        ("", "missing field `data` at line 1 column 2"),
+        (
+            r#"{"nothing":true}"#,
+            "unknown field `nothing`, expected one of `data`, `label`, `room` at line 1 column 10",
+        ),
+        (
+            r#"{"data":"!!!"}"#,
+            "data is base64 of a file of at most 32 MiB",
+        ),
+    ] {
+        let reply = call(&web, post("/api/v1/speakers/import", body)).await;
+        let said = format!(r#"{{"error":"the body is not what this takes: {why}"}}"#);
+        assert_eq!(
+            (reply.status, reply.body),
+            (Code::BAD_REQUEST, said),
+            "{body}"
+        );
+    }
 }
 
 /// At most two large imports are read at once; a third is refused at once, before its body.

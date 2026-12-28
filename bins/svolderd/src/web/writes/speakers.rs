@@ -5,26 +5,19 @@
 //! the daemon's `speakers` request ([`SpeakersOp`]), sent through the fleet as the socket would
 //! send it, and the route answers once: `catalogue` with the sets
 //! ([`svolder_ipc::SpeakersCatalogue`]), `fetch` and `import` with the saved set
-//! ([`svolder_ipc::SpeakersSaved`]), `forget` with `{"id"}`.
-//!
-//! `fetch` and `import` are jobs in the daemon. A route that starts one follows it inside the
-//! daemon's own stream and waits for its end, no longer than [`WAIT_MAX`], and cancels the job
-//! when the HTTP client goes (the handler's future is dropped) or the wait runs out; no event
-//! reaches the page.
+//! ([`svolder_ipc::SpeakersSaved`]), `forget` with `{"id"}`. `fetch` and `import` are jobs in the
+//! daemon, each followed to its end ([`super::jobs`]).
 //!
 //! `import` takes the file in the body as base64 (`{"data", "label"?, "room"?}`, the file at most
-//! [`IMPORT_FILE_MAX`] bytes; a larger file imports with the CLI): the route puts it in a private
-//! temporary file under the daemon's own speakers directory (`.import`, asked of the daemon, swept
-//! when it starts) that the
-//! daemon reads, and removes that when the job ends. Decoding and writing run on a blocking thread,
-//! and the body is dropped as soon as it is decoded. The body never names a
-//! path: a page never makes the daemon read a file of its own choosing.
+//! [`IMPORT_FILE_MAX`] bytes; a larger file imports with the CLI). The route puts it in a private
+//! temporary file under the daemon's own speakers directory (`.import`, swept when the daemon
+//! starts) that the daemon reads, and removes that when the job ends. The body never names a path:
+//! a page never makes the daemon read a file of its own choosing.
 //!
 //! Every route is a signed-in writer's, the catalogue included: a guest never makes the daemon
 //! reach the internet or the disk. A guest is refused 401, a page with `[web] writes` off 403.
-//! A refusal is `{"error": words, "reason": word}` under `router::status_of`: 404 for `missing`
-//! and `not_listed`, 409 for `busy`, 422 for `invalid`, 502 for `unreachable`. A body that is not
-//! what a route takes is a 400.
+//! A refusal is `{"error": words, "reason": word}` under the status `router::status_of` gives it. A
+//! body that is not what a route takes is a 400.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -33,18 +26,14 @@ use axum::Router;
 use axum::extract::State;
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
-use futures::StreamExt;
 use hyper::{HeaderMap, StatusCode};
 use serde::{Deserialize, Serialize};
-use svolder_ipc::{
-    CODE_USAGE, Event, JobId, JobState, Request, Response as Answer, SpeakersOp, SpeakersRoom,
-    SpeakersSet,
-};
+use svolder_ipc::{Event, Request, Response as Answer, SpeakersOp, SpeakersRoom, SpeakersSet};
 
-use super::writer;
-use crate::fleet::Fleet;
+use super::jobs::Jobs;
+use super::{at_most, writer};
 use crate::web::Web;
-use crate::web::router::{error, refusal};
+use crate::web::router::{Answered, bad_body, error, parse, refusal};
 
 /// The most a file may be to import through the page, in bytes.
 pub(crate) const IMPORT_FILE_MAX: usize = 32 * 1024 * 1024;
@@ -64,8 +53,21 @@ pub(crate) const IMPORT_BODY_TIMEOUT: Duration = Duration::from_secs(60);
 /// The longest body a route but the import reads.
 const BODY_MAX: usize = 4 * 1024;
 
-/// The longest a route waits for a job: the download's 120 s and the conversion, with room.
-const WAIT_MAX: Duration = Duration::from_secs(170);
+/// The speakers' jobs. The longest wait is the download's 120 s and the conversion, with room.
+const JOBS: Jobs = Jobs {
+    follow: Request::Speakers {
+        op: SpeakersOp::Follow,
+    },
+    cancel: |job| Request::Speakers {
+        op: SpeakersOp::Cancel { job },
+    },
+    event: |event| match event {
+        Event::Speakers(event) => Some(event),
+        _ => None,
+    },
+    wait: Duration::from_secs(170),
+    too_long: "the speakers job took too long and was cancelled",
+};
 
 static IMPORT_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(IMPORTS_AT_ONCE);
 
@@ -94,107 +96,11 @@ pub(super) fn routes() -> Router<Web> {
         )
 }
 
-/// The body as the JSON object `T`, or a 400 that names the key at fault, or a 413.
-#[allow(
-    clippy::result_large_err,
-    reason = "the refusal is the answer the handler returns as it is"
-)]
-fn parsed<T: for<'de> Deserialize<'de>>(body: &[u8], most: usize) -> Result<T, Response> {
-    if body.len() > most {
-        return Err(error(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            format!("this request's body is at most {} KiB", most / 1024),
-        ));
-    }
-    let body = if body.is_empty() { b"{}" } else { body };
-    serde_json::from_slice(body).map_err(|e| {
-        error(
-            StatusCode::BAD_REQUEST,
-            format!("the body is not what this takes: {e}"),
-        )
-    })
-}
-
-/// Cancels a job when dropped while armed: the HTTP client went before the job ended.
-struct CancelOnDrop {
-    fleet: Arc<dyn Fleet>,
-    job: JobId,
-    armed: bool,
-}
-
-impl Drop for CancelOnDrop {
-    fn drop(&mut self) {
-        if !self.armed {
-            return;
-        }
-        let (fleet, job) = (Arc::clone(&self.fleet), self.job);
-        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            runtime.spawn(async move {
-                let _ = fleet
-                    .request(Request::Speakers {
-                        op: SpeakersOp::Cancel { job },
-                    })
-                    .await;
-            });
-        }
-    }
-}
-
-/// Start the job `op` asks for, wait for its end, and answer its result as JSON.
-async fn run_job(web: &Web, op: SpeakersOp) -> Response {
-    let job = match web.fleet.request(Request::Speakers { op }).await {
-        Answer::Job { job } => job,
-        other => return refusal(other),
-    };
-    let mut guard = CancelOnDrop {
-        fleet: Arc::clone(&web.fleet),
-        job,
-        armed: true,
-    };
-    let mut events = match web
-        .fleet
-        .stream(Request::Speakers {
-            op: SpeakersOp::Follow,
-        })
-        .await
-    {
-        Ok(events) => events,
-        Err(refused) => return refusal(*refused),
-    };
-    let ended = tokio::time::timeout(WAIT_MAX, async {
-        while let Some(event) = events.next().await {
-            if let Event::Speakers(event) = event
-                && event.job == job
-                && event.state.is_final()
-            {
-                return Some(event.state);
-            }
-        }
-        None
-    })
-    .await;
-    match ended {
-        Ok(Some(JobState::Done { payload })) => {
-            guard.armed = false;
-            axum::Json(saved_payload(payload)).into_response()
-        }
-        Ok(Some(JobState::Failed { message, reason })) => {
-            guard.armed = false;
-            refusal(Answer::error(CODE_USAGE, message).with_reason(reason))
-        }
-        Ok(Some(_)) => {
-            guard.armed = false;
-            error(
-                StatusCode::CONFLICT,
-                "the job was cancelled: another client stopped it, or the daemon is stopping",
-            )
-        }
-        Ok(None) => error(StatusCode::BAD_GATEWAY, "the daemon's job stream ended"),
-        Err(_) => error(
-            StatusCode::GATEWAY_TIMEOUT,
-            "the speakers job took too long and was cancelled",
-        ),
-    }
+/// The body, `{}` when it is empty, as the JSON object `T`, or a 400 that names the key at fault, or
+/// a 413.
+fn parsed<T: serde::de::DeserializeOwned>(body: &[u8], most: usize) -> Result<T, Response> {
+    at_most(body, most)?;
+    parse(if body.is_empty() { b"{}" } else { body })
 }
 
 /// A set as the page is given it: the set, and the words of its choice and its technical term
@@ -264,17 +170,13 @@ async fn catalogue(
     State(web): State<Web>,
     headers: HeaderMap,
     body: axum::body::Bytes,
-) -> Response {
-    if let Err(refused) = writer(&web, &headers) {
-        return refused;
-    }
-    if let Err(refused) = parsed::<serde::de::IgnoredAny>(&body, BODY_MAX) {
-        return refused;
-    }
+) -> Answered {
+    writer(&web, &headers)?;
+    parsed::<serde::de::IgnoredAny>(&body, BODY_MAX)?;
     let op = SpeakersOp::Catalogue;
     match web.fleet.request(Request::Speakers { op }).await {
-        Answer::SpeakersCatalogue(found) => axum::Json(Catalogue::of(*found)).into_response(),
-        other => refusal(other),
+        Answer::SpeakersCatalogue(found) => Ok(axum::Json(Catalogue::of(*found)).into_response()),
+        other => Err(refusal(other)),
     }
 }
 
@@ -285,25 +187,18 @@ struct Named {
 }
 
 /// Fetch a catalogue set.
-async fn fetch(State(web): State<Web>, headers: HeaderMap, body: axum::body::Bytes) -> Response {
-    if let Err(refused) = writer(&web, &headers) {
-        return refused;
-    }
-    match parsed::<Named>(&body, BODY_MAX) {
-        Ok(Named { id }) => run_job(&web, SpeakersOp::Fetch { id }).await,
-        Err(refused) => refused,
-    }
+async fn fetch(State(web): State<Web>, headers: HeaderMap, body: axum::body::Bytes) -> Answered {
+    writer(&web, &headers)?;
+    let Named { id } = parsed(&body, BODY_MAX)?;
+    let op = SpeakersOp::Fetch { id };
+    let saved = JOBS.run(&web, Request::Speakers { op }).await?;
+    Ok(axum::Json(saved_payload(saved)).into_response())
 }
 
 /// Remove a set.
-async fn forget(State(web): State<Web>, headers: HeaderMap, body: axum::body::Bytes) -> Response {
-    if let Err(refused) = writer(&web, &headers) {
-        return refused;
-    }
-    let Named { id } = match parsed(&body, BODY_MAX) {
-        Ok(named) => named,
-        Err(refused) => return refused,
-    };
+async fn forget(State(web): State<Web>, headers: HeaderMap, body: axum::body::Bytes) -> Answered {
+    writer(&web, &headers)?;
+    let Named { id } = parsed(&body, BODY_MAX)?;
     match web
         .fleet
         .request(Request::Speakers {
@@ -311,8 +206,8 @@ async fn forget(State(web): State<Web>, headers: HeaderMap, body: axum::body::By
         })
         .await
     {
-        Answer::Ack => axum::Json(serde_json::json!({ "id": id })).into_response(),
-        other => refusal(other),
+        Answer::Ack => Ok(axum::Json(serde_json::json!({ "id": id })).into_response()),
+        other => Err(refusal(other)),
     }
 }
 
@@ -370,16 +265,10 @@ async fn import(
     headers: HeaderMap,
     permit: Option<axum::Extension<Arc<tokio::sync::SemaphorePermit<'static>>>>,
     body: axum::body::Bytes,
-) -> Response {
-    if let Err(refused) = writer(&web, &headers) {
-        return refused;
-    }
-    let parsed_body = parsed::<Upload>(&body, IMPORT_BODY_MAX);
+) -> Answered {
+    writer(&web, &headers)?;
+    let Upload { data, label, room } = parsed(&body, IMPORT_BODY_MAX)?;
     drop(body);
-    let Upload { data, label, room } = match parsed_body {
-        Ok(upload) => upload,
-        Err(refused) => return refused,
-    };
     // Where the daemon keeps what waits to be read: under its own store, never the process's
     // state home.
     let dir = match web
@@ -390,7 +279,7 @@ async fn import(
         .await
     {
         Answer::SpeakersImportDir { path } => std::path::PathBuf::from(path),
-        other => return refusal(other),
+        other => return Err(refusal(other)),
     };
     // Decoding and the write of megabytes are blocking work.
     let written = tokio::task::spawn_blocking(move || {
@@ -404,25 +293,22 @@ async fn import(
     let temp = match written {
         Ok(Some(Ok(temp))) => temp,
         Ok(Some(Err(e))) => {
-            return error(
+            return Err(error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 format!("the file could not be handed to the daemon: {e}"),
-            );
+            ));
         }
         Ok(None) => {
-            return error(
-                StatusCode::BAD_REQUEST,
-                format!(
-                    "the body is not what this takes: data is base64 of a file of at most {} MiB",
-                    IMPORT_FILE_MAX / (1024 * 1024)
-                ),
-            );
+            return Err(bad_body(format!(
+                "data is base64 of a file of at most {} MiB",
+                IMPORT_FILE_MAX / (1024 * 1024)
+            )));
         }
         Err(_) => {
-            return error(
+            return Err(error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "the file could not be handed to the daemon",
-            );
+            ));
         }
     };
     let op = SpeakersOp::Import {
@@ -432,9 +318,9 @@ async fn import(
         room,
     };
     // The temporary file lives until the job has ended (the route waits for it).
-    let answered = run_job(&web, op).await;
+    let saved = JOBS.run(&web, Request::Speakers { op }).await;
     drop(temp);
-    answered
+    Ok(axum::Json(saved_payload(saved?)).into_response())
 }
 
 /// `text` as base64 in the standard alphabet, padded or not; none for any other character.

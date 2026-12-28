@@ -20,7 +20,7 @@ use std::time::Duration;
 use futures::StreamExt;
 use futures::stream::BoxStream;
 use svolder_ipc::socket::server::{Handler, listen_fds, serve_on};
-use svolder_ipc::{Client, Event, Request, Response};
+use svolder_ipc::{Client, Event, Request, Response, VersionInfo};
 
 /// The descriptor a service manager passes the first listening socket on.
 const LISTEN_FDS_START: i32 = 3;
@@ -35,22 +35,10 @@ struct Answering;
 #[async_trait::async_trait]
 impl Handler for Answering {
     async fn handle(&self, _request: Request) -> Response {
-        Response::Version {
+        Response::Version(VersionInfo {
             version: VERSION.to_string(),
-            mqtt: None,
-            mcp: None,
-            config: None,
-            log: None,
-            mcp_token: None,
-            web: None,
-            web_token: None,
-            features: Vec::new(),
-            config_changed: false,
-            config_missing: false,
-            adapter: None,
-            adapter_pinned: false,
-            activity: None,
-        }
+            ..VersionInfo::default()
+        })
     }
 
     async fn subscribe(&self, _device: Option<String>) -> BoxStream<'static, Event> {
@@ -187,7 +175,7 @@ fn the_server_adopts_a_listener_handed_over_by_systemd() {
             .expect("the adopted listener was served within five seconds")
             .expect("a version reply");
         assert!(
-            matches!(&answer, Response::Version { version, .. } if version == VERSION),
+            matches!(&answer, Response::Version(VersionInfo { version, .. }) if version == VERSION),
             "got {answer:?}"
         );
 

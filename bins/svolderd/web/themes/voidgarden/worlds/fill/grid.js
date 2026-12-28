@@ -14,7 +14,7 @@
 //               mountains  a wire range on each side, far off
 //             (the horizon's sun, planet and mountains are the world's own backdrop, `horizon:<name>`)
 //   life      `nodes`: glowing nodes standing on the ground along the flight; each beat makes them swell and lights the
-//             pieces' lines (`ink.glow`). Nothing moves at Still or in reduced motion
+//             pieces' lines (`ink.glow`). Nothing moves at Still
 //
 // `gridInk(ctx)` is the one record of the lines' colours (`near`, `far`, `sun` as colour uniforms) and the beat's glow
 // (`glow`): the world writes the colours, the pieces' materials and the nodes read them. It is made once on first use, one

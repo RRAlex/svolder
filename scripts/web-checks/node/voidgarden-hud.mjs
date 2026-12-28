@@ -951,7 +951,7 @@ await ok('the_panels_colours_are_the_scenes_live_palette_and_follow_it', () => {
 await ok('the_panels_three_accents_are_bright_and_differ_in_hue_as_r9_builds_them', () => {
   const base = { hair: 'H', dim: 'D', mid: 'M', ink: 'I' };
   // dark palette colours, as the scene's can be: the accents still come out 55, 63 and 71 % light,
-  // less 12 % (0.41.0: 48, 55 and 62), and the drift at t = 0 leaves the plain hues
+  // less 12 %, and the drift at t = 0 leaves the plain hues
   for (const pair of [['#1b3a2a', '#3a1b2e'], ['#c6f25a', '#e86fb8'], ['#102040', '#402010']]) {
     const k = panelInk(pair, base);
     const parts = [k.c0, k.c1, k.c2].map((c) => /^hsl\((\d+),(\d+)%,(\d+)%\)$/.exec(c).slice(1).map(Number));

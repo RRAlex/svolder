@@ -108,25 +108,16 @@ async fn the_device_list_keeps_the_daemon_s_wait_current_while_it_shows() {
     // What the list starts from: the file's own rows, which say nothing about the links.
     app.devices.rows = vec![DeviceRow::for_test(CANONICAL), DeviceRow::for_test(OTHER)];
     app.screen = crate::tui::app::Screen::Devices;
-    let (recorder, frames) = Recorder::new(SIZE.0, SIZE.1);
-    let mut terminal = Terminal::new(recorder).expect("a test terminal opens");
-    let mut mouse = SpyMouse::default();
     // The daemon's wait moves while the list shows, as a daemon counting down would.
     let moved = tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(500)).await;
         *retry.lock().expect("the wait") = Some(5);
     });
 
-    let end = event_loop(LoopParts {
-        opener: &opener_over(never_opens()),
-        adder: &nothing_to_add(),
-        watching: watching(backend, app, None),
-        terminal: &mut terminal,
-        events: quit_after(RELIST_PERIOD + Duration::from_millis(600)),
-        mouse: &mut mouse,
-        title: &mut title(),
-        look: look(),
-    })
+    let (end, frames) = looped(
+        watching(backend, app, None),
+        quit_after(RELIST_PERIOD + Duration::from_millis(600)),
+    )
     .await;
     moved.await.expect("the wait moved");
 
@@ -156,9 +147,6 @@ async fn a_daemon_restarted_under_the_tui_is_reopened_without_a_key() {
         .reopen(None, None)
         .await
         .expect("the stub daemon answers");
-    let (recorder, frames) = Recorder::new(SIZE.0, SIZE.1);
-    let mut terminal = Terminal::new(recorder).expect("a test terminal opens");
-    let mut mouse = SpyMouse::default();
 
     let restart = async {
         tokio::time::sleep(Duration::from_millis(200)).await;
@@ -168,18 +156,8 @@ async fn a_daemon_restarted_under_the_tui_is_reopened_without_a_key() {
         second.version(env!("CARGO_PKG_VERSION"));
         second
     };
-    let (adder, mut meter) = (nothing_to_add(), title());
-    let (end, second) = tokio::join!(
-        event_loop(LoopParts {
-            opener: &opener,
-            adder: &adder,
-            watching,
-            terminal: &mut terminal,
-            events: quit_after(Duration::from_secs(3)),
-            mouse: &mut mouse,
-            title: &mut meter,
-            look: look()
-        }),
+    let ((end, frames), second) = tokio::join!(
+        looped_over(&opener, watching, quit_after(Duration::from_secs(3))),
         restart
     );
 
@@ -213,9 +191,6 @@ async fn nothing_answering_for_the_wait_says_the_daemon_stopped_and_r_still_reop
         .reopen(None, None)
         .await
         .expect("the stub daemon answers");
-    let (recorder, frames) = Recorder::new(SIZE.0, SIZE.1);
-    let mut terminal = Terminal::new(recorder).expect("a test terminal opens");
-    let mut mouse = SpyMouse::default();
     let script: BoxStream<'static, io::Result<Event>> = Box::pin(
         stream::once(async {
             tokio::time::sleep(Duration::from_millis(2500)).await;
@@ -223,7 +198,6 @@ async fn nothing_answering_for_the_wait_says_the_daemon_stopped_and_r_still_reop
         })
         .chain(quit_after(Duration::from_millis(800))),
     );
-    let (adder, mut meter) = (nothing_to_add(), title());
 
     let restart = async {
         tokio::time::sleep(Duration::from_millis(200)).await;
@@ -231,19 +205,7 @@ async fn nothing_answering_for_the_wait_says_the_daemon_stopped_and_r_still_reop
         tokio::time::sleep(Duration::from_millis(1800)).await;
         stub_daemon_at(socket.clone()).await
     };
-    let (end, second) = tokio::join!(
-        event_loop(LoopParts {
-            opener: &opener,
-            adder: &adder,
-            watching,
-            terminal: &mut terminal,
-            events: script,
-            mouse: &mut mouse,
-            title: &mut meter,
-            look: look()
-        }),
-        restart
-    );
+    let ((end, frames), second) = tokio::join!(looped_over(&opener, watching, script), restart);
 
     assert_eq!(end.code, 0, "{:?}", end.why);
     let frames = drawn(&frames);
@@ -299,17 +261,15 @@ async fn a_daemon_gone_again_after_the_wait_is_a_lost_device_and_the_chain_stays
         scratch_config(),
         ChainCounting(Arc::clone(&walked)),
     );
-    let watching = opener
+    let mut watching = opener
         .reopen_via(None, None, Some(socket.clone()))
         .await
         .expect("the stub daemon answers");
     assert_eq!(walked.load(std::sync::atomic::Ordering::SeqCst), 0);
     daemon.stop().await;
 
-    let flow = daemon_back(true, socket, &opener, watching, &look(), &mut ()).await;
-    let Flow::Continue(watching) = flow else {
-        panic!("the loop ended");
-    };
+    let back = daemon_back(true, socket, &opener, &mut watching, &look(), &mut ()).await;
+    assert!(back.is_ok(), "the loop ended");
     assert_eq!(
         walked.load(std::sync::atomic::Ordering::SeqCst),
         0,
@@ -438,13 +398,11 @@ async fn every_path_that_takes_the_link_down_draws_the_strip_down() {
 #[tokio::test]
 async fn a_daemon_that_does_not_come_back_leaves_the_strip_down() {
     let (backend, _gate, app) = up_since_one_second().await;
-    let watching = super::test_support::watching(backend, app, None);
+    let mut watching = super::test_support::watching(backend, app, None);
     let socket = std::env::temp_dir().join("svolder-no-such.sock");
     let opener = daemon_opener(&socket, Duration::from_millis(10));
-    let flow = daemon_back(false, socket, &opener, watching, &look(), &mut ()).await;
-    let Flow::Continue(watching) = flow else {
-        panic!("the loop ended");
-    };
+    let back = daemon_back(false, socket, &opener, &mut watching, &look(), &mut ()).await;
+    assert!(back.is_ok(), "the loop ended");
     assert_eq!(strip_end(&watching.app, 9_000), Some(0.0));
     watching.close().await;
 }

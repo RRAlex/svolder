@@ -732,7 +732,7 @@ fn the_tube_tool_schema_reads_the_port_table_and_the_words() {
 
 #[tokio::test]
 async fn a_rise_that_cannot_be_measured_asks() {
-    use crate::mcp::tools::host::{Cause, Played, rise_question};
+    use crate::mcp::tools::rise::{Cause, Played, rise_question};
     let mut settings = TubeSettings::default();
     set_corner(&mut settings, 0.0, 0.0, 0.0);
     let before = TubeView {
@@ -764,7 +764,7 @@ async fn a_rise_that_cannot_be_measured_asks() {
 
 #[tokio::test]
 async fn measurements_run_one_after_the_other() {
-    use crate::mcp::tools::host::measured;
+    use crate::mcp::tools::rise::measured;
     use std::sync::atomic::{AtomicUsize, Ordering};
     static RUNNING: AtomicUsize = AtomicUsize::new(0);
     static MOST: AtomicUsize = AtomicUsize::new(0);
@@ -789,9 +789,9 @@ async fn measurements_run_one_after_the_other() {
 /// `get_host` reads for each is the settings' own getter.
 #[test]
 fn the_knobs_words_and_values_come_from_the_shared_tables() {
-    use crate::mcp::tools::host::{tube_definition, tube_json};
+    use crate::mcp::tools::host::views::tube_json;
     use svolder_ipc::host::{TUBE_KNOB_WORDS, tube_knob_words};
-    let tool = tube_definition();
+    let tool = super::schema::definition("set_host_tube", true);
     let schema = serde_json::Value::Object((*tool.input_schema).clone());
     let props = &schema["properties"];
     for words in &TUBE_KNOB_WORDS {
@@ -825,7 +825,7 @@ fn the_knobs_words_and_values_come_from_the_shared_tables() {
 /// A value such as 2.3 reads back as 2.3, not as the `f32`'s widened digits.
 #[test]
 fn the_values_read_back_as_the_shortest_text_of_the_f32() {
-    use crate::mcp::tools::host::tube_json;
+    use crate::mcp::tools::host::views::tube_json;
     let mut settings = TubeSettings::default();
     settings.knobs_mut().amount_db = 2.3;
     settings.imperfections.noise = 2.3;

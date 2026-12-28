@@ -15,57 +15,19 @@
 //   linkWords() -> string | null        the words drawn beside the shown device's name that tell its link
 //                                       state (null when none are drawn)
 
+import {
+  choose, controlIn, flip, insist, inView, one, q, settle, stateOf, stepTo, tap as press,
+} from '../../core/driver-hands.js';
 import { ember } from './bind.js';
-
-/** The attribute-selector form of `text`. */
-const q = (text) => CSS.escape(String(text));
-
-/** The next frame, and a moment for the handlers a click starts to run. */
-const settle = () => new Promise((resolve) => {
-  requestAnimationFrame(() => setTimeout(resolve, 30));
-});
 
 /** The device the page shows. */
 const device = () => ember.core.model.device();
 
-/** Whether `element` takes room on the page: not hidden by a closed fold or `display: none`. */
-function taken(element) {
-  if (!element?.isConnected) return false;
-  if (typeof element.checkVisibility === 'function' && !element.checkVisibility()) return false;
-  const box = element.getBoundingClientRect();
-  return box.width > 0 && box.height > 0;
-}
-
-/** Whether `element` is inside the box of the scrolling table it is in (a row under its fade is
- * not seen), or is in none. */
-function unclipped(element) {
-  const box = element.closest('.pscroll');
-  if (!box) return true;
-  const inside = element.getBoundingClientRect();
-  const frame = box.getBoundingClientRect();
-  return inside.top >= frame.top - 1 && inside.bottom <= frame.bottom + 1;
-}
-
-/** Whether `element` is on the screen now (at least a part of it is in the window). */
-function onScreen(element) {
-  const box = element.getBoundingClientRect();
-  return box.bottom > 0 && box.right > 0 && box.top < innerHeight && box.left < innerWidth;
-}
-
 /** The first of `selectors` that is on the page. */
-const first = (...selectors) => selectors.map((s) => document.querySelector(s)).find(Boolean)
-  ?? null;
+const first = (...selectors) => selectors.map(one).find(Boolean) ?? null;
 
 /** What a control key stands for in the shown device's model. */
-function controlOf(key) {
-  const dev = device();
-  if (dev?.volume && key === dev.volume.key) return { kind: 'volume' };
-  if (dev?.volume && key === dev.volume.mute) return { kind: 'mute' };
-  if (dev?.power && key === dev.power.key) return { kind: 'power' };
-  const found = [...(dev?.controls ?? []), ...(dev?.power?.toggles ?? []),
-    ...(dev?.power?.readouts ?? [])].find((control) => control.key === key);
-  return found ? { kind: found.kind, control: found } : null;
-}
+const controlOf = (name) => controlIn(device(), name);
 
 /** The element a computer target is, as the page draws it, or nothing. */
 function findComputer(target) {
@@ -131,11 +93,6 @@ function find(target) {
 /** The cover of the track, the one fact the Now playing card shows. */
 const COVER = '#part-playing .np-cover img';
 
-/** A click on `element`, as a press of its button or a key's click on it. */
-function press(element) {
-  element.click();
-}
-
 /** A key press on `element`. */
 function key(element, name) {
   element.dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true }));
@@ -148,21 +105,13 @@ function levelNow(target) {
   return dev.controls.find((control) => control.key === target.control)?.raw ?? null;
 }
 
-/** Move a level to `raw` by single steps (the arrow keys of a slider, the buttons of the volume),
- * each one waiting for the page to show the one before. */
-async function toward(target, raw) {
+/** Move a level to `raw` by single steps: the arrow keys of a slider, the buttons of the volume. */
+function toward(target, raw) {
   const volume = controlOf(target.control)?.kind === 'volume';
-  for (let n = 0; n < 40; n++) {
-    const now = levelNow(target);
-    if (now === null || now === raw) return;
-    const up = raw > now;
-    if (volume) press(document.querySelector(`sv-knob .step[data-step="${up ? 1 : -1}"]`));
+  return stepTo(() => levelNow(target), raw, (up) => {
+    if (volume) press(one(`sv-knob .step[data-step="${up ? 1 : -1}"]`));
     else key(find(target), up ? 'ArrowRight' : 'ArrowLeft');
-    for (let wait = 0; wait < 40 && levelNow(target) === now; wait++) {
-      await new Promise((resolve) => setTimeout(resolve, 50));
-    }
-    if (levelNow(target) === now) return;
-  }
+  });
 }
 
 /** Open the band's editor, as a click on its row does; the editor's stepper of `param`. */
@@ -188,33 +137,17 @@ async function typeBand(stepper, value) {
 /** Bring `target` (a control or a fact) into view and say whether it is there to be seen: the
  * element is looked for again after the scroll, which a redrawn part may have replaced. */
 async function seen(target) {
-  if (target === 'Cover') {
-    document.querySelector(COVER)?.scrollIntoView({ block: 'center' });
-    await settle();
-    const img = document.querySelector(COVER);
-    return Boolean(img) && taken(img) && onScreen(img);
-  }
+  if (target === 'Cover') return inView(() => one(COVER));
   // the device's facts are the Devices popup's, drawn by the core: the core's driver answers them
   if (typeof target === 'string') return false;
   if ('band' in target) {
     // The band's row shows the band; a person opens its editor to see the parameter.
-    find(target)?.scrollIntoView({ block: 'center' });
-    await settle();
-    if (!find(target) || !taken(find(target)) || !onScreen(find(target))) return false;
+    if (!await inView(() => find(target))) return false;
     await editor(target.band, target.param);
-    const stepper = document.querySelector(
-      `#part-bands .bedit .stp[data-param="${q(target.param)}"]`,
-    );
-    stepper?.scrollIntoView({ block: 'center' });
-    await settle();
-    const now = document.querySelector(`#part-bands .bedit .stp[data-param="${q(target.param)}"]`)
-      ?? find(target);
-    return taken(now) && onScreen(now);
+    const stepper = `#part-bands .bedit .stp[data-param="${q(target.param)}"]`;
+    return inView(() => one(stepper) ?? find(target));
   }
-  find(target)?.scrollIntoView({ block: 'center' });
-  await settle();
-  const element = find(target);
-  return Boolean(element) && taken(element) && onScreen(element) && unclipped(element);
+  return inView(() => find(target), '.pscroll');
 }
 
 /** The words that say a loudness stepper's direction. */
@@ -236,28 +169,16 @@ async function operateComputer(target, change) {
   const element = find(target);
   if (!element) throw new Error(`nothing to operate for ${JSON.stringify(target)}`);
   if (computer === 'volume') {
-    if ('raw' in change) {
-      for (let n = 0; n < 120 && computerPct() !== null && computerPct() !== change.raw; n++) {
-        const before = computerPct();
-        press(document.querySelector(`sv-knob[data-computer] .step[data-step="${change.raw > before ? 1 : -1}"]`));
-        for (let wait = 0; wait < 40 && computerPct() === before; wait++) {
-          await new Promise((resolve) => setTimeout(resolve, 50));
-        }
-      }
-    } else {
-      const direction = change.step < 0 ? -1 : 1;
-      press(document.querySelector(`sv-knob[data-computer] .step[data-step="${direction}"]`));
-    }
-  } else if (computer === 'mute') {
-    if (!('on' in change) || element.getAttribute('aria-pressed') !== String(change.on)) press(element);
-  } else if (computer === 'bypass') {
-    if (!('on' in change) || element.getAttribute('aria-pressed') !== String(change.on)) press(element);
+    const step = (up) => press(one(`sv-knob[data-computer] .step[data-step="${up ? 1 : -1}"]`));
+    if ('raw' in change) await stepTo(computerPct, change.raw, step);
+    else step(!(change.step < 0));
+  } else if (computer === 'mute' || computer === 'bypass') {
+    flip(element, change);
   } else if (computer === 'mode') {
     const want = 'on' in change ? (change.on ? 'eq' : 'off') : 'eq';
     press(document.querySelector(`#part-tone .opt[data-comp="mode"][data-mode="${want}"]`));
   } else if (computer === 'point' && element.matches('select')) {
-    element.value = change.value;
-    element.dispatchEvent(new Event('change', { bubbles: true }));
+    choose(element, change.value);
   } else if (computer === 'point') {
     if (!('value' in change)) throw new Error('a point is changed by typing a value');
     press(element);
@@ -291,13 +212,7 @@ function shownComputer(target, element) {
 }
 
 export const driver = {
-  async reach(target) {
-    // A part the stream redraws while it is scrolled to is looked for again, as a person would.
-    for (let attempt = 0; attempt < 4; attempt++) {
-      if (await seen(target)) return true;
-    }
-    return false;
-  },
+  reach: (target) => insist(() => seen(target)),
 
   async operate(target, change = {}) {
     if ('computer' in target) {
@@ -309,17 +224,13 @@ export const driver = {
       if (kind === 'volume') {
         if ('raw' in change) await toward(target, change.raw);
         else press(document.querySelector(`sv-knob .step[data-step="${change.step < 0 ? -1 : 1}"]`));
-      } else if (kind === 'mute') {
-        if (!('on' in change) || element.getAttribute('aria-pressed') !== String(change.on)) press(element);
-      } else if (kind === 'power') {
-        if (!('on' in change) || element.getAttribute('aria-pressed') !== String(change.on)) press(element);
+      } else if (kind === 'mute' || kind === 'power') {
+        flip(element, change);
       } else if (kind === 'toggle') {
         if (!('on' in change) || element.getAttribute('aria-checked') !== String(change.on)) press(element);
       } else if (kind === 'choice') {
-        const list = element.matches('select');
-        if (list) {
-          element.value = change.value;
-          element.dispatchEvent(new Event('change', { bubbles: true }));
+        if (element.matches('select')) {
+          choose(element, change.value);
         } else {
           const option = document.querySelector(
             `.opt[data-key="${q(target.control)}"][data-value="${q(change.value)}"]`,
@@ -406,15 +317,5 @@ export const driver = {
     return element.dataset.name ?? null;
   },
 
-  state() {
-    const core = ember.core;
-    return {
-      lost: Boolean(document.querySelector('#screen .view .card.warn'))
-        || core.model.state() === 'lost',
-      waiting: core.model.state() === 'waiting',
-      resting: core.model.state() === 'resting',
-      toasts: [...document.querySelectorAll('#toasts .toast')]
-        .filter((box) => !box.dataset.leaving).map((box) => box.dataset.text),
-    };
-  },
+  state: () => stateOf(ember.core, Boolean(one('#screen .view .card.warn'))),
 };

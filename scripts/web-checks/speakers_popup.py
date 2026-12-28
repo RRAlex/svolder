@@ -20,13 +20,13 @@ Per theme:
 With WEB_CHECK_SHOTS=<folder> a picture, `<theme>-speakers-<wide|phone>-<on|off>.png`, is written there.
 Usage: python3 speakers_popup.py chromium|firefox"""
 import os
-import sys
 import time
 
 import common
 import modal
 from modal import BODY, THEMES, check, load, poll
 from popups import DESK, PHONE, by_the_menu, centre, close_popup, rects
+from tally import done
 
 browser = modal.browser
 
@@ -259,8 +259,7 @@ def main():
                 b.close()
         finally:
             fresh.stop()
-    print(f'speakers_popup.py: {modal.passed} passed, {len(modal.fails)} failed')
-    sys.exit(1 if modal.fails else 0)
+    done('speakers_popup.py', timed=False)
 
 
 if __name__ == '__main__':

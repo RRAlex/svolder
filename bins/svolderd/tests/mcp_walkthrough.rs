@@ -12,11 +12,9 @@ use std::path::Path;
 use std::process::Command;
 
 use serde_json::{Value, json};
-use svolder_ipc::{McpStatus, Request, Response};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
 
-use common::{CONFIG, POLL, POLLS, TEST_TIMEOUT, connect, spawn_daemon_isolated};
+use common::mcp::{NEWER, parted, post, wait_listening};
+use common::{CONFIG, TEST_TIMEOUT, connect, spawn_daemon_isolated};
 
 /// The `svolder` binary built beside `svolderd`, or `None` when this package's tests are run
 /// alone and cargo has not built it.
@@ -64,50 +62,11 @@ fn cli_token(binary: &Path, home: &Path) -> String {
 
 /// One JSON-RPC call, as a 2026-07-28 client sends it, with `token` as the bearer.
 async fn rpc(addr: SocketAddr, token: &str, method: &str, params: Value) -> Value {
-    let mut params = params;
-    params["_meta"] = json!({
-        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-        "io.modelcontextprotocol/clientInfo": {"name": "walkthrough", "version": "1"},
-        "io.modelcontextprotocol/clientCapabilities": {}
-    });
-    let body = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).to_string();
-    let name = params["name"]
-        .as_str()
-        .map(|n| format!("Mcp-Name: {n}\r\n"))
-        .unwrap_or_default();
-    let request = format!(
-        "POST /mcp HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\n\
-         Content-Type: application/json\r\nAccept: application/json, text/event-stream\r\n\
-         MCP-Protocol-Version: 2026-07-28\r\nMcp-Method: {method}\r\n{name}\
-         Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        body.len()
-    );
-    let mut stream = TcpStream::connect(addr).await.expect("connect");
-    stream.write_all(request.as_bytes()).await.expect("send");
-    let mut raw = Vec::new();
-    stream.read_to_end(&mut raw).await.expect("read");
-    let text = String::from_utf8_lossy(&raw).into_owned();
-    let (head, rest) = text.split_once("\r\n\r\n").expect("a response");
+    let answer = post(addr, Some(token), (NEWER, json!({})), method, params).await;
+    let answer = answer.expect("an answer of the server");
+    let (head, body) = parted(&answer);
     assert!(head.starts_with("HTTP/1.1 200"), "{head}");
-    let rest = if head.to_ascii_lowercase().contains("chunked") {
-        dechunk(rest)
-    } else {
-        rest.to_string()
-    };
-    serde_json::from_str(&rest).expect("a JSON answer")
-}
-
-fn dechunk(mut rest: &str) -> String {
-    let mut out = String::new();
-    while let Some((size, after)) = rest.split_once("\r\n") {
-        let n = usize::from_str_radix(size.trim(), 16).unwrap_or(0);
-        if n == 0 {
-            break;
-        }
-        out.push_str(&after[..n]);
-        rest = &after[n + 2..];
-    }
-    out
+    body
 }
 
 const READ_TOOLS: [&str; 6] = [
@@ -162,22 +121,7 @@ async fn flow(writes: bool) {
         let (mut child, socket) = spawn_daemon_isolated(&config, &[]);
         let mut client = connect(&mut child, &socket).await;
         common::wait_until_connected(&mut child, &mut client).await;
-        let addr = 'wait: {
-            for _ in 0..POLLS {
-                if let Ok(Response::Version {
-                    mcp: Some(McpStatus::Listening { listen, .. }),
-                    ..
-                }) = client.request(Request::Version).await
-                {
-                    break 'wait listen;
-                }
-                tokio::time::sleep(POLL).await;
-            }
-            panic!(
-                "the server never listened; the daemon said {:?}",
-                child.said()
-            );
-        };
+        let addr = wait_listening(&mut client, &child).await;
 
         let home = child
             .config_path()

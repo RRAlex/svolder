@@ -1,27 +1,11 @@
 #!/usr/bin/env bash
 # SPDX-FileCopyrightText: 2026 the svolder authors
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Mutates a copy of the theme Paper's sources (ruler.js, notes.js, changes.js, words.js, draw/computer.js)
-# and of the core files whose constants it reads (core/computer.js, core/act.js); a file is named
-# from the web dir;
-# Paper's node harnesses (paper-*.mjs, run from the copy's own tree, so they import the mutated
-# files) must fail each time. Run by hand, slow: bash scripts/web-checks/node/mutate_paper.sh
-# A line is `name|file|from|to`; lines of one name are one mutation (all its edits at once).
-H=$(dirname "$(readlink -f "$0")")
-ROOT=$(dirname "$(dirname "$(dirname "$H")")")
-mkdir -p "$ROOT/target/web-checks"
-D=$(mktemp -d "$ROOT/target/web-checks/mp-XXXX")
-# the harnesses sit where they sit in the repo, so their relative imports reach the copy of the web dir
-mkdir -p "$D/scripts/web-checks/node" "$D/bins/svolderd"
-cp "$H"/paper-*.mjs "$D/scripts/web-checks/node/"
-ln -s "$H/fixtures" "$D/scripts/web-checks/node/fixtures"
-cp -r "$ROOT/bins/svolderd/web" "$D/bins/svolderd/web"
-W=$D/bins/svolderd/web
-i=0; killed=0; names=()
-while IFS='|' read -r name file from to; do
-  case " ${names[*]} " in *" $name "*) ;; *) names+=("$name");; esac
-  echo "$name|$file|$from|$to" >> "$D/list"
-done <<'LIST'
+# Mutates the theme Paper's sources (ruler.js, notes.js, changes.js, words.js, draw/computer.js) and
+# the core files whose constants it reads (core/computer.js, core/act.js); Paper's node harnesses
+# (paper-*.mjs) must fail each time. Run by hand, slow: bash scripts/web-checks/node/mutate_paper.sh
+# A line is `name|file|from|to`, the file named from the web dir (mutate_run.py says the rules).
+exec python3 "$(dirname "$(readlink -f "$0")")/mutate_run.py" --label 'Paper source' --run 'paper-*' <<'LIST'
 the ruler is not linear in the steps|themes/paper/ruler.js|(raw - volume.lo) / span(volume)|raw / volume.hi
 a place rounds down to its step|themes/paper/ruler.js|Math.round(volume.lo + fraction|Math.floor(volume.lo + fraction
 a place is not held to the range|themes/paper/ruler.js|return Math.min(volume.hi, Math.max(volume.lo, step));|return step;
@@ -52,33 +36,3 @@ the point in hand is not drawn lit|themes/paper/draw/computer.js|const selected 
 a Q is written with one decimal|themes/paper/draw/computer.js|q: qText }|q: (q) => q.toFixed(1) }
 a gesture's drop counts against an open form|core/freeze.js|gestures = Math.max(0, gestures - 1);|gestures = Math.max(0, gestures - 1); asks = Math.max(0, asks - 1);
 LIST
-total=${#names[@]}
-# the copy itself must pass, or a failure below proves nothing
-for h in "$D"/scripts/web-checks/node/paper-*.mjs; do
-  node "$h" >/dev/null 2>&1 || { echo "the unmutated copy fails $(basename "$h")"; rm -rf "$D"; exit 2; }
-done
-for name in "${names[@]}"; do
-  rm -rf "$D/orig"; cp -r "$W" "$D/orig"
-  while IFS='|' read -r n file from to; do
-    [ "$n" = "$name" ] || continue
-    python3 - "$W/$file" "$from" "$to" <<'PY'
-import sys
-s = open(sys.argv[1]).read()
-assert s.count(sys.argv[2]) == 1, sys.argv[2]
-open(sys.argv[1], 'w').write(s.replace(sys.argv[2], sys.argv[3], 1))
-PY
-  done < "$D/list"
-  failed=0
-  for h in "$D"/scripts/web-checks/node/paper-*.mjs; do
-    if ! node "$h" >/dev/null 2>&1; then failed=1; break; fi
-  done
-  cp -r "$D/orig/." "$W/"
-  if [ "$failed" -eq 1 ]; then
-    killed=$((killed+1)); echo "killed:   $name"
-  else
-    echo "SURVIVED: $name"
-  fi
-done
-echo "$killed of $total Paper source mutations killed"
-rm -rf "$D"
-[ "$killed" -eq "$total" ]

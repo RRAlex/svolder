@@ -14,6 +14,7 @@
 
 import { attr, esc } from '../../html.js';
 import { fixedEven } from '../../words.js';
+import { headSwitch } from '../sound/parts.js';
 import {
   PICTURE_WORDS, anglesOf, arrivalsSvg, decaySvg, directionsSvg, earDifference, levelWords,
   responseSvg,
@@ -160,17 +161,8 @@ export function shownView(sp, asked = {}) {
 const blocked = (sp) => typeof sp?.unavailable === 'string' && sp.unavailable !== '';
 
 /** The header's switch: on only means something with a set chosen. */
-export function switchHtml(sp) {
-  if (!sp) return '';
-  const on = sp.on === true;
-  const stuck = blocked(sp) || (!on && !sp.set);
-  return `<button type="button" class="fpx-switch${on ? ' on' : ''}" role="switch"`
-    + `${attr('id', IDS.switch)}${attr('aria-checked', String(on))}`
-    + `${attr('aria-label', WORDS.switchLabel)}${stuck ? ' aria-disabled="true"' : ''}`
-    + ` data-act="on"><span class="fpx-switch-track" aria-hidden="true">`
-    + '<span class="fpx-switch-knob"></span></span>'
-    + `<span class="fpx-switch-words">${esc(on ? WORDS.on : WORDS.off)}</span></button>`;
-}
+export const switchHtml = (sp) => headSwitch(sp, IDS.switch, WORDS,
+  blocked(sp) || (sp?.on !== true && !sp?.set));
 
 /** `bytes` as `8.4 MB`; nothing for none. */
 export const sizeWords = (bytes) => (bytes > 0 ? `${fixedEven(bytes / 1e6, 1)} MB` : '');

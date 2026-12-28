@@ -26,7 +26,7 @@ import { rankObjects } from '../../../bins/svolderd/web/themes/voidgarden/layers
 
 /** This harness steps the plan alone: no module takes an old kind and no new kind is ready (the old-path proof). */
 const READY = [];
-const createObjectPlan = (opts = {}) => makePlan({ takes: [], ready: [], ...opts }); // 0.43.0 3.3 hook
+const createObjectPlan = (opts = {}) => makePlan({ takes: [], ready: [], ...opts });
 /** The kinds that draw today: the new kinds of the group modules are stubs until their lane fills them in. */
 const STUBS = new Set(Object.values(CATEGORIES).flat().filter((k) => !READY.includes(k)
   && !['moon', 'planet', 'stars', 'blackhole', 'comet', 'fire', 'smoke', 'embers', 'lanterns', 'flock', 'kites', 'jellyfish',
@@ -370,7 +370,7 @@ ok('the pulse is the beat events\': with no event (silence, pause, mute) the fre
   }
 });
 
-ok('Still and reduced motion (light 0) start no pulse on a beat event, and a rewind of the clock ends it', () => {
+ok('Still (light 0) start no pulse on a beat event, and a rewind of the clock ends it', () => {
   const pulseAt = (steps) => {
     const plan = createObjectPlan();
     plan.reset(3);

@@ -4,63 +4,12 @@
 //! The bypass (every stage off as one change, brought back as it was) and the levels the view
 //! carries.
 
-use super::vs::put_set;
 use super::*;
 use crate::eq::ComputerPart;
-use crate::eq::live::OutputSink;
-use svolder_speakers::Store;
-
-fn sink() -> OutputSink {
-    OutputSink {
-        name: "a".to_string(),
-        description: None,
-        rate_hz: Some(48_000),
-    }
-}
-
-fn xf(on: bool) -> CrossfeedEdit {
-    CrossfeedEdit {
-        on: Some(on),
-        done: true,
-        ..CrossfeedEdit::default()
-    }
-}
-
-/// Mid/Side bass on: the model whose stage costs about 3.1 dB.
-fn mid_side() -> CrossfeedEdit {
-    CrossfeedEdit {
-        model: Some("mid-side".into()),
-        ..xf(true)
-    }
-}
-
-fn ld(on: bool) -> LoudnessEdit {
-    LoudnessEdit {
-        on: Some(on),
-        done: true,
-        ..LoudnessEdit::default()
-    }
-}
-
-fn applies(chain: &FakeChain) -> usize {
-    chain
-        .calls()
-        .iter()
-        .filter(|call| matches!(call, ChainCall::Apply(_)))
-        .count()
-}
-
-fn removes(chain: &FakeChain) -> usize {
-    chain
-        .calls()
-        .iter()
-        .filter(|call| **call == ChainCall::Remove)
-        .count()
-}
 
 fn rig(keep: Keep) -> (EqControl, FakeChain, FakeParams) {
     let (control, chain, params) = setup(keep);
-    params.set_output(Some(sink()));
+    params.set_output(Some(bare_sink("a")));
     params.with_loudness_ports();
     (control, chain, params)
 }
@@ -133,18 +82,13 @@ async fn levels_with_the_eq_and_a_stage_add_up() {
 #[tokio::test]
 async fn levels_of_the_speakers_are_the_sets_level() {
     let dir = Dir::new();
-    let store = Arc::new(Store::new(&dir.0.join("speakers")));
-    put_set(&store, "set-a", "Dummy head, A");
+    let store = dir.store(&["a"]);
     let (control, _chain, params) = setup(Keep::Memory);
-    params.set_output(Some(sink()));
+    params.set_output(Some(bare_sink("a")));
     params.with_speakers_ports(false);
     let mut control = control.with_speakers(store);
     control
-        .speakers(SpeakersEdit {
-            on: Some(true),
-            set: Some("set-a".into()),
-            done: true,
-        })
+        .speakers(spk(Some(true), Some("set-a")))
         .await
         .unwrap();
     let view = control.view();
@@ -212,10 +156,10 @@ async fn the_bypass_with_nothing_on_is_refused_in_words() {
 async fn a_stream_keeps_the_chain_as_a_passthrough_through_the_bypass() {
     let (mut control, chain, params) = eq_and_loudness(Keep::Memory).await;
     params.set_playing(true);
-    let (apps, gone, sends) = (applies(&chain), removes(&chain), params.sent().len());
+    let (apps, gone, sends) = (apply_count(&chain), removes(&chain), params.sent().len());
     control.bypass(true).await.unwrap();
     assert_eq!(
-        (applies(&chain), removes(&chain)),
+        (apply_count(&chain), removes(&chain)),
         (apps, gone),
         "no apply, no swap"
     );
@@ -235,18 +179,13 @@ async fn a_stream_keeps_the_chain_as_a_passthrough_through_the_bypass() {
 #[tokio::test]
 async fn a_restore_that_is_refused_keeps_the_bypass_on() {
     let dir = Dir::new();
-    let store = Arc::new(Store::new(&dir.0.join("speakers")));
-    put_set(&store, "set-a", "Dummy head, A");
+    let store = dir.store(&["a"]);
     let (control, _chain, params) = setup(Keep::Memory);
-    params.set_output(Some(sink()));
+    params.set_output(Some(bare_sink("a")));
     params.with_speakers_ports(false);
     let mut control = control.with_speakers(store.clone());
     control
-        .speakers(SpeakersEdit {
-            on: Some(true),
-            set: Some("set-a".into()),
-            done: true,
-        })
+        .speakers(spk(Some(true), Some("set-a")))
         .await
         .unwrap();
     control.bypass(true).await.unwrap();
@@ -312,21 +251,16 @@ async fn crossfeed_on_ends_the_bypass() {
 #[tokio::test]
 async fn the_speakers_on_end_the_bypass() {
     let dir = Dir::new();
-    let store = Arc::new(Store::new(&dir.0.join("speakers")));
-    put_set(&store, "set-a", "Dummy head, A");
+    let store = dir.store(&["a"]);
     let (control, _chain, params) = setup(Keep::Memory);
-    params.set_output(Some(sink()));
+    params.set_output(Some(bare_sink("a")));
     params.with_speakers_ports(false);
     params.with_loudness_ports();
     let mut control = control.with_speakers(store);
     control.edit(gain(0, 3.0, true)).await.unwrap();
     control.bypass(true).await.unwrap();
     control
-        .speakers(SpeakersEdit {
-            on: Some(true),
-            set: Some("set-a".into()),
-            done: true,
-        })
+        .speakers(spk(Some(true), Some("set-a")))
         .await
         .unwrap();
     assert!(control.view().speakers.unwrap().on);
@@ -387,30 +321,17 @@ fn state_with(on: bool, loud: bool, held: crate::eq::HeldStages) -> HostEqState 
     HostEqState {
         on,
         name: "Saved".into(),
-        origin: None,
         target: "sink".into(),
-        route: crate::eq::Route::Smart,
-        manager: crate::eq::Manager::Child,
-        previous_default: None,
         preamp_db: -2.0,
         filters: vec![pk(100.0, 2.0, 1.0)],
         slots: vec![1],
-        crossfeed: None,
-        crossfeed_on: false,
-        crossfeed_loaded: None,
-        tube: None,
-        tube_on: false,
-        tube_loaded: false,
-        flat: false,
-        speakers: None,
-        speakers_on: false,
-        speakers_loaded: None,
         loudness: Some(crate::eq::LoudnessSettings {
             on: loud,
             strength_pct: 70.0,
             reference_pct: 90.0,
         }),
         bypass: Some(held),
+        ..HostEqState::blank()
     }
 }
 
@@ -458,20 +379,12 @@ async fn a_state_changed_from_outside_that_turns_a_stage_on_ends_the_bypass() {
 #[tokio::test]
 async fn a_restore_or_an_all_off_says_what_the_recall_said() {
     let dir = Dir::new();
-    let store = Arc::new(Store::new(&dir.0.join("speakers")));
-    put_set(&store, "set-a", "Dummy head, A");
+    let store = dir.store(&["a"]);
     let (control, _chain, params) = setup(Keep::Memory);
-    params.set_output(Some(sink()));
+    params.set_output(Some(bare_sink("a")));
     params.with_speakers_ports(false);
     let mut control = control.with_speakers(store.clone());
-    control
-        .speakers(SpeakersEdit {
-            on: None,
-            set: Some("set-a".into()),
-            done: true,
-        })
-        .await
-        .unwrap();
+    control.speakers(spk(None, Some("set-a"))).await.unwrap();
     control.edit(gain(0, 3.0, true)).await.unwrap();
     control.bypass(true).await.unwrap();
     store.forget("set-a").unwrap();

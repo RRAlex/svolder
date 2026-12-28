@@ -18,7 +18,7 @@ use svolder_profiles::tone::preset::same_name;
 use svolder_profiles::{Profile, ProfileError, roles};
 use svolder_proto::Message;
 
-use crate::discovery::{Device, DiscoveryEntry, entity_envelope};
+use crate::discovery::{Device, DiscoveryEntry, value_envelope};
 use crate::eq::{self, raw_of};
 use crate::topics;
 
@@ -96,29 +96,20 @@ pub(crate) fn entries(
     }
     let component = if commands { "select" } else { "sensor" };
     let topic = topics::discovery_config(discovery_prefix, component, device.unit_id, PRESET_KEY);
-    let mut payload = entity_envelope(base_topic, profile, device, LABEL, PRESET_KEY);
-    payload.insert(
-        "state_topic".into(),
-        topics::state(base_topic, device.unit_id).into(),
-    );
-    payload.insert(
-        "value_template".into(),
-        format!("{{{{ value_json.{PRESET_KEY} }}}}").into(),
+    let value_topic = topics::state(base_topic, device.unit_id);
+    let mut payload = value_envelope(
+        base_topic,
+        profile,
+        device,
+        LABEL,
+        PRESET_KEY,
+        value_topic,
+        commands,
     );
     if commands {
-        payload.insert(
-            "command_topic".into(),
-            topics::command(base_topic, device.unit_id, PRESET_KEY).into(),
-        );
-        payload.insert(
-            "options".into(),
-            Json::Array(options(profile).into_iter().map(Json::from).collect()),
-        );
+        payload["options"] = options(profile).into();
     }
-    vec![DiscoveryEntry {
-        topic,
-        payload: Json::Object(payload),
-    }]
+    vec![DiscoveryEntry { topic, payload }]
 }
 
 /// The select's state for the device: `None` until every band a built-in setting sets has been

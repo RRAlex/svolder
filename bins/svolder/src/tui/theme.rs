@@ -849,12 +849,16 @@ impl Theme {
     /// The accent's colour at `t` along a ramp (0 at its first cell): the accent itself at 16
     /// colours, and a ramp from a darker accent to the full accent at 256 and true colour.
     pub fn accent_shade(&self, t: f64) -> Color {
+        self.shade(self.accent(), self.accent_rgb(), t)
+    }
+
+    /// The colour at `t` along the ramp up to `full`, or `flat` at 16 colours.
+    fn shade(&self, flat: Color, full: Rgb, t: f64) -> Color {
         if self.depth == ColorDepth::Ansi16 {
-            return self.accent();
+            return flat;
         }
-        let accent = self.accent_rgb();
-        let dark = scale(accent, SHADE_DARK);
-        quantise(lerp(dark, accent, t.clamp(0.0, 1.0)), self.depth)
+        let dark = scale(full, SHADE_DARK);
+        quantise(lerp(dark, full, t.clamp(0.0, 1.0)), self.depth)
     }
 
     /// A bar's colour at `t` (its filled cell's position over the bar's width, 0 at the first
@@ -912,12 +916,7 @@ impl Theme {
     /// With the glow at rest this is [`Theme::accent_shade`] exactly, and at 16 colours it is
     /// the one flat colour that shade is there too.
     pub fn glow_shade(&self, t: f64) -> Color {
-        if self.depth == ColorDepth::Ansi16 {
-            return self.glow();
-        }
-        let glow = self.glow_rgb();
-        let dark = scale(glow, SHADE_DARK);
-        quantise(lerp(dark, glow, t.clamp(0.0, 1.0)), self.depth)
+        self.shade(self.glow(), self.glow_rgb(), t)
     }
 
     /// A meter or curve's colour at `t` along `stops`, which spread evenly over `stops`:
@@ -1084,8 +1083,8 @@ fn interpolate(t: f64, stops: &[Color]) -> Rgb {
     blend(&stops, t)
 }
 
-/// [`interpolate`] over colours already in RGB.
-fn blend(stops: &[Rgb], t: f64) -> Rgb {
+/// `stops`, spread evenly over `0.0..=1.0`, at `t`, blended linearly.
+pub(super) fn blend(stops: &[Rgb], t: f64) -> Rgb {
     match stops {
         [] => (0, 0, 0),
         [only] => *only,
@@ -1131,7 +1130,7 @@ fn scale(rgb: Rgb, factor: f64) -> Rgb {
 }
 
 /// The RGB `t` of the way from `a` to `b`, channel by channel.
-fn lerp(a: Rgb, b: Rgb, t: f64) -> Rgb {
+pub(super) fn lerp(a: Rgb, b: Rgb, t: f64) -> Rgb {
     let channel = |from: u8, to: u8| {
         (f64::from(from) + (f64::from(to) - f64::from(from)) * t)
             .round()

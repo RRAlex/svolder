@@ -27,21 +27,9 @@ import sys
 import time
 
 import common
+from tally import BOOT, check, done, poller
 
 browser = sys.argv[1] if len(sys.argv) > 1 else 'chromium'
-fails = []
-passed = 0
-t0 = time.time()
-
-
-def check(name, cond, detail=''):
-    global passed
-    if cond:
-        passed += 1
-        print('ok  ', name)
-    else:
-        fails.append(name)
-        print('FAIL', name, detail)
 
 
 # every EventSource the page opens is kept, and every write it posts
@@ -51,8 +39,6 @@ HOOK = ("window.__sources = []; const E = window.EventSource;"
         " window.__posts = []; const f = window.fetch; window.fetch = (...a) => {"
         " if (a[1] && a[1].method === 'POST') window.__posts.push([String(a[0]), a[1].body]);"
         " return f(...a); };")
-BOOT = """import(new URL('assets/core/boot.js', document.baseURI)).then(async (m) => {
-  await m.mounted; window.__core = m.core; return m.core.theme.id; })"""
 HIDE = """(() => { Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
   Object.defineProperty(document, 'visibilityState', { configurable: true,
     get: () => 'hidden' }); document.dispatchEvent(new Event('visibilitychange')); })()"""
@@ -76,13 +62,7 @@ def errors(b):
     return b.errors if browser == 'chromium' else b.collect_errors()
 
 
-def poll(read, secs=5.0):
-    got = read()
-    end = time.time() + secs
-    while not got and time.time() < end:
-        time.sleep(0.1)
-        got = read()
-    return got
+poll = poller(5.0)
 
 
 def load(b, daemon, query='?effects=off'):
@@ -383,5 +363,4 @@ finally:
     for daemon in (dac, fleet):
         if daemon:
             daemon.stop()
-print(f'core_rows.py {browser}: {passed} passed, {len(fails)} failed in {time.time() - t0:.0f} s')
-sys.exit(1 if fails else 0)
+done(f'core_rows.py {browser}')

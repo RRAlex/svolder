@@ -6,16 +6,15 @@
 
 use std::ffi::OsString;
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use svolder_ipc::checks;
 
 use super::*;
-use crate::commands::daemon::POLL;
 use crate::commands::daemon::test_support::{
-    FakeDaemon, Tools, a_daemon_on, installed_units, no_units, shown_units, stopped_units, units_in,
+    Tools, a_daemon_on, fake_daemon, installed_units, no_units, shown_units, stopped_units,
+    units_in,
 };
-use crate::test_support::short_dir;
+use crate::test_support::{serve_answers, short_dir};
 
 /// A host with no daemon to start, for a case that must not start one.
 struct NoDaemon(PathBuf);
@@ -111,30 +110,14 @@ async fn stop_without_systemd_asks_the_daemon_and_takes_no_for_an_answer() {
         tools.calls()
     );
 
-    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let served = tokio::spawn({
-        let socket = socket.clone();
-        async move {
-            let _ = svolder_ipc::serve(&socket, Arc::new(FakeDaemon), async {
-                let _ = stopped.await;
-            })
-            .await;
-        }
-    });
-    for _ in 0..100 {
-        if svolder_ipc::is_running(&socket).await {
-            break;
-        }
-        tokio::time::sleep(POLL).await;
-    }
+    let served = serve_answers(&socket, fake_daemon).await;
     // The fake daemon answers the request but keeps serving, so this is the wait that
     // gives up on a daemon that will not let go of its socket.
     let failure = stop_on(&tools.ctl(), &socket)
         .await
         .expect_err("a daemon that keeps the socket is reported");
     assert!(failure.what.contains("still answers"), "{}", failure.what);
-    let _ = stop.send(());
-    let _ = served.await;
+    served.stop().await;
 }
 
 /// Without systemd, a restart with nothing running starts a daemon — and says where to

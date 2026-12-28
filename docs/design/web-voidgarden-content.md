@@ -99,7 +99,7 @@ turns its layout and scales its lines by up to 12 % either way. The letters are 
   in the palette's roles (the first line lit `colA`, the second `colAccent`, the third `colB`, a thin `colB` rule above) over the dimmed
   picture. Four layouts (low left, centred, high right, stepped) turn over on a drop. The words change only on beat events: a snare cuts to
   the next group (rows of the type slip sideways and settle), and so does every second bar start with no snare in between; a kick pops
-  the size. A still, Still motion and a frame with no VJ draw the fixed fixture title (`Midnight Run` / `The Fixtures`, layout 0), which
+  the size. A still, Still and a frame with no VJ draw the fixed fixture title (`Midnight Run` / `The Fixtures`, layout 0), which
   nothing moves; no live title ever enters `frame(seed, t)`. A live frame with no track draws no letters.
 - **ASCII** (`tsl/lens-ascii.js`): the picture as a grid of small atlas characters, heavier where it is brighter, from one of three ramps and
   at a cell size of the use's seed; the grid drifts, the brightness breathes and shimmers, a kick lifts it. A cell's colour is the
@@ -136,7 +136,7 @@ turns its layout and scales its lines by up to 12 % either way. The letters are 
   size bounces on the beat (`kick`, 10 to 30 %), the drift's and the turn's phases run faster with the energy
   (up to 3 to 7 times at full energy), and a `vj-accent` hops the centre (golden-angle directions), kicks the spin
   and bursts the size, dying away in a few tenths of a second. The motion level is the VJ's `level`: Calm draws
-  no lens at all, Still and reduced motion add no motion (the slow drift stays). A lens on the sphere keeps its place and
+  no lens at all, Still adds no motion (the slow drift stays). A lens on the sphere keeps its place and
   takes the size, the turn and the bounce only.
 
 ### The cover lens
@@ -149,7 +149,7 @@ never returns it (it is no `STYLES` entry), so `frame(seed, t)` and the stills n
   that copy (no colour-space change, mirrored past its edge), or null for no cover, a grey cover (`fromCover` null),
   a failed load or no copy. A texture is let go when the cover changes or the scene unmounts.
 - **The offer.** The conductor pushes `vj-cover-lens { effect, bars }` on a downbeat when `input.cover` is true, at Full
-  (never Calm, Still or reduced motion), outside a build with no moment, warp, journey or drift on, at most once
+  (never Calm or Still), outside a build with no moment, warp, journey or drift on, at most once
   every 120 s (`COVER_GAP_S`), by a seeded chance that rises with the music's density; the effect is the freshest of
   the six effects through the VJ's memory (duotone, halftone, tiles, tint, kaleido, reflect: [web-voidgarden-cover.md](web-voidgarden-cover.md)),
   held 2 to 4 bars (4 to 8 for tint and reflect). It draws from a stream of its own, so no other pick moves.
@@ -206,7 +206,7 @@ all `READY`, each a function of its start, its age and the beat's pulse (a step 
 the budget's share `qs`). In Calm every one moves at about half speed (the sparks of a burst fly at half speed, the torches' flames and the
 birds at half time) and the rockets launch half as often. Beat-driven things roll on the beat events of the frame
 (`frame.events`), never on the director's free-running phase: nothing launches or changes shape in silence, on a pause
-or when muted. Still and reduced motion (`u.light` 0) start nothing new; a still is not frozen time (it draws once a
+or when muted. Still (`u.light` 0) starts nothing new; a still is not frozen time (it draws once a
 second at half time), it shows the burst a firework starts with.
 
 - **Fire.** `fireworks`: rockets climb and burst in the sky above the bank, on a seeded roll of each beat event,
@@ -232,8 +232,7 @@ second at half time), it shows the burst a firework starts with.
 ### Art and the light show
 
 Nine kinds, all additive lights, drawn by `layers/objects/art.js` and `lightshow.js` and all `READY`. Each group
-runs on its own clock that goes at the motion level (`frame.u.light`: Full 1, Calm half, Still and reduced
-motion stopped, so a Still object is a held pose). The beat pump is a module-local kick: a beat EVENT in
+runs on its own clock that goes at the motion level (`frame.u.light`: Full 1, Calm half, Still stopped, so a Still object is a held pose). The beat pump is a module-local kick: a beat EVENT in
 `frame.events` sets it to 1 and it decays by itself (`KICK_RATE`), mixed with the live bass and scaled by the
 motion level, so nothing pumps or flashes in silence, pause or mute (the plan's `react.pulse` is not read). Nothing in a step makes an object, array or closure (the node case reads every helper's source for it), a
 count follows the particles' rung (`out.cnt`), and the peaks at full bins and a beat are the LED wall 176 lights,
@@ -254,7 +253,7 @@ worst three of every kind with the cue fan reach 669, held to 0.9 of the table).
   sprite radius over the terrain (`groundOf` plus `SPOT_LIFT`), so the camera-facing disc does not sink into the
   land. LED wall: 16 columns facing the camera, each lit to the level of its share of the spectrum's 64 bins
   (`frame.live.bins`; a slow wave without them); the columns ease toward the bins at the motion level (Calm half)
-  and hold at Still and reduced motion.
+  and hold at Still.
 - `node/voidgarden-objects-art-light.mjs` proves each rule (no pump without beat events, the beams' spacing, the
   spots' lift, the wall's hold and ease, the laser cue and its seed, Calm and Still, the budget, no allocation in
   any helper, each escape shown red).
@@ -322,7 +321,7 @@ worst three of every kind with the cue fan reach 669, held to 0.9 of the table).
 Six new kinds, all `READY`, drawn by `layers/objects/space.js` (the module), with its pure numbers in
 `space-physics.js` and its faces in `space-draw.js` and `tsl/blackhole.js`; the module also draws the old comet,
 planet and black hole (`TAKES`), so the plan writes nothing for them. The group keeps two lag clocks that run at
-the rig's light level: at Still (level 0, reduced motion) every age stops and every kind keeps its frozen pose
+the rig's light level: at Still (level 0) every age stops and every kind keeps its frozen pose
 (bodies drawn, the eclipse's `u.dim` kept, no new meteor streak, the beat's pulse ignored); at Calm the slow
 motions (spins, drift, the disk's swirl) go at half speed without a jump when Calm toggles, the dimming is
 halved and the meteors thinned.
@@ -392,6 +391,6 @@ halved and the meteors thinned.
   of their own size, turn and tint (the cap `SPIRE_MAX` of 676 holds).
 - **Crystal grove** (tree kind 5, `flora:crystal`): shaded by 4.3's `tsl/crystal.js` `crystalShade`, the plain variant (the sky
   along the bent ray, no frame copy, so an opaque mesh), tinted by a mix of the palette's two lights per tree. Glints only
-  on hat events (`glintStep`, none in silence, pause or mute, none at Still or in reduced motion).
+  on hat events (`glintStep`, none in silence, pause or mute, none at Still).
 - Words: `spire:needles|slabs|columns` force a form and `spire:bare|moss|frost` a cover, both at once if asked.
   Proof: `node/voidgarden-flora.mjs`, and voidgarden_flora draws each word on both tiers.

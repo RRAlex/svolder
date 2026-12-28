@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { allocations } from './fixtures/alloc-scan.mjs';
 import { evaluate } from './fixtures/node-eval.mjs';
+import { cases, n } from './tally.mjs';
 
 const WEB = '../../../bins/svolderd/web/themes/voidgarden/';
 const T = await import(`${WEB}vendor/three.webgpu.js`);
@@ -30,20 +31,7 @@ const {
 } = FILL;
 const src = (f) => readFileSync(new URL(`${WEB}${f}`, import.meta.url), 'utf8');
 
-let n = 0;
-const only = process.argv[2];
-const ok = (name, fn) => {
-  if (only && !name.includes(only)) return;
-  fn();
-  n++;
-  console.log('ok', name);
-};
-const okLater = async (name, fn) => {
-  if (only && !name.includes(only)) return;
-  await fn();
-  n++;
-  console.log('ok', name);
-};
+const { ok, okLater } = cases(process.argv[2]);
 
 const spec = fillOf('space');
 

@@ -5,19 +5,9 @@
 
 mod common;
 
-use std::process::Command;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use common::{TempPath, WATCH_DEADLINE, Watcher};
-
-/// A scratch home of one run's own under the system temp dir, removed with whatever the run
-/// left in it when the case lets go of it.
-fn scratch(what: &str) -> TempPath {
-    static NEXT: AtomicU32 = AtomicU32::new(0);
-    let at = NEXT.fetch_add(1, Ordering::Relaxed);
-    TempPath(std::env::temp_dir().join(format!("svolder-{what}-{}-{at}", std::process::id())))
-}
+use common::{TempDir, WATCH_DEADLINE, Watcher};
 
 fn svolder(args: &[&str]) -> (i32, String, String) {
     svolder_env(args, &[])
@@ -32,17 +22,15 @@ fn svolder(args: &[&str]) -> (i32, String, String) {
 /// not a program and the unit directory is under the same scratch directory, so nothing a verb
 /// does about the daemon reaches the machine's own systemd.
 fn svolder_env(args: &[&str], envs: &[(&str, &str)]) -> (i32, String, String) {
-    let home = scratch("cli-test");
-    run_in(&home.0, args, envs)
+    let home = TempDir::new("cli-test").unmade();
+    run_in(home.path(), args, envs)
 }
 
 /// [`svolder_env`] in a home whose `config.toml` is `config`.
 fn svolder_configured(config: &str, args: &[&str], envs: &[(&str, &str)]) -> (i32, String, String) {
-    let home = scratch("cli-test");
-    let dir = home.0.join("svolder");
-    std::fs::create_dir_all(&dir).expect("the configuration directory is made");
-    std::fs::write(dir.join("config.toml"), config).expect("the configuration is written");
-    run_in(&home.0, args, envs)
+    let home = TempDir::new("cli-test");
+    common::write_config(home.path(), config);
+    run_in(home.path(), args, envs)
 }
 
 /// The configuration of a home with one Loki Max in it, which says which profile the preset
@@ -56,25 +44,15 @@ fn run_in(
     args: &[&str],
     envs: &[(&str, &str)],
 ) -> (i32, String, String) {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_svolder"));
-    cmd.env("SVOLDER_HOST", "off")
-        .env("SVOLDER_TRANSPORT", "fake")
+    let mut cmd = common::sealed(scratch);
+    cmd.env("SVOLDER_TRANSPORT", "fake")
         .env("SVOLDER_SOCKET", scratch.join("no-daemon.sock"))
-        .env("SVOLDER_SYSTEMCTL", scratch.join("no-systemctl"))
-        .env("SVOLDER_WIREPLUMBER", scratch.join("no-wireplumber"))
-        .env("SVOLDER_UNITDIR", scratch.join("units"))
-        .env("XDG_CONFIG_HOME", scratch)
-        .env("XDG_STATE_HOME", scratch)
         .args(args);
     for (key, value) in envs {
         cmd.env(key, value);
     }
     let out = cmd.output().expect("binary runs");
-    (
-        out.status.code().unwrap_or(-1),
-        String::from_utf8_lossy(&out.stdout).into_owned(),
-        String::from_utf8_lossy(&out.stderr).into_owned(),
-    )
+    common::ran_code(out)
 }
 
 #[test]
@@ -525,21 +503,14 @@ fn a_missing_adapter_names_the_next_step() {
 /// ends on its own.
 #[test]
 fn watch_over_the_signalling_fake_amp_keeps_reporting_its_meters() {
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     use std::time::{Duration, Instant};
-    let home = scratch("cli-signal");
-    let scratch = &home.0;
-    let child = Command::new(env!("CARGO_BIN_EXE_svolder"))
-        .env("SVOLDER_HOST", "off")
+    let home = TempDir::new("cli-signal");
+    let scratch = home.path();
+    let child = common::sealed(scratch)
         .env("SVOLDER_TRANSPORT", "fake")
-        .env("SVOLDER_ADAPTER", "hci-none")
-        .env("SVOLDER_AUTOEQ_URL", "http://127.0.0.1:9/")
+        .envs(common::NOWHERE)
         .env("SVOLDER_SOCKET", scratch.join("no-daemon.sock"))
-        .env("SVOLDER_SYSTEMCTL", scratch.join("no-systemctl"))
-        .env("SVOLDER_WIREPLUMBER", scratch.join("no-wireplumber"))
-        .env("SVOLDER_UNITDIR", scratch.join("units"))
-        .env("XDG_CONFIG_HOME", scratch)
-        .env("XDG_STATE_HOME", scratch)
         .env("SVOLDER_FAKE_PROFILE", "fake-amp")
         .env("SVOLDER_FAKE_SIGNAL", "1")
         .args(["watch"])
@@ -567,18 +538,12 @@ fn watch_over_the_signalling_fake_amp_keeps_reporting_its_meters() {
 /// running for as long as the machine is up.
 #[test]
 fn watch_streams_then_stops_on_kill() {
-    use std::process::{Command, Stdio};
-    let home = scratch("cli-watch");
-    let scratch = &home.0;
-    let child = Command::new(env!("CARGO_BIN_EXE_svolder"))
-        .env("SVOLDER_HOST", "off")
+    use std::process::Stdio;
+    let home = TempDir::new("cli-watch");
+    let scratch = home.path();
+    let child = common::sealed(scratch)
         .env("SVOLDER_TRANSPORT", "fake")
         .env("SVOLDER_SOCKET", scratch.join("no-daemon.sock"))
-        .env("SVOLDER_SYSTEMCTL", scratch.join("no-systemctl"))
-        .env("SVOLDER_WIREPLUMBER", scratch.join("no-wireplumber"))
-        .env("SVOLDER_UNITDIR", scratch.join("units"))
-        .env("XDG_CONFIG_HOME", scratch)
-        .env("XDG_STATE_HOME", scratch)
         .args(["watch"])
         .stdout(Stdio::piped())
         .spawn()
@@ -598,19 +563,13 @@ fn watch_streams_then_stops_on_kill() {
 /// Repeated, so a handler installed later than the first line would show.
 #[test]
 fn watch_leaves_with_zero_on_ctrl_c_sent_right_after_the_first_status() {
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     for round in 0..5 {
-        let home = scratch("cli-watch-ctrl-c");
-        let scratch = &home.0;
-        let child = Command::new(env!("CARGO_BIN_EXE_svolder"))
-            .env("SVOLDER_HOST", "off")
+        let home = TempDir::new("cli-watch-ctrl-c");
+        let scratch = home.path();
+        let child = common::sealed(scratch)
             .env("SVOLDER_TRANSPORT", "fake")
             .env("SVOLDER_SOCKET", scratch.join("no-daemon.sock"))
-            .env("SVOLDER_SYSTEMCTL", scratch.join("no-systemctl"))
-            .env("SVOLDER_WIREPLUMBER", scratch.join("no-wireplumber"))
-            .env("SVOLDER_UNITDIR", scratch.join("units"))
-            .env("XDG_CONFIG_HOME", scratch)
-            .env("XDG_STATE_HOME", scratch)
             .args(["watch"])
             .stdout(Stdio::piped())
             .spawn()
@@ -633,18 +592,12 @@ fn watch_leaves_with_zero_on_ctrl_c_sent_right_after_the_first_status() {
 /// `--json` does, rather than the plain status line.
 #[test]
 fn watch_json_streams_value_objects() {
-    use std::process::{Command, Stdio};
-    let home = scratch("cli-watch-json");
-    let scratch = &home.0;
-    let child = Command::new(env!("CARGO_BIN_EXE_svolder"))
-        .env("SVOLDER_HOST", "off")
+    use std::process::Stdio;
+    let home = TempDir::new("cli-watch-json");
+    let scratch = home.path();
+    let child = common::sealed(scratch)
         .env("SVOLDER_TRANSPORT", "fake")
         .env("SVOLDER_SOCKET", scratch.join("no-daemon.sock"))
-        .env("SVOLDER_SYSTEMCTL", scratch.join("no-systemctl"))
-        .env("SVOLDER_WIREPLUMBER", scratch.join("no-wireplumber"))
-        .env("SVOLDER_UNITDIR", scratch.join("units"))
-        .env("XDG_CONFIG_HOME", scratch)
-        .env("XDG_STATE_HOME", scratch)
         .args(["watch", "--json"])
         .stdout(Stdio::piped())
         .spawn()
@@ -660,8 +613,8 @@ fn watch_json_streams_value_objects() {
 
 /// A run against a user profile with a gated warm-up readout and an `auto_off` readout.
 fn gated_profile_run(args: &[&str]) -> (i32, String, String) {
-    let home = scratch("gated-profile");
-    let profiles = home.0.join("svolder").join("profiles");
+    let home = TempDir::new("gated-profile");
+    let profiles = home.join("svolder").join("profiles");
     std::fs::create_dir_all(&profiles).expect("create the profile directory");
     std::fs::write(
         profiles.join("gated.toml"),
@@ -673,27 +626,14 @@ fn gated_profile_run(args: &[&str]) -> (i32, String, String) {
          kind = \"readout\"\nvalue_type = \"bool\"\nauto_off = true\n",
     )
     .expect("write the profile");
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_svolder"));
-    cmd.env("SVOLDER_HOST", "off")
-        .env("SVOLDER_TRANSPORT", "fake")
-        .env("SVOLDER_ADAPTER", "hci-none")
-        .env("SVOLDER_AUTOEQ_URL", "http://127.0.0.1:9/")
+    let mut cmd = common::sealed(home.path());
+    cmd.env("SVOLDER_TRANSPORT", "fake")
+        .envs(common::NOWHERE)
         .env("SVOLDER_FAKE_PROFILE", "gated")
-        .env("SVOLDER_SOCKET", home.0.join("no-daemon.sock"))
-        .env("SVOLDER_SYSTEMCTL", home.0.join("no-systemctl"))
-        .env("SVOLDER_WIREPLUMBER", home.0.join("no-wireplumber"))
-        .env("SVOLDER_UNITDIR", home.0.join("units"))
-        .env("XDG_CONFIG_HOME", &home.0)
-        .env("XDG_STATE_HOME", &home.0)
-        .env("XDG_DATA_HOME", &home.0)
-        .env("XDG_RUNTIME_DIR", &home.0)
+        .env("SVOLDER_SOCKET", home.join("no-daemon.sock"))
         .args(args);
     let out = cmd.output().expect("binary runs");
-    (
-        out.status.code().unwrap_or(-1),
-        String::from_utf8_lossy(&out.stdout).into_owned(),
-        String::from_utf8_lossy(&out.stderr).into_owned(),
-    )
+    common::ran_code(out)
 }
 
 /// A warm-up readout shows false while the power it depends on reads false, and an
@@ -752,10 +692,10 @@ fn an_amps_temperature_reporting_is_not_writable() {
 /// once reports the refusal: the volunteered meter readings still come through.
 #[test]
 fn watch_keeps_a_refused_link_and_goes_on_reporting() {
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     use std::time::Duration;
-    let home = scratch("cli-refused-watch");
-    let scratch = &home.0;
+    let home = TempDir::new("cli-refused-watch");
+    let scratch = home.path();
     let config = scratch.join("svolder");
     std::fs::create_dir_all(&config).expect("create the config directory");
     std::fs::write(
@@ -763,16 +703,10 @@ fn watch_keeps_a_refused_link_and_goes_on_reporting() {
         "schema = 1\n[[device]]\nname = \"fake\"\nudid = \"0102030405060708\"\npassphrase = \"9999\"\n",
     )
     .expect("write the config");
-    let child = Command::new(env!("CARGO_BIN_EXE_svolder"))
-        .env("SVOLDER_HOST", "off")
+    let child = common::sealed(scratch)
         .env("SVOLDER_TRANSPORT", "fake")
         .env("SVOLDER_ADAPTER", "hci-none")
         .env("SVOLDER_SOCKET", scratch.join("no-daemon.sock"))
-        .env("SVOLDER_SYSTEMCTL", scratch.join("no-systemctl"))
-        .env("SVOLDER_WIREPLUMBER", scratch.join("no-wireplumber"))
-        .env("SVOLDER_UNITDIR", scratch.join("units"))
-        .env("XDG_CONFIG_HOME", scratch)
-        .env("XDG_STATE_HOME", scratch)
         .env("SVOLDER_FAKE_PROFILE", "fake-amp")
         .env("SVOLDER_FAKE_SIGNAL", "1")
         .args(["watch"])
@@ -1123,25 +1057,24 @@ fn adapters_marks_the_adapter_the_flag_names_by_address() {
 /// With no device configured and no daemon, `status` reports the computer and exits 0.
 #[test]
 fn status_with_nothing_configured_reports_the_computer() {
-    let home = scratch("computer-status");
-    std::fs::create_dir_all(&home.0).expect("the home is made");
+    let home = TempDir::new("computer-status");
     let graph = format!(
         "{}/../../crates/svolder-host/tests/fixtures/pw-dump/one-stream.json",
         env!("CARGO_MANIFEST_DIR")
     );
-    let dump = home.0.join("pw-dump");
+    let dump = home.join("pw-dump");
     std::fs::write(&dump, format!("#!/bin/sh\ncat '{graph}'\n")).expect("the script");
     std::fs::set_permissions(&dump, std::os::unix::fs::PermissionsExt::from_mode(0o755))
         .expect("the script runs");
     let dump = dump.display().to_string();
-    let asound = home.0.join("no-asound").display().to_string();
+    let asound = home.join("no-asound").display().to_string();
     let env = [
         ("SVOLDER_TRANSPORT", "auto"),
         ("SVOLDER_HOST", ""),
         ("SVOLDER_PW_DUMP", dump.as_str()),
         ("SVOLDER_ASOUND_DIR", asound.as_str()),
     ];
-    let (code, out, err) = run_in(&home.0, &["status"], &env);
+    let (code, out, err) = run_in(home.path(), &["status"], &env);
     assert_eq!(code, 0, "out={out} err={err}");
     assert!(out.starts_with("Output: "), "{out}");
     assert!(out.contains("svolderd is not running"), "{out}");
@@ -1149,7 +1082,7 @@ fn status_with_nothing_configured_reports_the_computer() {
     assert!(!err.contains("no daemon answers"), "{err}");
 
     // `-v` says on stderr where the report comes from.
-    let (code, out, err) = run_in(&home.0, &["-v", "status", "--json"], &env);
+    let (code, out, err) = run_in(home.path(), &["-v", "status", "--json"], &env);
     assert_eq!(code, 0, "out={out} err={err}");
     let object: serde_json::Value = serde_json::from_str(out.trim()).expect("one object");
     assert!(object["path"]["verdict"].is_string(), "{out}");

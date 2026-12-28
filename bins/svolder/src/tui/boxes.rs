@@ -14,6 +14,7 @@
 //! - [`device_presets`]: the presets a device keeps itself: its slots and its built-in settings.
 //! - [`connections`]: the Settings box's Connections category, the daemon's `[mcp]` and `[mqtt]`.
 //! - [`web_box`]: the Settings box's Web UI box, its link, pairing code and token tail.
+//! - [`typing`]: the keys of a line a box is typed into, and of a question it asks.
 //! - [`toast`]: what the last thing asked for came to, in a small box over a corner.
 //! - [`tooltip`]: what a pointer resting on something clickable says it is.
 
@@ -27,4 +28,5 @@ pub(super) mod setup;
 pub(super) mod speakers;
 pub(super) mod toast;
 pub(super) mod tooltip;
+pub(super) mod typing;
 pub(super) mod web_box;

@@ -249,6 +249,16 @@ impl DacFacts {
         }
     }
 
+    /// [`DacFacts::read`], with the device's own stage claimed only while the readings are
+    /// `current`: the ones held while the link is down are from before the drop.
+    pub fn of(profile: &Profile, current: bool, raw: impl Fn(FunctionId) -> Option<i64>) -> Self {
+        let mut facts = DacFacts::read(profile, raw);
+        if !current {
+            facts.stage = DacStage::default();
+        }
+        facts
+    }
+
     /// Which USB port the computer feeds. Where the profile has a reading per port, the input
     /// is the computer's only when its own port reads connected and the other does not.
     fn usb_feed(&self) -> UsbFeed {

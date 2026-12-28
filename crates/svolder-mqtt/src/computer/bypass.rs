@@ -10,12 +10,11 @@
 //! works a level out. A command is a plain `ON` or `OFF`: it goes through the host's `Bypass` op,
 //! never through a device writer.
 
-use serde_json::Value as Json;
+use serde_json::json;
 use svolder_host::eq::{BypassView, ChainLevels, EqView};
 
-use super::{Computer, OFF, ON, envelope};
+use super::{Computer, Entity, Kind, Place, on_word, retained_topics};
 use crate::discovery::DiscoveryEntry;
-use crate::topics;
 
 /// The bypass switch's key.
 pub const BYPASS_KEY: &str = "computer_bypass";
@@ -29,105 +28,43 @@ pub const EQ_LEVEL_KEY: &str = "computer_level_eq";
 /// The space stage's level sensor key.
 pub const SPACE_LEVEL_KEY: &str = "computer_level_space";
 
-/// The level sensors' keys with the names they show, in the order of [`levels_state`].
-pub const LEVELS: [(&str, &str); 3] = [
-    (CHAIN_LEVEL_KEY, "Chain level"),
-    (EQ_LEVEL_KEY, "EQ level"),
-    (SPACE_LEVEL_KEY, "Space level"),
+/// The bypass switch, then the level sensors in the order of [`levels_state`].
+pub(super) static ENTITIES: [Entity; 4] = [
+    Entity::new(BYPASS_KEY, "Bypass", Kind::Switch),
+    // The chain's words travel beside its level, so a card says what the daemon says.
+    Entity::new(CHAIN_LEVEL_KEY, "Chain level", Kind::Sensor).with_attributes(),
+    Entity::new(EQ_LEVEL_KEY, "EQ level", Kind::Sensor),
+    Entity::new(SPACE_LEVEL_KEY, "Space level", Kind::Sensor),
 ];
 
-/// The topic of the Chain level sensor's attributes,
-/// `<base>/computer_<host>/computer_level_chain/attributes`.
-pub fn attributes_topic(computer: &Computer, base_topic: &str) -> String {
-    format!(
-        "{base_topic}/{}/{CHAIN_LEVEL_KEY}/attributes",
-        computer.unit()
-    )
-}
-
-/// The discovery topics of the four entities, for `commands`, whatever the view holds.
-pub(super) fn topics_of(
-    computer: &Computer,
-    discovery_prefix: &str,
-    commands: bool,
-) -> Vec<String> {
-    if discovery_prefix.is_empty() {
-        return Vec::new();
+/// The entries for what `eq` carries: the bypass switch while it has a bypass, the three level
+/// sensors while it has levels.
+pub(super) fn entries(at: &Place, eq: &EqView) -> Vec<DiscoveryEntry> {
+    let [bypass, levels @ ..] = &ENTITIES;
+    let mut all = Vec::new();
+    if eq.bypass.is_some() {
+        all.push(bypass.entry(at));
     }
-    let mut all = vec![topics::discovery_config(
-        discovery_prefix,
-        if commands { "switch" } else { "binary_sensor" },
-        computer.unit(),
-        BYPASS_KEY,
-    )];
-    all.extend(LEVELS.iter().map(|(key, _)| {
-        topics::discovery_config(discovery_prefix, "sensor", computer.unit(), key)
-    }));
+    if eq.levels.is_some() {
+        all.extend(levels.iter().map(|level| {
+            let mut entry = level.entry(at);
+            entry.payload["unit_of_measurement"] = "dB".into();
+            entry.payload["state_class"] = "measurement".into();
+            entry.payload["suggested_display_precision"] = 1.into();
+            entry
+        }));
+    }
     all
 }
 
-/// The entries for what `eq` carries: the bypass switch while it has a bypass, the three level
-/// sensors while it has levels. An empty `discovery_prefix` returns nothing.
-pub(super) fn entries(
-    computer: &Computer,
-    base_topic: &str,
-    discovery_prefix: &str,
-    commands: bool,
-    eq: &EqView,
-) -> Vec<DiscoveryEntry> {
-    if discovery_prefix.is_empty() {
-        return Vec::new();
-    }
-    let all = topics_of(computer, discovery_prefix, commands);
-    let mut out = Vec::new();
-    if eq.bypass.is_some() {
-        let mut switch = envelope(computer, base_topic, "Bypass", BYPASS_KEY);
-        switch.insert(
-            "state_topic".into(),
-            topics::diagnostic(base_topic, computer.unit(), BYPASS_KEY).into(),
-        );
-        switch.insert("payload_on".into(), ON.into());
-        switch.insert("payload_off".into(), OFF.into());
-        if commands {
-            switch.insert(
-                "command_topic".into(),
-                topics::command(base_topic, computer.unit(), BYPASS_KEY).into(),
-            );
-        }
-        out.push(DiscoveryEntry {
-            topic: all[0].clone(),
-            payload: Json::Object(switch),
-        });
-    }
-    if eq.levels.is_some() {
-        for ((key, name), topic) in LEVELS.iter().zip(&all[1..]) {
-            let mut sensor = envelope(computer, base_topic, name, key);
-            sensor.insert(
-                "state_topic".into(),
-                topics::diagnostic(base_topic, computer.unit(), key).into(),
-            );
-            sensor.insert("unit_of_measurement".into(), "dB".into());
-            sensor.insert("state_class".into(), "measurement".into());
-            sensor.insert("suggested_display_precision".into(), 1.into());
-            // The chain's words travel beside its level, so a card says what the daemon says.
-            if *key == CHAIN_LEVEL_KEY {
-                sensor.insert(
-                    "json_attributes_topic".into(),
-                    attributes_topic(computer, base_topic).into(),
-                );
-            }
-            out.push(DiscoveryEntry {
-                topic: topic.clone(),
-                payload: Json::Object(sensor),
-            });
-        }
-    }
-    out
+/// The topics the levels are read on: the three states, then the Chain level sensor's attributes.
+pub fn levels_topics(computer: &Computer, base_topic: &str) -> Vec<String> {
+    retained_topics(&ENTITIES[1..], computer, base_topic).collect()
 }
 
 /// What the switch's state topic carries: `ON` while the bypass is on.
 pub fn state(view: &BypassView) -> &'static str {
-    if view.on { ON } else { OFF }
+    on_word(view.on)
 }
 
 /// A level in dB to one decimal, with a plain minus and never `-0.0`.
@@ -139,8 +76,8 @@ pub fn level_text(db: f64) -> String {
     format!("{rounded:.1}")
 }
 
-/// What the three level topics carry, in the order of [`LEVELS`]: the whole chain, the EQ's
-/// share, the space stage.
+/// What the three level topics carry, in this order: the whole chain, the EQ's share, the
+/// space stage.
 pub fn levels_state(levels: &ChainLevels) -> [String; 3] {
     [
         level_text(levels.total_db),
@@ -152,7 +89,7 @@ pub fn levels_state(levels: &ChainLevels) -> [String; 3] {
 /// What the Chain level sensor's attributes carry: the daemon's `words` for the levels (empty
 /// with no chain) and whether the chain is a `passthrough` and `untouched`.
 pub fn levels_attributes(levels: &ChainLevels) -> String {
-    serde_json::json!({
+    json!({
         "words": levels.words,
         "passthrough": levels.passthrough,
         "untouched": levels.untouched,

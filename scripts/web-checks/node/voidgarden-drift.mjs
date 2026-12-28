@@ -1,6 +1,6 @@
 /* SPDX-FileCopyrightText: 2026 the svolder authors */
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-// Node harness for the theme Void Garden's motion image drift (0.43.0 task 1.3, themes/voidgarden/
+// Node harness for the theme Void Garden's motion image drift (themes/voidgarden/
 // tsl/drift.js): the pure half of the stage. The vector the shader reprojects a block's centre by is
 // checked against a pinhole camera worked out from scratch (a dolly and a yaw, 1280x800, the camera
 // of the scene's near and far), far depth moves with a rotation only, every pixel of a 16 px block

@@ -12,7 +12,7 @@
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Paragraph};
+use ratatui::widgets::Paragraph;
 
 use crate::tui::app::App;
 use crate::tui::decoration::wordmark::{self, Size};
@@ -139,7 +139,7 @@ fn entry_line(entry: Entry, selected: bool, theme: &Theme) -> Line<'static> {
 /// one: it is drawn at full strength, outside the box.
 pub fn join_row(area: Rect, app: &App) -> Option<Rect> {
     let command = app.session.join_hint.as_ref()?;
-    let box_area = super::devices::boxed(area, WIDTH, height(app));
+    let box_area = widgets::surfaces::boxed(area, WIDTH, height(app));
     if box_area.bottom() >= area.bottom() {
         return None;
     }
@@ -159,8 +159,7 @@ pub fn join_row(area: Rect, app: &App) -> Option<Rect> {
 /// An entry's row, from border to border, is its hit; the dimmed cells around the box are the
 /// hit that closes it.
 pub fn draw(frame: &mut Frame, area: Rect, app: &App, theme: &Theme, hits: &mut HitMap) -> Rect {
-    let box_area = super::devices::boxed(area, WIDTH, height(app));
-    widgets::surfaces::modal_ground(frame, box_area, theme);
+    let box_area = widgets::surfaces::boxed(area, WIDTH, height(app));
 
     let indent = Span::raw(" ".repeat(MARK_INDENT));
     let mut lines = vec![Line::default()];
@@ -178,15 +177,8 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App, theme: &Theme, hits: &mut 
     }
     lines.push(Line::default());
 
-    frame.render_widget(
-        Paragraph::new(lines).block(widgets::surfaces::modal_block(
-            Block::bordered(),
-            "",
-            app,
-            theme,
-        )),
-        box_area,
-    );
+    let block = widgets::surfaces::modal_block("", app, theme);
+    widgets::surfaces::draw_modal(frame, box_area, block, lines, theme);
 
     // The demo keeps the command that joins its daemon on the row under the box, raised like
     // the box over its own width only, so the dimmed screen stays on either side of it.

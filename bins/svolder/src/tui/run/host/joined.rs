@@ -13,7 +13,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use futures::stream;
-use ratatui::Terminal;
 use svolder_host::fake::{CaptureCall, FakeCapture, FakePlayers, FakeSink};
 use svolder_host::{
     Button, NoBus, PlayerMatch, Players, RouteFacts, SinkFacts, Status, StreamFacts,
@@ -23,7 +22,6 @@ use tokio::sync::mpsc;
 
 use crate::test_support::stub_daemon::{StubServer, stub_daemon};
 use crate::tui::host::Host;
-use crate::wizard::fake::FakeEffects;
 
 use super::super::test_support::*;
 use super::super::*;
@@ -171,34 +169,21 @@ where
     F: FnOnce(Frames, Keys) -> Fut,
     Fut: Future<Output = ()>,
 {
-    let (recorder, frames) = Recorder::new(size.0, size.1);
-    let mut terminal = Terminal::new(recorder).expect("a test terminal opens");
-    let mut mouse = SpyMouse::default();
-    let adds = Adds {
-        effects: FakeEffects::healthy(),
-    };
+    let rig = Rig::new(size);
+    let frames = Arc::clone(&rig.frames);
+    let adds = nothing_to_add();
     let (keys, pressed) = mpsc::unbounded_channel();
     let script = stream::unfold(pressed, |mut pressed| async move {
         pressed.recv().await.map(|key| (key, pressed))
     });
-    let mut meter = title();
-    let looping = event_loop(LoopParts {
-        opener,
-        adder: &adds,
-        watching,
-        terminal: &mut terminal,
-        events: Box::pin(script),
-        mouse: &mut mouse,
-        title: &mut meter,
-        look: look(),
-    });
+    let looping = rig.run(opener, &adds, watching, Box::pin(script));
     let driving = async {
         driver(Arc::clone(&frames), keys.clone()).await;
         // The first asks whether to quit and the second answers.
         let _ = keys.send(key('q'));
         let _ = keys.send(key('q'));
     };
-    let (end, ()) = tokio::join!(looping, driving);
+    let (Ran { end, .. }, ()) = tokio::join!(looping, driving);
     assert_eq!(end.code, 0, "{:?}", end.why);
     (end, drawn(&frames))
 }
@@ -427,13 +412,11 @@ async fn host_audio_off_in_tui_config_wins() {
     end.watching.close().await;
 }
 
-/// The Path row follows the transport on a DAC: the hops from the player to the DAC, each with
-/// the changes the judge names at it.
-#[tokio::test]
-async fn the_path_row_shows_the_hops() {
+/// The Path row drawn while the daemon says a player plays by the route `edit` makes.
+async fn path_row(edit: impl FnOnce(&mut RouteFacts)) -> String {
     let daemon = stub_daemon().await;
     daemon.hosts(HostView {
-        route: Some(route(|route| route.host_eq = true)),
+        route: Some(route(edit)),
         ..view("So What", "playing")
     });
     let watching = joined(&daemon, TuiConfig::default(), counting(&Arc::default())).await;
@@ -443,74 +426,50 @@ async fn the_path_row_shows_the_hops() {
     })
     .await;
 
-    let row = frames
+    end.watching.close().await;
+    frames
         .iter()
         .flat_map(|frame| frame.lines())
         .find(|line| line.contains("Path "))
-        .expect("a Path row was drawn");
+        .expect("a Path row was drawn")
+        .to_string()
+}
+
+/// The Path row follows the transport on a DAC: the hops from the player to the DAC, each with
+/// the changes the judge names at it.
+#[tokio::test]
+async fn the_path_row_shows_the_hops() {
+    let row = path_row(|route| route.host_eq = true).await;
     assert!(row.contains("player → computer EQ"), "{row}");
     assert!(!row.to_lowercase().contains("bit-perfect"));
-    end.watching.close().await;
 }
 
 /// A sound that goes to another sink says so in the short words `→ NAME`, with no hops after it.
 #[tokio::test]
 async fn a_path_to_another_sink_says_where_the_sound_goes() {
-    let daemon = stub_daemon().await;
-    daemon.hosts(HostView {
-        route: Some(route(|route| {
-            let sink = route.sink.as_mut().expect("a sink");
-            sink.usb_vendor_id = None;
-            sink.usb_product = None;
-            sink.description = "Built-in Audio".into();
-        })),
-        ..view("So What", "playing")
-    });
-    let watching = joined(&daemon, TuiConfig::default(), counting(&Arc::default())).await;
-
-    let (end, frames) = drive(watching, TALL, |frames, _| async move {
-        shows(&frames, "Path").await;
+    let row = path_row(|route| {
+        let sink = route.sink.as_mut().expect("a sink");
+        sink.usb_vendor_id = None;
+        sink.usb_product = None;
+        sink.description = "Built-in Audio".into();
     })
     .await;
-
-    let row = frames
-        .iter()
-        .flat_map(|frame| frame.lines())
-        .find(|line| line.contains("Path "))
-        .expect("a Path row was drawn");
     assert!(row.contains("→ Built-in Audio"), "{row}");
     assert!(!row.contains("plays to"), "{row}");
     assert!(!row.contains("DAC"), "no hops after it: {row}");
-    end.watching.close().await;
 }
 
 /// A player routed to another sink says `player → NAME` in the Path row.
 #[tokio::test]
 async fn a_player_routed_elsewhere_says_so_in_the_path_row() {
-    let daemon = stub_daemon().await;
-    daemon.hosts(HostView {
-        route: Some(route(|route| {
-            route.player_match = PlayerMatch::Elsewhere {
-                sink: "LG TV".into(),
-            };
-        })),
-        ..view("So What", "playing")
-    });
-    let watching = joined(&daemon, TuiConfig::default(), counting(&Arc::default())).await;
-
-    let (end, frames) = drive(watching, TALL, |frames, _| async move {
-        shows(&frames, "Path").await;
+    let row = path_row(|route| {
+        route.player_match = PlayerMatch::Elsewhere {
+            sink: "LG TV".into(),
+        };
     })
     .await;
-
-    let row = frames
-        .iter()
-        .flat_map(|frame| frame.lines())
-        .find(|line| line.contains("Path "))
-        .expect("a Path row was drawn");
     assert!(row.contains("player \u{2192} LG TV"), "{row}");
     assert!(!row.contains("plays to"), "{row}");
-    end.watching.close().await;
 }
 
 /// A DAC has a Path row for as long as the daemon speaks for the host, so the Host group does not
@@ -1163,17 +1122,29 @@ fn usb() -> CaptureCall {
     CaptureCall::Start("alsa_output.usb-dac".into())
 }
 
+/// A TUI joined to a daemon that plays a track and answers for its capture as `frames` says (none:
+/// a daemon from before the frames), with a capture of the loop's own at hand.
+async fn capturing(
+    tui: TuiConfig,
+    frames: Option<CaptureView>,
+) -> (StubServer, FakeCapture, Watching) {
+    let daemon = stub_daemon().await;
+    daemon.version(env!("CARGO_PKG_VERSION"));
+    daemon.hosts(view("So What", "playing"));
+    if let Some(frames) = frames {
+        daemon.frames(frames);
+    }
+    let capture = FakeCapture::new();
+    let mut watching = joined(&daemon, tui, counting(&Arc::default())).await;
+    capture_on(&mut watching, &capture);
+    (daemon, capture, watching)
+}
+
 /// A joined TUI with a daemon that gives frames draws its Spectrum row from them, a beat in
 /// one pulses it, and the loop's own capture stops at the first: the host is recorded once.
 #[tokio::test]
 async fn a_joined_tui_draws_the_daemons_frames() {
-    let daemon = stub_daemon().await;
-    daemon.version(env!("CARGO_PKG_VERSION"));
-    daemon.hosts(view("So What", "playing"));
-    daemon.frames(running());
-    let capture = FakeCapture::new();
-    let mut watching = joined(&daemon, TuiConfig::default(), counting(&Arc::default())).await;
-    capture_on(&mut watching, &capture);
+    let (daemon, capture, watching) = capturing(TuiConfig::default(), Some(running())).await;
 
     let sent = &daemon;
     let (end, frames) = drive(watching, TALL, |frames, _keys| async move {
@@ -1201,12 +1172,7 @@ async fn a_joined_tui_draws_the_daemons_frames() {
 /// left on its own capture, asks once and does not keep asking.
 #[tokio::test]
 async fn an_old_daemon_leaves_the_tui_on_its_own_capture() {
-    let daemon = stub_daemon().await;
-    daemon.version(env!("CARGO_PKG_VERSION"));
-    daemon.hosts(view("So What", "playing"));
-    let capture = FakeCapture::new();
-    let mut watching = joined(&daemon, TuiConfig::default(), counting(&Arc::default())).await;
-    capture_on(&mut watching, &capture);
+    let (daemon, capture, watching) = capturing(TuiConfig::default(), None).await;
 
     let held = capture.clone();
     let (end, _) = drive(watching, TALL, |frames, _keys| async move {
@@ -1226,17 +1192,12 @@ async fn an_old_daemon_leaves_the_tui_on_its_own_capture() {
 /// capture takes over.
 #[tokio::test]
 async fn a_daemon_that_cannot_capture_leaves_the_tui_on_its_own() {
-    let daemon = stub_daemon().await;
-    daemon.version(env!("CARGO_PKG_VERSION"));
-    daemon.hosts(view("So What", "playing"));
-    daemon.frames(CaptureView {
+    let unavailable = CaptureView {
         state: CaptureKind::Unavailable,
         sink: None,
         why: Some("this host has no capture tool".into()),
-    });
-    let capture = FakeCapture::new();
-    let mut watching = joined(&daemon, TuiConfig::default(), counting(&Arc::default())).await;
-    capture_on(&mut watching, &capture);
+    };
+    let (daemon, capture, watching) = capturing(TuiConfig::default(), Some(unavailable)).await;
 
     let held = capture.clone();
     let sent = &daemon;
@@ -1257,17 +1218,11 @@ async fn a_daemon_that_cannot_capture_leaves_the_tui_on_its_own() {
 /// Spectrum row asking, leaving the device screen lets it go and coming back opens it again.
 #[tokio::test]
 async fn the_frames_connection_closes_when_no_row_wants_it() {
-    let daemon = stub_daemon().await;
-    daemon.version(env!("CARGO_PKG_VERSION"));
-    daemon.hosts(view("So What", "playing"));
-    daemon.frames(running());
     let tui = TuiConfig {
         title_meter: false,
         ..TuiConfig::default()
     };
-    let mut watching = joined(&daemon, tui, counting(&Arc::default())).await;
-    let capture = FakeCapture::new();
-    capture_on(&mut watching, &capture);
+    let (daemon, _capture, watching) = capturing(tui, Some(running())).await;
 
     let sent = &daemon;
     let (end, _) = drive(watching, TALL, |_frames, keys| async move {
@@ -1294,13 +1249,7 @@ async fn the_frames_connection_closes_when_no_row_wants_it() {
 /// connection is let go and the TUI's own capture takes the row over.
 #[tokio::test]
 async fn a_daemon_capture_that_stops_hands_the_row_to_the_own() {
-    let daemon = stub_daemon().await;
-    daemon.version(env!("CARGO_PKG_VERSION"));
-    daemon.hosts(view("So What", "playing"));
-    daemon.frames(running());
-    let capture = FakeCapture::new();
-    let mut watching = joined(&daemon, TuiConfig::default(), counting(&Arc::default())).await;
-    capture_on(&mut watching, &capture);
+    let (daemon, capture, watching) = capturing(TuiConfig::default(), Some(running())).await;
 
     let held = capture.clone();
     let sent = &daemon;
@@ -1333,13 +1282,7 @@ async fn a_daemon_capture_that_stops_hands_the_row_to_the_own() {
 /// first frame stops it, so the two never both feed the row.
 #[tokio::test]
 async fn the_own_capture_feeds_the_row_until_the_daemons_first_frame() {
-    let daemon = stub_daemon().await;
-    daemon.version(env!("CARGO_PKG_VERSION"));
-    daemon.hosts(view("So What", "playing"));
-    daemon.frames(running());
-    let capture = FakeCapture::new();
-    let mut watching = joined(&daemon, TuiConfig::default(), counting(&Arc::default())).await;
-    capture_on(&mut watching, &capture);
+    let (daemon, capture, watching) = capturing(TuiConfig::default(), Some(running())).await;
 
     let held = capture.clone();
     let sent = &daemon;
@@ -1369,14 +1312,8 @@ async fn the_own_capture_feeds_the_row_until_the_daemons_first_frame() {
 /// not flap in and out.
 #[tokio::test]
 async fn a_daemon_that_never_answers_leaves_the_own_capture_running() {
-    let daemon = stub_daemon().await;
-    daemon.version(env!("CARGO_PKG_VERSION"));
-    daemon.hosts(view("So What", "playing"));
-    daemon.frames(running());
+    let (daemon, capture, watching) = capturing(TuiConfig::default(), Some(running())).await;
     daemon.mutes_frames();
-    let capture = FakeCapture::new();
-    let mut watching = joined(&daemon, TuiConfig::default(), counting(&Arc::default())).await;
-    capture_on(&mut watching, &capture);
 
     let held = capture.clone();
     let asked = &daemon;

@@ -169,7 +169,7 @@ function shapeAt(shape, i, n, a, digit, k = 1) {
   }
 }
 
-/** A drone's steady light in Still and reduced motion. */
+/** A drone's steady light in Still. */
 const STILL_LIT = 0.6;
 
 /** The birds of the flock: a V, so many wings. */

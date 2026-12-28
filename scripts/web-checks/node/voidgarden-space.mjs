@@ -1,6 +1,6 @@
 /* SPDX-FileCopyrightText: 2026 the svolder authors */
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-// Node harness for Void Garden's space objects and physics (0.43.0 task 3.6): the black hole's lens against the
+// Node harness for Void Garden's space objects and physics: the black hole's lens against the
 // weak-field formula and the geodesic the shader integrates, the eclipse's contact geometry and the sequence's
 // phases, the comet's tail away from the sun, the meteor's burn, the planet's ring shadow, and the space module
 // drawing each kind through the plan. Each case names what it guards and fails on the base (no space-physics.js,
@@ -9,6 +9,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { scanModule } from './fixtures/alloc-scan.mjs';
+import { cases, n, failed } from './tally.mjs';
 
 const WEB = '../../../bins/svolderd/web/themes/voidgarden/';
 const T = await import(`${WEB}vendor/three.webgpu.js`);
@@ -21,18 +22,7 @@ const { createLib } = await import(`${WEB}tsl/lib.js`);
 const { debugOf } = await import(`${WEB}debug.js`);
 const src = (f) => readFileSync(new URL(`${WEB}${f}`, import.meta.url), 'utf8');
 
-let n = 0;
-let failed = 0;
-const ok = (name, fn) => {
-  try {
-    fn();
-    n++;
-    console.log('ok', name);
-  } catch (e) {
-    failed++;
-    console.log('FAIL', name, '-', String(e.message).split('\n')[0]);
-  }
-};
+const { tried: ok } = cases();
 const near = (a, b, tol, what) => assert.ok(Math.abs(a - b) <= tol, `${what}: ${a} vs ${b}`);
 
 // ---- the black hole's physics

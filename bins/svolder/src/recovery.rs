@@ -60,30 +60,6 @@ pub enum Kind {
 }
 
 impl Kind {
-    /// Every kind, for a caller that walks them all: the table's own test does, and so does
-    /// anything that prints the steps rather than one step.
-    #[allow(
-        dead_code,
-        reason = "the table is walked by the test that checks every step"
-    )]
-    pub const ALL: [Kind; 15] = [
-        Kind::NoAdapter,
-        Kind::AdapterMissing,
-        Kind::NothingInRange,
-        Kind::AmbiguousDevice,
-        Kind::Refused,
-        Kind::Dropped,
-        Kind::DaemonError,
-        Kind::DaemonTooOld,
-        Kind::DaemonHasNoDevice,
-        Kind::AutospawnFailed,
-        Kind::ConfigUnreadable,
-        Kind::UnknownProduct,
-        Kind::NoDaemon,
-        Kind::DaemonStopped,
-        Kind::Usage,
-    ];
-
     /// The exit code a failure of this kind earns.
     ///
     /// The same three numbers [`code_for`] gives the [`BleError`] each kind stands for: 1 for
@@ -267,13 +243,14 @@ impl std::fmt::Display for Failure {
 impl From<svolder_host::eq::EqFailure> for Failure {
     /// The computer EQ's refusal, as a failure with code 1.
     fn from(failure: svolder_host::eq::EqFailure) -> Failure {
-        Failure {
-            code: CODE_USAGE,
-            what: failure.what,
-            next: failure.next,
-            reason: None,
-            adapter_hint: None,
-        }
+        Failure::new(CODE_USAGE, failure.what, failure.next)
+    }
+}
+
+impl From<String> for Failure {
+    /// Words that stand by themselves: exit 1, and no step after them.
+    fn from(what: String) -> Failure {
+        Failure::new(CODE_USAGE, what, "")
     }
 }
 
@@ -283,16 +260,31 @@ impl Failure {
         self.code == CODE_LINK && self.reason == Some(Reason::NotFoundYet)
     }
 
-    /// A failure of `kind`, in the words `detail` gives it, with the code and the step that
-    /// kind earns.
-    pub fn of(kind: Kind, detail: impl Into<String>) -> Failure {
+    /// A failure with the exit code `code` that says `what`, then the step `next` (none when it
+    /// is empty).
+    pub fn new(code: u8, what: impl Into<String>, next: impl Into<String>) -> Failure {
         Failure {
-            code: kind.code(),
-            what: detail.into(),
-            next: next_step(kind).to_string(),
+            code,
+            what: what.into(),
+            next: next.into(),
             reason: None,
             adapter_hint: None,
         }
+    }
+
+    /// A failure of `kind`, in the words `detail` gives it, with the code and the step that
+    /// kind earns.
+    pub fn of(kind: Kind, detail: impl Into<String>) -> Failure {
+        Failure::new(kind.code(), detail, next_step(kind))
+    }
+
+    /// The refusal of a verb that only a running daemon can carry out.
+    pub fn needs_a_daemon(what: impl Into<String>) -> Failure {
+        Failure::new(
+            Kind::NoDaemon.code(),
+            what,
+            "Start it with `svolder daemon install`, then try again",
+        )
     }
 
     /// A failure of the conversation with the daemon: the daemon going away says so and names
@@ -310,21 +302,14 @@ impl Failure {
     /// The code is the error's own rather than the [`Kind`]'s, so a timeout still exits 4 where
     /// every other dropped link exits 3.
     pub fn from_ble(err: &BleError) -> Failure {
-        Failure {
-            code: code_for(err),
-            // The daemon's going away stands alone, without the link's "connection failed".
-            what: match err {
-                _ if daemon_stopped(err) => DAEMON_STOPPED.to_string(),
-                // The adapter's busy words alone; the daemon's own log keeps the prefix.
-                BleError::Adapter(words) if words == svolder_ble::error::ADAPTER_BUSY => {
-                    words.clone()
-                }
-                _ => err.to_string(),
-            },
-            next: ble_next_step(err).to_string(),
-            reason: None,
-            adapter_hint: None,
-        }
+        // The daemon's going away stands alone, without the link's "connection failed".
+        let what = match err {
+            _ if daemon_stopped(err) => DAEMON_STOPPED.to_string(),
+            // The adapter's busy words alone; the daemon's own log keeps the prefix.
+            BleError::Adapter(words) if words == svolder_ble::error::ADAPTER_BUSY => words.clone(),
+            _ => err.to_string(),
+        };
+        Failure::new(code_for(err), what, ble_next_step(err))
     }
 
     /// A failure the daemon answered with: its own code and its own words, and the step a
@@ -336,13 +321,9 @@ impl Failure {
             true => String::new(),
             false => daemon_step(code, &what, reason).to_string(),
         };
-        let reason = reason_of(code, &what, reason);
         Failure {
-            code,
-            what,
-            next,
-            reason,
-            adapter_hint: None,
+            reason: reason_of(code, &what, reason),
+            ..Failure::new(code, what, next)
         }
     }
 
@@ -364,16 +345,14 @@ impl Failure {
         if message != svolder_ipc::NO_DEVICES_CONFIGURED {
             return Failure::from_daemon(code, message, reason);
         }
-        Failure {
+        Failure::new(
             code,
-            reason: None,
-            what: format!(
+            format!(
                 "the daemon on {} serves no device: its configuration names none",
                 socket.display()
             ),
-            next: NO_DEVICE_STEP.replace("SOCKET", &shell_word(socket)),
-            adapter_hint: None,
-        }
+            next_step(Kind::DaemonHasNoDevice).replace("SOCKET", &shell_word(socket)),
+        )
     }
 
     /// Say this on stderr, as a CLI verb does, and hand back the exit code to leave with.
@@ -459,11 +438,30 @@ mod tests {
 
     use super::*;
 
+    /// Every kind.
+    const KINDS: [Kind; 15] = [
+        Kind::NoAdapter,
+        Kind::AdapterMissing,
+        Kind::NothingInRange,
+        Kind::AmbiguousDevice,
+        Kind::Refused,
+        Kind::Dropped,
+        Kind::DaemonError,
+        Kind::DaemonTooOld,
+        Kind::DaemonHasNoDevice,
+        Kind::AutospawnFailed,
+        Kind::ConfigUnreadable,
+        Kind::UnknownProduct,
+        Kind::NoDaemon,
+        Kind::DaemonStopped,
+        Kind::Usage,
+    ];
+
     /// Every kind names a step the user can take: a command to run, or something to do to the
     /// device itself.
     #[test]
     fn every_kind_names_a_next_step_that_is_a_command_or_an_action() {
-        for kind in Kind::ALL {
+        for kind in KINDS {
             let next = next_step(kind);
             assert!(!next.is_empty(), "{kind:?}");
             assert!(

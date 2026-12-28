@@ -313,15 +313,15 @@ with no sheet of its own, [controls-popup.md](controls-popup.md).
 
 ## Sound
 
-The menu's *Sound…* row (`core/popups/sound/`, a writer's) is one popup with up to four tabs, *EQ
-library*, *Loudness*, *Crossfeed* and *Virtual speakers* (the filter chain's order). The frame's
+The menu's *Sound…* row (`core/popups/sound/`, a writer's) is one popup with up to five tabs, *EQ
+library*, *Loudness*, *Crossfeed*, *Virtual speakers* and *Tube* (the filter chain's order). The frame's
 `draw` takes `head` (header tools, the tab strip's neighbours) and `bar` (a strip under the header
 that does not scroll); a popup with no side list is `fp-single`. `listed.js` lists `sound` (no
-`entries`); the EQ library has no listed popup of its own: its folder `popups/eq-library/` is the
-Sound popup's first tab, drawn into a view of the frame by `popups/sound/wire.js`, with its three
-pages as pills under the tabs. The Loudness tab is `popups/loudness/` (`draw.js` the markup as
-strings, `wire.js` the part that reads and writes; router page `loudness`, left out of the strip
-while `eq.loudness` is absent from the host view): a header switch, a strength slider (`done: false`
+`entries`); the EQ library is no listed popup: its folder `popups/eq-library/` is the first tab, drawn
+into a view of the frame by `popups/sound/wire.js`, its three pages as pills. The other tabs share
+`tab.js` (the shell, a held stepper or slider) and `parts.js` (switch, steppers, axes). The Loudness tab is `popups/loudness/` (`draw.js` the
+markup as strings, `wire.js` the part that reads and writes; router page `loudness`, left out of the
+strip while `eq.loudness` is absent from the host view): a header switch, a strength slider (`done: false`
 while a pointer drags it, `done: true` on its release or a key), the reference with `−`, `+` and
 "Use current volume" (`reference_now`), the host's stage curve with a faint line for the EQ and the
 loudness together, and the live readout, with its calls (`actions.computer.setComputerLoudness`: one
@@ -335,7 +335,7 @@ the page pane (the tabs' `aria-controls` is `popupPanelId('sound')`).
 
 The Virtual speakers tab is `popups/speakers/` (`draw.js` the markup, `pictures.js` the pictures
 as strings, `wire.js` the part that reads and writes), with its calls in `core/speakers-actions.js`
-([virtual-speakers.md](virtual-speakers.md)). It is a third tab with its own header switch (router
+([virtual-speakers.md](virtual-speakers.md)). It is a tab with its own header switch (router
 page `speakers`) beside Crossfeed's, which stays as it was; the daemon keeps the two exclusive and
 the tab dots follow. It reads `host.computer.eq.speakers`, the daemon's view, with what this viewer
 asked laid over it (held key `speakers`, the lane held like crossfeed's) and the catalogue

@@ -4,9 +4,9 @@
 //! The supply's sag, grid memory and heat, the numbered tube's imperfections, the drift and the
 //! generator behind them.
 
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
+mod common;
 
+use common::CountingAlloc;
 use svolder_tube::envelopes::{
     EnvKnobs, GRID_BIAS, HEAT_BIAS, HEAT_GAIN_DB, SAG_BIAS, SAG_DEPTH, Supply,
 };
@@ -14,35 +14,8 @@ use svolder_tube::imperfect::{DRIFT_DB, Drift, Perturb, Unit};
 use svolder_tube::params::{Params, Tuning};
 use svolder_tube::prng::Rng;
 
-// This binary's own counting allocator (per thread).
-struct Counting;
-
-thread_local! {
-    static ALLOCS: Cell<usize> = const { Cell::new(0) };
-}
-
-fn allocs() -> usize {
-    ALLOCS.with(Cell::get)
-}
-
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let _ = ALLOCS.try_with(|c| c.set(c.get() + 1));
-        unsafe { System.alloc(layout) }
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        unsafe { System.dealloc(ptr, layout) }
-    }
-
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        let _ = ALLOCS.try_with(|c| c.set(c.get() + 1));
-        unsafe { System.realloc(ptr, layout, new_size) }
-    }
-}
-
 #[global_allocator]
-static ALLOC: Counting = Counting;
+static ALLOC: CountingAlloc = CountingAlloc::new();
 
 const RATE: u32 = 48_000;
 const BLOCK: usize = 16;
@@ -562,7 +535,7 @@ fn nothing_allocates_per_block() {
     let mut s = Supply::new(RATE);
     let mut d = Drift::new(8, 1);
     let bl = [0.8f32; 64];
-    let before = allocs();
+    let before = ALLOC.count();
     let mut acc = 0.0f32;
     for i in 0..2000u32 {
         acc += s.block(&bl, &bl, &k).headroom;
@@ -570,5 +543,5 @@ fn nothing_allocates_per_block() {
         acc += Unit::new(i, 0).gain;
         acc += Rng::new(u64::from(i)).next_f32();
     }
-    assert_eq!(allocs(), before, "allocated ({acc})");
+    assert_eq!(ALLOC.count(), before, "allocated ({acc})");
 }

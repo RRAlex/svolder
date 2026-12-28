@@ -3,7 +3,7 @@
 // The HUD's markup: the EQ line and the amp's note. Pure: the words in, markup out.
 
 import { HUD } from '../words.js';
-import { esc } from './esc.js';
+import { esc } from '../../../core/html.js';
 
 /** One word of the EQ line that opens the Sound popup at its tab (`tap`), else plain text. */
 const word = (text, stage, kind, tap) => (tap && stage

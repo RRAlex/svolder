@@ -16,6 +16,7 @@ use svolder_ipc::socket::protocol::ScenesView;
 use svolder_ipc::{Config, DeviceInfo, Event, Request, Response};
 use svolder_profiles::tone::preset::{self, Preset};
 use svolder_profiles::{Family, Profile};
+use svolder_proto::FunctionId;
 
 use crate::device::Command;
 use crate::handler::{
@@ -144,6 +145,12 @@ pub trait Fleet: Send + Sync + 'static {
     /// `options` says: how the write ended.
     async fn submit(&self, _device: &DeviceInfo, _command: Command, _options: Options) -> Outcome {
         Outcome::Cancelled("no daemon")
+    }
+
+    /// The lowest and the highest raw step that writes on their way take the control `id` of `device`
+    /// to ([`Writer::on_way`](crate::writer::Writer::on_way)); none for a fleet with no writer.
+    async fn on_way(&self, _device: &DeviceInfo, _id: FunctionId) -> Option<(i64, i64)> {
+        None
     }
 
     /// End `device`'s wait between connect attempts: try it now.
@@ -589,6 +596,10 @@ impl Fleet for DaemonFleet {
             climb: handle.writer.climb(),
             recalled: handle.writer.recalled(),
         })
+    }
+
+    async fn on_way(&self, device: &DeviceInfo, id: FunctionId) -> Option<(i64, i64)> {
+        self.handle(device).ok()?.writer.on_way(id).await
     }
 
     fn host_view(&self) -> HostView {

@@ -8,14 +8,14 @@
 //! socket path nothing listens on, so no case here touches a radio or the machine's daemon.
 
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Output, Stdio};
 use std::time::{Duration, Instant};
 
 use svolder_ipc::Config;
 
 mod common;
 
-use common::TempPath;
+use common::TempDir;
 
 /// What one run of the binary left behind.
 struct Run {
@@ -27,15 +27,20 @@ struct Run {
     stderr: String,
 }
 
-/// A fresh, empty config home for one run.
-fn config_home() -> TempPath {
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let n = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("a clock after 1970")
-        .as_nanos();
-    let k = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    TempPath(std::env::temp_dir().join(format!("svolder-cli-test-{}-{n}-{k}", std::process::id())))
+impl Run {
+    fn of(out: Output) -> Run {
+        let (code, stdout, stderr) = common::ran_code(out);
+        Run {
+            code,
+            stdout,
+            stderr,
+        }
+    }
+}
+
+/// A fresh config home for one run, not made yet.
+fn config_home() -> TempDir {
+    TempDir::new("cli-test").unmade()
 }
 
 /// Run the CLI with `xdg` as its config home.
@@ -52,26 +57,15 @@ fn svolder_in(args: &[&str], xdg: &Path) -> Run {
 
 /// [`svolder_in`] with more environment entries.
 fn svolder_in_env(args: &[&str], xdg: &Path, more: &[(&str, &str)]) -> Run {
-    let out = Command::new(env!("CARGO_BIN_EXE_svolder"))
-        .env("SVOLDER_HOST", "off")
+    let out = common::sealed(xdg)
         .env("SVOLDER_TRANSPORT", "fake")
-        .env("SVOLDER_ADAPTER", "hci-none")
-        .env("SVOLDER_AUTOEQ_URL", "http://127.0.0.1:9/")
+        .envs(common::NOWHERE)
         .env("SVOLDER_SOCKET", xdg.join("no-daemon.sock"))
-        .env("SVOLDER_SYSTEMCTL", xdg.join("no-systemctl"))
-        .env("SVOLDER_WIREPLUMBER", xdg.join("no-wireplumber"))
-        .env("SVOLDER_UNITDIR", xdg.join("units"))
-        .env("XDG_CONFIG_HOME", xdg)
-        .env("XDG_STATE_HOME", xdg)
         .envs(more.iter().copied())
         .args(args)
         .output()
         .expect("the binary runs");
-    Run {
-        code: out.status.code().unwrap_or(-1),
-        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
-    }
+    Run::of(out)
 }
 
 /// How long a run that must end on its own is given before it is killed.
@@ -86,17 +80,10 @@ const POLL: Duration = Duration::from_millis(20);
 /// would still be waiting when the deadline passed; `None` is that verb, and the child is
 /// killed rather than left behind. Everything else is [`svolder_in`]'s environment.
 fn svolder_until(args: &[&str], xdg: &Path) -> Option<Run> {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_svolder"))
-        .env("SVOLDER_HOST", "off")
+    let mut child = common::sealed(xdg)
         .env("SVOLDER_TRANSPORT", "fake")
-        .env("SVOLDER_ADAPTER", "hci-none")
-        .env("SVOLDER_AUTOEQ_URL", "http://127.0.0.1:9/")
+        .envs(common::NOWHERE)
         .env("SVOLDER_SOCKET", xdg.join("no-daemon.sock"))
-        .env("SVOLDER_SYSTEMCTL", xdg.join("no-systemctl"))
-        .env("SVOLDER_WIREPLUMBER", xdg.join("no-wireplumber"))
-        .env("SVOLDER_UNITDIR", xdg.join("units"))
-        .env("XDG_CONFIG_HOME", xdg)
-        .env("XDG_STATE_HOME", xdg)
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -106,15 +93,11 @@ fn svolder_until(args: &[&str], xdg: &Path) -> Option<Run> {
     let until = Instant::now() + DEADLINE;
     loop {
         match child.try_wait().expect("the child can be waited on") {
-            Some(status) => {
+            Some(_) => {
                 // The child has already exited, so its output is whole and no reader of one
                 // pipe is keeping it from writing the other.
                 let out = child.wait_with_output().expect("the child's output");
-                return Some(Run {
-                    code: status.code().unwrap_or(-1),
-                    stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
-                    stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
-                });
+                return Some(Run::of(out));
             }
             None if Instant::now() < until => std::thread::sleep(POLL),
             None => {
@@ -129,16 +112,16 @@ fn svolder_until(args: &[&str], xdg: &Path) -> Option<Run> {
 /// Run the CLI with a config home of its own and no configuration file in it.
 fn svolder(args: &[&str]) -> Run {
     let home = config_home();
-    svolder_in(args, &home.0)
+    svolder_in(args, home.path())
 }
 
 /// Run the CLI with `config` as the whole of its `config.toml`.
 fn svolder_with_config(args: &[&str], config: &str) -> Run {
     let home = config_home();
-    let dir = home.0.join("svolder");
+    let dir = home.join("svolder");
     std::fs::create_dir_all(&dir).expect("the config directory is made");
     std::fs::write(dir.join("config.toml"), config).expect("the config file is written");
-    svolder_in(args, &home.0)
+    svolder_in(args, home.path())
 }
 
 /// The exit code a `raw` write the device confirms leaves with, which is what `raw 7.1 u8 0`
@@ -201,9 +184,9 @@ fn help_and_a_commands_own_help_still_work_the_way_they_did_before_help_env() {
     // Both runs share one config home so `--socket`'s `[env: SVOLDER_SOCKET=...]` resolves to
     // the same path in each, or the comparison below would fail on that alone.
     let home = config_home();
-    let daemon = svolder_in(&["help", "daemon"], &home.0);
+    let daemon = svolder_in(&["help", "daemon"], home.path());
     assert_eq!(daemon.code, 0, "err={}", daemon.stderr);
-    let daemon_flag = svolder_in(&["daemon", "--help"], &home.0);
+    let daemon_flag = svolder_in(&["daemon", "--help"], home.path());
     assert_eq!(daemon_flag.code, 0, "err={}", daemon_flag.stderr);
     assert_eq!(daemon.stdout, daemon_flag.stdout);
 
@@ -308,7 +291,11 @@ fn running_is_not_a_transport_a_person_can_name() {
         flag.stderr
     );
     let home = config_home();
-    let env = svolder_in_env(&["status"], &home.0, &[("SVOLDER_TRANSPORT", "running")]);
+    let env = svolder_in_env(
+        &["status"],
+        home.path(),
+        &[("SVOLDER_TRANSPORT", "running")],
+    );
     assert_eq!(env.code, 1, "err={}", env.stderr);
     assert!(
         env.stderr.contains("unknown transport \"running\""),
@@ -338,7 +325,7 @@ fn no_start_leaves_the_wizard_doors_alone() {
 #[test]
 fn no_start_reads_the_environment_as_a_boolean() {
     let home = config_home();
-    let dir = home.0.join("svolder");
+    let dir = home.join("svolder");
     std::fs::create_dir_all(&dir).expect("the config directory is made");
     std::fs::write(
         dir.join("config.toml"),
@@ -348,7 +335,7 @@ fn no_start_reads_the_environment_as_a_boolean() {
     for value in ["1", "true"] {
         let run = svolder_in_env(
             &["set", "volume", "up"],
-            &home.0,
+            home.path(),
             &[("SVOLDER_NO_START", value)],
         );
         assert_eq!(run.code, 3, "{value}: err={}", run.stderr);
@@ -361,7 +348,7 @@ fn no_start_reads_the_environment_as_a_boolean() {
     for value in ["0", "false"] {
         let run = svolder_in_env(
             &["set", "volume", "up"],
-            &home.0,
+            home.path(),
             &[("SVOLDER_NO_START", value)],
         );
         assert_eq!(run.code, 0, "{value}: err={}", run.stderr);
@@ -502,7 +489,8 @@ fn doctor_json_is_one_array_of_checks_and_a_missing_config_warns() {
 #[test]
 fn doctor_on_a_pipe_prints_marked_lines_and_never_blocks() {
     let home = config_home();
-    let run = svolder_until(&["doctor"], &home.0).expect("doctor ends on its own off a terminal");
+    let run =
+        svolder_until(&["doctor"], home.path()).expect("doctor ends on its own off a terminal");
     let marked = run
         .stdout
         .lines()
@@ -519,8 +507,8 @@ fn doctor_on_a_pipe_prints_marked_lines_and_never_blocks() {
 #[test]
 fn doctor_yes_creates_the_config_from_the_template() {
     let home = config_home();
-    let run = svolder_until(&["doctor", "--yes"], &home.0).expect("doctor ends on its own");
-    let written = std::fs::read_to_string(home.0.join("svolder").join("config.toml"))
+    let run = svolder_until(&["doctor", "--yes"], home.path()).expect("doctor ends on its own");
+    let written = std::fs::read_to_string(home.join("svolder").join("config.toml"))
         .expect("a configuration file was written");
     assert_eq!(written, Config::template(), "err={}", run.stderr);
     assert_eq!(
@@ -533,9 +521,9 @@ fn doctor_yes_creates_the_config_from_the_template() {
     // the units fix is not among the ones it is offered, nothing was written into the unit
     // directory the test named, and nothing of this machine's was enabled.
     assert!(
-        !home.0.join("units").exists(),
+        !home.join("units").exists(),
         "a unit file was written: {:?}",
-        std::fs::read_dir(home.0.join("units"))
+        std::fs::read_dir(home.join("units"))
             .map(|entries| entries.count())
             .unwrap_or_default()
     );
@@ -587,9 +575,9 @@ fn a_mistyped_transport_with_no_verb_exits_one() {
 #[test]
 fn help_as_a_verb_prints_the_help() {
     let home = config_home();
-    let run = svolder_in(&["help"], &home.0);
+    let run = svolder_in(&["help"], home.path());
     assert_eq!(run.code, 0, "{}", run.stderr);
-    assert_eq!(run.stdout, svolder_in(&["--help"], &home.0).stdout);
+    assert_eq!(run.stdout, svolder_in(&["--help"], home.path()).stdout);
 }
 
 #[test]
@@ -712,6 +700,20 @@ fn profiles_list_and_show() {
     assert!(run.stderr.contains("nope"), "{}", run.stderr);
 }
 
+/// The three keys of a device that takes its time show where they are set, and nowhere else.
+#[test]
+fn profiles_show_prints_how_a_device_takes_its_time() {
+    let run = svolder(&["profiles", "show", "kara"]);
+    let pace = "takes its time: write_settle_ms 250, walk_step_ms 300, echoes_unchanged false";
+    assert!(
+        run.stdout.lines().any(|line| line == pace),
+        "{}",
+        run.stdout
+    );
+    let run = svolder(&["profiles", "show", "freya"]);
+    assert!(!run.stdout.contains("walk_step_ms"), "{}", run.stdout);
+}
+
 /// A meter's scale shows under its row: a fixed zero as a number, a floor-following one by the
 /// readout it follows.
 #[test]
@@ -755,10 +757,9 @@ fn help_exits_zero() {
 #[test]
 fn daemon_restart_if_running_with_no_daemon_starts_none() {
     let home = config_home();
-    std::fs::create_dir_all(&home.0).expect("the home exists");
-    let run = svolder_in(&["daemon", "restart", "--if-running"], &home.0);
+    let run = svolder_in(&["daemon", "restart", "--if-running"], home.path());
     assert_eq!(run.code, 0, "err={}", run.stderr);
-    let socket = home.0.join("no-daemon.sock");
+    let socket = home.join("no-daemon.sock");
     assert!(
         run.stderr.contains(&format!(
             "svolder: no daemon answers on {}; nothing to restart",
@@ -780,13 +781,13 @@ fn daemon_restart_if_running_with_no_daemon_starts_none() {
 #[test]
 fn daemon_logs_reads_the_log_when_the_configuration_does_not_parse() {
     let home = config_home();
-    let dir = home.0.join("svolder");
+    let dir = home.join("svolder");
     std::fs::create_dir_all(&dir).expect("the directories exist");
     std::fs::write(dir.join("config.toml"), "this is = not [valid toml\n")
         .expect("the broken configuration is written");
     std::fs::write(dir.join("svolderd.log"), "a line the daemon logged\n")
         .expect("the log is written");
-    let run = svolder_in(&["daemon", "logs"], &home.0);
+    let run = svolder_in(&["daemon", "logs"], home.path());
     assert_eq!(run.code, 0, "err={}", run.stderr);
     assert!(
         run.stdout.contains("a line the daemon logged"),

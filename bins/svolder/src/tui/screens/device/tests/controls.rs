@@ -32,15 +32,8 @@ fn every_control_row_starts_its_value_in_the_same_column() {
 #[test]
 fn the_finer_hits_land_on_the_widgets_they_describe() {
     let app = mockup_app();
-    let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("a test terminal opens");
     let theme = Theme::new(false);
-    let mut hits = HitMap::default();
-    terminal
-        .draw(|f| {
-            render::draw(f, &app, &theme, &mut hits);
-        })
-        .expect("the frame draws");
-    let buffer = terminal.backend().buffer().clone();
+    let Drawn { buffer, hits, .. } = drawn_in(&app, (80, 24), &theme);
 
     // The Input row's select arrows, at the same column every row's value starts in and
     // wherever `›` lands, its own name and raw value included.
@@ -520,14 +513,8 @@ fn the_volume_row_carries_the_switch() {
         "the device's name gives way to it at 80 columns"
     );
 
-    let mut terminal = Terminal::new(TestBackend::new(130, 30)).expect("a test terminal opens");
-    let mut hits = HitMap::default();
-    terminal
-        .draw(|f| {
-            render::draw(f, &app, &Theme::new(false), &mut hits);
-        })
-        .expect("the frame draws");
-    let rows = text(terminal.backend().buffer());
+    let (buffer, hits) = drawn(&app, 130, 30);
+    let rows = text(&buffer);
     let y = rows
         .iter()
         .position(|row| row.contains("| Computer"))
@@ -561,10 +548,6 @@ fn switch_app() -> App {
             .expect("the volume row"),
     );
     app
-}
-
-fn press(app: &mut App, code: KeyCode) -> Vec<crate::tui::app::Intent> {
-    app.key(crossterm::event::KeyEvent::from(code))
 }
 
 /// `↑` from the Volume row reaches the switch row, `←→` there pick the side and write nothing,
@@ -635,15 +618,7 @@ fn the_switch_has_its_own_cursor_and_earns_the_trail() {
     assert_eq!(app.cursor_id(), Some(volume));
     // the frame draws the switch's own line as a row the trail can play over
     press(&mut app, KeyCode::Up);
-    let mut terminal = Terminal::new(TestBackend::new(130, 30)).expect("a test terminal opens");
-    let mut hits = HitMap::default();
-    let mut areas = None;
-    terminal
-        .draw(|f| {
-            areas = Some(render::draw(f, &app, &Theme::new(false), &mut hits));
-        })
-        .expect("the frame draws");
-    let areas = areas.expect("areas");
+    let areas = drawn_in(&app, (130, 30), &Theme::new(false)).areas;
     let at = areas
         .rows
         .iter()
@@ -822,14 +797,8 @@ fn the_switch_focus_does_not_outlive_its_row() {
 #[test]
 fn a_click_on_the_switch_focuses_it() {
     let mut app = switch_app();
-    let mut terminal = Terminal::new(TestBackend::new(130, 30)).expect("a test terminal opens");
-    let mut hits = HitMap::default();
-    terminal
-        .draw(|f| {
-            render::draw(f, &app, &Theme::new(false), &mut hits);
-        })
-        .expect("the frame draws");
-    let rows = text(terminal.backend().buffer());
+    let (buffer, hits) = drawn(&app, 130, 30);
+    let rows = text(&buffer);
     let y = u16::try_from(
         rows.iter()
             .position(|row| row.contains("Target ‹"))

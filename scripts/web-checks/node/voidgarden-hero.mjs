@@ -850,7 +850,7 @@ await ok('the_hero_files_keep_to_100_columns', () => {
   }
 });
 
-// 0.43.0 L2.4: the sphere's presence, its composition and the frame's edge
+// the sphere's presence, its composition and the frame's edge
 const SECT = ['intro', 'build', 'drop', 'break'];
 const camAt = (yaw, pitch, x, y, z, fov, aspect) => {
   const cy = Math.cos(yaw);
@@ -908,7 +908,7 @@ await ok('the_sphere_is_away_for_about_half_of_the_sections_fades_in_and_out_and
   };
   assert.notEqual(away(1), away(2));
   assert.equal(away(5), away(5));
-  // a still, a probe, Still and reduced motion (the light 0) are the whole sphere; Calm is away half as often
+  // a still, a probe, Still (the light 0) are the whole sphere; Calm is away half as often
   const still = hero.createHeroState(4);
   let seen = 0;
   sectionsRun(4, 8, { light: 0, look: (out) => { seen += out.pres < 1 || out.fit < 1 ? 1 : 0; } });

@@ -24,7 +24,6 @@ import json
 import os
 import statistics
 import sys
-import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -42,13 +41,12 @@ args = ap.parse_args()
 os.environ['SMOKE_WEB'] = os.path.abspath(args.web)
 sys.path.insert(0, HERE)
 import common  # noqa: E402
+from tally import BOOT, poller
 
 if args.port:
     common.free_port = lambda: args.port
 FLAGS = ['--enable-unsafe-webgpu', '--enable-features=Vulkan', '--use-webgpu-adapter=swiftshader',
          '--use-angle=swiftshader']
-BOOT = """import(new URL('assets/core/boot.js', document.baseURI)).then(async (m) => {
-  await m.mounted; window.__core = m.core; return m.core.theme.id; })"""
 D = '__core.theme.driver'
 # the renderer's pipeline maker, wrapped from the page: each call records the step it ran in and the render object
 OBJ = """(() => { const r = __core.theme.driver.layerCtx().gpu.renderer; window.__objs = [];
@@ -79,13 +77,7 @@ COUNT = '''(() => { const c = window.__cnt = {};
   wrap(gpu, ['createTexture'], (k, a) => 'gpu.' + ((a[0] && a[0].usage & 16) ? 'target' : 'texture')); })();'''
 
 
-def poll(read, secs, every=0.5):
-    end = time.time() + secs
-    got = read()
-    while not got and time.time() < end:
-        time.sleep(every)
-        got = read()
-    return got
+poll = poller(10.0, 0.5)
 
 
 def start_of(r, kind):

@@ -34,13 +34,13 @@ With WEB_CHECK_SHOTS=<folder> a picture of the tab, `<theme>-loudness-<wide|phon
 there.
 Usage: python3 loudness_popup.py chromium|firefox"""
 import os
-import sys
 import time
 
 import common
 import modal
 from modal import BODY, THEMES, check, load, poll
-from popups import DESK, PHONE, by_the_menu, centre, close_popup, rects
+from popups import (DESK, PHONE, by_the_menu, centre, close_popup, geometry, page_of, tab)
+from tally import done
 
 browser = modal.browser
 
@@ -102,28 +102,6 @@ STATE = """(() => { const v = __core.model.page().host?.computer?.eq?.loudness; 
   v.reference_pct] : null; })()"""
 
 
-def tab(b, which):
-    """A real click on a tab."""
-    b.click(*centre(b, f'#popup-sound-tab-{which}'))
-    time.sleep(0.4)
-
-
-def page_of(b):
-    return b.page('__core.router.state().page')
-
-
-def geometry(b, tag, state, before):
-    """`before` is the page's geometry read before the popup was opened."""
-    b.page(BODY)
-    r = rects(b, 'sound')
-    g = b.page(GEOMETRY)
-    check(f'geometry_at_1280_and_390_per_tab {tag}: {state}: nothing scrolls sideways, the bar and the page '
-          'are inside the window', r['over'] == [0, 0] and g['bar'] and g['body'], [r['over'], g['bar'], g['body']])
-    check(f'geometry_at_1280_and_390_per_tab {tag}: {state}: the page behind is where it was',
-          g['button'] == before['button'] and g['scroll'] == before['scroll'], [before['button'], g['button']])
-    return g
-
-
 def shot(b, theme, name):
     folder = os.environ.get('WEB_CHECK_SHOTS')
     if folder:
@@ -162,7 +140,7 @@ def case(b, theme):
     check(f'the_tabs_are_in_chain_order_and_loudness_is_second {tag}: a click on Loudness shows the tab, its '
           'switch, slider, curve and the faint combined line, the tab\'s dot and no pills',
           shown == ['loudness', True, True, True, True, False, True], shown)
-    g = geometry(b, tag, 'wide, Loudness', behind)
+    g = geometry(b, tag, 'wide, Loudness', behind, GEOMETRY)
     check(f'geometry_at_1280_and_390_per_tab {tag}: wide: every button and row is at least 44 px',
           len(g['steps']) == 2 and min(g['steps']) >= 44 and min(g['rows']) >= 44 and min(g['tabs']) >= 44,
           [g['steps'], g['rows'], g['tabs']])
@@ -262,7 +240,7 @@ def case(b, theme):
     behind = b.page(GEOMETRY)
     by_the_menu(b, 'sound')
     tab(b, 'ld')
-    g = geometry(b, tag, 'phone, Loudness', behind)
+    g = geometry(b, tag, 'phone, Loudness', behind, GEOMETRY)
     check(f'geometry_at_1280_and_390_per_tab {tag}: phone: every button and row is at least 44 px, the five tabs '
           'inside the window', len(g['steps']) == 2 and min(g['steps']) >= 44 and min(g['rows']) >= 44
           and min(g['tabs']) >= 44 and len(g['tabs']) == 5, [g['steps'], g['rows'], g['tabs']])
@@ -389,8 +367,7 @@ def main():
                 fresh.stop()
     finally:
         d.stop()
-    print(f'loudness_popup.py: {modal.passed} passed, {len(modal.fails)} failed')
-    sys.exit(1 if modal.fails else 0)
+    done('loudness_popup.py', timed=False)
 
 
 if __name__ == '__main__':

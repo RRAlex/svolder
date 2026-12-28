@@ -14,6 +14,7 @@
 // A hop chosen that is no longer on the line (a linked amp unplugged, a declared hop removed, the
 // player quit) and a device switch give the choice back to the shown device.
 
+import { createHolds } from '../../core/holds.js';
 import { metersInPlace } from './draw/amp.js';
 import { line, place, placeStrip, strip, stub } from './draw/line.js';
 import { drawPlaying } from './draw/playing.js';
@@ -58,13 +59,11 @@ function focusId(box) {
  */
 export function createLive({ core, root, signal, view }) {
   const store = core.model;
-  const holding = new Set();
-  const stale = new Set();
-  const off = [];
-  const switchers = [];
+  const holds = createHolds({ store, signal, device: () => store.shown(), draw });
+  const {
+    frozen, onSwitch, onReading, stop,
+  } = holds;
   const choosers = [];
-  /** The device the page showed when it last looked: a change of it is a switch. */
-  let seen = store.shown();
 
   /** The hop to keep chosen, now: kept while the line has it, else the shown device's, or the
    * computer's when this viewer's side is the computer's and the person has not chosen a hop by
@@ -158,11 +157,7 @@ export function createLive({ core, root, signal, view }) {
 
   /** Draw the section `name` from the model as it is; nothing while it is held. */
   function paint(name) {
-    if (holding.has(name)) {
-      stale.add(name);
-      return;
-    }
-    stale.delete(name);
+    if (!holds.may(name)) return;
     if (name === 'line') reconcile();
     SECTIONS[name](store.page());
   }
@@ -195,30 +190,25 @@ export function createLive({ core, root, signal, view }) {
     draw('line');
   }
 
-  const listen = (event, fn) => {
-    off.push(store.on(event, fn));
-  };
-
   /** Another device is shown than the one the page was drawn for: the choice goes back to it. */
   function switched() {
-    if (store.shown() === seen) return;
-    seen = store.shown();
+    if (!holds.moved()) return;
     // Nothing is chosen by hand on the new device: its own hop, or the computer's while that is the side.
     view.byHand = false;
     view.chosen = core.computer.kept() === 'computer' ? null : (store.shown() ? shownHopId(store.shown()) : null);
-    for (const fn of switchers) fn();
+    holds.leave();
   }
 
-  listen('model', () => {
+  onReading('model', () => {
     switched();
     drawAll();
   });
-  listen('device', ({ device }) => {
+  onReading('device', ({ device }) => {
     if (device !== store.shown()) return;
     switched();
     drawAll();
   });
-  listen('part', ({ device, name }) => {
+  onReading('part', ({ device, name }) => {
     const shows = (parts) => parts === '*' || parts.includes(name);
     if (device !== store.shown()) {
       // A followed device: only the hop chosen is on show.
@@ -235,40 +225,35 @@ export function createLive({ core, root, signal, view }) {
     if (shows(PARTS_OF.shelf)) draw('shelf');
   });
   // A followed device read whole (its first sight, or after a reopened stream).
-  listen('device', ({ device }) => {
+  onReading('device', ({ device }) => {
     if (device === store.shown() || device !== chosenUrl()) return;
     draw('open');
     draw('shelf');
   });
   // A reading of the chosen amp's meters moves its needles in place; the area is drawn again only
   // when the meters are not the ones drawn.
-  listen('meters', (data) => {
+  onReading('meters', (data) => {
     const url = data.device ?? store.shown();
     const open = root.querySelector('#sg-open');
     if (url !== chosenUrl() || !open?.querySelector('.sg-mscale')) return;
     if (!metersInPlace(open, store.device(url))) draw('open');
   });
   // The volume the line writes under the DAC's name while another hop is chosen follows the device.
-  listen('volume', (data) => {
+  onReading('volume', (data) => {
     const url = data.device ?? store.shown();
     if (url !== store.shown() || chosenUrl() === url) return;
     paint('line');
     paint('slim');
   });
-  for (const event of ['host', 'fleet']) listen(event, () => draw('line'));
-  listen('state', (state) => {
+  for (const event of ['host', 'fleet']) onReading(event, () => draw('line'));
+  onReading('state', (state) => {
     view.state = state;
     stillness();
     // The wire's ring at the shown device and the card follow the state.
     draw('line');
   });
 
-  function stop() {
-    for (const fn of off.splice(0)) fn();
-    switchers.length = 0;
-    choosers.length = 0;
-  }
-  signal.addEventListener('abort', stop, { once: true });
+  holds.until(() => { choosers.length = 0; });
   if (signal.aborted) stop();
 
   return {
@@ -277,22 +262,14 @@ export function createLive({ core, root, signal, view }) {
 
     /** Hold the section `name` (`on`) or let it go: what came while it was held is drawn now. */
     freeze(name, on) {
-      if (on) {
-        holding.add(name);
-        return;
-      }
-      holding.delete(name);
-      stillness();
-      if (stale.has(name)) draw(name);
+      if (!on) stillness();
+      holds.freeze(name, on);
     },
 
-    frozen: (name) => holding.has(name),
-
-    /** Hear a switch to another shown device until the page goes: what was asked of the old one is
-     * not asked of this one. */
-    onSwitch(fn) {
-      switchers.push(fn);
-    },
+    frozen,
+    onSwitch,
+    onReading,
+    stop,
 
     /** Hear the choice of another hop until the page goes: what was open for the old one closes. */
     onChoice(fn) {
@@ -303,15 +280,5 @@ export function createLive({ core, root, signal, view }) {
     choosing() {
       for (const fn of choosers) fn();
     },
-
-    /** Hear a reading of the store (`state`, `volume`, ...) until the page goes; returns the way to
-     * stop hearing it. */
-    onReading(event, fn) {
-      const stopHearing = store.on(event, fn);
-      off.push(stopHearing);
-      return stopHearing;
-    },
-
-    stop,
   };
 }

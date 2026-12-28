@@ -9,10 +9,10 @@
 //! the `[y/N]` question an update or a deletion asks — each in a box of its own size.
 
 use ratatui::Frame;
-use ratatui::layout::{Position, Rect};
+use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Paragraph};
+use ratatui::widgets::Block;
 use svolder_profiles::EqSpec;
 use svolder_profiles::tone::preset;
 
@@ -21,11 +21,11 @@ use crate::tui::boxes::presets::search::{self, SearchBox};
 use crate::tui::boxes::presets::{self, Entry, FilePrompt, NameLine, PresetList, Question, Step};
 use crate::tui::mouse::{Hit, HitMap, Selected};
 use crate::tui::theme::{Role, Theme};
-use crate::tui::widgets::scroll::{MORE_DOWN, MORE_UP};
+use crate::tui::widgets::scroll::{ListWindow, MORE_DOWN, MORE_UP, say_hidden};
+use crate::tui::widgets::surfaces::{boxed, draw_fitted, draw_modal, modal_block, put_cursor};
 use crate::tui::widgets::{self, CURSOR_WIDTH};
 
 use super::device::row_style;
-use super::devices::boxed;
 
 /// The keys that act on the list as a whole, and on the focused preset whatever it is.
 const LIST_KEYS: [(&str, &str); 3] = [("Enter", "loads"), ("n", "saves new"), ("Esc", "closes")];
@@ -229,15 +229,14 @@ fn draw_list(
     let width = u16::try_from(widest + TRAIL + 2).unwrap_or(u16::MAX);
     // Two borders, the blank line and the three lines of keys are what the rows leave.
     let room = usize::from(area.height.saturating_sub(6)).max(1);
-    let shown = entries.len().min(room);
-    let top = (row + 1).saturating_sub(shown);
+    let window = ListWindow::of(entries.len(), room, row);
     let max_width = usize::from(width.saturating_sub(2));
     let mut lines: Vec<Line<'static>> = entries
         .iter()
         .zip(&tags)
         .enumerate()
-        .skip(top)
-        .take(shown)
+        .skip(window.top)
+        .take(window.shown)
         .map(|(at, (entry, tag))| {
             let is_on = on.as_deref() == Some(entry.preset.name.as_str());
             entry_line(entry, tag, is_on, at == row, &columns, theme, max_width)
@@ -251,39 +250,18 @@ fn draw_list(
         true => " Presets · computer ".to_string(),
         false => format!(" Presets · {} bands ", eq.bands.len()),
     };
-    let mut block = widgets::surfaces::modal_block(Block::bordered(), &title, app, theme);
-    if top > 0 {
-        block = block.title(Line::from(MORE_UP).right_aligned());
-    }
-    if top + shown < entries.len() {
-        block = block.title_bottom(Line::from(MORE_DOWN).right_aligned());
-    }
-    widgets::surfaces::modal_ground(frame, box_area, theme);
-    frame.render_widget(Paragraph::new(lines).block(block), box_area);
-    let inner = Block::bordered().inner(box_area);
-    for (at, index) in (top..top + shown).enumerate() {
-        let line = Rect {
-            y: inner.y + u16::try_from(at).unwrap_or(u16::MAX),
-            height: 1,
-            ..inner
-        };
-        hits.push(line.intersection(inner), Hit::PresetRow(index));
-    }
-    push_ends(hits, box_area, (top > 0, top + shown < entries.len()));
-    if !entries.is_empty() {
-        let at = Rect {
-            y: inner.y + u16::try_from(row - top).unwrap_or(0),
-            height: 1,
-            ..inner
-        };
-        hits.select(Selected::Presets, row, at.intersection(inner));
-    }
+    let block = say_hidden(modal_block(&title, app, theme), window.hidden());
+    let inner = draw_modal(frame, box_area, block, lines, theme);
+    window.record(hits, (inner, 0), Selected::Presets, |at| {
+        Some(Hit::PresetRow(at))
+    });
+    push_ends(hits, box_area, window.hidden());
     widgets::surfaces::fade_list(
         frame.buffer_mut(),
         app.list_fade,
-        Block::bordered().inner(box_area),
-        top,
-        shown,
+        inner,
+        window.top,
+        window.shown,
         row,
         theme,
     );
@@ -428,14 +406,9 @@ fn draw_prompt(frame: &mut Frame, area: Rect, app: &App, line: &NameLine, theme:
         Line::default(),
         widgets::surfaces::modal_keys(&keys, theme),
     ];
-    let block = widgets::surfaces::modal_block(Block::bordered(), &title, app, theme);
-    let inner = block.inner(box_area);
-    widgets::surfaces::modal_ground(frame, box_area, theme);
-    frame.render_widget(Paragraph::new(lines).block(block), box_area);
-    let x = inner.x + u16::try_from(1 + NAME_FIELD + column).unwrap_or(u16::MAX);
-    if x < inner.right() && inner.height > 0 {
-        frame.set_cursor_position(Position { x, y: inner.y });
-    }
+    let block = modal_block(&title, app, theme);
+    let inner = draw_modal(frame, box_area, block, lines, theme);
+    put_cursor(frame, inner, 1 + NAME_FIELD + column, 0);
     box_area
 }
 
@@ -487,21 +460,8 @@ fn draw_question(
         Line::default(),
         widgets::surfaces::modal_keys(&keys, theme),
     ];
-    let widest = lines.iter().map(Line::width).max().unwrap_or(0);
-    let width = u16::try_from(widest + TRAIL + 2).unwrap_or(u16::MAX);
-    let height = u16::try_from(lines.len() + 2).unwrap_or(u16::MAX);
-    let box_area = boxed(area, width, height);
-    widgets::surfaces::modal_ground(frame, box_area, theme);
-    frame.render_widget(
-        Paragraph::new(lines).block(widgets::surfaces::modal_block(
-            Block::bordered(),
-            title,
-            app,
-            theme,
-        )),
-        box_area,
-    );
-    box_area
+    let block = modal_block(title, app, theme);
+    draw_fitted(frame, area, block, (lines, TRAIL), theme)
 }
 
 /// Draw the search box over `area`: the query line, the measurements it finds one to a row with
@@ -522,12 +482,8 @@ fn draw_search(
     let inner = Block::bordered().inner(box_area);
     let across = usize::from(inner.width);
     let row = search.row.min(search.rows.len().saturating_sub(1));
-    let shown = search.rows.len().min(rows_room);
-    let top = match shown {
-        0 => 0,
-        _ => (row + 1).saturating_sub(shown),
-    };
-    let visible = &search.rows[top..top + shown];
+    let window = ListWindow::of(search.rows.len(), rows_room, row);
+    let visible = &search.rows[window.top..window.top + window.shown];
     let sources: Vec<String> = visible.iter().map(search::measurement).collect();
     let source_width = sources
         .iter()
@@ -553,7 +509,7 @@ fn draw_search(
         Line::default(),
     ];
     for (at, (entry, source)) in visible.iter().zip(&sources).enumerate() {
-        let at = top + at;
+        let at = window.top + at;
         let focused = at == row;
         let first = at == 0 || search.rows[at - 1].key != entry.key;
         let name = widgets::text::cut_to_cells(&entry.variant.name, name_width);
@@ -607,29 +563,12 @@ fn draw_search(
         theme.style(role),
     )));
     lines.push(widgets::surfaces::modal_keys(&SEARCH_KEYS, theme));
-    let mut block = widgets::surfaces::modal_block(Block::bordered(), " AutoEq ", app, theme);
-    if top > 0 {
-        block = block.title(Line::from(MORE_UP).right_aligned());
-    }
-    if top + shown < search.rows.len() {
-        block = block.title_bottom(Line::from(MORE_DOWN).right_aligned());
-    }
-    widgets::surfaces::modal_ground(frame, box_area, theme);
-    frame.render_widget(Paragraph::new(lines).block(block), box_area);
-    if shown > 0 {
-        // The query and a blank line come before the first result.
-        let at = Rect {
-            y: inner.y + 2 + u16::try_from(row - top).unwrap_or(0),
-            height: 1,
-            ..inner
-        };
-        hits.select(Selected::Search, row, at.intersection(inner));
-    }
-    let x = inner.x
-        + u16::try_from(1 + widgets::text::cells(SEARCH_LABEL) + GAP + column).unwrap_or(u16::MAX);
-    if x < inner.right() && inner.height > 0 {
-        frame.set_cursor_position(Position { x, y: inner.y });
-    }
+    let block = say_hidden(modal_block(" AutoEq ", app, theme), window.hidden());
+    draw_modal(frame, box_area, block, lines, theme);
+    // The query and a blank line come before the first result.
+    window.record(hits, (inner, 2), Selected::Search, |_| None);
+    let typed_at = 1 + widgets::text::cells(SEARCH_LABEL) + GAP + column;
+    put_cursor(frame, inner, typed_at, 0);
     box_area
 }
 
@@ -681,13 +620,9 @@ fn draw_file(frame: &mut Frame, area: Rect, app: &App, prompt: &FilePrompt, them
     }
     lines.push(Line::default());
     lines.push(widgets::surfaces::modal_keys(&FILE_KEYS, theme));
-    let block = widgets::surfaces::modal_block(Block::bordered(), " Import a file ", app, theme);
-    widgets::surfaces::modal_ground(frame, box_area, theme);
-    frame.render_widget(Paragraph::new(lines).block(block), box_area);
-    let x = inner.x + u16::try_from(1 + FILE_FIELD + column).unwrap_or(u16::MAX);
-    if x < inner.right() && inner.height > 0 {
-        frame.set_cursor_position(Position { x, y: inner.y });
-    }
+    let block = modal_block(" Import a file ", app, theme);
+    draw_modal(frame, box_area, block, lines, theme);
+    put_cursor(frame, inner, 1 + FILE_FIELD + column, 0);
     box_area
 }
 

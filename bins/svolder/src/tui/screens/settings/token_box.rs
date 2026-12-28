@@ -53,24 +53,9 @@ pub(super) fn draw_token_box(
     ));
     let height = u16::try_from(lines.len() + 2).unwrap_or(u16::MAX);
     let box_area = boxed(area, width, height);
-    let block = widgets::surfaces::modal_block(Block::bordered(), " MCP token ", app, theme);
-    let inner = block.inner(box_area);
-    for (at, cells) in token_lines {
-        let text = Rect {
-            x: inner.x + 1,
-            y: inner
-                .y
-                .saturating_add(u16::try_from(at).unwrap_or(u16::MAX)),
-            width: cells,
-            height: 1,
-        };
-        let seen = text.intersection(inner);
-        if !seen.is_empty() {
-            live_hits.push(seen, Hit::McpToken);
-        }
-    }
-    widgets::surfaces::modal_ground(frame, box_area, theme);
-    frame.render_widget(Paragraph::new(lines).block(block), box_area);
+    let block = modal_block(" MCP token ", app, theme);
+    let inner = surfaces::draw_modal(frame, box_area, block, lines, theme);
+    push_wrapped_hit(live_hits, inner, token_lines, Hit::McpToken);
     box_area
 }
 

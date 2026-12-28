@@ -4,7 +4,9 @@
 // section runs: the ages and the signal's age step as the clock steps, worked out on the daemon's
 // clock the part carries; a row that left the page is touched no more; the timer runs only while
 // the page is on show and goes when the ticker is stopped or its signal aborts (a theme's
-// unmount). The page is jsdom's, the clock, the timers and the watch of the page are fakes.
+// unmount). The page is jsdom's, the clock, the timers and the watch of the page are fakes. A cell is written only when its words
+// change, a section drawn again is aged from its own stamp, and a gate (`when`) holds the writing
+// but not the note of the part's arrival.
 // Run: node core-clock.mjs
 import assert from 'node:assert/strict';
 import { daemonNow, tickAges } from '../../../bins/svolderd/web/core/clock.js';

@@ -67,6 +67,85 @@ that branch rather than listed here.
   holds, and each cached device's `find` takes the transport's scan lock for its own window in
   turn (`bins/svolderd/src/scanner.rs`, `bins/svolderd/src/device/attempt.rs`,
   `crates/svolder-ble/src/bluez/transport.rs`).
+- [limit, with hardware] **An unmute can be lost while a Kara's volume walks for long.** A Kara
+  ignores a write that comes too soon after a report, and reports each step of its walk. A mute or a
+  lowering is written again until the device shows it; an unmute, an input or a power-on is written
+  once, since another hand may have muted meanwhile. It waits for a walk that ends within 2 seconds;
+  in a longer one it may be ignored, and is answered "sent, not confirmed" then. Set again after the
+  walk, it lands (`crates/svolder-ble/src/session/pace.rs`).
+- [limit, with hardware] **A lowering can cross a hand on a Kara's knob, or another program.** svolder
+  writes a lowering again until the Kara shows that it took it, each time only after a report of the
+  volume above it. Where the knob is turned lower still, or another program asks for less, while such a
+  write waits for the Kara to listen or is on its way, a quarter of a second and the time there and back,
+  the volume goes back up to the level asked for, never above it. A knob turned up past that level while the
+  volume is still on its way down may be turned back to it once: where the Kara has not yet shown that it
+  took the level, or where svolder was asked for two levels on that way, one after the other. A press up
+  straight after a turn may count from the level svolder was going to, not from the knob's
+  (`crates/svolder-ble/src/session/pace.rs`).
+- [limit, with hardware] **A small turn of a Kara's knob can be taken for svolder's own change.** Where
+  svolder was asked for a level a little lower and then for the old one again, all within a second, and a
+  hand turns the knob one to three steps down just after that, the reports look like svolder's own way. The
+  level asked for last is written again 1.4 to 3 seconds later, and the hand's turn is undone, never above
+  that level. One step up on the knob is undone in the same way right after svolder has written a louder
+  level that had to wait for lost reports (`crates/svolder-ble/src/session/pace.rs`).
+- [limit, with hardware] **A Kara on its way up may go some steps past a lower level.** Where it did not
+  hear that level, svolder writes it again once the volume is reported above it: one to three steps later,
+  up to six where the radio takes long there and back and reports are lost too, and then it goes back down
+  (`crates/svolder-ble/src/session/pace.rs`).
+- [limit, with hardware] **On a Kara slower or deafer than the one measured, a level can be missed.**
+  svolder reckons with a Kara that ignores writes for up to 250 ms after a report, answers within 200 ms
+  and takes up to about 0.7 s for a step. One that ignores them for longer may not hear a level or a mute
+  asked for in the middle of a walk before the walk is over, nor then where its reports are lost for
+  seconds as well. A longer step reads like another hand that stopped the volume: a raise that waits is
+  given up then, and the volume ends lower than asked. Where its steps take unequally long and another
+  program has the volume on its way, `svolder set` without svolderd may say done for a lower level that
+  the Kara did not hear; svolderd writes that again once the volume stands
+  (`crates/svolder-ble/src/session/pace.rs`).
+- [limit, with hardware] **After seconds without a Kara's reports an answer may name no end.** svolder
+  does not know then whether the volume is still on its way, so who asked for a level can be told
+  the last one read, though the volume goes on to the one asked for. A press that was lost is
+  answered "sent, not confirmed" (`bins/svolderd/src/device/awaited.rs`).
+- [limit, with hardware] **Another program that walks a Kara's volume down past your level keeps it
+  there.** svolder is not told where a walk it did not begin ends, and to go back up would be a raise that
+  the other one did not ask for. The volume ends lower than you asked; the command line then says "sent,
+  not confirmed", also where svolder held the level back and sent nothing
+  (`crates/svolder-ble/src/session/pace.rs`).
+- [limit, with hardware] **A lowering or a mute is given up after 10 seconds.**
+  svolder asks a Kara that has gone silent where it stands about once a second. It writes the lower volume
+  again with the first report that shows the volume above it, and the mute with the first report of
+  anything. After 10 seconds it stops: what was answered "sent, not confirmed" is not sent again then
+  (`crates/svolder-ble/src/session/pace.rs`).
+- [limit, with hardware] **An unmute that waits can undo a mute that nobody heard.** It waits for a lowering
+  asked for before it. Where all of a Kara's reports are lost from then on, and a hand mutes it meanwhile,
+  the unmute may still go out, up to 7 seconds after that mute (`crates/svolder-ble/src/session/pace.rs`).
+- [limit, with hardware] **After a gap in a Kara's reports the volume may not end where you asked.** Where
+  about a second of reports is lost or late, svolder cannot tell its own change from a hand on the knob.
+  Until the volume is seen to stand, a press goes from the lower of the level read and the one asked for
+  last. So after a lowering that was answered "sent, not confirmed" a press up counts from that level, and
+  the volume can go down on it; and a press up ends a raise that is still on its way where the volume is.
+  A louder level that waited is dropped, and answered "sent, not confirmed", where the volume is not found
+  on its way to the lower one before it. With 9 seconds and more without a report, and the knob turned up in
+  that time, the volume can stay louder: a level that waited for the one before it is given up after 10
+  seconds, and the knob's stays (`crates/svolder-ble/src/session/pace.rs`).
+- [limit, with hardware] **A press after a Kara's link was lost counts from the level it reads.** A change
+  that was on its way as the link ended is not known on the new one, so `+` in the middle of it goes on
+  from where the volume is by then (`crates/svolder-ble/src/session/pace.rs`).
+- [limit, with hardware] **A press after a turn of a Kara's knob that nobody heard counts from the old
+  level.** Where the report of that turn is lost, svolder learns of it only with the next report of the
+  volume. It asks for one about once a second while a change of its own is on its way, for 10 seconds, and
+  not at all otherwise. Until one comes, however long that takes, a step up and a step down, from any
+  program, go from the level last heard: where the knob was turned down, the volume jumps back up to one
+  step from there. A level asked for by its number doesn't depend on it
+  (`crates/svolder-ble/src/session/pace.rs`).
+- [limit, with hardware] **`svolder set N --no-wait` without svolderd can stop another program's raise
+  early.** Where that program is turning a Kara up at the same time, the volume may end lower than you
+  asked (`crates/svolder-ble/src/session/pace.rs`).
+- [limit, with hardware] **svolder cannot see that another program moved the end of a walk.** While svolder
+  walks a Kara to a level and another program asks for a step a little further, the volume goes on to
+  that one, also where you asked svolder for its own level again meanwhile: svolder still takes the
+  volume to be on its way there. Nor does an order of another program that svolder cannot see end what
+  you asked svolder for before: the volume may still go up to that level
+  (`crates/svolder-ble/src/session/pace.rs`).
 - [observed, with hardware] **Amp meter scales are unconfirmed on a real amp.** Each amp's meter
   reads on a logarithmic scale built from a zero, a full scale and a class-A block, and the
   profiles carry those constants; none has been checked against an amp. Open questions: where
@@ -95,6 +174,10 @@ that branch rather than listed here.
   report in words, never with an older reading. A unit that echoes repeats more than 2 s late and
   stays silent after a recall could have that late echo read as the post-recall report
   (`crates/svolder-ble/src/session.rs`).
+- [observed, with hardware] **The Kara's pace was measured on one device.** The times in its profile are
+  an owner's, by the volume alone; what a real one does with a mute in the middle of a walk, or with
+  a level written there, is unknown, and so is whether a Freya does the same
+  ([the protocol](protocol.md), "The Kara's pace").
 - [observed, with hardware] **Loki Max band reports are unverified.** Which id a real Loki Max
   reports a band on is unknown. svolder reads a band from a report on `6.<b>` or on any
   `6.<b>.<n>` as well as on `6.<b>.3`, so any of them lands; a report on a form outside those
@@ -127,7 +210,8 @@ that branch rather than listed here.
   recall: no refresh follows and the other bands keep their values from before the recall until
   something else reports. This matters only on a unit that pushes nothing after a recall. The
   daemon puts a recall behind the echoes of the band writes in flight when it goes out, which
-  spares only those writes (`crates/svolder-ble/src/session.rs`, `bins/svolderd/src/writer.rs`).
+  spares only those writes (`crates/svolder-ble/src/session/guard.rs`,
+  `bins/svolderd/src/writer.rs`).
 - [observed, with Bifrost 3 testing] **Remote lock's meaning is a best guess.** The app shows
   nothing for Stjarna's and Hati's `201`; "Remote lock" is the likeliest reading, and nothing the
   device or the app does confirms it (`profiles/stjarna.toml`, `profiles/hati.toml`).
@@ -220,8 +304,8 @@ that branch rather than listed here.
   it goes on over the old number, or fails there, until `svolder daemon reload`. A reload that
   Bluetooth does not answer within 3 seconds stays on the old number too, with a warning in the log,
   so that the rest of the file is still applied; the next reload looks again (`Daemon::adapter_to`
-  in `bins/svolderd/src/handler.rs`). Looking at every failed connect would cost a D-Bus read of all
-  adapters each time for something that takes two dongles and a re-plug.
+  in `bins/svolderd/src/handler/adapter.rs`). Looking at every failed connect would cost a D-Bus read
+  of all adapters each time for something that takes two dongles and a re-plug.
 - [trade-off] **A switch of adapter can make the first connect on the new one slow.** The old link
   is closed once the new adapter's work is done, not once the old link's own release has finished,
   so when that release runs on in the background the first connect attempt on the new adapter can
@@ -326,13 +410,13 @@ that branch rather than listed here.
   stays the same, so a player that writes every track's art to the same path shows the first
   track's picture for the whole session. The common players change the address per track or per
   album; keying the cache on the track as well would cost one local read per track
-  (`bins/svolderd/src/host.rs`).
+  (`bins/svolderd/src/host/follow.rs`).
 - [limit, 0.32.0] **Low, sharp filters play with f32 noise.** PipeWire's biquads run in f32 (and
   with fused multiply-adds on arm64), so a filter below about 40 Hz with a high Q plays with
   rounding noise 40 to 55 dB under the music at 48 kHz and more, worse as the rate rises, and its
   response can differ from the curve drawn. The computer EQ refuses only a filter that is not
   stable in those coefficients, never one that is merely noisy
-  (`crates/svolder-host/src/eq/manage.rs`).
+  (`crates/svolder-host/src/eq/headroom.rs`).
 - [trade-off] **The unit's filesystem drop-in is opt-in.** `systemd/svolderd-filesystem.conf` is
   not installed by `svolder daemon install` or the packages until it is proven on a host where
   user namespaces work (systemd 254 and later): still missing are a run showing a write outside
@@ -377,12 +461,13 @@ that branch rather than listed here.
   (`crates/svolder-ipc/src/socket/daemon_version.rs`, `crates/svolder-ipc/src/config.rs`).
 - [trade-off] **Turning the web guest view on or off restarts the web server.** The reload sees a
   changed `[web]` section and stops and starts the server on its address, so open event streams
-  end, and a listen port of 0 changes (`bins/svolderd/src/http_slot.rs:93`).
+  end, and a listen port of 0 changes (`bins/svolderd/src/http_slot.rs`,
+  `Slot::release`).
 - [trade-off] **A flat chain for crossfeed can sit below 0 dB.** With crossfeed on and the EQ off,
   the chain plays flat at the lowest level its loaded configuration allows (the rule for a change of
   the sink's rate), so a chain loaded with a -6 dB curve keeps -6 dB until it restarts, and a chain
   that holds the tube node sits 4.5 dB lower, the node's reserve, even with the tube off
-  (`crates/svolder-host/src/eq/control.rs`, `preamp`; `crates/svolder-host/src/eq/manage.rs`,
+  (`crates/svolder-host/src/eq/control.rs`, `preamp`; `crates/svolder-host/src/eq/headroom.rs`,
   `tube_reserve_db`).
 - [trade-off] **A crossfeed reset whose chain part fails is retried every second without a limit.** The
   view's note says so; the retries stop when the host accepts the change
@@ -476,7 +561,8 @@ that branch rather than listed here.
 - [limit] **Home Assistant, MCP and `svolder host check` do not tell DACs of one family name
   apart.** The judged DAC is the first DAC-family device whose name matches the sink, so a config
   with two Schiit DACs of one family name is not told apart
-  (`bins/svolderd/src/mqtt_bridge/computer.rs`, `bins/svolderd/src/mcp/tools/host.rs` `path_of`,
+  (`bins/svolderd/src/mqtt_bridge/computer.rs`,
+  `bins/svolderd/src/mcp/tools/host/views.rs` `path_of`,
   `bins/svolder/src/commands/host_check.rs` `lines`).
 - [limit] **On the CLI and MCP a Bluetooth or virtual sink passes `no plug` as "not an ALSA sink",
   and the path can read `untouched` up to that sink.** `svolder host check` and MCP `get_host`
@@ -597,7 +683,7 @@ that branch rather than listed here.
 - [trade-off] **At a high Amount quiet passages rise by several dB.** The curve is compressive and
   the makeup is set at -12 dBFS, so at +30 dB a -60 dBFS passage rises by 0.3 dB (Hybrid) to 21 dB
   (Push-pull) against a -12 dBFS one, by voicing; no automatic gain control is added, and an
-  assistant over MCP asks first above 6 dB (`bins/svolderd/src/mcp/tools/host.rs`, `ASK_RISE_DB`).
+  assistant over MCP asks first above 6 dB (`bins/svolderd/src/mcp/tools/rise.rs`, `ASK_RISE_DB`).
 - [trade-off] **A structural tube change lands about 150 ms after the last move of a drag.**
   Voicing, tube, even and the bias offset are prepared on a path that is not live and crossfaded in,
   so a change settles in 149 ms, and a newer change restarts it
@@ -656,14 +742,15 @@ that branch rather than listed here.
   (`bins/svolder/src/commands/device/values.rs`). The keys' and wheel's pace keeps its own credit,
   apart from the bar's glide, so bar drags interleaved with wheel notches can approach twice the
   glide's rate (`bins/svolder/src/tui/app/glide.rs`).
-- [limit] **Home Assistant sets a level, not a step.** The faceplate card works out where a turn or
-  an arrow key ends and sends that level. When the device's knob is turned down in the moment a turn
+- [limit] **The faceplate card sets a level, not a step.** The card works out where a turn or an
+  arrow key ends and sends that level. When the device's knob is turned down in the moment a turn
   up of the card is on its way, the volume goes to the level sent, above the knob, up to three
   quarters of the range. A turn down of the card leaves it at the knob once svolder has read the
-  knob's turn; a step already on its way lands, as the next entry says. The web page's `+` and `−`,
-  the terminal and `svolder set volume up` or `down` send the step itself, which is counted from the
-  knob (`bins/svolderd/src/mqtt_bridge/commands.rs`, `enqueue`). A level set on the web page's dial
-  is one too. So just after the device is switched on or connected again, when svolder has heard its
+  knob's turn; a step already on its way lands, as the next entry says. Home Assistant's
+  `Volume up` and `Volume down` buttons, the web page's `+` and `−`, the terminal and
+  `svolder set volume up` or `down` send the step itself, which is counted from the knob
+  (`bins/svolderd/src/mqtt_bridge/commands.rs`, `enqueue`). A level set on the web page's dial is
+  one too. So just after the device is switched on or connected again, when svolder has heard its
   volume and the page or the card still shows a louder one from before, a level asked for between
   the two is a raise, up to three quarters of the range.
 - [limit] **A step sent just before the knob is turned undoes the turn.** A press, a drag or a level
@@ -701,6 +788,19 @@ that branch rather than listed here.
   still on its way to the device, the volume goes back to where it was before both, and the finger
   raises it again only once it was lifted or came down to it (`bins/svolderd/src/writer.rs`,
   `above_level`).
+- [limit] **A mute can wait two seconds for an answer that was lost.** svolder sends a device its next
+  write once the one before it is answered, or after two seconds. A mute, a power-off or a lower
+  volume asked for meanwhile goes out only then, on every device but the Kara, which is not waited
+  for (`bins/svolderd/src/device/commands.rs`, `send`).
+- [limit] **A lower volume asked for right after a power-off can be lost.** The power-off goes first,
+  also while it still waits for such an answer, and a device in standby may not take the volume. It
+  then comes back at the level from before, and whoever asked is told that nothing has confirmed the
+  lower one (`bins/svolderd/src/writer/slots.rs`, `ahead`).
+- [limit] **A step up can go out before the lower volume asked for ahead of it.** With a device
+  switched on, turned down and stepped up within about a fifth of a second, the step counts from the
+  level it came back with and is written first: up to a fifth of a second too loud, then the lower
+  volume follows. Switched off again in that time, the device keeps the louder level
+  (`bins/svolderd/src/writer.rs`).
 - [limit] **Volume down, mute and unmute within the wait can leave the device muted.** Asked for one
   right after the other just after the device is switched on, the unmute can be dropped, because the
   late report of the mute is taken for somebody muting at the device: unmute again
@@ -940,6 +1040,9 @@ that branch rather than listed here.
 
 ### Web UI
 
+- [bug] **A slow connection can lose a volume press on the web page.** On a slow or broken
+  connection the page can lose a press, or end louder than the last press asked, when answers come
+  seconds late, as before 0.49.0 (`bins/svolderd/web/core/volume-ask.js`).
 - [bug] **Some controls are faint or small.** Hairline edges of buttons and fields, in the pages and
   the popups alike, fall under 3:1 in all four themes (329 pairs held in the contrast baseline,
   Chromium), and 239 targets on the theme pages, none in a popup, are under 24 px or cut by an
@@ -1005,7 +1108,7 @@ that branch rather than listed here.
   with the raw figure (`63 (−26.1 dB)`) where the strip shows `−26.1 dB`; only a connected device's
   last reading is worded. The series route could send each series' value names, and a table row a
   key and a raw value (`bins/svolderd/web/core/popups/devices/draw.js`,
-  `bins/svolderd/src/web/model/device.rs`).
+  `bins/svolderd/src/web/view/controls.rs`, `bins/svolderd/src/web/view/facts.rs`).
 - [trade-off] **The web UI's endpoints are private to its page.** Everything under `api/v1/` is
   shaped for the page and may change in any release; scripts use the CLI, the socket, MQTT or MCP
   (`bins/svolderd/src/web/api.rs`).
@@ -1245,7 +1348,7 @@ that branch rather than listed here.
 - [trade-off, 0.28.0] **A track is first sent with no cover, then with its hash.** The cover is
   read off the host task, so a front end sees a new track with `cover: null` and then the same
   track with the picture's hash; the cover's box is fixed, so nothing moves, and waiting for the
-  read would delay every track change (`bins/svolderd/src/host.rs`).
+  read would delay every track change (`bins/svolderd/src/host/follow.rs`).
 - [trade-off] **A stream replays every ended job to a follower that opens or lags.** A family
   replays the last state of its newest ended jobs, up to 16 and up to 1 MiB of results together
   (one result is at most 512 KiB; a `progress` payload over 64 KiB is dropped), so a subscriber that
@@ -1270,7 +1373,7 @@ that branch rather than listed here.
   (`crates/svolder-host/src/eq/control/exit.rs`).
 - [limit] **Crossfeed, the virtual speakers and the tube run up to 384 kHz.** Above it crossfeed and
   the speakers turn off with a note and turning them on is refused: their headroom is shown up to
-  it (`crates/svolder-host/src/eq/manage.rs` (`STAGE_RATE_MAX_HZ`)). The tube node, if the chain
+  it (`crates/svolder-host/src/eq/headroom.rs` (`STAGE_RATE_MAX_HZ`)). The tube node, if the chain
   holds it, instead passes the sound through bit for bit and reports no delay, and the tube is
   refused when asked (`crates/svolder-tube/src/stage.rs` (`MAX_RATE_HZ`)).
 - [limit] **Sinks above 768 kHz are not covered by the stage cost.** A stage a configuration holds
@@ -1281,7 +1384,7 @@ that branch rather than listed here.
   their centre, and an LSC at 21.5 Hz, +9.63 dB, Q 1.91 at 384 kHz plays +3.5 dB at DC for +9.6; the
   preamp is measured on the f32 coefficients, so it is safe, but not what the view shows, and a
   fidelity refusal would break `every_hand_corner_is_playable_at_every_rate`
-  (`crates/svolder-host/src/eq/manage.rs` (`check_playable`)).
+  (`crates/svolder-host/src/eq/headroom.rs` (`check_playable`)).
 - [limit] **A paused stream is not proved to keep a pass-through.** A real PipeWire cannot be made
   to pause a stream in `make host-e2e` (`pw-cat` stays running under a stop signal), so a corked
   `idle` stream node is pinned by the `props_of` fixtures only, and the lab never sets `playing`
@@ -1349,7 +1452,8 @@ that branch rather than listed here.
 - [debt] **The route's `pw-dump` is a read of its own beside the sink's `get-volume`.** The route
   carries the sink's volume and mute too, so a later pass could feed one read from the other and
   save about 0.5 spawn a second; the EQ's own 1 s look (`control.rs`) is a third read and is
-  untouched (`bins/svolderd/src/host.rs` (`ROUTE_EVERY`), `crates/svolder-host/src/eq/control.rs`).
+  untouched (`bins/svolderd/src/host/follow.rs` (`ROUTE_EVERY`),
+  `crates/svolder-host/src/eq/control.rs`).
 - [debt] **The computer EQ's process scan runs on the async threads.** `chains()` and `Argv::find`
   read `/proc` synchronously, and are called from `status`, `stop_process` and now `exited`: small,
   and blocking (`crates/svolder-host/src/eq/manage.rs`, `crates/svolder-host/src/eq/process.rs`).
@@ -1395,16 +1499,20 @@ that branch rather than listed here.
   pinned.** `resend` set by the `save_state` foreign-stamp check, or `reload` (which re-adopts the
   whole state and re-arms `unvouched`); harmless, an extra full line
   (`crates/svolder-host/src/eq/control.rs`).
-- [debt] **`dacs_of` repeats the web view's reading fold.** It copies `Snapshot::raw`'s four-line
-  reading-to-integer fold and the `dac_facts` rule that clears a stage while the link is down; one
-  shared helper would end it (`bins/svolderd/src/mqtt_bridge/computer.rs`,
-  `bins/svolderd/src/web/view.rs`).
 - [test] **Two web tests fail under heavy load.**
   `two_recalls_waiting_for_fits_end_on_the_later_request_whichever_fit_ends_first` uses real fit
   timing and failed in 2 of 3 full runs, passing alone;
   `a_page_with_no_device_gets_the_model_fleet_and_host` failed once in 4 on the order of the playing
   and paused events (`bins/svolderd/src/web/view/tests.rs`,
   `bins/svolderd/src/web/events/tests.rs`).
+- [test] **Five timing tests go red on a busy machine only.**
+  `a_half_hour_strip_of_dense_readings_is_cheap` (a limit of real time),
+  `the_spinner_turns_while_a_wait_runs` (it waits by the real clock) and, in `make tui-harness`,
+  `ghostty_in_the_demo_keeps_sending_pictures` and `kitty_terminal_gets_fixed_id_pictures` (pictures
+  counted in a stretch of real time) and
+  `a_resting_pointer_on_the_setup_wizards_key_line_shows_a_tooltip` pass alone on a quiet machine
+  (`bins/svolderd/src/web/view/tests.rs`, `bins/svolder/src/tui/wizard/tests.rs`,
+  `bins/svolder/tests/tui_pty/visualizer_pictures.rs`, `bins/svolder/tests/tui_pty/cases.rs`).
 - [test] **The preamp lab skips a repair line in the level rule.** After a `pw-cli` call lost a line
   the lab leaves that line out of the level rule as it does of the unity rule: a lost line can leave
   the node up to a few climb steps (0.64 dB) behind, and the line that follows lands them together
@@ -1412,7 +1520,7 @@ that branch rather than listed here.
 - [test] **The fake route says `host EQ on` where a real untouched pass-through says nothing.**
   `FakeRoute::chain_stages` drops the stages when none of the EQ, the loudness, the crossfeed or the
   speakers is set, so a browser check over the fake sees a yellow computer hop for a chain the
-  daemon calls untouched (`bins/svolderd/src/host.rs`).
+  daemon calls untouched (`bins/svolderd/src/host/fake.rs`).
 
 ### CLI
 
@@ -1430,7 +1538,7 @@ that branch rather than listed here.
   on again (Mode `EQ`, on the computer's side), while it is off, puts the last one back from what
   `host-eq.toml` kept: its filters are validated and a preamp that is not a number or is above
   +30 dB is refused, but a hand-edited preamp far below the safe value applies as written, only
-  quieter (`crates/svolder-host/src/eq/manage.rs`,
+  quieter (`crates/svolder-host/src/eq/conf.rs`,
   `bins/svolder/src/tui/boxes/presets/computer.rs`).
 - [trade-off] **The computer EQ reads PipeWire's graph once a second while it is on.** The
   controller runs one `pw-dump` every 20 ticks for as long as the chain is on and live, whether
@@ -1738,13 +1846,11 @@ that branch rather than listed here.
 - [observed] **Under heavy load a few pty harness cases time out now and then.** With 16 busy loops
   running, cases such as cover-under-box, the MQTT rows and the divider failed once in a while and
   passed on a rerun; on a normal load they are green (`bins/svolder/tests/tui_pty/cases.rs`).
-- [test] **Some harness upkeep is by hand.** `mutate_computer.sh` is not in `SHELL_RUNNERS` of
-  `snippets.py`, so its 140 snippets rot unseen; `ember-parts.json`, the fixture the node check
+- [test] **Some harness upkeep is by hand.** `ember-parts.json`, the fixture the node check
   compares against, carries a key card cut out by a regular expression, and nothing regenerates it
   from the server; `keys.py` adds a hop `HD 650` to its own daemon and removes it, and a check that
   dies between leaves it there (a temporary home, so nothing outlives the run); `make network-check`
-  asks about the host target only (`scripts/web-checks/snippets.py`,
-  `scripts/web-checks/node/fixtures/ember-parts.json`).
+  asks about the host target only (`scripts/web-checks/node/fixtures/ember-parts.json`).
 - [test] **The preamp lab has no "choose a set mid-drag" event.** Its world has no store or
   convolver model; the speakers take no part in the preamp, which
   `the_speakers_take_no_part_of_the_preamp` pins (`crates/svolder-host/src/eq/lab.rs`,

@@ -4,26 +4,14 @@
 use std::sync::Arc;
 
 use svolder_ipc::{
-    CODE_USAGE, Config, ConfiguredDevice, DeviceConfigOp, Handler, PassphraseKind, Reason, Request,
-    Response,
+    Config, ConfiguredDevice, DeviceConfigOp, Handler, PassphraseKind, Reason, Request, Response,
 };
 
 use crate::handler::Daemon;
-use crate::handler::tests::daemon_over;
+use crate::handler::tests::{daemon_on, refused};
 
 const DAC: &str = "0102030405060708";
 const AMP: &str = "1112131415161718";
-
-/// A scratch folder with a configuration file holding `text`, and a shared daemon reading it.
-fn daemon_on(tag: &str, text: &str) -> (std::path::PathBuf, std::path::PathBuf, Arc<Daemon>) {
-    let dir = std::env::temp_dir().join(format!("svolderd-dc-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join("profiles")).unwrap();
-    let path = dir.join("config.toml");
-    std::fs::write(&path, text).unwrap();
-    let daemon = daemon_over(path.clone(), dir.join("profiles")).shared();
-    (dir, path, daemon)
-}
 
 async fn ask(daemon: &Daemon, op: DeviceConfigOp) -> Response {
     daemon.handle(Request::DeviceConfig { op }).await
@@ -34,18 +22,6 @@ fn listed(answer: Response) -> Vec<ConfiguredDevice> {
     match answer {
         Response::DeviceConfig { devices, .. } => devices,
         other => panic!("not the configured devices: {other:?}"),
-    }
-}
-
-/// The reason of an answer that refuses, which is always code 1.
-fn refused(answer: Response) -> Reason {
-    match answer {
-        Response::Error {
-            code: CODE_USAGE,
-            reason: Some(reason),
-            ..
-        } => reason,
-        other => panic!("not a refusal with a reason: {other:?}"),
     }
 }
 

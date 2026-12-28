@@ -22,6 +22,7 @@
 // the tone as it stood at the press with the values the drag asks for, so a reading that comes
 // meanwhile never moves a bubble under the hand; it is drawn from the model afterwards.
 
+import { createBandDrags, placeLabel } from '../../core/band-hand.js';
 import { gapColumns } from './axis.js';
 import {
   bandsOf, bubblesOf, computerTone, createMorph, curveAt, diamondsOf, gMaxOf, heldTone, inBand, labelOf,
@@ -46,21 +47,17 @@ export function wireTune({
   const scene = root.querySelector('.nd-scene');
   const store = core.model;
   const {
-    BAND_PARAM, REACH, bandSteps, bandWriter, computerSteps, createDrag, grab, labelAt, wheelSteps,
+    BAND_PARAM, REACH, bandSteps, computerSteps, grab, wheelSteps,
   } = core.eq.bands;
   const { labelWords } = core.eq.table;
   const morph = createMorph();
   const now = () => globalThis.performance.now();
 
-  /** The drags of the device's bands begun and not finished, oldest first (their writes are waited for in turn). */
-  const pending = [];
-  /** The raw steps each band last held, by a drag that has not settled. */
-  const heldRaws = new Map();
+  /** The drags of the device's bands (the computer's points, and their diamonds, are the core hand's, `ph`). */
+  const drags = createBandDrags({ core, signal });
+  const { heldRaws } = drags;
   /** The tone and the steps as they stood at the first press of the drags not yet settled. */
   let snap = null;
-  /** The drag of a band of the device the pointer has now (the computer's points, and their diamonds, are the core
-   * hand's, `ph`). */
-  let active = null;
   /** The two fingers of a pinch going, and its drag: `{ ids, entry }`. */
   let fingers = null;
   /** The point or band whose bell is lit while nothing is held: the last bubble hovered or turned. */
@@ -81,7 +78,7 @@ export function wireTune({
   let judged = null;
   const forget = () => {
     computerCache = null;
-    if (!active && !ph.active) turnedOn = false;
+    if (!drags.active && !ph.active) turnedOn = false;
   };
   for (const event of ['model', 'device', 'host', 'fleet']) live.onReading(event, forget);
   const offComputer = core.computer.on(({ type }) => {
@@ -179,10 +176,7 @@ export function wireTune({
       scene.append(label);
     }
     label.textContent = words;
-    const size = { width: label.offsetWidth, height: label.offsetHeight };
-    const where = labelAt(spot, { width: place.w, height: place.h }, size);
-    label.style.left = `${where.x.toFixed(1)}px`;
-    label.style.top = `${where.y.toFixed(1)}px`;
+    placeLabel(label, spot, { width: place.w, height: place.h });
   }
 
   function unsay() {
@@ -239,7 +233,7 @@ export function wireTune({
         mark();
       },
       finished: () => {
-        if (!active && !ph.active) turnedOn = false;
+        if (!drags.active && !ph.active) turnedOn = false;
       },
       // a point the table lists elsewhere now: the lit one, a diamond's drag and the label follow it
       // a tap on a full table says how many the EQ holds at most
@@ -254,86 +248,48 @@ export function wireTune({
   });
 
   /** The point or band held now, null when none. */
-  const heldBand = () => active?.band ?? (ph.active ? ph.session.n : null);
+  const heldBand = () => drags.active?.band ?? (ph.active ? ph.session.n : null);
 
   // ---- a drag of a band of the device ----
   function begin(band, {
     gesture = 'move', press, pointer, side = null,
   }) {
-    const tone = store.part('tone');
-    const device = store.shown();
-    const read = tone.readings.bands[band - 1];
-    const raws = heldRaws.get(band) ?? { f: read[0], g: read[1], q: read[2] };
-    const entry = {
-      band, drag: null, pointer, side, untrack: () => {},
-    };
-    if (pending.length === 0) snap = { tone: structuredClone(tone), steps: structuredClone(steps()) };
+    snap ??= { tone: structuredClone(store.part('tone')), steps: structuredClone(steps()) };
     const place = geometry();
-    entry.drag = createDrag({
-      band,
+    const tables = bandSteps(snap.steps, band);
+    const entry = drags.begin(band, {
       gesture,
-      start: raws,
       press,
+      pointer,
+      el: scene,
       plot: { width: place.w, height: place.h },
-      steps: bandSteps(snap.steps, band),
+      steps: tables,
       map: lazyMap,
-      write: bandWriter({
-        actions: core.actions,
-        band,
-        device,
-        before: () => pending.slice(0, pending.indexOf(entry)).map((p) => p.drag.settled),
-        aborted: () => signal.aborted,
-      }),
       on: {
-        held: (held) => {
-          heldRaws.set(band, held);
-          say(band, labelOf(snap.steps, band, held));
-        },
-        answer: () => {},
-        toast: (words) => core.frame.toast(words),
+        held: (held) => say(band, labelOf(snap.steps, band, held)),
         ended: () => {
-          if (active === entry) active = null;
           entry.untrack();
-          try {
-            if (pointer !== null) scene.releasePointerCapture(pointer);
-          } catch {
-            // already let go
-          }
           unsay();
           morph.held(false, now());
           mark();
-          Promise.all(pending.map((p) => p.drag.settled)).then(() => {
-            // A switch has forgotten the drag: nothing is left to give back.
-            if (entry.switched) return;
-            pending.splice(pending.indexOf(entry), 1);
-            if (pending.length === 0) {
-              heldRaws.clear();
-              snap = null;
-            }
-          });
         },
+        settled: (last) => { if (last) snap = null; },
       },
     });
     // a diamond's drag asks the Q of the step whose half point is under the pointer, through the
     // pinch's spread (q0 / that Q lands exactly on the step); the others move the band's point
-    const tables = bandSteps(snap.steps, band);
     const shape = bandsOf(snap.tone, snap.steps, heldRaws)?.[band - 1];
+    entry.side = side;
     entry.move = side === null ? (spot) => entry.drag.move(spot) : (spot) => {
       const index = qAtDiamond(tables.q, shape, side, lazyMap.hzAt(spot.x));
-      entry.drag.spread(tables.q[raws.q] / tables.q[index]);
+      entry.drag.spread(tables.q[entry.start.q] / tables.q[index]);
     };
     // a flip of the side lets go of the drag: what it asked of the device stays
     entry.untrack = core.computer.track({ cancel: (why) => entry.drag.cancel(why) });
-    pending.push(entry);
-    active = entry;
     lit = band;
     morph.held(true, now());
     mark();
-    try {
-      scene.setPointerCapture(pointer);
-    } catch {
-      // without capture the drag still ends on the cancel
-    }
+    return entry;
   }
 
   // ---- a drag of a diamond of the lit point of the computer: its Q ----
@@ -370,7 +326,7 @@ export function wireTune({
   }
 
   scene.addEventListener('pointerdown', (event) => {
-    if (active || ph.active || !event.isPrimary || (event.pointerType === 'mouse' && event.button !== 0)) return;
+    if (drags.active || ph.active || !event.isPrimary || (event.pointerType === 'mouse' && event.button !== 0)) return;
     const press = at(event);
     const place = geometry();
     if (!inBand(place, press.y)) return;
@@ -427,23 +383,22 @@ export function wireTune({
       mark();
       return;
     }
-    const read = store.part('tone').readings?.bands?.[band - 1];
-    if (!heldRaws.has(band) && !(read ?? []).every(Number.isInteger)) return;
+    if (!drags.readable(band)) return;
     event.preventDefault();
     begin(band, { press, pointer: event.pointerId });
   }, { signal });
 
   scene.addEventListener('pointermove', (event) => {
     const took = ph.move(event);
-    if (took || (active && event.pointerId === active.pointer)) {
+    if (took || (drags.active && event.pointerId === drags.active.pointer)) {
       const spot = at(event);
       // a held drag keeps the curve with the pointer out of the band; the pointer's place still counts
       if (event.pointerType !== 'touch') morph.over(inBand(geometry(), spot.y), now());
-      if (!took) active.move(spot);
+      if (!took) drags.active.move(spot);
       else if (ph.session?.diamond && !ph.session.over) spreadDiamond(ph.session, spot);
       return;
     }
-    if (active || ph.active) return;
+    if (drags.active || ph.active) return;
     if (event.pointerType === 'touch') return;
     const spot = at(event);
     const over = inBand(geometry(), spot.y);
@@ -457,15 +412,15 @@ export function wireTune({
   }, { signal });
 
   scene.addEventListener('pointerleave', (event) => {
-    if (active || ph.active || event.pointerType === 'touch') return;
+    if (drags.active || ph.active || event.pointerType === 'touch') return;
     morph.over(false);
     mark();
   }, { signal });
 
   const finish = (cancelled) => (event) => {
-    if (!active || event.pointerId !== active.pointer) return;
-    if (!cancelled) active.move(at(event));
-    active.drag.release();
+    if (!drags.active || event.pointerId !== drags.active.pointer) return;
+    if (!cancelled) drags.active.move(at(event));
+    drags.active.drag.release();
     if (event.pointerType === 'touch') morph.touch(now());
   };
   const lifted = finish(false);
@@ -505,7 +460,7 @@ export function wireTune({
     if (!inBand(place, middleY)) return;
     const pair = event.touches.length === 2;
     // a finger on a diamond is that drag's own: its touch is not a press on a point (a bubble may stand within reach)
-    if (!pair && (active || ph.active)) return;
+    if (!pair && (drags.active || ph.active)) return;
     // the press of one finger was judged by its pointer: the curve may still be the music, or turned away
     if (!pair && (morph.m < 0.5 || !allowed())) return;
     if (pair) {
@@ -515,7 +470,7 @@ export function wireTune({
         return;
       }
       // a second finger on a diamond's drag lets go of it: its point is the one in hand for the pinch
-      active?.drag.release();
+      drags.active?.drag.release();
       if (ph.session?.diamond) ph.session.drag.release();
     }
     ph.touchStart(event, scene, { single: true });
@@ -544,17 +499,16 @@ export function wireTune({
       turnAway();
       return;
     }
-    const old = active;
+    const old = drags.active;
     const band = old ? old.band
       : grab(bubblesOf(toneNow(), mapNow(), place.w), middle, { reach: REACH.touch, wide: true });
     if (band === null) return;
     if (event.cancelable) event.preventDefault();
-    const read = store.part('tone').readings.bands[band - 1];
-    if (!heldRaws.has(band) && !(read ?? []).every(Number.isInteger)) return;
+    if (!drags.readable(band)) return;
     // the finger that grabbed the bubble is let go of as a drag, and the two make a pinch of its band
     old?.drag.release();
-    begin(band, { gesture: 'pinch', press: { distance: spacing(a, b) }, pointer: null });
-    fingers = { ids: [a.identifier, b.identifier], entry: active };
+    const entry = begin(band, { gesture: 'pinch', press: { distance: spacing(a, b) }, pointer: null });
+    fingers = { ids: [a.identifier, b.identifier], entry };
   }, { signal, passive: false });
   scene.addEventListener('touchmove', (event) => {
     ph.touchMove(event);
@@ -580,7 +534,7 @@ export function wireTune({
     if (event.defaultPrevented) return;
     const spot = at(event);
     const place = geometry();
-    if (active || ph.active || !inBand(place, spot.y) || !allowed()) return;
+    if (drags.active || ph.active || !inBand(place, spot.y) || !allowed()) return;
     if (onComputer()) {
       if (!ph.wheel(event, scene, { wide: true })) return;
       lit = ph.burst?.n ?? lit;
@@ -603,33 +557,22 @@ export function wireTune({
   // Another device is shown: the drag ends where it is and writes nothing more to this one, the
   // curve is drawn from the device now shown.
   live.onSwitch(() => {
-    const ending = pending.splice(0);
+    const left = drags.leave();
     ph.switched();
     turnedOn = false;
-    heldRaws.clear();
     snap = null;
-    active = null;
     fingers = null;
     lit = null;
     unsay();
     // only a drag that ends gives the curve its grace
-    if (ending.length > 0) morph.held(false, now());
+    if (left > 0) morph.held(false, now());
     mark();
-    for (const entry of ending) {
-      entry.switched = true;
-      entry.drag.cancel('switch');
-      try {
-        scene.releasePointerCapture(entry.pointer);
-      } catch {
-        // already let go
-      }
-    }
   });
 
   // The stream lost: what is left of a drag writes nothing more.
   live.onReading('state', (state) => {
     if (state !== 'lost') return;
-    for (const entry of pending) entry.drag.cancel('lost');
+    drags.lost();
     ph.lost();
   });
 
@@ -661,7 +604,7 @@ export function wireTune({
     return {
       band: bell.band,
       diamonds: diamondsOf(bell, map, w, curve),
-      held: active?.side ?? null,
+      held: drags.active?.side ?? null,
     };
   }
 
@@ -722,7 +665,7 @@ export function wireTune({
 
     /** Whether the mountains are changing now (a drag is held or the morph is moving): drawn at
      * the screen's rate; a curve at rest is drawn at the level's pace. */
-    active: () => active !== null || ph.active || morph.moving,
+    active: () => drags.active !== null || ph.active || morph.moving,
 
     read() {
       const place = geometry();
@@ -739,7 +682,7 @@ export function wireTune({
         target: morph.target,
         allowed: allowed(),
         held: heldBand(),
-        heldSide: active?.side ?? ph.session?.diamond?.side ?? null,
+        heldSide: drags.active?.side ?? ph.session?.diamond?.side ?? null,
         lit: tone?.mode === 'loudness' ? null : litBand(),
         diamonds: bellFrame(tone, map, place.w, curveOf(tone, map))?.diamonds ?? [],
         label: label?.textContent ?? '',

@@ -28,13 +28,13 @@ the one that fails (`SVOLDER_FAKE_CONFIG=fail`, `config N`). The logic is node's
   paper_fails_in_pencil              (Paper) a failing line and the summary dot are in `--paper-pencil`
 Usage: python3 setup_popup.py chromium|firefox"""
 import os
-import sys
 import time
 
 import common
 import modal
 from modal import THEMES, check, load, poll
 from popups import DESK, PHONE, by_the_menu, centre, close_popup, ready, rects
+from tally import done
 
 browser = modal.browser
 
@@ -250,8 +250,7 @@ def main():
                         b.close()
         finally:
             d.stop()
-    print(f'setup_popup.py: {modal.passed} passed, {len(modal.fails)} failed')
-    sys.exit(1 if modal.fails else 0)
+    done('setup_popup.py', timed=False)
 
 
 if __name__ == '__main__':

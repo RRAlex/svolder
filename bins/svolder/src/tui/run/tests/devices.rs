@@ -145,8 +145,6 @@ async fn an_open_that_fails_lands_on_the_devices_screen_and_r_retries() {
     assert_eq!(watching.app.screen, Screen::Devices);
     assert!(watching.backend.is_none(), "nothing answers to be held");
 
-    let (recorder, frames) = Recorder::new(80, 24);
-    let mut terminal = Terminal::new(recorder).expect("a test terminal opens");
     let script: BoxStream<'static, io::Result<Event>> = Box::pin(
         stream::once(async {
             tokio::time::sleep(Duration::from_millis(200)).await;
@@ -158,17 +156,7 @@ async fn an_open_that_fails_lands_on_the_devices_screen_and_r_retries() {
         }))
         .chain(stream::iter(vec![key('q')])),
     );
-    let end = event_loop(LoopParts {
-        opener: &opener,
-        adder: &nothing_to_add(),
-        watching,
-        terminal: &mut terminal,
-        events: script,
-        mouse: &mut SpyMouse::default(),
-        title: &mut title(),
-        look: look(),
-    })
-    .await;
+    let (end, frames) = looped_over(&opener, watching, script).await;
     let frames = drawn(&frames);
     let first = &frames[0];
     assert!(first.contains("nothing answered"), "{first}");
@@ -198,19 +186,8 @@ async fn enter_on_a_row_of_the_devices_landing_switches_to_it() {
     assert_eq!(watching.app.screen, Screen::Devices);
     let mut watching = watching;
     watching.app.devices.rows = device_rows();
-    let mut mouse = SpyMouse::default();
-    let flow = take_intent(
-        Intent::SwitchDevice("gungnir".into()),
-        &opener,
-        watching,
-        &mut mouse,
-        &mut look(),
-        &mut (),
-    )
-    .await;
-    let Flow::Continue(watching) = flow else {
-        panic!("the switch carried on");
-    };
+    let switch = Intent::SwitchDevice("gungnir".into());
+    let watching = taken(switch, &opener, watching, &mut look()).await;
     assert!(watching.app.session.holding.is_none(), "the device is open");
     assert_eq!(watching.app.screen, Screen::Device);
     assert_eq!(opens(&log).len(), 1);

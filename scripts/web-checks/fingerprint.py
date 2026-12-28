@@ -113,7 +113,7 @@ def h_state(paths):
     return h.hexdigest()
 
 
-# the web files the daemon's own code uses (pages.rs, host.rs); the rest of the web dir is served
+# the web files the daemon's own code uses (pages.rs, host/fake.rs); the rest of the web dir is served
 # from disk and hashed per check
 WEB_OWN = ('bins/svolderd/web/wordmark.svg', 'bins/svolderd/web/icon-192.png',
            'bins/svolderd/web/icon-512.png')

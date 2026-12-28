@@ -12,6 +12,12 @@ fn adapter(name: &str, address: &str) -> AdapterInfo {
     }
 }
 
+/// What a user is told of `hearings`, `None` when no other adapter hears the device `unit`.
+fn pointer(failing: &str, device: &str, unit: &str, hearings: &[Hearing]) -> Option<String> {
+    let better = better_than(failing, unit, hearings)?;
+    Some(pointer_words(failing, device, &better))
+}
+
 fn two() -> Vec<AdapterInfo> {
     vec![
         adapter("hci0", "AA:BB:CC:DD:EE:01"),

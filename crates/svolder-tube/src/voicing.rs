@@ -34,10 +34,6 @@ pub const PUSH_PULL_DRIVE: f32 = 2.0;
 /// The headphone rating at which the load does not change a voicing's drive.
 pub const REF_RATING_OHM: f32 = 300.0;
 
-/// The warmth (percent) at which the knob's top softening and the SET transformer's added part are
-/// both at their full figure.
-pub const WARMTH_FULL: f32 = 100.0;
-
 /// What a voicing owns beyond its tube choice.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Consts {

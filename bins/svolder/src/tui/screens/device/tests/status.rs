@@ -107,31 +107,13 @@ fn two_faults_active_at_once_are_both_named() {
 #[test]
 fn a_readout_the_profile_names_on_the_firmware_family_is_drawn_once() {
     let mut profile = profile_named("gungnir2-v2");
-    profile.controls.push(Control {
-        id: "210.2.1".parse().expect("a valid function id"),
-        key: "main_pic_fw".into(),
-        label: "Main PIC fw".into(),
-        kind: ControlKind::Readout,
-        value_type: ValueType::U8,
-        values: vec![],
-        range: None,
-        center: None,
-        unit: None,
-        convert: None,
-        channel: None,
-        floor: None,
-        tick: None,
-        log_scale: None,
-        advice: None,
-        only_while: None,
-        auto_off: false,
-        output_gain: false,
-        mutes_output: false,
-        powers_output: false,
-        asks_on_change: false,
-        key_reading: false,
-        reads: Vec::new(),
-    });
+    profile.controls.push(Control::new(
+        "210.2.1".parse().expect("a valid function id"),
+        "main_pic_fw",
+        "Main PIC fw",
+        ControlKind::Readout,
+        ValueType::U8,
+    ));
     let mut app = app_on(profile);
     hear(&mut app, vec![vo("210.2.1", None, json!(3), "3")]);
     let rows = text(&screen(&app));

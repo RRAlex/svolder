@@ -9,11 +9,15 @@
 //! writer, which sends it in order, and its outcome returns on the task's `writes` set as a
 //! [`WriteOutcome`]. The loop in [`super::connection`] calls [`BridgeTask::message`] for each
 //! arrival and [`BridgeTask::take_outcome`] for each end.
+//!
+//! A press of a volume button goes to the writer as it comes, which adds up the ones that wait
+//! ([`crate::writer::Writer::step`]).
 
 use std::collections::BTreeSet;
 
 use svolder_ipc::Response;
 use svolder_mqtt::discovery;
+use svolder_mqtt::volume_buttons::{self, Button};
 use svolder_profiles::tone::preset;
 use svolder_profiles::{EqMode, Profile, ProfileError, roles};
 use svolder_proto::Value;
@@ -97,8 +101,8 @@ impl BridgeTask {
         // The identify button is not a control of the profile: a press asks the unit to show
         // itself, and needs no profile to be understood.
         if key.eq_ignore_ascii_case(discovery::IDENTIFY_KEY) {
-            if text != discovery::IDENTIFY_PRESS {
-                return drop(&format!("{text:?} is not {:?}", discovery::IDENTIFY_PRESS));
+            if text != discovery::BUTTON_PRESS {
+                return drop(&format!("{text:?} is not {:?}", discovery::BUTTON_PRESS));
             }
             return self.enqueue(
                 (unit.to_string(), discovery::IDENTIFY_KEY.to_string()),
@@ -108,6 +112,12 @@ impl BridgeTask {
         let Some(profile) = profile else {
             return drop("the device has not been seen yet");
         };
+        if let Some(button) = volume_buttons::target(&profile, key) {
+            if text != discovery::BUTTON_PRESS {
+                return drop(&format!("{text:?} is not {:?}", discovery::BUTTON_PRESS));
+            }
+            return self.press(unit, button);
+        }
         if svolder_mqtt::device_presets::target(&profile, key) {
             return self.device_preset_command(unit, &name, &profile, text);
         }
@@ -160,6 +170,49 @@ impl BridgeTask {
             },
         };
         self.enqueue((unit.to_string(), control.key), request);
+    }
+
+    /// One press of a volume button of `unit`, for its writer: a press up goes to `max_volume_db` at
+    /// most.
+    fn press(&mut self, unit: &str, button: Button) {
+        let Some(published) = self.devices.get(unit) else {
+            return;
+        };
+        let (device, volume) = {
+            let feed = published.feed.borrow();
+            let volume = feed.profile.as_deref().and_then(volume_buttons::volume);
+            (feed.name.clone(), volume)
+        };
+        let Some(volume) = volume else {
+            return;
+        };
+        let top = volume_buttons::top(&volume, self.config.max_volume_db);
+        let up = button == Button::Up;
+        let answer = published
+            .writer
+            .step(Origin::Mqtt, volume.key.clone(), up, top);
+        let control = (unit.to_string(), button.key().to_string());
+        self.writes
+            .spawn(async move { WriteOutcome::Pressed(control, glided(answer.await, &device)) });
+    }
+
+    /// The end of a press of a volume button. A run of presses refused for one reason is one line in
+    /// the log.
+    fn pressed(&mut self, control: &Control, outcome: Outcome) {
+        let refusal = match &outcome {
+            Outcome::Superseded => return self.written(control, outcome),
+            Outcome::Done(Response::Error { message, .. }) => Some(message.clone()),
+            Outcome::Done(_) => None,
+            Outcome::Cancelled(why) => Some(why.to_string()),
+        };
+        if let Some(published) = self.devices.get_mut(&control.0) {
+            let said = refusal.is_some() && published.refused == refusal;
+            published.refused = refusal;
+            if said {
+                return;
+            }
+        }
+        self.written(control, outcome);
     }
 
     /// One command for a tone-control entity: parsed as `svolder eq set` parses a band value,
@@ -244,7 +297,7 @@ impl BridgeTask {
     /// Hand `request` to the writer of `control`'s device: newest-wins on its function, a preset
     /// or a built-in setting as one batch; what comes back arrives on [`BridgeTask::writes`].
     pub(super) fn enqueue(&mut self, control: Control, request: WriteRequest) {
-        let Some(published) = self.devices.get(&control.0) else {
+        let Some(published) = self.devices.get_mut(&control.0) else {
             return;
         };
         // An extra press while one is out would not be sent anyway.
@@ -359,6 +412,7 @@ impl BridgeTask {
                 self.scene_answered(answer);
             }
             WriteOutcome::Written(control, outcome) => self.written(&control, outcome),
+            WriteOutcome::Pressed(control, outcome) => self.pressed(&control, outcome),
         }
     }
 

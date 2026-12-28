@@ -187,30 +187,31 @@ fn slow_opener(log: Log, how_long: Duration) -> impl Open {
 /// Switch to bifrost through the loop's own intent, reading `screen`, and say what came of it.
 async fn switched_reading<O: Open>(
     opener: &Opener<O>,
-    watching: Watching,
+    mut watching: Watching,
     screen: &mut Scripted,
-) -> Flow {
+) -> (Flow, Watching) {
     let mut mouse = SpyMouse::default();
-    take_intent(
+    let flow = take_intent(
         Intent::SwitchDevice("bifrost".into()),
         opener,
-        watching,
+        &mut watching,
         &mut mouse,
         &mut look(),
         screen,
     )
-    .await
+    .await;
+    (flow, watching)
 }
 
 /// What a give-up leaves: the loop ended cleanly, holding no device.
-fn gave_up(flow: Flow) -> Watching {
+fn gave_up((flow, watching): (Flow, Watching)) -> Watching {
     match flow {
         Flow::Ended(end) => {
             assert_eq!(end.code, 0, "{:?}", end.why);
             assert!(end.why.is_none(), "{:?}", end.why);
-            end.watching
+            watching
         }
-        Flow::Continue(_) | Flow::Adding(_) => panic!("the switch went on after the give-up key"),
+        Flow::Continue | Flow::Adding => panic!("the switch went on after the give-up key"),
     }
 }
 
@@ -417,7 +418,7 @@ async fn a_give_up_while_the_replacement_opens_after_a_removal_ends_the_tui() {
     let flow = take_intent(
         Intent::RemoveDevice("gungnir".into()),
         &opener,
-        watching,
+        &mut watching,
         &mut mouse,
         &mut look(),
         &mut screen,
@@ -429,7 +430,8 @@ async fn a_give_up_while_the_replacement_opens_after_a_removal_ends_the_tui() {
         "{:?}",
         start.elapsed()
     );
-    assert!(gave_up(flow).backend.is_none(), "a device was still held");
+    let watching = gave_up((flow, watching));
+    assert!(watching.backend.is_none(), "a device was still held");
     assert_eq!(named(&path), ["bifrost"], "the block is still removed");
     assert_eq!(opens(&log).len(), 1, "no second open was tried");
 }

@@ -6,6 +6,8 @@
 //! is built. Pure functions over a profile and plain numbers; the verdict a front end gives
 //! (refuse, clamp) stays with the front end.
 
+use std::time::Duration;
+
 use svolder_proto::Message;
 
 use crate::codec::{relative, steppable_control};
@@ -122,13 +124,37 @@ pub fn steppable<'a>(profile: &'a Profile, key: &str) -> Result<&'a Control, Pro
     Ok(control)
 }
 
+/// The most time between two steps of a key held down: keyboards repeat one 20 to 33 times a second,
+/// and no hand presses one much more than ten times a second.
+const HELD_KEY: Duration = Duration::from_millis(80);
+
+/// Whether a step up of `step` is one too many of a key held down, on a level that takes its time:
+/// the step up before it was asked for `since` ago, and it would have the level, which stands at
+/// `stands` on its way to `ends`, go on by more than two steps after the release.
+pub fn held_ahead(since: Option<Duration>, (stands, ends): (i64, i64), step: i64) -> bool {
+    since.is_some_and(|since| since < HELD_KEY) && ends.saturating_sub(stands) > step
+}
+
+/// What a step of `delta` goes from on a level that takes its time, which stands at `stands` on its
+/// way to `ends`: from the end, so that every step counts, but for a step down in the middle of a way
+/// up of more than two such steps, which ends it where the level stands.
+pub fn step_from((stands, ends): (i64, i64), delta: i64) -> i64 {
+    let far = stands.saturating_add(delta.saturating_abs().saturating_mul(2));
+    match delta < 0 && ends > far {
+        true => stands,
+        false => ends,
+    }
+}
+
 /// The raw step a relative step of `delta` takes on a level that reads `reading`, inside
 /// `range`, given `last`, the step last asked or sent of it and whether a relative step worked
 /// it out. It starts from `last` while that is below the reading (a lowering on its way: never
 /// louder), or, for a chain of relative steps, held at two steps above the reading at most, so
 /// the chain stalls there rather than falling back; an absolute step more than two steps above
 /// the reading, and none, start it from the reading. A lowering is also never above the reading
-/// less its step, whatever `last` says, so a lost echo cannot turn a `down` into a rise.
+/// less its step, whatever `last` says, so a lost echo cannot turn a `down` into a rise. On a level
+/// that takes its time `reading` is where the step goes from ([`step_from`]), so that no chain stalls:
+/// a key held down is held back by [`held_ahead`].
 pub fn next_step(last: Option<(i64, bool)>, reading: i64, delta: i64, (lo, hi): (i64, i64)) -> i64 {
     let reach = reading.saturating_add(delta.saturating_abs().saturating_mul(2));
     let from = match last {

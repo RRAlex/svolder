@@ -216,9 +216,12 @@ reads, the passphrase change, reload and shutdown go straight to the actor.
   waiter gets `Outcome::Superseded`. A `Mode::Ordered` write (a typed command, a relative step) is
   never dropped and drops a waiting `Latest` write on its function.
 - **Arrival order.** A waiting write is not overtaken by a later one, whatever its function, and a
-  replacement keeps its place. `submit` is synchronous, so the writer sees the front end's order. A
-  lower volume that waits for the device's level is outside the line: a mute, a balance or an input
-  asked for later goes before it, what lets sound through behind it ([why](volume-change.md)).
+  replacement keeps its place. A mute and a power-off go ahead of the line (`Sound`), but
+  never of a waiting write to a mute, a power or a gain control, nor a power-off of a lowering, and
+  a power-on of what its power-off went ahead of. `submit` is synchronous, so the writer sees the
+  front end's order. A lower volume that waits for the device's level is outside the line: a mute, a
+  balance or an input asked for later goes before it, what lets sound through behind it
+  ([why](volume-change.md)).
 - **Relative steps are resolved at the writer.** `up` and `down` become absolute steps from where
   the function is heading (the step last asked, while fresh, against the reading), by
   `roles::next_step`, again as the write goes out (`Task::refreshed`), and in the session from what
@@ -228,10 +231,12 @@ reads, the passphrase change, reload and shutdown go straight to the actor.
   `Writer::glide` asks `safety::judge` with `Rules::writer` whether the level lands at once or
   climbs; the front end has applied its cap and its question before it submits. A climb belongs to
   the origin that asked: its own next glide steers it, and any other write to the volume, a mute, a
-  power-off, a reading the climb did not write, a lost link or a changed profile ends it.
-  `Writer::climb` publishes it on a watch channel the actor's `forward` task turns into
-  `Event::Climb`. A glide that waited and became a rise is capped (95, or the base above it),
-  answered `Landed`, and does not climb on.
+  power-off, a reading the climb did not write, a lost link or a changed profile ends it. What drops
+  a first step that still waits in the line, and asks for less than the volume is heading for
+  without it, is written as the lowering it is (`Task::heads_above`); so is one whose climb a mute
+  or a power-off ended (`Task::still_lowers`). `Writer::climb` publishes it on a watch channel the
+  actor's `forward` task turns into `Event::Climb`. A glide that waited and became a rise is capped
+  (95, or the base above it), answered `Landed`, and does not climb on.
 - **A silent device is not climbed on.** When the device reads itself muted or off (`silent`,
   `silences`), a glide writes only the step that may land at once, and a running climb ends. A raise
   of the TUI's own climb (`Writer::set_from`) is dropped then, and once its level no longer holds
@@ -245,15 +250,10 @@ reads, the passphrase change, reload and shutdown go straight to the actor.
   bands it sets, to the tone control, and to a device slot's recall or save (both are actions); a
   save therefore never stores a half-applied setting. It drops only the held `Latest` writes to its
   own bands. A slot's recall goes out only once no held write is in flight and no echo is awaited
-  for a control it changes (`Queued::barrier`), so the echoes from before it are in first: a band
-  written without waiting is answered at its `Ack` and the next write on the band goes at once,
-  while its echo is awaited on the side until it comes or the session's set timeout passes
-  (`Task::echoing`). A band written again while an echo is awaited is awaited until the timeout
-  after its latest write, since the first echo cannot be told from the second. A band whose echo is
-  late is marked unreported for the recall that goes out meanwhile (`Task::unsure`). After it goes
-  out the band readings are from before it: a setting treats each band as unread until that band's
-  own report arrives (`Task::unreported`), and writes it whatever it reads. Presets are described in
-  [tone-control-and-presets.md](tone-control-and-presets.md).
+  for a control it changes (`Queued::barrier`, `Task::echoing`), and a setting after it writes each
+  band the device has not reported since (`Task::unreported`). Which echoes are awaited, and for how
+  long, is in
+  [tone-control-and-presets.md](tone-control-and-presets.md#the-batch-its-order-and-the-guard).
 - **One line per function as the profile reads it.** `key_of` keys a raw write on `read_as` of
   its id, so a band written as `6.1` waits behind the same band written as `6.1.3`; an action
   (`set recall 2`, or a raw `7.2.2`) is keyed on the command its slot makes.
@@ -279,9 +279,9 @@ it was. It holds one lock for the whole reload, then:
   running actor as `Command::Configure`, so a device whose settings changed keeps its link; so
   does one renamed only in letter case (`DeviceHandle::renamed`), any other rename does not.
 - `bridge_to`, `mcp_to` and `web_to` bring each service in line with its section through a slot
-  (`Slot` in `bins/svolderd/src/http_slot.rs` for web and MCP, `BridgeSlot` in `handler.rs` for the
-  MQTT client): a server already serving the section is kept, a changed one is replaced. Every slot
-  releases its old server before any starts a new one, so two that swap ports find them free.
+  (`Slot` in `bins/svolderd/src/http_slot.rs` for web and MCP, `BridgeSlot` in `handler/servers.rs`
+  for the MQTT client): a server already serving the section is kept, a changed one is replaced. Every
+  slot releases its old server before any starts a new one, so two that swap ports find them free.
 - `host_to` brings the host service in line with `[host]` and `SVOLDER_HOST` (a player change
   does not force a route read inside the 2 s spacing; the next timed read picks it up): the same
   configuration leaves it running, a change restarts it behind the same channels, so an open
@@ -380,21 +380,21 @@ replaced stops rather than serving nobody.
 ## Where the code and tests live
 
 - Start-up, lock, signals: `bins/svolderd/src/main.rs`; tests in `bins/svolderd/tests/daemon.rs`.
-- Request routing and reload: `bins/svolderd/src/handler.rs`; tests in
-  `bins/svolderd/src/handler/tests.rs` and `bins/svolderd/tests/reload.rs`.
+- Request routing and reload: `bins/svolderd/src/handler.rs`, `handler/servers.rs` and
+  `handler/adapter.rs`; tests in `bins/svolderd/src/handler/tests.rs` and `bins/svolderd/tests/reload.rs`.
 - The actor: `bins/svolderd/src/device.rs` and `bins/svolderd/src/device/`; tests in
   `bins/svolderd/src/device/tests.rs` and `bins/svolderd/src/device/tests/refusal.rs`.
 - The scanner: `bins/svolderd/src/scanner.rs`; tests in `bins/svolderd/src/scanner/tests.rs`.
 - The writer: `bins/svolderd/src/writer.rs` and `bins/svolderd/src/writer/slots.rs`; tests in
   `bins/svolderd/src/writer/tests.rs`, and the ones `scripts/safety-tests.list` names.
-- The host service: `bins/svolderd/src/host.rs`; its capture helper and the fake host's synthetic
-  music in `bins/svolderd/src/host/capture.rs` and `host/synthetic.rs`; tests in
+- The host service: `bins/svolderd/src/host.rs`; following the players, the capture helper, the fake
+  host and its music in `bins/svolderd/src/host/` (`follow`, `capture`, `fake`, `synthetic`); tests in
   `bins/svolderd/src/host/tests.rs`, `host/capture/tests.rs` and
   `bins/svolderd/src/handler/host_tests.rs`.
 - Slots and the fleet: `bins/svolderd/src/http_slot.rs`, `bins/svolderd/src/fleet.rs`; tests in
   `bins/svolderd/src/http_slot/tests.rs`.
 - Client activity: `bins/svolderd/src/activity.rs`; wire types: svolder-ipc `protocol/activity.rs`.
-- The session and the refusal episode: `crates/svolder-ble/src/session.rs` and `episode.rs`; tests
-  in `crates/svolder-ble/tests/session.rs` and `crates/svolder-ble/tests/episode.rs`.
+- The session and the refusal episode: `crates/svolder-ble/src/session.rs`, `session/`, `episode.rs`;
+  tests in `crates/svolder-ble/tests/session.rs` and `crates/svolder-ble/tests/episode.rs`.
 - The volume rule: `crates/svolder-profiles/src/safety.rs` and `roles.rs`; tests in
   `crates/svolder-profiles/src/safety/tests.rs`.

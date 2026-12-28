@@ -137,8 +137,8 @@ fingers, the wheel and the arrow keys) is the core's, `core/point-drag.js`, over
 (`tone-drag.js`): one session per drag, followed to the row the table lists its point in after a
 re-sort, and a wheel or key burst that ends in one final write. A point a preset put beyond the hand
 range steps back from where it is by one step of the grid (−20 dB goes to −19.9), its Q widens from
-its own, and nothing takes it further out. The DAC's drag described here is separate, in the Ember
-page's `tone-graph.js`.
+its own, and nothing takes it further out. The DAC's drag described here is separate: Ember's is in
+its page's `tone-graph.js`, and Signal, Paper and Night drive share `core/band-hand.js`.
 
 A theme gives the hand the plot's geometry and hears what happens; it owns its listeners. Beyond
 the press, tap, touch, wheel and key methods the hand has:

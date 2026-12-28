@@ -499,7 +499,6 @@ export function wireScene(vg, {
   // 0.41.0 3.2 hook: the camera's debug words (`?vg-debug=shot:orbit,cut:1`) reach the rig
   const rig = createRig({ seed: 0, force: camera });
   const coarse = Boolean(win?.matchMedia?.('(pointer: coarse)').matches);
-  const reduced = () => Boolean(win?.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
   const kept = core.prefs?.get?.('tier', null);
   const detailPref = () => core.prefs?.get?.('detail', 'auto');
   // the kept tier applies once the renderer says which GPU it is (`budget.device`)
@@ -708,7 +707,7 @@ export function wireScene(vg, {
   const motionNow = (ms) => {
     if (ms - run.motionAt >= MOTION_READ_MS) {
       run.motionAt = ms;
-      run.motion = motionOf(core.prefs, reduced());
+      run.motion = motionOf(core.prefs);
       run.slowStart.on = slowStartOn(core.prefs) || (run.slowStart.word !== null && run.slowStart.word !== 'off'); // 0.46.0 5.2 hook (a pinning debug word asks for the option too)
       if (budget.setDetail(detailPref())) fit();
     }
@@ -793,7 +792,7 @@ export function wireScene(vg, {
       changed: computerOf(model).changes,
       side: core.computer?.side?.() ?? 'device',
       nowMs,
-      level: levelOf(run.motion, reduced()),
+      level: levelOf(run.motion),
       afford: forcedDrift ? budgetView(budget, affordInto, forcedDrift) : budget.levels,
       wallMs: wall(),
       gapS: run.gapS, // 0.43.0 1.6 hook
@@ -816,8 +815,8 @@ export function wireScene(vg, {
       budget: budget.levels, // 0.46.0 2.1 hook (the speed's ceiling follows the land's step)
       scenes: feed.vj?.scenes, // 0.46.0 2.1 hook (the shots change on the scene clock's boundaries)
     });
-    rig.u.light = levelOf(run.motion, reduced()); // 0.41.0 4.2 hook
-    rig.u.calm = rig.u.light < 1 ? 1 : 0; // 0.46.0 2.3 hook: the layers' hit gate is the same level as the light's (reduced motion under a kept Full too)
+    rig.u.light = levelOf(run.motion); // 0.41.0 4.2 hook
+    rig.u.calm = rig.u.light < 1 ? 1 : 0; // 0.46.0 2.3 hook: the layers' hit gate is the same level as the light's
     // the camera, the uniforms and the time the layers draw from: the live camera through the
     // timewarp (the rig's own with a neutral VJ)
     warpIn.cam = journeyCam.pose(rig.cam, state.vj.journey, state.t, run.layers?.builds ?? 0, run.layers?.ctx.terrain ?? null); // 0.43.0 2.1 hook: a journey's move of the camera

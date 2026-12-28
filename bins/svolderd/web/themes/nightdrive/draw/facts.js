@@ -5,7 +5,7 @@
 // in, markup out.
 
 import { SHEET } from '../words.js';
-import { esc } from './esc.js';
+import { esc } from '../../../core/html.js';
 import { button } from './modes.js';
 
 /** The faults the device reports: the facts' rows of the fault family (ids `230.…`: over-current,

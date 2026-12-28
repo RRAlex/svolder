@@ -6,14 +6,14 @@ use std::sync::Mutex as StdMutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use svolder_host::eq::{HostEqState, Manager, Route};
+use svolder_host::eq::HostEqState;
 use svolder_host::fake::{FakeChain, FakeParams, FakePlayers, FakeSink, SinkWrite};
 use svolder_host::{Sink, SinkState};
 use svolder_profiles::tone::apo::{FilterKind, SourceFilter};
 
 use super::super::tests::{pass, settle};
 use super::*;
-use crate::host::{HostService, Parts, found};
+use crate::host::{HostService, Parts, found, loudness_op};
 use crate::locks::locked;
 
 /// The sink's name in every test.
@@ -80,13 +80,15 @@ fn parts(computer: Computer) -> Parts {
 }
 
 fn rig_keeping(keep: Keep) -> Rig {
-    let (sink, chain, params) = (
-        FakeSink::new(Some(sink_state(0.42))),
-        FakeChain::new(),
-        FakeParams::new(),
-    );
+    rig_over(FakeChain::new(), keep, false)
+}
+
+/// A computer over `chain` and fresh fakes, started as a daemon in a container (or not) starts it.
+fn rig_over(chain: FakeChain, keep: Keep, container: bool) -> Rig {
+    let (sink, params) = (FakeSink::new(Some(sink_state(0.42))), FakeParams::new());
     let service = HostService::idle();
-    service.run_with(parts(computer_over(&sink, &chain, &params, keep)));
+    let computer = computer_over(&sink, &chain, &params, keep);
+    service.run_with_in(parts(computer), container);
     Rig {
         service,
         sink,
@@ -369,20 +371,7 @@ async fn starting_or_reloading_changes_no_audio() {
 /// A computer over fresh fakes (a chain that runs nothing) and the state file in `dir`, started
 /// as a daemon in a container (or not) starts it.
 fn started(dir: &Dir, container: bool) -> Rig {
-    let (sink, chain, params) = (
-        FakeSink::new(Some(sink_state(0.42))),
-        FakeChain::new(),
-        FakeParams::new(),
-    );
-    let service = HostService::idle();
-    let computer = computer_over(&sink, &chain, &params, Keep::File(dir.state()));
-    service.run_with_in(parts(computer), container);
-    Rig {
-        service,
-        sink,
-        chain,
-        params,
-    }
+    rig_over(FakeChain::new(), Keep::File(dir.state()), container)
 }
 
 #[tokio::test(start_paused = true)]
@@ -562,10 +551,8 @@ async fn volume_writes_are_coalesced_to_the_newest_value_at_most_ten_a_second() 
     );
 }
 
-/// Several devices play the preset: the refusal names all of them and a yes flattens all.
-#[tokio::test(start_paused = true)]
-async fn several_holders_are_all_named_and_all_flattened() {
-    let rig = rig();
+/// The built-in presets of the profile `mesh-eq-5`.
+fn mesh_presets() -> Vec<Preset> {
     let eq = svolder_profiles::Registry::builtin()
         .unwrap()
         .get("mesh-eq-5")
@@ -573,7 +560,14 @@ async fn several_holders_are_all_named_and_all_flattened() {
         .eq
         .clone()
         .unwrap();
-    let presets = preset::builtins(&eq);
+    preset::builtins(&eq)
+}
+
+/// Several devices play the preset: the refusal names all of them and a yes flattens all.
+#[tokio::test(start_paused = true)]
+async fn several_holders_are_all_named_and_all_flattened() {
+    let rig = rig();
+    let presets = mesh_presets();
     let holders = |_: &str| vec!["amp".to_string(), "dac".to_string()];
     let ask = |confirm| HostEqOp::Preset {
         name: "Warm".into(),
@@ -652,14 +646,7 @@ async fn a_reload_with_no_session_bus_keeps_the_computer_and_its_chain() {
 #[tokio::test(start_paused = true)]
 async fn a_refusal_after_the_flattening_says_the_devices_were_flattened() {
     let rig = rig();
-    let eq = svolder_profiles::Registry::builtin()
-        .unwrap()
-        .get("mesh-eq-5")
-        .unwrap()
-        .eq
-        .clone()
-        .unwrap();
-    let presets = preset::builtins(&eq);
+    let presets = mesh_presets();
     let holders = |_: &str| vec!["dac".to_string()];
     rig.chain.refuse(Some(svolder_host::eq::EqFailure {
         what: "the chain would not start".into(),
@@ -699,12 +686,7 @@ fn save(dir: &Dir, on: bool) {
     HostEqState {
         on,
         name: "Saved".into(),
-        origin: None,
         target: "sink".into(),
-        route: Route::Smart,
-        manager: Manager::Child,
-        previous_default: None,
-        preamp_db: 0.0,
         filters: vec![SourceFilter {
             kind: FilterKind::Peaking,
             f: 100.0,
@@ -712,18 +694,7 @@ fn save(dir: &Dir, on: bool) {
             q: 1.0,
         }],
         slots: vec![1],
-        crossfeed: None,
-        crossfeed_on: false,
-        flat: false,
-        speakers: None,
-        speakers_on: false,
-        speakers_loaded: None,
-        crossfeed_loaded: None,
-        tube: None,
-        tube_on: false,
-        tube_loaded: false,
-        loudness: None,
-        bypass: None,
+        ..HostEqState::blank()
     }
     .save(&dir.state())
     .expect("the state is saved");
@@ -767,22 +738,10 @@ async fn an_unknown_chain_status_keeps_the_state_and_says_it_is_unknown() {
     let dir = Dir::new();
     save(&dir, true);
     let state = HostEqState::load(&dir.state()).unwrap().unwrap();
-    let (sink, chain, params) = (
-        FakeSink::new(Some(sink_state(0.42))),
-        FakeChain::with_state(state),
-        FakeParams::new(),
-    );
+    let chain = FakeChain::with_state(state);
     chain.cannot_tell(true);
-    let service = HostService::idle();
-    service.run_with_in(
-        parts(computer_over(
-            &sink,
-            &chain,
-            &params,
-            Keep::File(dir.state()),
-        )),
-        true,
-    );
+    let keep = Keep::File(dir.state());
+    let Rig { service, chain, .. } = rig_over(chain, keep, true);
     settle().await;
     let eq = service.view().eq.unwrap();
     assert!(eq.on && eq.running_unknown, "{eq:?}");
@@ -833,7 +792,7 @@ async fn a_change_by_the_eq_switch_is_made_whole_though_its_session_ends() {
     settle().await;
     let switch = rig.service.eq_switch();
     rig.chain.hold_applies(true);
-    let asking = tokio::spawn(async move { switch.set_on(true).await });
+    let asking = tokio::spawn(async move { switch.change(HostEqOp::Mode { on: true }).await });
     settle().await;
     assert_eq!(rig.chain.calls().len(), 1, "the apply is under way");
     asking.abort();
@@ -982,12 +941,7 @@ fn save_crossfeed_on(dir: &Dir, flat: bool) -> HostEqState {
     let state = HostEqState {
         on: true,
         name: "Saved".into(),
-        origin: None,
         target: "sink".into(),
-        route: Route::Smart,
-        manager: Manager::Child,
-        previous_default: None,
-        preamp_db: 0.0,
         filters: vec![SourceFilter {
             kind: FilterKind::Peaking,
             f: 100.0,
@@ -998,15 +952,7 @@ fn save_crossfeed_on(dir: &Dir, flat: bool) -> HostEqState {
         crossfeed: Some(svolder_host::eq::CrossfeedSettings::default()),
         crossfeed_on: true,
         flat,
-        speakers: None,
-        speakers_on: false,
-        speakers_loaded: None,
-        crossfeed_loaded: None,
-        tube: None,
-        tube_on: false,
-        tube_loaded: false,
-        loudness: None,
-        bypass: None,
+        ..HostEqState::blank()
     };
     state.save(&dir.state()).expect("the state is saved");
     state
@@ -1017,21 +963,9 @@ async fn the_start_turns_a_crossfeed_found_on_off_and_removes_a_chain_that_ran_f
     for flat in [true, false] {
         let dir = Dir::new();
         let state = save_crossfeed_on(&dir, flat);
-        let (sink, chain, params) = (
-            FakeSink::new(Some(sink_state(0.42))),
-            FakeChain::with_state(state),
-            FakeParams::new(),
-        );
-        let service = HostService::idle();
-        service.run_with_in(
-            parts(computer_over(
-                &sink,
-                &chain,
-                &params,
-                Keep::File(dir.state()),
-            )),
-            false,
-        );
+        let chain = FakeChain::with_state(state);
+        let keep = Keep::File(dir.state());
+        let Rig { service, chain, .. } = rig_over(chain, keep, false);
         settle().await;
         let crossfeed = service.view().eq.unwrap().crossfeed.unwrap();
         assert!(!crossfeed.on, "never on after a start (flat: {flat})");
@@ -1101,21 +1035,9 @@ async fn in_a_container_a_crash_with_crossfeed_on_applies_the_eq_again_with_it_o
     let mut state = save_crossfeed_on(&dir, false);
     // The container's chain died with the crash.
     state.on = false;
-    let (sink, chain, params) = (
-        FakeSink::new(Some(sink_state(0.42))),
-        FakeChain::with_state(state),
-        FakeParams::new(),
-    );
-    let service = HostService::idle();
-    service.run_with_in(
-        parts(computer_over(
-            &sink,
-            &chain,
-            &params,
-            Keep::File(dir.state()),
-        )),
-        true,
-    );
+    let chain = FakeChain::with_state(state);
+    let keep = Keep::File(dir.state());
+    let Rig { service, chain, .. } = rig_over(chain, keep, true);
     settle().await;
     let calls = chain.calls();
     assert!(
@@ -1186,7 +1108,7 @@ async fn the_bridges_loudness_write_is_kept_in_the_state_file() {
     settle().await;
     rig.service
         .eq_switch()
-        .loudness(Some(true), Some(37.0))
+        .change(loudness_op(Some(true), Some(37.0)))
         .await
         .expect("the loudness write");
     let text = std::fs::read_to_string(dir.state()).expect("the state file was written");

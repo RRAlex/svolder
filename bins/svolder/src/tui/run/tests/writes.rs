@@ -481,20 +481,7 @@ async fn a_move_to_the_dac_loads_it_only_once_the_computer_eq_is_off() {
         }
         crate::tui::run::computer::move_to_dac(&mut watched, "Bass".into());
 
-        let (recorder, _frames) = Recorder::new(SIZE.0, SIZE.1);
-        let mut terminal = Terminal::new(recorder).expect("a test terminal opens");
-        let mut mouse = SpyMouse::default();
-        let end = event_loop(LoopParts {
-            opener: &opener_over(never_opens()),
-            adder: &nothing_to_add(),
-            watching: watched,
-            terminal: &mut terminal,
-            events: quit_after(Duration::from_millis(600)),
-            mouse: &mut mouse,
-            title: &mut title(),
-            look: look(),
-        })
-        .await;
+        let (end, _) = looped(watched, quit_after(Duration::from_millis(600))).await;
 
         let on = end
             .watching

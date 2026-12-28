@@ -1,13 +1,11 @@
 // SPDX-FileCopyrightText: 2026 the svolder authors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The computer's EQ over MQTT: one ON/OFF switch and one read-only preset sensor, and the
-//! crossfeed's switch and preset select ([`crossfeed`]), the virtual speakers' switch and set
-//! select ([`speakers`]), the loudness's switch and strength number ([`loudness`]) and the scenes'
-//! select and text ([`scenes`]) and the tube stage's switch, voicing select and drive number
-//! ([`tube`]), all under a Home Assistant device of their own, named by the
-//! computer's host name. Nothing else of the
-//! computer is exposed: no volume, no mute, no points.
+//! The computer over MQTT, as a Home Assistant device of its own named by the computer's host
+//! name: the EQ's switch and read-only preset sensor here, and in the modules below the
+//! crossfeed ([`crossfeed`]), the virtual speakers ([`speakers`]), the loudness ([`loudness`]),
+//! the tube stage ([`tube`]), the bypass and the levels ([`bypass`]), the path to the DAC
+//! ([`path`]) and the scenes ([`scenes`]). No volume, mute or EQ point is an entity.
 //!
 //! The entities live under the computer's unit ([`Computer::unit`], `computer_<host>`), so their
 //! topics read `<base>/computer_<host>/computer_eq/state` and `.../set`, and
@@ -15,11 +13,15 @@
 //! The switch is a `switch` while commands are on and a `binary_sensor` when they are off, as
 //! every toggle is. ON turns the EQ on with the points the daemon keeps; OFF removes it and keeps
 //! them.
+//!
+//! Each module lists its entities in a table of [`Entity`], from which their topics and their
+//! discovery entries are built.
 
-use serde_json::{Map, Value as Json, json};
+use serde_json::{Value as Json, json};
+use svolder_host::eq::crossfeed::Range;
 use svolder_host::eq::{CrossfeedView, EqView, SpeakersView};
 
-use crate::discovery::DiscoveryEntry;
+use crate::discovery::{self, DiscoveryEntry, on_off};
 use crate::topics;
 
 pub mod bypass;
@@ -30,7 +32,7 @@ pub mod scenes;
 pub mod speakers;
 pub mod tube;
 
-/// The unit the computer's topics sat under before they were per computer.
+/// The unit [`Computer::legacy`]'s topics sit under.
 const LEGACY_UNIT: &str = "computer";
 
 /// One computer as Home Assistant sees it: the host name shown as its device name, the id-safe
@@ -54,8 +56,8 @@ impl Computer {
         }
     }
 
-    /// The stand-in for the one computer of the releases before this one, whose topics sat under
-    /// the unit `computer`; only for clearing what they announced.
+    /// The computer under the unit `computer`, which names no host: only for clearing the topics
+    /// a broker may still hold there.
     pub fn legacy() -> Self {
         Self {
             name: String::new(),
@@ -101,62 +103,230 @@ const OFF: &str = "OFF";
 /// What the preset sensor says for a curve no preset stands for.
 pub const CUSTOM: &str = svolder_profiles::tone::preset::CUSTOM;
 
+/// What an entity is to Home Assistant. The first three take commands, and are announced as
+/// read-only ones while commands are off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// On or off.
+    Switch,
+    /// One of a list.
+    Select,
+    /// A number in a range.
+    Number,
+    /// A reading.
+    Sensor,
+    /// On while something is wrong.
+    Problem,
+}
+
+/// One entity of the computer: what its topics and its discovery entry are built from.
+#[derive(Debug, Clone, Copy)]
+pub struct Entity {
+    /// The key its topics and ids carry.
+    pub key: &'static str,
+    /// What it is.
+    pub kind: Kind,
+    /// The name Home Assistant shows.
+    name: &'static str,
+    /// Whether it has an attributes topic.
+    attributes: bool,
+}
+
+/// Where a computer's entities are announced, and whether commands are on.
+struct Place<'a> {
+    computer: &'a Computer,
+    base_topic: &'a str,
+    discovery_prefix: &'a str,
+    commands: bool,
+}
+
+impl Entity {
+    const fn new(key: &'static str, name: &'static str, kind: Kind) -> Self {
+        Self {
+            key,
+            kind,
+            name,
+            attributes: false,
+        }
+    }
+
+    const fn with_attributes(self) -> Self {
+        Self {
+            attributes: true,
+            ..self
+        }
+    }
+
+    fn takes_commands(&self) -> bool {
+        matches!(self.kind, Kind::Switch | Kind::Select | Kind::Number)
+    }
+
+    /// Its discovery topic.
+    fn topic(&self, computer: &Computer, discovery_prefix: &str, commands: bool) -> String {
+        let component = match (self.kind, commands) {
+            (Kind::Switch, true) => "switch",
+            (Kind::Select, true) => "select",
+            (Kind::Number, true) => "number",
+            (Kind::Switch, false) | (Kind::Problem, _) => "binary_sensor",
+            (Kind::Select | Kind::Number, false) | (Kind::Sensor, _) => "sensor",
+        };
+        topics::discovery_config(discovery_prefix, component, computer.unit(), self.key)
+    }
+
+    /// Its discovery entry, with what every entity of its kind says.
+    fn entry(&self, at: &Place) -> DiscoveryEntry {
+        let unit = at.computer.unit();
+        let mut payload = envelope(at.computer, at.base_topic, self.name, self.key);
+        payload["state_topic"] = topics::diagnostic(at.base_topic, unit, self.key).into();
+        if self.attributes {
+            payload["json_attributes_topic"] =
+                topics::attributes(at.base_topic, unit, self.key).into();
+        }
+        if matches!(self.kind, Kind::Switch | Kind::Problem) {
+            on_off(&mut payload);
+        }
+        if self.kind == Kind::Problem {
+            payload["device_class"] = "problem".into();
+        }
+        if at.commands && self.takes_commands() {
+            payload["command_topic"] = topics::command(at.base_topic, unit, self.key).into();
+        }
+        DiscoveryEntry {
+            topic: self.topic(at.computer, at.discovery_prefix, at.commands),
+            payload,
+        }
+    }
+
+    /// The entry of a select, which offers `options` while it takes commands.
+    fn select(&self, at: &Place, options: Vec<String>) -> DiscoveryEntry {
+        let mut entry = self.entry(at);
+        if at.commands {
+            entry.payload["options"] = options.into();
+        }
+        entry
+    }
+
+    /// The entry of a number in `unit`, held to `range` while it takes commands.
+    fn number(&self, at: &Place, unit: &str, range: Range) -> DiscoveryEntry {
+        let mut entry = self.entry(at);
+        entry.payload["unit_of_measurement"] = unit.into();
+        if at.commands {
+            entry.payload["min"] = number(range.min);
+            entry.payload["max"] = number(range.max);
+            entry.payload["step"] = number(range.step);
+            entry.payload["mode"] = "slider".into();
+        }
+        entry
+    }
+}
+
+/// The EQ's entities.
+static ENTITIES: [Entity; 2] = [
+    Entity::new(EQ_KEY, "EQ", Kind::Switch),
+    Entity::new(PRESET_KEY, "EQ preset", Kind::Sensor),
+];
+
+/// Every entity of the computer but the scenes'.
+static TABLES: [&[Entity]; 7] = [
+    &ENTITIES,
+    &crossfeed::ENTITIES,
+    &speakers::ENTITIES,
+    &loudness::ENTITIES,
+    &path::ENTITIES,
+    &bypass::ENTITIES,
+    &tube::ENTITIES,
+];
+
+/// How many of [`TABLES`] the unit `computer` has entities of.
+const LEGACY_TABLES: usize = 5;
+
+/// The entity a command on `key`, in any case, is for: `None` for a key that takes none. The
+/// scenes' keys are [`scenes`]' own.
+pub fn commanded(key: &str) -> Option<&'static Entity> {
+    TABLES
+        .into_iter()
+        .flatten()
+        .find(|entity| entity.takes_commands() && entity.key.eq_ignore_ascii_case(key))
+}
+
 /// Every discovery topic the computer's entities can have for `commands`, whatever the view
 /// holds, for clearing what an earlier run announced.
 pub fn topics_of(computer: &Computer, discovery_prefix: &str, commands: bool) -> Vec<String> {
-    let mut all = earlier_topics_of(computer, discovery_prefix, commands);
-    all.extend(bypass::topics_of(computer, discovery_prefix, commands));
-    all.extend(tube::topics_of(computer, discovery_prefix, commands));
-    all
+    discovery_topics(&TABLES, computer, discovery_prefix, commands)
 }
 
-/// The topics of the entities that existed before the bypass and the levels: what the legacy
-/// unit announced.
-fn earlier_topics_of(computer: &Computer, discovery_prefix: &str, commands: bool) -> Vec<String> {
+fn discovery_topics(
+    tables: &[&[Entity]],
+    computer: &Computer,
+    discovery_prefix: &str,
+    commands: bool,
+) -> Vec<String> {
     if discovery_prefix.is_empty() {
         return Vec::new();
     }
-    let component = if commands { "switch" } else { "binary_sensor" };
-    let mut all = vec![
-        topics::discovery_config(discovery_prefix, component, computer.unit(), EQ_KEY),
-        topics::discovery_config(discovery_prefix, "sensor", computer.unit(), PRESET_KEY),
-    ];
-    all.extend(crossfeed::topics_of(computer, discovery_prefix, commands));
-    all.extend(speakers::topics_of(computer, discovery_prefix, commands));
-    all.extend(loudness::topics_of(computer, discovery_prefix, commands));
-    all.extend(path::topics_of(computer, discovery_prefix));
-    all
+    let entities = tables.iter().copied().flatten();
+    entities
+        .map(|entity| entity.topic(computer, discovery_prefix, commands))
+        .collect()
 }
 
-/// The discovery topics the computer's entities had before they were per computer (unit
-/// `computer`), for `commands`: cleared once when a bridge starts, so Home Assistant keeps no
-/// `This computer` device beside the named one.
+/// The discovery topics a broker may still hold under the unit `computer`, for `commands`:
+/// cleared once when a bridge starts, so Home Assistant keeps no second computer beside the named
+/// one.
 pub fn legacy_topics_of(discovery_prefix: &str, commands: bool) -> Vec<String> {
-    earlier_topics_of(&Computer::legacy(), discovery_prefix, commands)
+    let tables = &TABLES[..LEGACY_TABLES];
+    discovery_topics(tables, &Computer::legacy(), discovery_prefix, commands)
 }
 
-/// The retained availability, state and attributes topics the releases before per-computer ids
-/// kept under the unit `computer`, for clearing them next to [`legacy_topics_of`].
+/// The retained availability, state and attributes topics of the computer, in the order they are
+/// published.
+pub fn state_topics(computer: &Computer, base_topic: &str) -> Vec<String> {
+    let (path, config) = path::ENTITIES.split_at(1);
+    let tables: [&[Entity]; 8] = [
+        &ENTITIES,
+        &crossfeed::ENTITIES,
+        &tube::ENTITIES,
+        &loudness::ENTITIES,
+        &bypass::ENTITIES,
+        &speakers::ENTITIES,
+        path,
+        config,
+    ];
+    let availability = topics::device_availability(base_topic, computer.unit());
+    let retained = tables
+        .into_iter()
+        .flat_map(|table| retained_topics(table, computer, base_topic));
+    std::iter::once(availability).chain(retained).collect()
+}
+
+/// The state topics of `table`, then its attributes topics.
+fn retained_topics(
+    table: &[Entity],
+    computer: &Computer,
+    base_topic: &str,
+) -> impl Iterator<Item = String> {
+    let unit = computer.unit();
+    let states = table.iter();
+    let attributes = table.iter().filter(|entity| entity.attributes);
+    states
+        .map(move |entity| topics::diagnostic(base_topic, unit, entity.key))
+        .chain(attributes.map(move |entity| topics::attributes(base_topic, unit, entity.key)))
+}
+
+/// The retained availability, state and attributes topics a broker may still hold under the unit
+/// `computer`, for clearing them next to [`legacy_topics_of`].
 pub fn legacy_state_topics(base_topic: &str) -> Vec<String> {
     let old = Computer::legacy();
-    let unit = old.unit();
-    let keys = [
-        EQ_KEY,
-        PRESET_KEY,
-        crossfeed::SWITCH_KEY,
-        crossfeed::PRESET_KEY,
-        loudness::SWITCH_KEY,
-        loudness::STRENGTH_KEY,
-        speakers::SWITCH_KEY,
-        speakers::SET_KEY,
-        path::PATH_KEY,
-        path::CONFIG_KEY,
-    ];
-    let mut all = vec![topics::device_availability(base_topic, unit)];
-    all.extend(keys.map(|key| topics::diagnostic(base_topic, unit, key)));
-    all.push(speakers::attributes_topic(&old, base_topic));
-    all.push(path::path_attributes_topic(&old, base_topic));
-    all.push(path::config_attributes_topic(&old, base_topic));
+    let table = [
+        &ENTITIES[..],
+        &crossfeed::ENTITIES,
+        &loudness::ENTITIES,
+        &speakers::ENTITIES,
+        &path::ENTITIES,
+    ]
+    .concat();
+    let mut all = vec![topics::device_availability(base_topic, old.unit())];
+    all.extend(retained_topics(&table, &old, base_topic));
     all
 }
 
@@ -176,57 +346,18 @@ pub fn entries(
     if discovery_prefix.is_empty() {
         return Vec::new();
     }
-    let component = if commands { "switch" } else { "binary_sensor" };
-    let mut switch = envelope(computer, base_topic, "EQ", EQ_KEY);
-    switch.insert(
-        "state_topic".into(),
-        topics::diagnostic(base_topic, computer.unit(), EQ_KEY).into(),
-    );
-    switch.insert("payload_on".into(), ON.into());
-    switch.insert("payload_off".into(), OFF.into());
-    if commands {
-        switch.insert(
-            "command_topic".into(),
-            topics::command(base_topic, computer.unit(), EQ_KEY).into(),
-        );
-    }
-    let mut preset = envelope(computer, base_topic, "EQ preset", PRESET_KEY);
-    preset.insert(
-        "state_topic".into(),
-        topics::diagnostic(base_topic, computer.unit(), PRESET_KEY).into(),
-    );
-    let mut all = vec![
-        DiscoveryEntry {
-            topic: topics::discovery_config(discovery_prefix, component, computer.unit(), EQ_KEY),
-            payload: Json::Object(switch),
-        },
-        DiscoveryEntry {
-            topic: topics::discovery_config(
-                discovery_prefix,
-                "sensor",
-                computer.unit(),
-                PRESET_KEY,
-            ),
-            payload: Json::Object(preset),
-        },
-    ];
+    let at = Place {
+        computer,
+        base_topic,
+        discovery_prefix,
+        commands,
+    };
+    let mut all = ENTITIES.map(|entity| entity.entry(&at)).to_vec();
     if let Some(view) = crossfeed {
-        all.extend(crossfeed::entries(
-            computer,
-            base_topic,
-            discovery_prefix,
-            commands,
-            view,
-        ));
+        all.extend(crossfeed::entries(&at, view));
     }
     if let Some(view) = speakers {
-        all.extend(self::speakers::entries(
-            computer,
-            base_topic,
-            discovery_prefix,
-            commands,
-            view,
-        ));
+        all.extend(speakers::entries(&at, view));
     }
     all
 }
@@ -252,68 +383,55 @@ pub fn entries_of(
         eq.crossfeed.as_ref(),
         eq.speakers.as_ref(),
     );
-    if let Some(view) = eq
-        .loudness
-        .as_ref()
-        .filter(|_| !discovery_prefix.is_empty())
-    {
-        all.extend(loudness::entries(
-            computer,
-            base_topic,
-            discovery_prefix,
-            commands,
-            view,
-        ));
+    if discovery_prefix.is_empty() {
+        return all;
     }
-    if eq.unavailable.is_none() {
-        all.extend(tube::entries(
-            computer,
-            base_topic,
-            discovery_prefix,
-            commands,
-        ));
-    }
-    all.extend(path::entries(computer, base_topic, discovery_prefix));
-    all.extend(bypass::entries(
+    let at = Place {
         computer,
         base_topic,
         discovery_prefix,
         commands,
-        eq,
-    ));
+    };
+    if let Some(view) = &eq.loudness {
+        all.extend(loudness::entries(&at, view));
+    }
+    if eq.unavailable.is_none() {
+        all.extend(tube::entries(&at));
+    }
+    all.extend(path::entries(&at));
+    all.extend(bypass::entries(&at, eq));
     all
 }
 
 /// The fields every entity of the computer shares.
-fn envelope(computer: &Computer, base_topic: &str, name: &str, key: &str) -> Map<String, Json> {
-    let mut m = Map::new();
-    m.insert("name".into(), name.into());
-    m.insert(
-        "unique_id".into(),
-        topics::unique_id(computer.unit(), key).into(),
-    );
-    m.insert(
-        "availability".into(),
-        Json::Array(vec![
-            json!({"topic": topics::bridge_availability(base_topic, computer.id())}),
-            json!({"topic": topics::device_availability(base_topic, computer.unit())}),
-        ]),
-    );
-    m.insert("availability_mode".into(), "all".into());
-    m.insert(
-        "device".into(),
-        json!({
-            "identifiers": [topics::device_id(computer.unit())],
-            "name": computer.name(),
-            "manufacturer": MANUFACTURER,
-            "model": MODEL,
-        }),
-    );
-    m.insert(
-        "origin".into(),
-        json!({"name": "svolder", "sw_version": env!("CARGO_PKG_VERSION")}),
-    );
-    m
+fn envelope(computer: &Computer, base_topic: &str, name: &str, key: &str) -> Json {
+    let unit = computer.unit();
+    let device = json!({
+        "identifiers": [topics::device_id(unit)],
+        "name": computer.name(),
+        "manufacturer": MANUFACTURER,
+        "model": MODEL,
+    });
+    discovery::envelope(base_topic, computer.id(), unit, name, key, device)
+}
+
+/// A whole number as an integer, else a float, as Home Assistant reads bounds.
+fn number(value: f64) -> Json {
+    if value.fract() == 0.0 && value.abs() < 1e9 {
+        json!(value as i64)
+    } else {
+        json!(value)
+    }
+}
+
+/// Parse a command on a number: a finite one, blanks aside.
+fn parse_number(body: &str) -> Option<f64> {
+    body.trim().parse::<f64>().ok().filter(|v| v.is_finite())
+}
+
+/// What a switch's state topic carries.
+fn on_word(on: bool) -> &'static str {
+    if on { ON } else { OFF }
 }
 
 /// What the two state topics carry for `view`: the switch's `ON` or `OFF`, and the preset's

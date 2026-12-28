@@ -221,10 +221,7 @@ impl Wpctl {
         if crate::host_unreached() {
             return None;
         }
-        let program = std::env::var_os(WPCTL_ENV)
-            .filter(|named| !named.is_empty())
-            .unwrap_or_else(|| "wpctl".into());
-        Some(Self::shared_for(program))
+        Some(Self::shared_for(named_program(WPCTL_ENV, "wpctl")))
     }
 
     /// The sink through `program`, sharing its naming and its published reading with every
@@ -284,6 +281,14 @@ impl Wpctl {
         }
         out
     }
+}
+
+/// The program the environment variable `variable` names; `name`, looked up on `PATH`, when it is
+/// unset or empty.
+pub(crate) fn named_program(variable: &str, name: &str) -> OsString {
+    std::env::var_os(variable)
+        .filter(|named| !named.is_empty())
+        .unwrap_or_else(|| name.into())
 }
 
 /// `program`'s standard output when it ran with `args`, exited 0 and did so within `timeout`;

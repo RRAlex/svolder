@@ -11,24 +11,13 @@ import urllib.parse
 import urllib.request
 
 import common
+from tally import check, done
 
 browser = sys.argv[1] if len(sys.argv) > 1 else 'chromium'
 FLAT = ('Flat bypasses the bands; the faint line is what EQ would do. Step a band and the mode '
         'switches to EQ.')
 LOUD = ('Loudness follows the volume: it adds more the lower you listen, and nothing at full '
         'volume.')
-fails = []
-passed = 0
-
-
-def check(name, cond, detail=''):
-    global passed
-    if cond:
-        passed += 1
-        print('ok  ', name)
-    else:
-        fails.append(name)
-        print('FAIL', name, detail)
 
 
 TOASTS = "[...document.querySelectorAll('#toasts .toast')].map((t) => t.textContent)"
@@ -470,5 +459,4 @@ for size, equal in (((600, 900), True), ((390, 844), False), ((360, 800), False)
                     ((860, 900), False)):
     at_size(*size, equal)
 held_without_move()
-print(f'tone_note.py: {passed} passed, {len(fails)} failed')
-sys.exit(1 if fails else 0)
+done('tone_note.py', timed=False)

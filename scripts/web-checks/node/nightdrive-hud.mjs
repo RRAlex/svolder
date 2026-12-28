@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { eqLine, gainWords, topLine, volumeOf } from '../../../bins/svolderd/web/themes/nightdrive/hud.js';
 import { outrunVolume } from '../../../bins/svolderd/web/themes/nightdrive/draw/volume.js';
 import { drawDash, moveProgress } from '../../../bins/svolderd/web/themes/nightdrive/draw/dash.js';
-import { inertOf } from '../../../bins/svolderd/web/themes/nightdrive/inert.js';
+import { inertOf } from '../../../bins/svolderd/web/core/page-mood.js';
 import { createFade, fadeAfter, wireHud } from '../../../bins/svolderd/web/themes/nightdrive/hud-wire.js';
 import { REST_MS, createRest } from '../../../bins/svolderd/web/themes/nightdrive/rest.js';
 import { switchKeys } from '../../../bins/svolderd/web/themes/nightdrive/draw/dash.js';

@@ -227,3 +227,36 @@ fn a_command_line_must_be_the_recorded_one_exactly() {
     assert_eq!(pid, 5);
     assert_eq!((parsed.program(), parsed.conf()), ("/p", "/c"));
 }
+
+#[tokio::test]
+async fn a_re_apply_that_changes_manager_stops_the_other_ones_leftovers_with_no_state_file() {
+    let f = Fixture::new();
+    // A unit file and an autostart entry no state file names.
+    std::fs::write(f.dir.join("units/svolder-host-eq.service"), "[Unit]\n").unwrap();
+    std::fs::create_dir_all(f.dir.join("config/autostart")).unwrap();
+    let desktop = f.dir.join("config/autostart/svolder-host-eq.desktop");
+    std::fs::write(&desktop, "[Desktop Entry]\n").unwrap();
+    assert!(!f.host(Manager::Process).state.exists());
+    f.host(Manager::Process)
+        .apply(request("Now"))
+        .await
+        .unwrap();
+    assert!(!f.dir.join("units/svolder-host-eq.service").exists());
+    assert!(
+        f.systemctl_writes()
+            .iter()
+            .any(|line| line.contains("stop")),
+        "{:?}",
+        f.systemctl_writes()
+    );
+    f.host(Manager::Process).remove().await.unwrap();
+    // And the other way: an autostart entry is removed when systemd takes over.
+    std::fs::create_dir_all(f.dir.join("config/autostart")).unwrap();
+    std::fs::write(&desktop, "[Desktop Entry]\n").unwrap();
+    std::fs::remove_file(&f.host(Manager::Systemd).state).unwrap();
+    f.host(Manager::Systemd)
+        .apply(request("Next"))
+        .await
+        .unwrap();
+    assert!(!desktop.exists());
+}

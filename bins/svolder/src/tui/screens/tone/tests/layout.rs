@@ -114,15 +114,8 @@ fn the_blocks_run_down_to_the_last_row_at_80_by_24() {
 #[test]
 fn the_loudness_and_response_title_hits_land_where_they_are_drawn() {
     let app = flat_app();
-    let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("a test terminal opens");
     let theme = Theme::new(false);
-    let mut hits = HitMap::default();
-    terminal
-        .draw(|f| {
-            render::draw(f, &app, &theme, &mut hits);
-        })
-        .expect("the frame draws");
-    let buffer = terminal.backend().buffer().clone();
+    let Drawn { buffer, hits, .. } = drawn_in(&app, (80, 24), &theme);
 
     let loudness_x = (0..buffer.area.width)
         .find(|&x| buffer.cell((x, 0)).is_some_and(|cell| cell.symbol() == "░"))

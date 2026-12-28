@@ -9,6 +9,7 @@
 // base, to see a case red).
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { cases, n } from './tally.mjs';
 
 const THEME = process.env.VG_THEME ?? new URL('../../../bins/svolderd/web/themes/voidgarden/', import.meta.url).href;
 const load = (path) => import(`${THEME}${path}`);
@@ -18,14 +19,7 @@ const { veilLayer } = await load('layers/veil.js');
 const { createVeilMaterial, BODIES, SHADERS } = await load('tsl/veil.js');
 const { VEILS, pickVeil } = await load('layers/veil-kinds.js');
 
-let n = 0;
-const only = process.argv[2];
-const ok = async (name, fn) => {
-  if (only && !name.includes(only)) return;
-  await fn();
-  n++;
-  console.log('ok', name);
-};
+const { okLater: ok } = cases(process.argv[2]);
 
 const NEW = ['leaks', 'scanlines', 'dirt', 'corners'];
 const fullU = () => ({

@@ -17,6 +17,8 @@
 // `device()` names the device the sections show: the caller says which, this module never chooses.
 // A theme reaches this as `core.freeze`.
 
+import { createHolds } from './holds.js';
+
 /**
  * The holds on the section `name` of `live` (an object with `freeze(name, on, gesture)`): a typed
  * value, an open list and a held stepper each keep the section as it is, and the last one to go
@@ -156,19 +158,15 @@ export function createLive({ core, signal, view, sections, device }) {
     throw new TypeError('createLive: device() names the device to follow');
   }
   const store = core.model;
-  const holding = new Set();
-  const stale = new Set();
-  const off = [];
-  const switchers = [];
-  /** The device the caller named when it was last asked: a change of it is a switch. */
-  let seen = device();
+  const holds = createHolds({ store, signal, device, draw });
+  const {
+    freeze, frozen, onSwitch, onReading, stop,
+  } = holds;
 
   /** The caller names another device than the one the sections were drawn for: those who hold
    * something of the old one are told. */
   function switched() {
-    if (device() === seen) return;
-    seen = device();
-    for (const fn of switchers) fn();
+    if (holds.moved()) holds.leave();
   }
 
   /** The device a reading is about. One that names none is the shown device's: that is how the
@@ -177,12 +175,7 @@ export function createLive({ core, signal, view, sections, device }) {
 
   /** Draw the section `name` from the model as it is; nothing while it is held. */
   function draw(name) {
-    if (holding.has(name)) {
-      stale.add(name);
-      return;
-    }
-    stale.delete(name);
-    sections[name]?.draw(store.page(), device());
+    if (holds.may(name)) sections[name]?.draw(store.page(), device());
   }
 
   const drawAll = () => Object.keys(sections).forEach(draw);
@@ -193,51 +186,31 @@ export function createLive({ core, signal, view, sections, device }) {
     }
   };
 
-  const listen = (event, fn) => off.push(store.on(event, fn));
-  listen('model', () => {
+  onReading('model', () => {
     switched();
     view.state = store.state();
     drawAll();
   });
-  listen('device', (data) => {
+  onReading('device', (data) => {
     if (data.device !== device()) return;
     switched();
     drawAll();
   });
-  listen('part', (data) => {
+  onReading('part', (data) => {
     if (data.device === device()) drawParts(data.name);
   });
-  listen('volume', (data) => {
+  onReading('volume', (data) => {
     if (about(data) === device()) drawParts('volume');
   });
-  for (const event of ['host', 'fleet']) listen(event, drawAll);
+  for (const event of ['host', 'fleet']) onReading(event, drawAll);
   // the side flipped, or a value of the computer is held or settled
-  off.push(core.computer.on(drawAll));
-  listen('state', (state) => {
+  holds.until(core.computer.on(drawAll));
+  onReading('state', (state) => {
     view.state = state;
     drawAll();
   });
 
-  function stop() {
-    for (const fn of off.splice(0)) fn();
-    switchers.length = 0;
-    holding.clear();
-    stale.clear();
-  }
-  signal.addEventListener('abort', stop, { once: true });
   if (signal.aborted) stop();
-
-  /** Keep the section `name` as it is (`on`, the default) until it is thawed: what came while it
-   * was frozen is drawn then. A `keeper`'s third argument (a gesture is in hand) is for a theme's
-   * own use. */
-  function freeze(name, on = true) {
-    if (on) {
-      holding.add(name);
-      return;
-    }
-    holding.delete(name);
-    if (stale.has(name)) draw(name);
-  }
 
   return {
     drawAll,
@@ -247,19 +220,9 @@ export function createLive({ core, signal, view, sections, device }) {
     /** Let the section `name` go: what came while it was frozen is drawn now. */
     thaw: (name) => freeze(name, false),
 
-    frozen: (name) => holding.has(name),
-
-    /** Hear a switch to another device until the caller goes: what was asked of the old one is not
-     * asked of this one. */
-    onSwitch(fn) {
-      switchers.push(fn);
-    },
-
-    /** Hear a reading of the store (`state`, `volume`, ...) until the page goes. */
-    onReading(event, fn) {
-      off.push(store.on(event, fn));
-    },
-
+    frozen,
+    onSwitch,
+    onReading,
     stop,
   };
 }

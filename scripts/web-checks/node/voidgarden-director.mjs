@@ -477,7 +477,7 @@ ok('an_explore_effect_is_one_peak_or_morph_and_flashes_on_full_only_however_ofte
     if (e && e.flash === true) flashes++;
   }
   assert.equal(flashes, 10, 'every peak effect of twenty asks flashes');
-  // reduced motion or Calm or Still: the page says flash false
+  // Calm or Still: the page says flash false
   const r = createDirector();
   quiet(r, 1);
   r.explore('effect', { flash: false });

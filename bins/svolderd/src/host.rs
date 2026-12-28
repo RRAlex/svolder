@@ -2,33 +2,30 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The daemon's host service: the computer's music player, its cover, the transport presses and
-//! the route the sound takes to the default sink, kept once for every front end.
+//! the route the sound takes to the default sink, kept once for every front end
+//! (docs/design/host-audio.md, "The daemon's host service").
 //!
-//! One task follows the players on the session bus (through [`Players`]) for as long as
-//! `[host]` is enabled; what it learns is published as a [`HostView`] on a watch channel that
-//! the socket's `Host` request, every `Subscribe` stream that asks for the host and the web UI
-//! read. The picture is read for each new cover address and kept as the one current cover,
-//! named by the first 16 hex characters of its SHA-256 and served only under that name.
+//! What it learns is published as a [`HostView`] on a watch channel that the socket's `Host`
+//! request, every `Subscribe` stream that asks for the host and the web UI read.
 //!
-//! The route is read out of `pw-dump` while someone holds a [`Watcher`]: a fast one (a `Subscribe`
-//! connection that asked for the host, the event stream of a DAC's web page) reads at once for
-//! the first, then every two seconds, never two reads closer than that, so a player change or a
-//! sink switch shows up on the next read; a slow one (the MQTT client while it is connected) reads
-//! every 30 s. A one-shot `host` request with no fast watcher reads once within a second, and
-//! requests that arrive while a read runs share it. With none of these the daemon does no work
-//! for the route and keeps none.
-//!
-//! The capture of what the computer plays is kept here too, once for every front end: while
-//! any [`FramesHold`] exists (the frames stream of a web page, the frames connection of a
-//! joined TUI) one capture of the default sink runs and its analysed frames go out on a
-//! broadcast channel; 2 s after the last hold is let go it stops, and with nobody holding the
-//! daemon captures and analyses nothing (see [`capture`]).
+//! Reading the route and capturing what plays are work, done only for those who look. The route is
+//! read while someone holds a [`Watcher`], every two seconds for a fast one and every 30 s for a
+//! slow one (the MQTT client's), and once for a one-shot `host` request. The capture runs while any
+//! [`FramesHold`] exists, and 2 s longer.
 //!
 //! [`HostMode`] says where the sources come from: the real session bus and PipeWire, a fake
 //! player with a fake route and the bundled cover (for demos and checks), or nothing at all. A
 //! service that cannot reach a bus, or is switched off, reports `available = false` and nothing
 //! else. [`HostService::reconfigure`] swaps what runs behind the same channel, so a stream that
 //! is open when the config changes hears the change.
+//!
+//! - `capture`: the capture of the default sink, for as long as someone holds it.
+//! - `computer`: the computer's volume, mute and EQ.
+//! - `fake`: the fake host's player, route, cover and EQ.
+//! - `fake_speakers`: the fake host's virtual speakers' sets.
+//! - `follow`: the task that follows the players and reads the route.
+//! - `stand_in`: the program that sounds while the followed player does not play.
+//! - `synthetic`: the music the fake host's capture hears.
 
 use std::ffi::OsStr;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -39,39 +36,33 @@ use async_trait::async_trait;
 use futures::StreamExt;
 use futures::future::BoxFuture;
 use futures::stream::BoxStream;
-use ring::digest;
 use svolder_host::cover::{self, Cover, CoverPlaces};
-use svolder_host::eq::{EqControl, EqView, Keep, SpeakersStore};
-use svolder_host::fake::FakePlayers;
-use svolder_host::fake::{FakeChain, FakeMeters, FakeParams, FakeSink};
-use svolder_host::route::{
-    self, ChainStages, Look, PlayerMatch, PwDump, SinkFacts, StreamFacts, StreamSeen,
-};
+use svolder_host::eq::{EqView, SpeakersStore};
+use svolder_host::route::{self, ChainStages, Look, PwDump};
 use svolder_host::sounding::{PwMeters, StandIn, StreamMeters};
 use svolder_host::{
-    AlsaFacts, Asound, Button, ClockFacts, Dither, Frame, FrameCapture, HwParams, HwState, Layout,
-    Mpris, NoBus, NowPlaying, Players, Progress, PwFrames, Rates, RouteFacts, SetupFacts, Sink,
-    SinkOffer, SinkState, Status, Wpctl, fill_alsa, unix_ms,
+    Asound, Button, Frame, FrameCapture, Mpris, NoBus, NowPlaying, Players, PwFrames, RouteFacts,
+    Sink, Wpctl, fill_alsa, unix_ms,
 };
 use svolder_ipc::config::HostConfig;
-use svolder_ipc::host::{
-    CaptureKind, CaptureView, HostView, HostVolume, PlayingView, SCHIIT_VENDOR_ID,
-};
-use svolder_ipc::{Event, HostEqOp, TubeChange};
+use svolder_ipc::host::{CaptureKind, CaptureView, HostView, HostVolume};
+use svolder_ipc::{Event, HostEqOp};
 use svolder_profiles::tone::preset::Preset;
 use tokio::sync::{broadcast, watch};
 use tokio::task::JoinHandle;
-use tokio::time::Instant;
 use tokio_stream::wrappers::WatchStream;
 
 use crate::locks::locked;
 use crate::whole::carry_out;
 
-use stand_in::{Listening, Moved};
+use fake::FakeKnobs;
+use follow::follow;
 
 mod capture;
 mod computer;
+pub(crate) mod fake;
 pub(crate) mod fake_speakers;
+mod follow;
 mod stand_in;
 mod synthetic;
 
@@ -80,54 +71,13 @@ pub(crate) use computer::quiets;
 pub(crate) use computer::quiets_stage;
 pub(crate) use computer::{Computer, EqRefusal, SceneRefusal, is_unavailable};
 
-/// How long after the bus went away it is looked for again, and after each look that found
-/// none.
-const BUS_RETRY: Duration = Duration::from_secs(10);
-
-/// The least time between two route reads while a page or a TUI watches (a fast watcher).
-const ROUTE_EVERY: Duration = Duration::from_secs(2);
-
 /// The longest a one-shot request waits for its own route read: under the CLI's wait for an
 /// answer, so a stalled PipeWire costs the request its route and nothing else.
 const ROUTE_NOW_WITHIN: Duration = Duration::from_secs(1);
 
-/// The least time between two route reads while only slow watchers are held (the MQTT client,
-/// which publishes the computer's path and config).
-const ROUTE_EVERY_SLOW: Duration = Duration::from_secs(30);
-
-/// How many times a cover address is read in all: a player may name a picture a moment before
-/// it has written it, so a miss is followed by a second read 1 s after the first and a third
-/// 3 s after it.
-const COVER_TRIES: u8 = 3;
-
-/// When the reads after the first are due, from the first.
-const COVER_RETRIES: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(3)];
-
-/// The cover the fake player names; the fake cover source answers it with the bundled picture.
-const FAKE_ART_URL: &str = "file:///svolder-fake/cover.png";
-
-/// The node the fake route's sink and the fake capture are on.
-const FAKE_SINK_NODE: &str = "alsa_output.usb-Schiit_Audio_Fake-00.analog-stereo";
-
-/// The picture the fake player's cover is.
-const BUNDLED_COVER: &[u8] = include_bytes!("../web/icon-192.png");
-
-/// The cover of the fake player's second track, and the picture that is.
-const FAKE_NEXT_ART_URL: &str = "file:///svolder-fake/cover-next.png";
-const NEXT_COVER: &[u8] = include_bytes!("../web/icon-512.png");
-
-/// The title of the fake player's second track.
-const NEXT_TITLE: &str = "Second Pressing";
-
 /// How many frames a page may fall behind before the oldest are skipped: about a quarter of a
 /// second at 30 frames a second.
 const FRAMES_BACKLOG: usize = 8;
-
-/// The sample rate the fake route's sink and the fake player's stream run at: the one the fake
-/// device reads, so the path on the fake DAC reads untouched.
-const FAKE_RATE_HZ: u32 = svolder_fake::SAMPLE_RATE_HZ;
-/// The card number the fake sink's ALSA device reports (`hw:3` in the popup's `To DAC` line).
-const FAKE_CARD: u32 = 3;
 
 /// Where the host's sources come from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -190,7 +140,7 @@ pub(crate) trait Routes: Send + Sync {
     }
 }
 
-/// Finds the players on the bus: called when the host starts, and again every [`BUS_RETRY`]
+/// Finds the players on the bus: called when the host starts, and again every `follow::BUS_RETRY`
 /// once a bus it found has gone away, or one that took the connection and has not answered
 /// ([`NoBus::Silent`]). It says why there is no bus ([`NoBus`]) when there is none.
 pub(crate) type Connector =
@@ -290,276 +240,7 @@ pub enum FramesEvent {
     Frame(Arc<Frame>),
 }
 
-/// What the fake host does on its own, from the environment in fake mode.
-#[derive(Debug, Clone)]
-pub(crate) struct FakeKnobs {
-    /// How long after it starts the fake player's art is dropped.
-    pub(crate) cover_gone_after: Option<Duration>,
-    /// How long after it starts the fake player quits.
-    pub(crate) player_gone_after: Option<Duration>,
-    /// A path: the fake player's art is dropped the moment a file appears there.
-    pub(crate) cover_gone_file: Option<std::path::PathBuf>,
-    /// A path: the fake player quits the moment a file appears there.
-    pub(crate) player_gone_file: Option<std::path::PathBuf>,
-    /// A path: the fake player moves to a second track, with a second cover, the moment a file
-    /// appears there.
-    pub(crate) cover_next_file: Option<std::path::PathBuf>,
-    /// The display name of the fake device, which the fake route's sink is named for.
-    pub(crate) display: String,
-    /// Whether the fake route changes the signal in every way it can: a quieter player, a
-    /// resample, a quieter sink with a narrower format and dither, the host EQ and other sounds
-    /// mixing.
-    pub(crate) route_changed: bool,
-    /// Whether, with the player gone, the fake route still has its one stream playing: a sound
-    /// with no MPRIS player behind it.
-    pub(crate) route_no_mpris: bool,
-    /// Whether the fake route's PipeWire config fails the rates, forced rate and filter lines of
-    /// the config check.
-    pub(crate) setup_fail: bool,
-    /// Whether the fake host has no capture to give: it reports the capture unavailable.
-    pub(crate) capture_off: bool,
-    /// The fake track's title in place of the fixed one, for a card whose title is cut.
-    pub(crate) title: Option<String>,
-    /// The fake player is paused from the start, a silent browser tab runs, and a program that is
-    /// no media player sounds: its stream's name as PipeWire has it, which ends in ` - ` and the
-    /// program's name, mpv where it does not.
-    pub(crate) sounding: Option<String>,
-    /// How the fake computer EQ behaves.
-    pub(crate) eq: FakeEq,
-    /// The fake computer's volume at the start, in percent.
-    pub(crate) computer_volume: u8,
-}
-
-/// How the fake computer EQ behaves.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) enum FakeEq {
-    /// A chain that takes live changes.
-    #[default]
-    Live,
-    /// A chain whose live changes never read back, so a drag is applied when it ends.
-    Release,
-    /// No `pw-cli` on this computer.
-    Off,
-}
-
-impl Default for FakeKnobs {
-    fn default() -> Self {
-        FakeKnobs {
-            cover_gone_after: None,
-            player_gone_after: None,
-            cover_gone_file: None,
-            player_gone_file: None,
-            cover_next_file: None,
-            display: "Gungnir 2".to_string(),
-            route_changed: false,
-            route_no_mpris: false,
-            setup_fail: false,
-            capture_off: false,
-            title: None,
-            sounding: None,
-            eq: FakeEq::Live,
-            computer_volume: 42,
-        }
-    }
-}
-
-impl FakeKnobs {
-    /// The knobs the environment sets.
-    pub(crate) fn from_env() -> Self {
-        Self::from_knobs(|name| std::env::var(name).ok())
-    }
-
-    /// The knobs `knob` answers by variable name: `SVOLDER_FAKE_COVER_GONE_AFTER_MS` and
-    /// `SVOLDER_FAKE_PLAYER_GONE_AFTER_MS` in milliseconds (anything else is unset),
-    /// `SVOLDER_FAKE_COVER_GONE_FILE`, `SVOLDER_FAKE_COVER_NEXT_FILE` and
-    /// `SVOLDER_FAKE_PLAYER_GONE_FILE` as paths (unset when empty),
-    /// `SVOLDER_FAKE_ROUTE=changed` for the route that alters the signal (`no-mpris` for the
-    /// stream that plays on with the player gone),
-    /// `SVOLDER_FAKE_CONFIG=fail` for a PipeWire config that fails the rates, forced rate and
-    /// filter lines,
-    /// `SVOLDER_FAKE_CAPTURE=off` for a host with no capture, `SVOLDER_FAKE_TITLE` for the
-    /// fake track's title (unset when empty), `SVOLDER_FAKE_SOUNDING` for the name of the stream
-    /// that sounds while the fake player is paused (unset when empty), `SVOLDER_FAKE_HOST_EQ` as
-    /// `release` for an EQ whose live changes never read back or `off` for a computer with no
-    /// `pw-cli`, and the display name of the profile `SVOLDER_FAKE_PROFILE` names for the fake
-    /// device.
-    pub(crate) fn from_knobs(knob: impl Fn(&str) -> Option<String>) -> Self {
-        let millis = |name: &str| {
-            knob(name)
-                .and_then(|ms| ms.trim().parse::<u64>().ok())
-                .map(Duration::from_millis)
-        };
-        let path = |name: &str| {
-            knob(name)
-                .filter(|path| !path.is_empty())
-                .map(std::path::PathBuf::from)
-        };
-        let mut knobs = FakeKnobs {
-            cover_gone_after: millis("SVOLDER_FAKE_COVER_GONE_AFTER_MS"),
-            player_gone_after: millis("SVOLDER_FAKE_PLAYER_GONE_AFTER_MS"),
-            cover_gone_file: path("SVOLDER_FAKE_COVER_GONE_FILE"),
-            player_gone_file: path("SVOLDER_FAKE_PLAYER_GONE_FILE"),
-            cover_next_file: path("SVOLDER_FAKE_COVER_NEXT_FILE"),
-            route_changed: knob("SVOLDER_FAKE_ROUTE")
-                .is_some_and(|route| route.trim().eq_ignore_ascii_case("changed")),
-            route_no_mpris: knob("SVOLDER_FAKE_ROUTE")
-                .is_some_and(|route| route.trim().eq_ignore_ascii_case("no-mpris")),
-            setup_fail: knob("SVOLDER_FAKE_CONFIG")
-                .is_some_and(|setup| setup.trim().eq_ignore_ascii_case("fail")),
-            capture_off: knob("SVOLDER_FAKE_CAPTURE")
-                .is_some_and(|capture| capture.trim().eq_ignore_ascii_case("off")),
-            title: knob("SVOLDER_FAKE_TITLE")
-                .map(|title| title.trim().to_string())
-                .filter(|title| !title.is_empty()),
-            sounding: knob("SVOLDER_FAKE_SOUNDING").filter(|name| !name.trim().is_empty()),
-            computer_volume: knob("SVOLDER_FAKE_COMPUTER_VOLUME")
-                .and_then(|pct| pct.trim().parse::<u8>().ok())
-                .map_or(42, |pct| pct.min(100)),
-            eq: match knob("SVOLDER_FAKE_HOST_EQ")
-                .map(|word| word.trim().to_ascii_lowercase())
-                .as_deref()
-            {
-                Some("release") => FakeEq::Release,
-                Some("off") => FakeEq::Off,
-                _ => FakeEq::Live,
-            },
-            ..FakeKnobs::default()
-        };
-        if let Some(name) = knob("SVOLDER_FAKE_PROFILE")
-            && let Ok(registry) = svolder_profiles::Registry::builtin()
-            && let Some(profile) = registry.get(&name)
-        {
-            knobs.display = profile.display.clone();
-        }
-        knobs
-    }
-}
-
-/// Returns once a file exists at `path`, looking again every 50 ms.
-async fn wait_for_file(path: &std::path::Path) {
-    while !path.exists() {
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-}
-
 impl Parts {
-    /// The fake host: one fixed track playing from the moment it starts, which answers
-    /// presses; the bundled cover; a route on a Schiit sink named for the fake device, at the
-    /// player's own rate; synthetic music for a capture, unless `knobs` has none; and whatever
-    /// `knobs` has it lose. Needs a tokio runtime for the knobs' timers.
-    #[cfg(test)]
-    pub(crate) fn fake(knobs: FakeKnobs) -> Parts {
-        Parts::fake_with(knobs, None)
-    }
-
-    /// The fake parts (as `Parts::fake` in tests) whose computer serves virtual speakers from `speakers`, the daemon's one
-    /// store, with two synthetic sets put in it (see `fake_speakers`).
-    pub(crate) fn fake_with(knobs: FakeKnobs, speakers: Option<Arc<SpeakersStore>>) -> Parts {
-        let players = fake_players(knobs.title.as_deref());
-        if let (Some(_), Some(now)) = (&knobs.sounding, players.now_playing()) {
-            players.set(Some(NowPlaying {
-                status: Status::Paused,
-                ..now
-            }));
-        }
-        let mut helpers = Vec::new();
-        let drop_cover = {
-            let players = players.clone();
-            move || {
-                if let Some(now) = players.now_playing() {
-                    players.set(Some(NowPlaying {
-                        art_url: None,
-                        ..now
-                    }));
-                }
-            }
-        };
-        if let Some(after) = knobs.cover_gone_after {
-            let drop_cover = drop_cover.clone();
-            helpers.push(tokio::spawn(async move {
-                tokio::time::sleep(after).await;
-                drop_cover();
-            }));
-        }
-        if let Some(path) = knobs.cover_gone_file {
-            helpers.push(tokio::spawn(async move {
-                wait_for_file(&path).await;
-                drop_cover();
-            }));
-        }
-        if let Some(path) = knobs.cover_next_file {
-            let players = players.clone();
-            helpers.push(tokio::spawn(async move {
-                wait_for_file(&path).await;
-                if let Some(now) = players.now_playing() {
-                    players.set(Some(NowPlaying {
-                        title: NEXT_TITLE.to_string(),
-                        art_url: Some(FAKE_NEXT_ART_URL.to_string()),
-                        track_id: Some("/org/svolder/fake/track/2".to_string()),
-                        ..now
-                    }));
-                }
-            }));
-        }
-        if let Some(after) = knobs.player_gone_after {
-            let players = players.clone();
-            helpers.push(tokio::spawn(async move {
-                tokio::time::sleep(after).await;
-                players.set(None);
-            }));
-        }
-        if let Some(path) = knobs.player_gone_file {
-            let players = players.clone();
-            helpers.push(tokio::spawn(async move {
-                wait_for_file(&path).await;
-                players.set(None);
-            }));
-        }
-        let frames = match knobs.capture_off {
-            true => Err("capture is switched off (SVOLDER_FAKE_CAPTURE=off)".to_string()),
-            false => Ok(Frames {
-                capture: Box::new(synthetic::SyntheticFrames::new()),
-                sink: Arc::new(FakeSink::new(Some(SinkState {
-                    volume: 1.0,
-                    muted: false,
-                    name: format!("Schiit {}", knobs.display),
-                    target: Some(FAKE_SINK_NODE.to_string()),
-                }))),
-            }),
-        };
-        let computer = Arc::new(fake_computer(
-            &knobs.display,
-            knobs.eq,
-            knobs.computer_volume,
-            speakers,
-        ));
-        Parts {
-            connect: found(Arc::new(players)),
-            routes: Some(Arc::new(FakeRoute {
-                display: knobs.display,
-                changed: knobs.route_changed,
-                no_mpris: knobs.route_no_mpris,
-                setup_fail: knobs.setup_fail,
-                computer: Some(Arc::clone(&computer)),
-                sounding: knobs.sounding,
-            })),
-            covers: Arc::new(|url| {
-                let bytes = match url {
-                    FAKE_ART_URL => BUNDLED_COVER,
-                    FAKE_NEXT_ART_URL => NEXT_COVER,
-                    _ => return None,
-                };
-                Some(Cover {
-                    bytes: bytes.to_vec(),
-                    mime: "image/png",
-                })
-            }),
-            helpers,
-            frames,
-            computer: Some(computer),
-        }
-    }
-
     /// The real host: the session bus, `pw-dump` and the places a cover may be read from, the
     /// computer's EQ serving the virtual speakers from `speakers`.
     fn real(speakers: Option<Arc<SpeakersStore>>) -> Parts {
@@ -594,68 +275,6 @@ impl Parts {
     }
 }
 
-/// The fake computer: a sink at 42 % named for the fake device, and an EQ over a chain and a
-/// `pw-cli` that live in memory and keep their points there.
-fn fake_computer(
-    display: &str,
-    eq: FakeEq,
-    volume_pct: u8,
-    speakers: Option<Arc<SpeakersStore>>,
-) -> Computer {
-    let fake_sink = FakeSink::new(Some(SinkState {
-        volume: f32::from(volume_pct) / 100.0,
-        muted: false,
-        name: format!("Schiit {display}"),
-        target: Some(FAKE_SINK_NODE.to_string()),
-    }));
-    let sink: Arc<dyn Sink> = Arc::new(fake_sink.clone());
-    let controller = match eq {
-        FakeEq::Off => Err("no pw-cli on this computer".to_string()),
-        _ => {
-            let params = FakeParams::new();
-            params.holds(eq == FakeEq::Live);
-            // A current chain, whose looks read the fake sink's volume: the loudness follows it
-            // live.
-            params.with_loudness_ports();
-            params.level_from(&fake_sink);
-            let control =
-                EqControl::new(Arc::new(FakeChain::new()), Box::new(params), Keep::Memory);
-            Ok(match speakers {
-                Some(store) => {
-                    fake_speakers::seed(&store);
-                    control.with_speakers(store)
-                }
-                None => control,
-            })
-        }
-    };
-    Computer::new(Ok(sink), controller)
-}
-
-/// The fake players: one track playing from now, which answers presses. `title` replaces the
-/// fixed title.
-fn fake_players(title: Option<&str>) -> FakePlayers {
-    let started_ms = unix_ms();
-    FakePlayers::new(Some(NowPlaying {
-        title: title.unwrap_or("Test Pressing").to_string(),
-        artist: "The Fakes".to_string(),
-        album: "Demo Tape".to_string(),
-        genre: vec!["Demo".to_string()],
-        identity: "Fake Player".to_string(),
-        status: Status::Playing,
-        art_url: Some(FAKE_ART_URL.to_string()),
-        track_id: Some("/org/svolder/fake/track/1".to_string()),
-        length_us: Some(20 * 60 * 1_000_000),
-        progress: Some(Progress {
-            position_us: 0,
-            rate_milli: 1000,
-            read_at_ms: started_ms,
-        }),
-        pid: Some(std::process::id()),
-    }))
-    .answering()
-}
-
 /// The real route: `pw-dump`, read for the player being followed, and the ALSA card's own files
 /// for the sink's last hop.
 struct PwRoutes {
@@ -685,198 +304,15 @@ impl Routes for PwRoutes {
     }
 }
 
-/// The fake route: a Schiit sink named for the fake device, the player's stream at the same
-/// rate and nothing else in the way, so the path reads untouched; or, when asked, a route that
-/// alters the signal in every way: the player at 91 % and 44.1 kHz into a sink at 48 kHz and
-/// 54 %, the host EQ on and two other sounds mixing. The fake computer's EQ is part of the route:
-/// on with a curve that is not flat, or its crossfeed or virtual speakers on, it is in the path as
-/// the real chain would be, naming the stages that play.
-struct FakeRoute {
-    display: String,
-    /// Whether the route changes the signal (see [`FakeKnobs::route_changed`]).
-    changed: bool,
-    /// Whether the stream plays on with the player gone (see [`FakeKnobs::route_no_mpris`]).
-    no_mpris: bool,
-    /// Whether the PipeWire config fails three lines (see [`FakeKnobs::setup_fail`]).
-    setup_fail: bool,
-    /// The fake computer, whose EQ the route follows.
-    computer: Option<Arc<Computer>>,
-    /// What the stream of the program that sounds is named (see [`FakeKnobs::sounding`]).
-    sounding: Option<String>,
-}
-
-/// The serial of the fake silent tab's stream, and of the fake program's that sounds.
-const FAKE_SILENT: u64 = 1;
-const FAKE_SOUNDING: u64 = 2;
-
-impl FakeRoute {
-    /// The stages of the fake computer's chain that change the sound: the EQ with a curve that is
-    /// not flat, the loudness while it cuts, the crossfeed and the virtual speakers; `None` while
-    /// none does.
-    fn chain_stages(&self) -> Option<ChainStages> {
-        let eq = self.computer.as_ref()?.eq_view();
-        let stages = ChainStages {
-            eq: eq.on && eq.points.iter().any(|point| point.g != 0.0),
-            ..ChainStages::of_view(&eq).unwrap_or_default()
-        };
-        (stages.eq || stages.loudness || stages.crossfeed || stages.speakers || stages.tube)
-            .then_some(stages)
-    }
-}
-
-impl FakeRoute {
-    /// The config facts of the fake sink: a USB DAC on `hw:Audio` that takes every standard rate
-    /// up to 384 kHz in 16, 24 and 32 bits, every rate allowed, no forced rate, no dither, no
-    /// filter and two channels. `changed` adds triangular dither, and `setup_fail` allows two
-    /// rates only, forces one and puts a filter in the sink.
-    fn setup_facts(&self) -> SetupFacts {
-        let stereo = Layout {
-            channels: 2,
-            positions: vec!["FL".to_string(), "FR".to_string()],
-        };
-        let standard = vec![
-            44_100, 48_000, 88_200, 96_000, 176_400, 192_000, 352_800, 384_000,
-        ];
-        let clock = if self.setup_fail {
-            ClockFacts {
-                rate: Some(FAKE_RATE_HZ),
-                allowed_rates: vec![48_000, 96_000],
-                force_rate: Some(96_000),
-            }
-        } else {
-            ClockFacts {
-                rate: Some(FAKE_RATE_HZ),
-                allowed_rates: standard,
-                force_rate: None,
-            }
-        };
-        SetupFacts {
-            offer: Some(SinkOffer {
-                formats: ["S32LE", "S24LE", "S16LE"].map(str::to_string).to_vec(),
-                rates: Some(Rates::Range {
-                    min: 44_100,
-                    max: 384_000,
-                }),
-                layout: Some(stereo.clone()),
-            }),
-            forced_format: None,
-            node_rates: Vec::new(),
-            clock: Some(clock),
-            sink_layout: Some(stereo.clone()),
-            stream_layout: Some(stereo),
-            dither: Some(Dither {
-                method: if self.changed { "triangular" } else { "none" }.to_string(),
-                noise: 0,
-            }),
-            sink_filter: Some(self.setup_fail),
-            stream_filter: Some(false),
-            alsa: Some(AlsaFacts {
-                path: Some("hw:Audio".to_string()),
-                card: Some(FAKE_CARD),
-                // The card runs as the sink does (`changed` plays the sink at 16 bits), so the
-                // `plug` line is not touched by it.
-                hw: HwState::Open(HwParams {
-                    format: if self.changed { "S16_LE" } else { "S32_LE" }.to_string(),
-                    rate: FAKE_RATE_HZ,
-                    channels: 2,
-                }),
-                ..AlsaFacts::default()
-            }),
-        }
-    }
-}
-
-#[async_trait]
-impl Routes for FakeRoute {
-    fn stages_from_eq(&self) -> bool {
-        false
-    }
-
-    async fn look(&self, player: Option<NowPlaying>, _stream: Option<u64>) -> Option<Look> {
-        let streams = self.sounding.as_ref().map(|name| {
-            let program = name
-                .rsplit_once(" - ")
-                .map_or("mpv", |(_, program)| program);
-            vec![
-                StreamSeen::playing(FAKE_SILENT, None, "Fake Browser", "A Silent Tab"),
-                StreamSeen::playing(FAKE_SOUNDING, None, program, name),
-            ]
-        });
-        Some(Look {
-            facts: self.read(player).await?,
-            streams: streams.unwrap_or_default(),
-        })
-    }
-
-    fn meters(&self) -> Option<Box<dyn StreamMeters>> {
-        let meters = FakeMeters::new();
-        meters.sound(&[FAKE_SOUNDING]);
-        Some(Box::new(meters))
-    }
-
-    async fn read(&self, player: Option<NowPlaying>) -> Option<RouteFacts> {
-        let product = format!("Schiit {}", self.display);
-        // The fake computer's own volume and mute are the sink's, as the real route reads them.
-        let (volume_milli, muted) = match (&self.computer, self.changed) {
-            (Some(computer), false) => match computer.read_volume().await {
-                Some(volume) => (u32::from(volume.pct) * 10, volume.muted),
-                None => (1000, false),
-            },
-            (_, true) => (540, false),
-            _ => (1000, false),
-        };
-        let sink = SinkFacts {
-            name: FAKE_SINK_NODE.to_string(),
-            description: product.clone(),
-            rate_hz: Some(FAKE_RATE_HZ),
-            format: Some(if self.changed { "S16LE" } else { "S32LE" }.to_string()),
-            volume_milli: Some(volume_milli),
-            muted,
-            usb_vendor_id: Some(SCHIIT_VENDOR_ID),
-            usb_product: Some(product),
-        };
-        let stream = StreamFacts {
-            rate_hz: Some(if self.changed { 44_100 } else { FAKE_RATE_HZ }),
-            format: Some(if self.changed { "S32LE" } else { "S16LE" }.to_string()),
-            volume_milli: Some(if self.changed { 910 } else { 1000 }),
-            channels: Some(2),
-            muted: false,
-        };
-        let stages = self.chain_stages();
-        let playing = player.is_some();
-        let lone = !playing && self.no_mpris;
-        Some(RouteFacts {
-            sink: Some(sink),
-            player: (playing || lone).then_some(stream),
-            player_match: match (playing, lone) {
-                (true, _) => PlayerMatch::Pid,
-                (_, true) => PlayerMatch::NoMpris,
-                _ => PlayerMatch::NoPlayer,
-            },
-            others_mixing: if self.changed { 2 } else { 0 },
-            host_eq: self.changed || stages.is_some(),
-            stages: if self.changed {
-                Some(ChainStages {
-                    eq: true,
-                    ..stages.unwrap_or_default()
-                })
-            } else {
-                stages
-            },
-            setup: Some(self.setup_facts()),
-        })
-    }
-}
-
 /// What the service's task and its handles share.
 struct Shared {
     /// The view, which the task publishes and everyone reads.
     view: watch::Sender<HostView>,
     /// How many fast [`Watcher`]s are held (a page or a TUI): the route is read every
-    /// [`ROUTE_EVERY`] and the computer's volume is followed while there is one.
+    /// [`follow::ROUTE_EVERY`] and the computer's volume is followed while there is one.
     watchers: watch::Sender<usize>,
     /// How many slow [`Watcher`]s are held (the MQTT client): the route alone is read, every
-    /// [`ROUTE_EVERY_SLOW`], while only these are held.
+    /// `follow::ROUTE_EVERY_SLOW`, while only these are held.
     slow: watch::Sender<usize>,
     /// Asks the route watcher to read at once, not at its next period: the EQ view began to
     /// vouch for stages while the kept route says no filter is in the path.
@@ -995,32 +431,12 @@ pub(crate) type Overtaken = BoxFuture<'static, ()>;
 /// The words for a change that ended before it was done.
 const CUT_SHORT: &str = "the change of the computer's EQ was cut short";
 
-/// What turns the computer EQ on and off for a front end that holds no controller of its own: the
-/// MQTT client.
+/// What changes the computer's EQ for a front end that holds no controller of its own: the MQTT
+/// client.
 #[async_trait::async_trait]
 pub(crate) trait EqSwitch: Send + Sync {
-    /// Turn the EQ on with the points kept, or off, which keeps them.
-    async fn set_on(&self, on: bool) -> Result<(), String>;
-
-    /// Change the crossfeed: turn it on or off, or choose a preset of a model.
-    async fn crossfeed(
-        &self,
-        on: Option<bool>,
-        choice: Option<(String, String)>,
-    ) -> Result<(), String>;
-
-    /// Change the virtual speakers: turn them on or off, or choose a fetched set by its id.
-    async fn speakers(&self, on: Option<bool>, set: Option<String>) -> Result<(), String>;
-
-    /// Change the loudness: turn it on or off, or set its strength in percent.
-    async fn loudness(&self, on: Option<bool>, strength_pct: Option<f64>) -> Result<(), String>;
-
-    /// Turn the bypass on or off, through the host's own `Bypass` op.
-    async fn bypass(&self, on: bool) -> Result<(), String>;
-
-    /// Change the tube stage: switch it, play a voicing or set its settings, through the host's
-    /// own `Tube` op.
-    async fn tube(&self, change: TubeChange) -> Result<(), String>;
+    /// Carry out one change of the computer's EQ, whole even when the bridge's session ends.
+    async fn change(&self, op: HostEqOp) -> Result<(), String>;
 
     /// Carry out `op`, one value of a slider, in its place in the controller's line. It leaves the
     /// line when `overtaken` ends before its turn: `None`, and nothing was changed.
@@ -1030,8 +446,8 @@ pub(crate) trait EqSwitch: Send + Sync {
 /// The computer's controller as the service holds it, reached when a switch is turned.
 struct SharedSwitch(Arc<Shared>);
 
-impl SharedSwitch {
-    /// Carry out one change of the computer's EQ, whole even when the bridge's session ends.
+#[async_trait::async_trait]
+impl EqSwitch for SharedSwitch {
     async fn change(&self, op: HostEqOp) -> Result<(), String> {
         let computer = self.0.computer()?;
         carry_out(async move {
@@ -1040,54 +456,8 @@ impl SharedSwitch {
                 .await
         })
         .await
-        .map_err(|_| "the change of the computer's EQ was cut short".to_string())?
+        .map_err(|_| CUT_SHORT.to_string())?
         .map_err(|refusal| refusal.to_string())
-    }
-}
-
-#[async_trait::async_trait]
-impl EqSwitch for SharedSwitch {
-    async fn set_on(&self, on: bool) -> Result<(), String> {
-        self.change(HostEqOp::Mode { on }).await
-    }
-
-    async fn crossfeed(
-        &self,
-        on: Option<bool>,
-        choice: Option<(String, String)>,
-    ) -> Result<(), String> {
-        let (model, preset) = choice.unzip();
-        self.change(HostEqOp::Crossfeed {
-            on,
-            model,
-            preset,
-            amount_pct: None,
-            crossover_hz: None,
-            delay_ms: None,
-            done: true,
-        })
-        .await
-    }
-
-    async fn speakers(&self, on: Option<bool>, set: Option<String>) -> Result<(), String> {
-        self.change(HostEqOp::Speakers {
-            on,
-            set,
-            done: true,
-        })
-        .await
-    }
-
-    async fn loudness(&self, on: Option<bool>, strength_pct: Option<f64>) -> Result<(), String> {
-        self.change(loudness_op(on, strength_pct)).await
-    }
-
-    async fn bypass(&self, on: bool) -> Result<(), String> {
-        self.change(HostEqOp::Bypass { on }).await
-    }
-
-    async fn tube(&self, change: TubeChange) -> Result<(), String> {
-        self.change(HostEqOp::Tube { change }).await
     }
 
     async fn slide(&self, op: HostEqOp, overtaken: Overtaken) -> Option<Result<(), String>> {
@@ -1324,32 +694,6 @@ impl HostService {
     #[cfg(test)]
     pub(crate) fn run_with(&self, parts: Parts) {
         self.run_with_in(parts, false);
-    }
-
-    /// [`HostService::run_with`] a computer whose EQ runs over `chain` and `params`, serving the
-    /// virtual speakers from the store this service was given, as a real computer does.
-    #[cfg(test)]
-    pub(crate) fn run_with_eq(
-        &self,
-        chain: impl svolder_host::eq::Chain + 'static,
-        params: FakeParams,
-    ) {
-        let control = EqControl::new(Arc::new(chain), Box::new(params), Keep::Memory);
-        let control = match locked(&self.speakers).clone() {
-            Some(store) => control.with_speakers(store),
-            None => control,
-        };
-        self.run_with(Parts {
-            connect: found(Arc::new(fake_players(None))),
-            routes: None,
-            covers: Arc::new(|_| None),
-            helpers: Vec::new(),
-            frames: Err("no capture here".to_string()),
-            computer: Some(Arc::new(Computer::new(
-                Err("no sink here".to_string()),
-                Ok(control),
-            ))),
-        });
     }
 
     /// [`HostService::run_with`] as a daemon that runs in a container (or not) starts it.
@@ -1785,171 +1129,6 @@ fn spawn_follow(shared: &Arc<Shared>, generation: u64, follows: Follows) -> Join
     ))
 }
 
-/// What the task knows.
-#[derive(Default)]
-struct State {
-    /// What the followed player plays.
-    now: Option<NowPlaying>,
-    /// The program shown in its place while it does not play.
-    stand_in: Option<StandIn>,
-    /// The route as the last read gave it.
-    route: Option<RouteFacts>,
-    /// The cover address being followed and what came of it.
-    art: Option<Art>,
-    /// The read of that cover under way.
-    covering: Option<Covering>,
-}
-
-/// One cover address and the picture it gave.
-struct Art {
-    url: String,
-    /// The picture's hash, when one was read.
-    hash: Option<String>,
-    /// How many reads were made.
-    tries: u8,
-    /// When the first read was due, which the later ones are spaced from.
-    first: Instant,
-    /// When the next read is due.
-    next: Instant,
-}
-
-/// A cover read under way on the blocking pool; ended when dropped, if it has not started.
-struct Covering {
-    url: String,
-    read: JoinHandle<Option<Cover>>,
-}
-
-impl Drop for Covering {
-    fn drop(&mut self) {
-        self.read.abort();
-    }
-}
-
-impl State {
-    /// Follow the cover address the player now names. A new address clears the cover at once
-    /// (the old picture is never shown with the new track) and has its first read due now; the
-    /// same address changes nothing, and none ends the cover.
-    fn follow_cover(&mut self, shared: &Shared, generation: u64) {
-        let url = self.now.as_ref().and_then(|now| now.art_url.clone());
-        if url.as_deref() == self.art.as_ref().map(|art| art.url.as_str()) {
-            return;
-        }
-        self.covering = None;
-        let now = Instant::now();
-        self.art = url.map(|url| Art {
-            url,
-            hash: None,
-            tries: 0,
-            first: now,
-            next: now,
-        });
-        shared.current(generation, || *locked(&shared.cover) = None);
-    }
-
-    /// When the cover is next to be read: not while a read is under way, once a picture is
-    /// held, or after the third read.
-    fn cover_due(&self) -> Option<Instant> {
-        let art = self.art.as_ref()?;
-        (art.hash.is_none() && art.tries < COVER_TRIES && self.covering.is_none())
-            .then_some(art.next)
-    }
-
-    /// Start the read of the cover on the blocking pool, so a slow disk never holds up the
-    /// task.
-    fn read_cover(&mut self, covers: &CoverSource) {
-        let Some(art) = self.art.as_mut() else {
-            return;
-        };
-        art.tries += 1;
-        let (url, covers) = (art.url.clone(), Arc::clone(covers));
-        let asked = url.clone();
-        self.covering = Some(Covering {
-            url,
-            read: tokio::task::spawn_blocking(move || covers(&asked)),
-        });
-    }
-
-    /// Take what the finished cover read gave: the picture and its hash, or a miss, after which
-    /// the next read is due 1 s and then 3 s after the first one, and no more.
-    fn took_cover(&mut self, found: Option<Cover>) -> Option<(String, Cover)> {
-        let covering = self.covering.take()?;
-        let art = self.art.as_mut().filter(|art| art.url == covering.url)?;
-        match found {
-            Some(cover) => {
-                let hash = hash_of(&cover.bytes);
-                art.hash = Some(hash.clone());
-                Some((hash, cover))
-            }
-            None => {
-                if let Some(after) = COVER_RETRIES.get(usize::from(art.tries) - 1) {
-                    art.next = art.first + *after;
-                }
-                None
-            }
-        }
-    }
-
-    /// The player is gone, so the route has no stream of its own to show: the stream and the
-    /// match go at once rather than at the next read (a stream taken with no MPRIS player was
-    /// never the player's, and stays; so does that of a program standing in).
-    fn lose_player_in_route(&mut self) {
-        if self.now.is_none()
-            && self.stand_in.is_none()
-            && let Some(route) = self.route.as_mut()
-            && route.player_match != PlayerMatch::NoMpris
-        {
-            route.player = None;
-            route.player_match = PlayerMatch::NoPlayer;
-        }
-    }
-
-    /// The view of this state.
-    fn view(&self) -> HostView {
-        let cover = self.art.as_ref().and_then(|art| art.hash.clone());
-        HostView {
-            available: true,
-            playing: match &self.stand_in {
-                Some(by) => Some(stand_in::playing_of(by)),
-                None => self.now.as_ref().map(|now| playing_of(now, cover)),
-            },
-            route: self.route.clone(),
-            now_ms: unix_ms(),
-            volume: None,
-            eq: None,
-        }
-    }
-}
-
-/// The first 16 lowercase hex characters of the SHA-256 of `bytes`.
-fn hash_of(bytes: &[u8]) -> String {
-    let digest = digest::digest(&digest::SHA256, bytes);
-    digest.as_ref()[..8]
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
-}
-
-/// A player's track as a front end is told of it.
-fn playing_of(now: &NowPlaying, cover: Option<String>) -> PlayingView {
-    PlayingView {
-        title: now.title.clone(),
-        artist: now.artist.clone(),
-        album: now.album.clone(),
-        genre: now.genre.clone(),
-        player: now.identity.clone(),
-        status: match now.status {
-            Status::Playing => "playing",
-            Status::Paused => "paused",
-            Status::Stopped => "stopped",
-        }
-        .to_string(),
-        length_us: now.length_us,
-        progress: now.progress,
-        cover,
-        from_stream: false,
-    }
-}
-
 /// Whose route a read is made for: the program standing in for `player`, and its stream's
 /// serial, or `player`.
 fn source_of(shared: &Shared, player: Option<NowPlaying>) -> (Option<NowPlaying>, Option<u64>) {
@@ -1957,28 +1136,6 @@ fn source_of(shared: &Shared, player: Option<NowPlaying>) -> (Option<NowPlaying>
         Some(by) => (Some(stand_in::as_player(by)), Some(by.serial)),
         None => (player, None),
     }
-}
-
-/// Make `view` the one everyone reads, unless it differs from it by nothing but the clock. The
-/// computer's volume and EQ are not the player's to change: they stay as they are.
-fn publish(shared: &Shared, view: HostView) {
-    shared.view.send_if_modified(|current| {
-        let view = HostView {
-            volume: current.volume.clone(),
-            eq: current.eq.clone(),
-            ..view
-        };
-        let mut view = view;
-        staged(shared, &mut view);
-        let same = HostView {
-            now_ms: current.now_ms,
-            ..view.clone()
-        } == *current;
-        if !same {
-            *current = view;
-        }
-        !same
-    });
 }
 
 /// `view` with the daemon's clock now.
@@ -2017,231 +1174,6 @@ fn wake_route_if_unfiltered(
     if kept_without_filter && vouches(eq) && !was.is_some_and(vouches) {
         shared.route_wake.notify_one();
     }
-}
-
-/// A route read under way, ended with it.
-struct Reading(JoinHandle<Option<Look>>);
-
-impl Drop for Reading {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
-
-/// The route a read under way gives, once it is done; a read that failed or was ended gives
-/// none. Waits for ever when there is no read.
-async fn finished_route(reading: &mut Option<Reading>) -> Option<Look> {
-    match reading {
-        Some(Reading(read)) => read.await.ok().flatten(),
-        None => std::future::pending().await,
-    }
-}
-
-/// The cover a read under way gives, once it is done; a read that failed gives none. Waits for
-/// ever when there is no read.
-async fn finished_cover(covering: &mut Option<Covering>) -> Option<Cover> {
-    match covering {
-        Some(Covering { read, .. }) => read.await.ok().flatten(),
-        None => std::future::pending().await,
-    }
-}
-
-/// Follow the players until the task is ended: connect, then publish every change of the
-/// player, and read the route while someone watches. A bus that was there and goes away leaves
-/// the host unavailable until it is found again, which is looked for every [`BUS_RETRY`], as is
-/// a bus that took the connection and has not answered yet ([`NoBus::Silent`], also a look
-/// refused because an earlier one still waits on that bus); a bus that was never there
-/// ([`NoBus::Absent`]) is left to the next reconfiguration. A look at a bus that took a
-/// connection and never answered is refused while that connect still blocks ([`Mpris::at`]), so
-/// retrying a hung bus adds no thread. Everything it changes is changed only while `generation`
-/// is the current one.
-async fn follow(
-    shared: Arc<Shared>,
-    generation: u64,
-    connect: Connector,
-    routes: Option<Arc<dyn Routes>>,
-    covers: CoverSource,
-) {
-    let mut players = match connect().await {
-        Ok(found) => found,
-        Err(NoBus::Absent) => return,
-        // A bus that took the connection counts as one seen: it is looked for until it answers,
-        // whatever the looks in between find.
-        Err(NoBus::Silent) => find_again(&connect).await,
-    };
-    loop {
-        if !serve(&shared, generation, players, routes.clone(), &covers).await {
-            return;
-        }
-        players = find_again(&connect).await;
-    }
-}
-
-/// Look for the bus every [`BUS_RETRY`] until it is found, whatever the looks in between say.
-async fn find_again(connect: &Connector) -> Arc<dyn Players> {
-    loop {
-        tokio::time::sleep(BUS_RETRY).await;
-        if let Ok(found) = connect().await {
-            return found;
-        }
-    }
-}
-
-/// Follow the players on one connection to the bus, until it goes away; whether it was this
-/// run that was following them, which a halt ends.
-async fn serve(
-    shared: &Arc<Shared>,
-    generation: u64,
-    players: Arc<dyn Players>,
-    routes: Option<Arc<dyn Routes>>,
-    covers: &CoverSource,
-) -> bool {
-    let held = shared.current(generation, || {
-        *locked(&shared.players) = Some(Arc::clone(&players));
-        *locked(&shared.routes) = routes.clone();
-    });
-    if held.is_none() {
-        return false;
-    }
-    let mut changes = players.changes();
-    let mut watchers = shared.watchers.subscribe();
-    let mut slow = shared.slow.subscribe();
-    let mut state = State {
-        now: players.now_playing(),
-        ..State::default()
-    };
-    state.follow_cover(shared, generation);
-    let emit = |state: &State| {
-        shared.current(generation, || publish(shared, state.view()));
-    };
-    emit(&state);
-
-    let mut last_read: Option<Instant> = None;
-    let mut reading: Option<Reading> = None;
-    let mut listening = Listening::new(routes.as_ref().and_then(|routes| routes.meters()));
-    // Whether what an arm below changed has yet to be published: that is done at the top of the
-    // loop, once who stands in for the player is settled, so a player that plays again is never
-    // published with a program still in its place.
-    let mut untold = false;
-    loop {
-        let wanted = shared.listeners.load(Ordering::SeqCst) > 0;
-        let moved = listening.refresh(wanted, state.now.as_ref());
-        if moved != Moved::Nothing {
-            state.stand_in = listening.stand_in().cloned();
-            shared.current(generation, || {
-                locked(&shared.stand_in).clone_from(&state.stand_in);
-            });
-        }
-        if moved == Moved::Who {
-            // The route is another program's: read it again at once.
-            reading = None;
-            last_read = None;
-        }
-        if untold || moved != Moved::Nothing {
-            emit(&state);
-            untold = false;
-        }
-        // The period follows who is held now: a fast hold joining makes the next read due at
-        // once when the last one is older than its period, one leaving stretches it again.
-        let fast = *watchers.borrow() > 0;
-        let watched = fast || *slow.borrow() > 0;
-        let every = if fast { ROUTE_EVERY } else { ROUTE_EVERY_SLOW };
-        let route_due = (watched && routes.is_some() && reading.is_none())
-            .then(|| last_read.map_or_else(Instant::now, |at| at + every));
-        let cover_due = state.cover_due();
-        tokio::select! {
-            change = changes.next() => {
-                let Some(now) = change else { break };
-                let handed_over = state.now.is_some() != now.is_some();
-                state.now = now;
-                state.follow_cover(shared, generation);
-                if handed_over {
-                    // A player coming or going changes which stream the route calls the
-                    // player's (or none): read it again at once rather than at the next period.
-                    reading = None;
-                    last_read = None;
-                }
-                if state.now.is_none() {
-                    reading = None;
-                    state.lose_player_in_route();
-                }
-                untold = true;
-            }
-            changed = watchers.changed() => {
-                if changed.is_err() {
-                    break;
-                }
-                watchers.borrow_and_update();
-                if *watchers.borrow() == 0 && *slow.borrow() == 0 {
-                    reading = None;
-                    untold |= state.route.take().is_some();
-                }
-            }
-            changed = slow.changed() => {
-                if changed.is_err() {
-                    break;
-                }
-                slow.borrow_and_update();
-                if *watchers.borrow() == 0 && *slow.borrow() == 0 {
-                    reading = None;
-                    untold |= state.route.take().is_some();
-                }
-            }
-            () = tokio::time::sleep_until(route_due.unwrap_or_else(Instant::now)),
-                if route_due.is_some() =>
-            {
-                last_read = Some(Instant::now());
-                if let Some(routes) = routes.clone() {
-                    let (player, stream) = source_of(shared, state.now.clone());
-                    reading = Some(Reading(tokio::spawn(async move {
-                        routes.look(player, stream).await
-                    })));
-                }
-            }
-            () = shared.route_wake.notified() => {
-                // The read in hand began before the EQ view changed: read again.
-                if watched && routes.is_some() {
-                    reading = None;
-                    last_read = None;
-                }
-            }
-            look = finished_route(&mut reading), if reading.is_some() => {
-                reading = None;
-                // A graph that could not be read says nothing of the streams: the last ones stay.
-                state.route = look.map(|look| {
-                    listening.saw(look.streams);
-                    look.facts
-                });
-                untold = true;
-            }
-            () = listening.heard() => {}
-            () = tokio::time::sleep_until(cover_due.unwrap_or_else(Instant::now)),
-                if cover_due.is_some() =>
-            {
-                state.read_cover(covers);
-            }
-            found = finished_cover(&mut state.covering), if state.covering.is_some() => {
-                if let Some((hash, cover)) = state.took_cover(found) {
-                    shared.current(generation, || {
-                        *locked(&shared.cover) = Some((hash, Arc::new(cover)));
-                        publish(shared, state.view());
-                    });
-                } else {
-                    untold = true;
-                }
-            }
-        }
-    }
-    // The players can no longer be followed: the bus went away.
-    drop(reading);
-    shared.current(generation, || {
-        *locked(&shared.players) = None;
-        *locked(&shared.routes) = None;
-        *locked(&shared.stand_in) = None;
-        *locked(&shared.cover) = None;
-        publish(shared, HostView::default());
-    });
-    true
 }
 
 #[cfg(test)]

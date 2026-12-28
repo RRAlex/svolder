@@ -26,7 +26,7 @@
 use serde_json::{Map, Value as Json, json};
 use svolder_profiles::tone::preset::{NAME_MAX, same_name};
 
-use super::{Computer, envelope};
+use super::{Computer, Entity, Kind, Place, envelope};
 use crate::discovery::DiscoveryEntry;
 use crate::topics;
 
@@ -39,9 +39,12 @@ pub const SAVE_KEY: &str = "scene_save";
 /// The select's state, and last option, when no scene is on.
 pub const CUSTOM: &str = super::CUSTOM;
 
+/// The select.
+static SELECT: Entity = Entity::new(SELECT_KEY, "Scene", Kind::Select).with_attributes();
+
 /// The topic of the select's attributes, `<base>/computer_<host>/scene/attributes`.
 pub fn attributes_topic(computer: &Computer, base_topic: &str) -> String {
-    format!("{base_topic}/{}/{SELECT_KEY}/attributes", computer.unit())
+    topics::attributes(base_topic, computer.unit(), SELECT_KEY)
 }
 
 /// The discovery topics of the entities for `commands`: the select and the text, or the sensor.
@@ -49,18 +52,16 @@ pub fn topics_of(computer: &Computer, discovery_prefix: &str, commands: bool) ->
     if discovery_prefix.is_empty() {
         return Vec::new();
     }
-    match commands {
-        true => vec![
-            topics::discovery_config(discovery_prefix, "select", computer.unit(), SELECT_KEY),
-            topics::discovery_config(discovery_prefix, "text", computer.unit(), SAVE_KEY),
-        ],
-        false => vec![topics::discovery_config(
-            discovery_prefix,
-            "sensor",
-            computer.unit(),
-            SELECT_KEY,
-        )],
+    let mut all = vec![SELECT.topic(computer, discovery_prefix, commands)];
+    if commands {
+        all.push(save_topic(computer, discovery_prefix));
     }
+    all
+}
+
+/// The text's discovery topic.
+fn save_topic(computer: &Computer, discovery_prefix: &str) -> String {
+    topics::discovery_config(discovery_prefix, "text", computer.unit(), SAVE_KEY)
 }
 
 /// The options for the scene `names`: the names in order, then [`CUSTOM`] (left out when a scene
@@ -82,66 +83,33 @@ pub fn entries<S: AsRef<str>>(
     commands: bool,
     names: &[S],
 ) -> Vec<DiscoveryEntry> {
-    let topics = topics_of(computer, discovery_prefix, commands);
-    if topics.is_empty() {
+    if discovery_prefix.is_empty() {
         return Vec::new();
     }
-    let mut select = scene_envelope(computer, base_topic, "Scene", SELECT_KEY);
-    select.insert(
-        "state_topic".into(),
-        topics::diagnostic(base_topic, computer.unit(), SELECT_KEY).into(),
-    );
-    select.insert(
-        "json_attributes_topic".into(),
-        attributes_topic(computer, base_topic).into(),
-    );
-    let mut all = Vec::new();
+    let at = Place {
+        computer,
+        base_topic,
+        discovery_prefix,
+        commands,
+    };
+    let mut all = vec![SELECT.select(&at, options(names))];
     if commands {
-        select.insert(
-            "command_topic".into(),
-            topics::command(base_topic, computer.unit(), SELECT_KEY).into(),
-        );
-        select.insert(
-            "options".into(),
-            Json::Array(options(names).into_iter().map(Json::from).collect()),
-        );
-        let mut text = scene_envelope(computer, base_topic, "Scene save", SAVE_KEY);
-        text.insert(
-            "command_topic".into(),
-            topics::command(base_topic, computer.unit(), SAVE_KEY).into(),
-        );
-        text.insert("mode".into(), "text".into());
-        text.insert("min".into(), 1.into());
-        text.insert("max".into(), NAME_MAX.into());
+        let mut text = envelope(computer, base_topic, "Scene save", SAVE_KEY);
+        text["command_topic"] = topics::command(base_topic, computer.unit(), SAVE_KEY).into();
+        text["mode"] = "text".into();
+        text["min"] = 1.into();
+        text["max"] = NAME_MAX.into();
         all.push(DiscoveryEntry {
-            topic: topics[1].clone(),
-            payload: Json::Object(text),
+            topic: save_topic(computer, discovery_prefix),
+            payload: text,
         });
     }
-    all.insert(
-        0,
-        DiscoveryEntry {
-            topic: topics[0].clone(),
-            payload: Json::Object(select),
-        },
-    );
+    // The bridge alone: the scenes do not wait for the computer's EQ.
+    for entry in &mut all {
+        entry.payload["availability"] =
+            json!([{"topic": topics::bridge_availability(base_topic, computer.id())}]);
+    }
     all
-}
-
-/// The computer's envelope with the availability of the bridge alone: the scenes do not wait for
-/// the computer's EQ.
-fn scene_envelope(
-    computer: &Computer,
-    base_topic: &str,
-    name: &str,
-    key: &str,
-) -> Map<String, Json> {
-    let mut m = envelope(computer, base_topic, name, key);
-    m.insert(
-        "availability".into(),
-        json!([{"topic": topics::bridge_availability(base_topic, computer.id())}]),
-    );
-    m
 }
 
 /// What the select's state topic carries: the scene that is on, else [`CUSTOM`].

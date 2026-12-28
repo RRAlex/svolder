@@ -896,10 +896,10 @@ fn an_untouched_field_does_not_freeze_the_graph() {
     assert_eq!(curve_cells(&app), curve_cells(&read_at(2, 127)));
 }
 
-/// A write that never lands is dropped after its lifetime, and the peak is the readings' again
-/// rather than the step the line wrote.
+/// A write stands in the peak until the device answers it; the link lost before that, the peak is
+/// the readings' again rather than the step the line wrote.
 #[test]
-fn a_write_the_device_never_answers_leaves_the_peak_on_the_readings() {
+fn a_write_the_link_is_lost_over_leaves_the_peak_on_the_readings() {
     let mut app = read_at(2, 127);
     let peak = app.clip_peak();
     assert!(peak.is_some());
@@ -908,7 +908,7 @@ fn a_write_the_device_never_answers_leaves_the_peak_on_the_readings() {
     typed(&mut app, "0");
     assert!(!press(&mut app, KeyCode::Enter).is_empty());
     assert_eq!(app.clip_peak(), None, "the written step is drawn");
-    app.tick(std::time::Instant::now() + crate::tui::app::ANSWER_LIFETIME * 2);
+    app.link_changed(false);
     assert!(app.readings.pending.is_empty());
     assert_eq!(app.clip_peak(), peak);
 }

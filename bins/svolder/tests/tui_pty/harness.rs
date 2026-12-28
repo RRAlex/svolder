@@ -716,6 +716,131 @@ pub fn sixels_in(raw: &[u8]) -> usize {
     count
 }
 
+/// The sizes a case that looks at both runs: the smallest terminal and a wide, tall one.
+pub const SIZES: [(u16, u16); 2] = [(80, 24), (120, 36)];
+
+/// A demo on the computer's side of the device screen, the Space row drawn.
+pub fn on_computer(cols: u16, rows: u16) -> Tui {
+    let tui = Tui::start(cols, rows, Responder::None);
+    tui.wait_ready();
+    tui.send_keys("C");
+    tui.wait_for_text("Space");
+    tui
+}
+
+/// Press `e` and wait for the tone screen to be drawn whole: the screen is read in chunks, so the
+/// EQ panel's top border can show while the device screen's rows and its hint box still stand
+/// under it. The keys open in the EQ panel.
+pub fn open_tone_screen(tui: &Tui) {
+    tui.send_keys("e");
+    tui.wait_for("the tone screen, drawn whole", WAIT, |s| {
+        let text = s.contents();
+        text.contains("┏ EQ")
+            && text.contains("Esc strip")
+            && !text.contains("Level from")
+            && !text.contains("tui --join")
+    });
+}
+
+/// Whether `needle` is on the screen now.
+pub fn has(tui: &Tui, needle: &str) -> bool {
+    tui.screen_text().contains(needle)
+}
+
+/// The screen row of the first line holding `needle`, once it is there.
+pub fn row_of(tui: &Tui, needle: &str) -> u16 {
+    tui.find(needle).1
+}
+
+/// The folder of two fake host programs: a `wpctl` that names a sink and a `pw-record` that plays
+/// the case's `sine.raw`, or its `square.raw` while a `square` file is in the folder. Dropping it
+/// stops the fake `pw-record` the program under test left running.
+pub struct FakeRecorder {
+    pub dir: TempDir,
+}
+
+impl FakeRecorder {
+    /// The programs in a folder of their own, the sink named `node` and `description`. The case
+    /// writes the tones.
+    pub fn new(tag: &str, node: &str, description: &str) -> FakeRecorder {
+        let dir = TempDir::new(tag);
+        let wpctl = format!(
+            "#!/bin/sh\n\
+             case \"$1\" in\n\
+               get-volume) echo 'Volume: 0.54' ;;\n\
+               inspect) printf '  node.name = \"{node}\"\\n  node.description = \"{description}\"\\n  media.class = \"Audio/Sink\"\\n' ;;\n\
+               *) exit 1 ;;\n\
+             esac\n"
+        );
+        // The loop ends with its reader (a failed write ends `cat`) and with the folder, so a case
+        // that fails leaves no process behind.
+        let record = format!(
+            "#!/bin/sh\n\
+             echo $$ > '{dir}/record.pid'\n\
+             while [ -d '{dir}' ]; do\n\
+               if [ -e '{dir}/square' ]; then tone='{dir}/square.raw'; else tone='{dir}/sine.raw'; fi\n\
+               cat \"$tone\" || exit 0\n\
+               sleep 0.02\n\
+             done\n",
+            dir = dir.path().display()
+        );
+        for (name, text) in [("wpctl", wpctl), ("pw-record", record)] {
+            use std::os::unix::fs::PermissionsExt;
+            let path = dir.join(name);
+            std::fs::write(&path, text).expect("write a fake program");
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        }
+        FakeRecorder { dir }
+    }
+
+    /// The environment of a run whose host is these programs.
+    pub fn env(&self) -> [(&'static str, String); 3] {
+        let program = |name| {
+            let path = self.dir.join(name);
+            path.to_str().expect("a path").to_string()
+        };
+        [
+            ("SVOLDER_HOST", "on".to_string()),
+            ("SVOLDER_WPCTL", program("wpctl")),
+            ("SVOLDER_PW_RECORD", program("pw-record")),
+        ]
+    }
+
+    /// The fake `pw-record`'s process id, once it has run.
+    pub fn recording(&self) -> Option<u32> {
+        std::fs::read_to_string(self.dir.join("record.pid"))
+            .ok()?
+            .trim()
+            .parse()
+            .ok()
+    }
+}
+
+impl Drop for FakeRecorder {
+    fn drop(&mut self) {
+        let folder = self.dir.path().display().to_string();
+        let ours = |pid: u32| {
+            std::fs::read(format!("/proc/{pid}/cmdline"))
+                .is_ok_and(|cmdline| String::from_utf8_lossy(&cmdline).contains(&folder))
+        };
+        // Only a process whose command line names this folder is the one it started.
+        if let Some(pid) = self.recording().filter(|pid| ours(*pid)) {
+            let _ = std::process::Command::new("kill")
+                .arg(pid.to_string())
+                .status();
+        }
+    }
+}
+
+/// Whether a process is still running.
+pub fn alive(pid: u32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+        stat.split_whitespace()
+            .nth(2)
+            .is_none_or(|state| state != "Z")
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::names_home;

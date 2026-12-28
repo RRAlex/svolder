@@ -7,37 +7,38 @@
 //! the sample rate it reads). The card exists when the host is available: a player that is
 //! not there gives the one quiet line.
 
+use serde::Serialize;
 use svolder_host::Progress;
 use svolder_ipc::host::{
-    DacFacts, DacStage, EndToEnd, HostView, PathLine, PathRow, PlayingView, ROUTE_NOT_READ,
-    SETUP_LIMIT, SetupCheck, Verdict, check_applies, judged_line, path_row, plays_without_player,
-    setup_check, sink_is_dac,
+    DacFacts, EndToEnd, HostView, PathLine, PathRow, PlayingView, ROUTE_NOT_READ, SETUP_LIMIT,
+    SetupCheck, Verdict, check_applies, judged_line, path_row, plays_without_player, setup_check,
+    sink_is_dac,
 };
 use svolder_profiles::Family;
 
 use super::{Access, Snapshot, minus};
 
 /// The Now playing card of a device's screen.
-#[derive(Debug)]
+#[derive(Debug, Clone, Serialize)]
 pub(crate) struct Playing {
     /// The daemon's clock when the card was made, in unix milliseconds: what the page counts
     /// the track's time forward against. Left out of [`Playing::key`].
     pub(crate) now_ms: u64,
-    /// The followed player's track; `None` says there is no player.
-    pub(crate) track: Option<Track>,
-    /// The path the sound takes to this device; `None` when there is nothing to say of it.
-    pub(crate) path: Option<Path>,
-    /// Whether the transport buttons are drawn: not for a guest, not with writes off, and not
-    /// for a program that is no media player.
-    pub(crate) buttons: bool,
     /// Whether the visualizer names the sink it listens to: the computer's sink is not this
     /// page's DAC (another sink, none read yet, or an amp, which plays nothing over the
     /// computer's audio). The part carries it for the card, which draws the name.
     pub(crate) sink_label: bool,
+    /// Whether the transport buttons are drawn: not for a guest, not with writes off, and not
+    /// for a program that is no media player.
+    pub(crate) buttons: bool,
+    /// The followed player's track; `None` says there is no player.
+    pub(crate) track: Option<Track>,
+    /// The path the sound takes to this device; `None` when there is nothing to say of it.
+    pub(crate) path: Option<Path>,
 }
 
 /// The track of the followed player.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct Track {
     /// The title, or what stands in for one.
     pub(crate) headline: String,
@@ -45,7 +46,8 @@ pub(crate) struct Track {
     pub(crate) artist: String,
     /// The album, empty when the player gave none.
     pub(crate) album: String,
-    /// The genres, trimmed, none empty; empty when the player gave none.
+    /// The genres, trimmed, none empty; left out when the player gave none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) genre: Vec<String>,
     /// The album and the player's name, as one line.
     pub(crate) source: String,
@@ -60,7 +62,7 @@ pub(crate) struct Track {
 }
 
 /// The path line: the hops and what they add up to.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct Path {
     /// What the path does to the signal, as the judge keys it (`Verdict::key`): `untouched`,
     /// `changed`, `not_this_dac`, `other_input` or `unknown`.
@@ -72,20 +74,21 @@ pub(crate) struct Path {
     /// The Path row every theme draws: the label's state and words, each hop's words with their
     /// tones, the values.
     pub(crate) row: PathRow,
-    /// The hops, player to DAC; none when the sound goes to another sink.
-    pub(crate) hops: Vec<Hop>,
     /// The words of the verdict, one per change or thing not read.
     pub(crate) words: Vec<String>,
     /// The whole sentence behind short words (`the computer plays to DELL S2721QS`), for a
     /// tooltip; empty when the words say it all.
     pub(crate) title: String,
+    /// The hops, player to DAC; none when the sound goes to another sink.
+    pub(crate) hops: Vec<Hop>,
     /// The PipeWire config check of the sink where it goes with the verdict
-    /// ([`check_applies`]); `None` otherwise.
+    /// ([`check_applies`]); left out otherwise.
+    #[serde(rename = "config", skip_serializing_if = "Option::is_none")]
     pub(crate) setup: Option<SetupView>,
 }
 
 /// The config check of the sink as the card shows it, in the judge's words.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct SetupView {
     /// What the lines add up to, as the judge keys it (`SetupSummary::key`): `untouched`,
     /// `changes`, `unread`, `not_read` or `other_version`.
@@ -108,7 +111,7 @@ pub(crate) struct SetupView {
 }
 
 /// One line of the config check.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct SetupLineView {
     /// The condition's stable key (`rates`, `forced_rate`, `dither`, `format`, `plug`, `stereo`,
     /// `filter`).
@@ -122,7 +125,7 @@ pub(crate) struct SetupLineView {
 }
 
 /// One hop of the path.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct Hop {
     /// Which: `player`, `computer` or `DAC`.
     pub(crate) label: String,
@@ -327,13 +330,7 @@ fn dac_facts(s: &Snapshot) -> DacFacts {
             ..DacFacts::default()
         };
     };
-    let mut facts = DacFacts::read(profile, |id| s.raw(id));
-    // The readings held while the link is down are from before the drop: the device's own stage
-    // is not claimed from them.
-    if !s.info.connected {
-        facts.stage = DacStage::default();
-    }
-    facts
+    DacFacts::of(profile, s.info.connected, |id| s.raw(id))
 }
 
 /// The config check as the card shows it.

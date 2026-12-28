@@ -10,11 +10,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use svolder_ble::{
-    Advertisement, Basis, BleError, CodeVerdict, DeviceState, Episode, FakeTransport, LEVEL_WAIT,
-    Session, Transport,
+    Advertisement, Basis, BleError, CodeVerdict, DeviceState, Episode, FakeTransport, Heard,
+    LEVEL_WAIT, Session, Transport,
 };
 use svolder_ipc::{
-    Config, DeviceConfig, PassphraseNote, ScanEntry, Signal, SignalSource, ValueObject,
+    Config, DeviceConfig, OnWay, PassphraseNote, ScanEntry, Signal, SignalSource, ValueObject,
     passphrase_from, passphrase_verdict, profile_for_advert,
 };
 use svolder_profiles::{
@@ -343,9 +343,32 @@ impl DirectBackend {
             .messages()
             .map(|m| ValueObject {
                 kept: !(linked && state.heard(m.id)),
-                ..ValueObject::from_reading(&describe(&self.profile, m), m)
+                ..self.shown(m)
             })
             .collect()
+    }
+
+    /// The reading `m`, with where the level is on its way to on a device that takes its time.
+    fn shown(&self, m: &Message) -> ValueObject {
+        let heading = self.session.as_ref().and_then(|on| on.heading(m.id));
+        ValueObject {
+            on_way: heading.and_then(|on| OnWay::of(&self.profile, m, on.to)),
+            ..ValueObject::from_reading(&describe(&self.profile, m), m)
+        }
+    }
+
+    /// The step the level `id`, which reads `reading`, is on its way to, else that reading: what a
+    /// change is worked out from.
+    fn level(&self, id: FunctionId, reading: i64) -> i64 {
+        let heading = self.session.as_ref().and_then(|on| on.heading(id));
+        heading.map_or(reading, |on| on.goes_on_from(reading))
+    }
+
+    /// Whether the session itself follows where the level `id` is on its way to, so that no step sent
+    /// to it is kept here.
+    fn follows(&self, id: FunctionId) -> bool {
+        let control = self.profile.control_by_id(id);
+        control.is_some_and(|on| on.range.is_some()) && self.profile.takes_time(id)
     }
 
     /// Every reading the device holds, or a refusal while a reconnect attempt owns the
@@ -444,7 +467,7 @@ impl DirectBackend {
         let relative = matches!(basis, Some(Basis::Press { .. }));
         // The step sent replaces the one before it, and is where the next relative step starts.
         let prior = self.sent.remove(&id);
-        if let Some(raw) = raw {
+        if let Some(raw) = raw.filter(|_| !self.follows(id)) {
             self.sent.insert(id, (raw, Instant::now(), relative));
         }
         let sent = self.send(&mut message, no_wait, basis).await;
@@ -495,7 +518,8 @@ impl DirectBackend {
     /// Set the level `key` to raw step `raw`, worked out while it was heading for `from`, without
     /// waiting for the echo, by the rule of the daemon's `set_from`, but for a mute, which the
     /// caller reads for itself. A raise goes out only while the level still heads for `from`: the
-    /// lower of what the device last reported on this link and of the step sent and not read back.
+    /// lower of what the device last reported on this link and of the step sent and not read back, or
+    /// the step a level that takes its time is on its way to, below which nothing is a raise.
     /// One that does not go out is answered with the reading. Any other step is held to where the
     /// level is heading, and to three quarters of the volume's range while the device has reported
     /// nothing on this link. The session looks at either once more as it writes it
@@ -527,8 +551,11 @@ impl DirectBackend {
             .map(|&(step, ..)| step);
         let heading = reading
             .and_then(|m| m.value.as_i64())
+            .map(|reading| self.level(control.id, reading))
             .map(|reading| sent.map_or(reading, |sent| sent.min(reading)));
-        if raw > from && heading != Some(from) {
+        let on_way = session.heading(control.id).map(|on| on.to);
+        let raises = raw > from && on_way.is_none_or(|to| raw > to);
+        if raises && heading != Some(from) {
             let reading = self.instead(control.id)?;
             return Ok(Stepped::Instead(Box::new(reading)));
         }
@@ -541,7 +568,7 @@ impl DirectBackend {
             Some(limit) if raw <= from => raw.min(limit),
             _ => raw,
         };
-        let basis = match raw > from {
+        let basis = match raises {
             true => Basis::Climb { from },
             false => Basis::Lowering,
         };
@@ -725,8 +752,9 @@ impl DirectBackend {
                 None
             }
         };
-        let to = roles::next_step(last, reading, delta, range);
-        let from = last.map_or(reading, |(raw, _)| raw.min(reading));
+        let level = roles::step_from((reading, self.level(id, reading)), delta);
+        let to = roles::next_step(last, level, delta, range);
+        let from = last.map_or(level, |(raw, _)| raw.min(level));
         Ok((self.literal(key, &to.to_string())?, from))
     }
 
@@ -822,10 +850,7 @@ impl DirectBackend {
         if action {
             return Ok(None);
         }
-        Ok(Some(ValueObject::from_reading(
-            &describe(&self.profile, &confirmed),
-            &confirmed,
-        )))
+        Ok(Some(self.shown(&confirmed)))
     }
 
     /// Why there is no session to write through: a reconnect attempt has it, or this verb
@@ -904,11 +929,27 @@ impl DirectBackend {
             let Some(session) = self.session.as_mut() else {
                 return Ok(None);
             };
-            let Some(due) = self.waiting.as_ref().map(|waiting| waiting.until) else {
-                break session.recv().await;
+            let heard = match self.waiting.as_ref().map(|waiting| waiting.until) {
+                Some(due) => match tokio::time::timeout_at(due, session.listen()).await {
+                    Ok(heard) => heard,
+                    Err(_) => continue,
+                },
+                None => session.listen().await,
             };
-            if let Ok(heard) = tokio::time::timeout_at(due, session.recv()).await {
-                break heard;
+            match heard {
+                Heard::Status(m) => break Some(m),
+                // The volume is on its way somewhere else, or no longer: its reading says so.
+                Heard::Moved => {
+                    let volume = roles::volume(&self.profile);
+                    let session = self.session.as_ref();
+                    let reading = session
+                        .zip(volume)
+                        .map(|(on, volume)| (on.state(), volume.id));
+                    if let Some(m) = reading.and_then(|(state, id)| state.current(id)) {
+                        return Ok(Some(Update::Status(self.shown(m))));
+                    }
+                }
+                Heard::Lost => break None,
             }
         };
         // A refresh a wake owed may have shown the code works, and a refusal ends what an
@@ -923,10 +964,7 @@ impl DirectBackend {
             self.sent.remove(&m.id);
         }
         match heard {
-            Some(m) => Ok(Some(Update::Status(ValueObject::from_reading(
-                &describe(&self.profile, &m),
-                &m,
-            )))),
+            Some(m) => Ok(Some(Update::Status(self.shown(&m)))),
             None => {
                 self.start_reconnect(false);
                 Ok(Some(Update::Connection { connected: false }))

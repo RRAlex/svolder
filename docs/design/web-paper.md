@@ -18,7 +18,7 @@ is; [the frame](frame.md) says what the page keeps for itself.
 | --- | --- |
 | `paper.js` | the registration, the menu rows, the mount: wires the sections to the store |
 | `live.js` | `createLive`: draws the sections, keeps them current, holds one while a hand is on it (the holds are counted by `core.freeze.keeper`) |
-| `draw/` | one file per section: `sheet.js` (the skeleton, title, footer, `SECTIONS`), `volume.js`, `tone.js`, `controls.js`, `presets.js`, `playing.js`, `amp.js`, `device.js`, `notes.js`, and the small `word.js`, `esc.js` |
+| `draw/` | one file per section: `sheet.js` (the skeleton, title, footer, `SECTIONS`), `volume.js`, `tone.js`, `controls.js`, `presets.js`, `playing.js`, `amp.js`, `device.js`, `notes.js`, and the small `word.js` |
 | `*-wire.js`, `graph.js`, `lists.js`, `ask.js` | the hands: what a tap, a drag, a key, a list or a question does (`lists.js` and `ask.js` give the core's list and inline ask Paper's classes and words) |
 | `ruler.js`, `changes.js`, `notes.js`, `marks.js`, `words.js`, `place.js` (the core's `placeFractions` with Paper's fill class) | pure maths and words: the ruler, the last change, the notes, where they sit, every fixed word; the drag and the keys of a track are the core's `gestures.js` |
 | `driver.js` | the test driver |
@@ -120,8 +120,8 @@ The tone section plots the EQ's curve in an SVG that uses the core's plot box
 (`viewBox="0 0 1000 260"`), so the core's maps turn a pointer into a frequency and a gain. The
 0 dB line is dashed, the curve is a 2 px print stroke, and each band is a round button, a point.
 
-The drag is the core's: `core.eq.bands` (`createDrag`, `grab`) with the write adapter in
-`core/tone-drag.js` (`bandSteps`, `BAND_PARAM`, `bandWriter`). A drag moves the band's frequency
+The drag is the core's: `core/band-hand.js`, shared with Signal and Night drive, over
+`core/tone-drag.js` (`createDrag`, `grab`, `bandWriter`). A drag moves the band's frequency
 and gain; the wheel on a point steps its Q; the arrow keys step the frequency (left, right) and
 the gain (down, up). A touch grabs a point only from its own 44 px area, so the page still
 scrolls past the graph. A lost stream cancels a drag.

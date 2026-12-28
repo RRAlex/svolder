@@ -8,7 +8,9 @@
 // passphrase note. Where a note says "to" between two values its text holds `ARROW`. Pure: the
 // model in, text out.
 
-import { elapsedUs, timeWords } from '../../core/clock.js';
+import { timeWords } from '../../core/clock.js';
+import { elapsedOf } from '../../core/track.js';
+import { presetOf } from '../../core/preset-asks.js';
 import { ARROW, RATE_MATCHES } from './words.js';
 
 /** The notes that may be red, most urgent first. */
@@ -36,17 +38,6 @@ function hzWords(hz) {
   if (whole < 1000) return `${whole} Hz`;
   const k = Math.round(whole / 100) / 10;
   return `${Number.isInteger(k) ? k : k.toFixed(1)} kHz`;
-}
-
-/** The preset the bands are on, from the model's presets: `{ name, edited }`, or `null` when no
- * preset is on or recalled. The model names the recalled preset after the bands were changed
- * too, then with a status tail that says so. */
-export function presetOf(presets) {
-  const on = presets?.rows?.find((r) => r.on);
-  if (on) return { name: on.name, edited: false };
-  const name = presets?.status?.name;
-  if (name === null || name === undefined || name === '') return null;
-  return { name, edited: /\bedited\b/.test(presets.status.tail ?? '') };
 }
 
 /** A preset as the tone heading and the presets list name it: `Warm`, or `Warm, edited`. */
@@ -107,20 +98,6 @@ export function trackWords({ elapsed, length, album }) {
   else if (has[0]) when = timeWords(elapsed);
   else if (has[1]) when = timeWords(length);
   return [when, album].filter(Boolean).join(MIDDLE);
-}
-
-/** How far into `track` it is at `clockNowMs` by the daemon's clock, in microseconds, or `null`
- * when the player gave no position. */
-export function elapsedOf(track, clockNowMs) {
-  const p = track.progress;
-  if (!p) return null;
-  return elapsedUs({
-    status: track.status,
-    position: p.position_us,
-    rate: p.rate_milli,
-    readAt: p.read_at_ms,
-    length: track.length_us ?? null,
-  }, clockNowMs);
 }
 
 /** The track's line, `0:30 of 20:00 · Album`, at `clockNowMs` by the daemon's clock (no time into

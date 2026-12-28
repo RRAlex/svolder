@@ -27,6 +27,7 @@ fn volume_at(raw: i64) -> Reading {
         value: svolder_ipc::ValueObject {
             heard_at_ms: None,
             kept: false,
+            on_way: None,
             id: "10".into(),
             key: Some("volume".into()),
             label: "Volume".into(),
@@ -321,34 +322,21 @@ fn fill_does_not_panic_on_a_range_spanning_i64s_bounds() {
 #[test]
 fn bar_value_does_not_panic_on_a_centre_and_raw_at_opposite_extremes() {
     let control = Control {
-        id: svolder_proto::FunctionId::one(1),
-        key: "k".into(),
-        label: "K".into(),
-        kind: ControlKind::Level,
-        value_type: svolder_proto::ValueType::I64,
-        values: vec![],
         range: Some((i64::MIN, i64::MAX)),
         center: Some(i64::MAX),
-        unit: None,
-        convert: None,
-        channel: None,
-        floor: None,
-        tick: None,
-        log_scale: None,
-        advice: None,
-        only_while: None,
-        auto_off: false,
-        output_gain: false,
-        mutes_output: false,
-        powers_output: false,
-        asks_on_change: false,
-        key_reading: false,
-        reads: Vec::new(),
+        ..Control::new(
+            svolder_proto::FunctionId::one(1),
+            "k",
+            "K",
+            ControlKind::Level,
+            svolder_proto::ValueType::I64,
+        )
     };
     let reading = Reading {
         value: svolder_ipc::ValueObject {
             heard_at_ms: None,
             kept: false,
+            on_way: None,
             id: "1".into(),
             key: Some("k".into()),
             label: "K".into(),
@@ -394,8 +382,8 @@ fn the_bar_takes_the_rest_of_the_row_at_every_pane_width() {
 /// minimum, and a row that already fits keeps the label column its longest label asks for.
 #[test]
 fn the_label_gives_way_before_the_bar_and_the_columns_fit_where_the_value_does() {
-    // A 32-column row, a 14-letter label and a 12-cell value: the old floor on the bar left the
-    // three 7 columns over.
+    // A 32-column row, a 14-letter label and a 12-cell value: more than the row holds at the
+    // label's full width.
     let columns = Columns::fit(32, 14, 12);
     assert!(
         columns.field() + columns.bar() + VALUE_GAP + 12 <= 32,
@@ -436,6 +424,7 @@ fn a_level_beside_its_bar_reads_with_a_space_before_its_unit() {
         value: svolder_ipc::ValueObject {
             heard_at_ms: None,
             kept: false,
+            on_way: None,
             id: "10".into(),
             key: Some("volume".into()),
             label: "Volume".into(),
@@ -461,6 +450,7 @@ fn volume_carrying(raw: i64, value: Option<f64>) -> Reading {
         value: svolder_ipc::ValueObject {
             heard_at_ms: None,
             kept: false,
+            on_way: None,
             id: "10".into(),
             key: Some("volume".into()),
             label: "Volume".into(),
@@ -501,4 +491,31 @@ fn a_level_beside_its_bar_reads_from_its_raw_step() {
         super::bar_value(volume, Some(&reading)).as_deref(),
         Some("-6.0 dB")
     );
+}
+
+/// The bar of a level on its way says where it is and where it ends.
+#[test]
+fn a_level_on_its_way_shows_both_steps() {
+    let app = app_showing(Screen::Device);
+    let volume = app.volume().expect("a volume").clone();
+    let mut reading = volume_at(45);
+    let status = svolder_proto::Message::status(volume.id, svolder_proto::Value::U8(45));
+    for (to, text) in [(None, "45/127"), (Some(60), "45→60/127")] {
+        reading.value.on_way = to.and_then(|to| svolder_ipc::OnWay::of(&app.profile, &status, to));
+        for (_, theme) in modal_themes() {
+            let columns = Columns::fit(60, volume.label.len(), 0);
+            let states = (false, false);
+            let line = level_line(
+                &volume,
+                Some(&reading),
+                &theme,
+                columns,
+                None,
+                states,
+                (None, to),
+            );
+            let shown: String = line.spans.iter().map(|span| &*span.content).collect();
+            assert!(shown.contains(text), "{shown}");
+        }
+    }
 }

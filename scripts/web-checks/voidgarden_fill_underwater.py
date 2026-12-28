@@ -22,65 +22,35 @@ software renderer. The pixel cases are a 640 x 400 readback (mean absolute diffe
 VG_UW_AHEADONLY=1 runs only the take's cases (the timing, alone).
 With WEB_CHECK_SHOTS=<dir>, a still per surface and piece is written there as underwater-<engine>-<cell>-<name>.png.
 Usage: python3 voidgarden_fill_underwater.py chromium|firefox [webgl2,webgpu]"""
-import base64
 import os
 import sys
-import time
 
 import common
+import voidgarden_base as vb
+from voidgarden_base import BOOT, check, done, engine, make_cell as make, poll_cases
 
-engine = sys.argv[1] if len(sys.argv) > 1 else 'chromium'
 CELLS = (sys.argv[2] if len(sys.argv) > 2 else 'webgl2,webgpu').split(',')
-fails = []
-passed = 0
-t0 = time.time()
 SHOTS = os.environ.get('WEB_CHECK_SHOTS')
 
-CHROMIUM_WEBGPU = ['--enable-unsafe-webgpu', '--enable-features=Vulkan',
-                   '--use-webgpu-adapter=swiftshader', '--use-angle=swiftshader']
-FIREFOX_WEBGPU = ['user_pref("dom.webgpu.enabled", true);']
 
-HOOK = """window.__vg = { logs: [], csp: [] };
-for (const k of ['warn', 'error']) { const o = console[k].bind(console);
-  console[k] = (...a) => { window.__vg.logs.push(k + ': ' + a.map(String).join(' ').slice(0, 300)); o(...a); }; }
-addEventListener('securitypolicyviolation', (e) => window.__vg.csp.push(e.violatedDirective + ' ' + e.blockedURI));
-addEventListener('error', (e) => window.__vg.logs.push('error: ' + e.message));
-addEventListener('unhandledrejection', (e) => window.__vg.logs.push('rejection: ' + e.reason));"""
-BOOT = """import(new URL('assets/core/boot.js', document.baseURI)).then(async (m) => {
-  await m.mounted; window.__core = m.core; return m.core.theme.id; })"""
-
-
-def check(name, cond, detail=''):
-    global passed
-    if cond:
-        passed += 1
-        print('ok  ', name)
-    else:
-        fails.append(name)
-        print('FAIL', name, detail)
-
-
-SETUP = """
-  const base = new URL('assets/themes/voidgarden/', document.baseURI).href;
-  const { createGpu } = await import(base + 'gpu.js');
-  const { createLayers } = await import(base + 'layers.js');
+SETUP = vb.page_js("""
+  __IMPORTS__
   const { createV } = await import(base + 'vj/state.js');
   const { fillOf } = await import(base + 'worlds/fill.js');
   const W = 640, H = 400;
-  const canvas = document.createElement('canvas'); canvas.width = W; canvas.height = H; document.body.append(canvas);
-  const gpu = await createGpu({ canvas }); gpu.size(W, H);
+  __GPU__
   const layers = createLayers(gpu, { seed: 7 });
   const atmo = layers.list.find((l) => l.name === 'atmosphere');
   atmo.force('none');
-  const word = (w) => history.replaceState(null, '', '?theme=paper&vg-debug=' + (w && w.includes('tube:') ? w : 'tube:land' + (w ? ',' + w : ''))); // 0.46.0 4.1 hook (half the seeds are the sponge corridor: the land tube unless a word names one)
+  const word = (w) => history.replaceState(null, '', '?theme=paper&vg-debug=' + (w && w.includes('tube:') ? w : 'tube:land' + (w ? ',' + w : ''))); // half the seeds are the sponge corridor: the land tube unless a word names one
   const baseU = { time: 3, gt: 3, bass: 0.5, mid: 0.4, high: 0.3, l: .4, r: .4, width: .6, loud: .6, flux: .2, cent: .4, flat: .2, peak: 0, shock: 1, morph: 0, frost: 0, haze: 0, cross: 0, grain: 0, static: 0, tear: 0, tearY: 0, fade: 1, seed: 7, calm: 0, colRate: 1, volume: .5, light: 1 };
   const cam = { x: 0, y: 7, z: -20, lookX: 0, lookY: 5, lookZ: -60, fov: 55, roll: 0, aspect: W / H, dist: 1 };
   const director = { groove: { kick: 0.5, snare: 0.2, hat: 0.1, energy: 0.7, bar: 0.2, down: 0.1 }, beat: 9, bpm: 120, hits: [3, 1, 0], section: 'build', sections: 1 };
   const VJ = createV(); VJ.level = 1;
   const frame = (o = {}) => ({ t: 3, dt: 0.1, cam, budget: { grit: true, bloom2: true, q: 1, wfx: true }, palette: ['#7fe0ff', '#ff7a4d'], seed: 7, director, section: 'build', events: [], vj: VJ, looping: true, ...o, u: { ...baseU, ...(o.u || {}) } });
-  const grab = () => { const c = document.createElement('canvas'); c.width = W; c.height = H; const x = c.getContext('2d'); x.drawImage(canvas, 0, 0); return [c, x.getImageData(0, 0, W, H).data]; };
+  __GRAB__
   const tick = () => new Promise((r) => setTimeout(r, 0));
-  const diff = (a, b) => { let s = 0; for (let i = 0; i < W * H * 4; i += 4) s += Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]); return s / (W * H * 3); };
+  __DIFF__
   // the mean of a band of rows (a share of the height, from `y0` to `y1`) over the three channels
   const band = (d, y0, y1) => { let s = 0, n = 0; for (let y = Math.floor(H * y0); y < Math.floor(H * y1); y++) for (let x = 0; x < W; x++) { const i = (y * W + x) * 4; s += d[i] + d[i + 1] + d[i + 2]; n += 3; } return s / n; };
   // one picture of the sea of `seed` with the debug word `w` in the address
@@ -119,7 +89,7 @@ SETUP = """
   layers.update(frame({ dt: 0.05 }));
   await gpu.compile(layers.ctx.scene, layers.ctx.camera);
   for (let i = 0; i < 3; i++) { layers.update(frame({ dt: 0.05 })); layers.draw(); await new Promise((r) => setTimeout(r, 120)); }
-"""
+""")
 
 SURFACES = ['sand', 'rock', 'coral', 'ice', 'abyss', 'waterline']
 PIECES = ['arch', 'pillar', 'vent']
@@ -299,36 +269,8 @@ OWNERS = """(async () => {""" + SETUP + """
   return { ownBuild, dropped, liveBuild, keptLive, csp: window.__vg.csp };
 })"""
 
-def make(cell):
-    if engine == 'chromium':
-        b = common.Chromium(size=(1280, 800), args=CHROMIUM_WEBGPU if cell == 'webgpu' else [])
-    else:
-        b = common.Firefox(size=(1280, 800), extra_prefs=FIREFOX_WEBGPU if cell == 'webgpu' else [])
-    b.preload(HOOK)
-    return b
 
-
-def poll_cases(b, js, tag, limit=1500.0):
-    b.page(f"(() => {{ window.__{tag}Done = null; window.__{tag}Err = null; ({js}).then((r) => {{ window.__{tag}Done = r; }}, "
-           f"(e) => {{ window.__{tag}Err = String((e && e.stack) || e); }}); return 1; }})()")
-    end = time.time() + limit
-    while time.time() < end:
-        err = b.page(f'window.__{tag}Err')
-        if err:
-            raise RuntimeError(err)
-        got = b.page(f'window.__{tag}Done')
-        if got:
-            return got
-        time.sleep(1.0)
-    raise RuntimeError(f'the cases did not finish in {limit:.0f} s')
-
-
-def save(name, data_url):
-    os.makedirs(SHOTS, exist_ok=True)
-    with open(f'{SHOTS}/{name}.png', 'wb') as f:
-        f.write(base64.b64decode(data_url.split(',')[1]))
-    print('still', f'{SHOTS}/{name}.png')
-
+save = vb.saver(SHOTS)
 
 
 def cases(b, cell):
@@ -407,7 +349,7 @@ def one_cell(cell):
             else:
                 check(f'[{cell}] the_next_world_is_built_ahead: a prepare with no fill is not adopted', not r['adopted'], r)
             check(f'[{cell}] a_world_jump_into_and_out_of_it ({mode}): the tunnel after it differs from the sea by {r["jumpOut"]:.1f} and the sea again is the first picture (differs by {r["jumpBack"]:.4f})', r['jumpOut'] > 3 and r['jumpBack'] < 0.01, r)
-            found += list(b.page('window.__vg.logs') or []) + [f'csp: {c}' for c in b.page('window.__vg.csp') or []]
+            found += vb.page_logs(b)
         print(f'info [{cell}] first draw of the sea after the take, ms: cold {[round(x) for x in ms["cold"]]}, prepared {[round(x) for x in ms["prepared"]]}; node builds at the take: cold {made["cold"]}, prepared {made["prepared"]}')
         print(f'info [{cell}] the fill own builds and program links at the take (to the end of the first draw): cold {made["cold"]} builds, {links["cold"]} links; prepared {made["prepared"]} builds, {links["prepared"]} links')
         check(f'[{cell}] the_next_world_is_built_ahead: the prepared fill is taken with 0 node builds (and on the webgl2 tier 0 program links; WebGPU links are not asserted: a known seam-level cache miss, tracked for G4) of its own (prepared {made["prepared"]} builds {links["prepared"]} links, cold {made["cold"]} builds {links["cold"]} links)',
@@ -421,24 +363,15 @@ def one_cell(cell):
         b.goto(f'{d.url}?theme=paper', settle=1.0)
         b.page(BOOT)
         owners(b, cell)
-        found += list(b.page('window.__vg.logs') or []) + [f'csp: {c}' for c in b.page('window.__vg.csp') or []]
+        found += vb.page_logs(b)
         b.goto(f'{d.url}?theme=paper', settle=1.0)
         b.page(BOOT)
         cases(b, cell)
-        found += list(b.page('window.__vg.logs') or []) + [f'csp: {c}' for c in b.page('window.__vg.csp') or []]
-        errs = b.errors if engine == 'chromium' else b.collect_errors()
-        found += [e for e in errs if 'favicon' not in e]
-        check(f'[{cell}] no console error or warning, no CSP violation, no page error', found == [], found[:4])
+        vb.clean_log(b, cell, found)
     finally:
-        try:
-            b.goto(f'{d.url}assets/core/frame.css', settle=0.2)
-            b.page('localStorage.clear()')
-        finally:
-            b.close()
-            d.stop()
+        vb.end_cell(b, d)
 
 
 for cell in CELLS:
     one_cell(cell)
-print(f'voidgarden_fill_underwater.py {engine}: {passed} passed, {len(fails)} failed in {time.time() - t0:.0f} s')
-sys.exit(1 if fails else 0)
+done(f'voidgarden_fill_underwater.py {engine}')

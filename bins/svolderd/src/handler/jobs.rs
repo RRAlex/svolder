@@ -1,43 +1,26 @@
 // SPDX-FileCopyrightText: 2026 the svolder authors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Daemon-owned jobs: the one mechanism the families of long work (the device walk, AutoEq)
-//! stand on.
+//! Daemon-owned jobs: the one mechanism the families of long work (the device walk, AutoEq, the
+//! virtual speakers' sets) stand on (docs/design/jobs.md).
 //!
 //! A request that starts long work asks a family's [`Jobs`] to [`Jobs::start`] it, and gets the
 //! job's id at once ([`Jobs::start_answer`] builds the answer); the work runs as a task the
-//! registry owns. Each change of the job goes out
-//! as a [`JobEvent`] to whoever [`Jobs::follow`]s, and a job is stopped by its id
-//! ([`Jobs::cancel`]) or, all of them, by the daemon's own stop ([`Jobs::stop_all`]).
+//! registry owns. Each change of the job goes out as a [`JobEvent`] to whoever
+//! [`Jobs::follow`]s, and a job is stopped by its id ([`Jobs::cancel`]) or, all of them, by the
+//! daemon's own stop ([`Jobs::stop_all`]).
 //!
-//! An event is a job's state, not a delta: a state may repeat (a subscriber that fell behind is
-//! given where the jobs stand again), so a reader keeps the last state of each id and never
-//! counts events.
+//! An event is a job's state, not a delta, and a job's result is part of its last state
+//! ([`JobState::Done`]). So a subscriber that comes late, reconnects or falls behind is given
+//! where the jobs stand: it holds nothing up, and it never counts events.
 //!
-//! The rules the mechanism keeps, whatever the family:
-//! - ids never repeat within a daemon run;
-//! - a job that finishes ends with a result the family defines (the value its work returns, which
-//!   rides in [`JobState::Done`]); it is part of the job's last state, so a subscriber that comes
-//!   late or reconnects reads it from there, and one larger than [`JOB_RESULT_MAX_BYTES`] ends the
-//!   job as failed instead;
-//! - a family's slot policy ([`Slots`]) bounds how many jobs run at once, and a start past it is
-//!   refused ([`Refusal::Busy`]), naming whose job is in the way;
-//! - the last state of the newest [`KEPT_FINISHED`] ended jobs, as many of them as fit in
-//!   [`REPLAY_BYTES_MAX`] (the newest one is always kept), and where each running job stands, is
-//!   what a subscriber that comes late reads first; a progress payload larger than
-//!   [`PROGRESS_MAX_BYTES`] is not sent, so a running job's last state is small too;
-//! - a subscriber that reads slowly loses events and is told where the jobs stand instead
-//!   ([`EVENT_BACKLOG`] each): it never holds a job or another subscriber up;
-//! - work that blocks (AutoEq's index load, download and fit) runs on a blocking thread that the
-//!   job's cancel is raced against: the job ends at once, the thread at its own timeouts or the
-//!   runtime's stop bound, and stopping waits only as long as the bound it is given.
-//!   [`JobCtx::blocking`] would add a stop flag for such work to check between its steps; no job
-//!   family uses it.
+//! Work that blocks (AutoEq's index load, download and fit) runs on a blocking thread that the
+//! job's cancel is raced against: the job ends at once, the thread at its own timeouts or the
+//! runtime's stop bound.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
 use std::panic::AssertUnwindSafe;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -185,25 +168,16 @@ impl JobError {
     }
 }
 
-/// The ask to stop, in the two forms work reads: a flag to look at between steps, and a future
-/// to wait on.
-#[derive(Clone, Default)]
-struct Stop {
-    flag: Arc<AtomicBool>,
-    token: CancellationToken,
-}
-
-impl Stop {
-    fn raise(&self) {
-        self.flag.store(true, Ordering::SeqCst);
-        self.token.cancel();
-    }
+/// `result`, what a job's work ended with, as the job's result.
+pub(super) fn result_json(result: impl serde::Serialize) -> Result<serde_json::Value, JobError> {
+    serde_json::to_value(result)
+        .map_err(|error| JobError::failed(error.to_string(), Reason::Internal))
 }
 
 /// What a job's work holds: its id, the way to say how it goes, and the ask to stop.
 pub(super) struct JobCtx {
     id: JobId,
-    stop: Stop,
+    stop: CancellationToken,
     shared: Arc<Shared>,
 }
 
@@ -233,28 +207,12 @@ impl JobCtx {
 
     /// Whether the job was asked to stop. Work looks between its steps.
     pub(super) fn stopped(&self) -> bool {
-        self.stop.flag.load(Ordering::SeqCst)
+        self.stop.is_cancelled()
     }
 
     /// Resolves once the job is asked to stop.
     pub(super) async fn cancelled(&self) {
-        self.stop.token.cancelled().await;
-    }
-
-    /// Run `work` on a blocking thread, handing it the stop flag to look at between its steps.
-    /// Dropping the future leaves the thread running to its next look at the flag.
-    #[allow(
-        dead_code,
-        reason = "no job family uses the stop flag (AutoEq's blocking threads end at their own timeouts); the tests use it"
-    )]
-    pub(super) async fn blocking<T: Send + 'static>(
-        &self,
-        work: impl FnOnce(&AtomicBool) -> T + Send + 'static,
-    ) -> Result<T, JobError> {
-        let flag = Arc::clone(&self.stop.flag);
-        tokio::task::spawn_blocking(move || work(&flag))
-            .await
-            .map_err(|_| JobError::failed("the job's work stopped unexpectedly", Reason::Internal))
+        self.stop.cancelled().await;
     }
 }
 
@@ -285,7 +243,7 @@ struct Running {
     origin: String,
     /// The last event of the job: where it stands for a subscriber that comes late.
     last: JobEvent,
-    stop: Stop,
+    stop: CancellationToken,
     task: tokio::task::AbortHandle,
 }
 
@@ -433,7 +391,7 @@ impl Jobs {
         }
         let id = inner.next;
         inner.next += 1;
-        let stop = Stop::default();
+        let stop = CancellationToken::new();
         let ctx = JobCtx {
             id,
             stop: stop.clone(),
@@ -482,7 +440,7 @@ impl Jobs {
     pub(super) fn cancel(&self, id: JobId) -> Result<(), NoSuchJob> {
         let inner = locked(&self.shared.inner);
         if let Some(job) = inner.running.get(&id) {
-            job.stop.raise();
+            job.stop.cancel();
             return Ok(());
         }
         match inner.finished.iter().any(|(event, _)| event.job == id) {
@@ -557,14 +515,13 @@ impl Jobs {
     /// Stop every job, as the daemon's own stop does: ask each to stop, refuse any later start,
     /// and wait for the jobs to end for no longer than `bound`. A job still running then is
     /// given up on (its task is aborted and it is reported cancelled); a thread of blocking
-    /// work it left runs to its next look at its stop flag on its own. Answers how many jobs
-    /// were given up on.
+    /// work it left runs to its own end. Answers how many jobs were given up on.
     pub(super) async fn stop_all(&self, bound: Duration) -> usize {
         {
             let mut inner = locked(&self.shared.inner);
             inner.stopping = true;
             for job in inner.running.values() {
-                job.stop.raise();
+                job.stop.cancel();
             }
         }
         let wait = async {

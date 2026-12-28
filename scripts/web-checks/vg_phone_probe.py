@@ -27,11 +27,10 @@ args = ap.parse_args()
 os.environ['SMOKE_WEB'] = os.path.abspath(args.web)
 sys.path.insert(0, HERE)
 import common  # noqa: E402
+from tally import BOOT  # noqa: E402
 
 if args.port:
     common.free_port = lambda: args.port
-BOOT = """import(new URL('assets/core/boot.js', document.baseURI)).then(async (m) => {
-  await m.mounted; window.__core = m.core; return m.core.theme.id; })"""
 D = '__core.theme.driver'
 
 res = {'compile_ms': [], 'first_draw_ms': []}

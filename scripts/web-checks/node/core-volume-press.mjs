@@ -7,7 +7,9 @@
 // is, or from a climb's target. Whatever the order, with the stream's readings up to 300 ms late, the
 // device is never louder than the presses made add up to from the other hand's level, and with no other
 // hand no press is lost: a drag ends where it was asked to, below three quarters and into the climb
-// above, and what is shown moves only its way. Run: node core-volume-press.mjs
+// above, and what is shown moves only its way. A `+` kept down is the same as so many taps, since this
+// device does not walk its volume (one that does: core-volume-held.mjs).
+// The random orders of `+` number 300 (`PRESS_RUNS=N` for more). Run: node core-volume-press.mjs
 import assert from 'node:assert/strict';
 import { createStore } from '../../../bins/svolderd/web/core/store.js';
 import { createVolumeActions } from '../../../bins/svolderd/web/core/volume-actions.js';
@@ -181,7 +183,8 @@ function room({
     shown,
     at,
     ask: (raw) => asker.ask(raw),
-    press: () => { made++; sum++; asker.nudge(1); },
+    /** A press of `+`: `held` for one that a button or a key kept down repeats. */
+    press: (held = false) => { made++; sum++; asker.nudge(1, undefined, held); },
     down: () => { sum--; asker.nudge(-1); },
     /** Another hand sets the device to `raw`: from then on only the presses the device had not taken
      * by then may raise it. */
@@ -503,6 +506,23 @@ await ok('a_level_asked_for_at_a_step_read_late_is_sent', async () => {
   r.at(95, () => { assert.deepEqual([r.level(), r.reading()], [60, 50]); r.ask(50); });
   await r.play(3000);
   assert.equal(r.level(), 50);
+});
+
+await ok('a_plus_kept_down_is_sent_as_taps_are_on_a_device_that_does_not_walk_climb_included', async () => {
+  for (const level of [20, 60, 70, 80]) {
+    for (const write of [25, 100, 400, 1500]) {
+      const [held, taps] = [true, false].map((kept) => {
+        const r = room({ level, write });
+        for (let i = 0; i < 30; i++) r.at(i === 0 ? 0 : 380 + i * 70, () => r.press(kept && i > 0));
+        return r;
+      });
+      await held.play(60_000);
+      await taps.play(60_000);
+      const said = `from ${level}, ${write} ms a write`;
+      assert.deepEqual([held.posts, held.track], [taps.posts, taps.track], said);
+      assert.equal(held.level(), Math.min(100, level + 30), said);
+    }
+  }
 });
 
 /** Numbers from 0 up to 1, the same for the same `seed`. */

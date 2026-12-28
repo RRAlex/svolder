@@ -2,23 +2,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! AutoEq in the daemon: the one service that reaches AutoEq's repository, and owns AutoEq's
-//! jobs.
+//! jobs (docs/design/autoeq.md).
 //!
-//! Placement rule: everything of this family lives here and in the module of the work it runs.
-//! [`Daemon`] holds the service in one field and routes `Request::AutoEq` to it
-//! in one line of `handle_from` and one of `stream`. The web and MCP reach the family through
-//! `Fleet::request` and `Fleet::stream` only: `Fleet` has no method per feature, and a stub
-//! answers each in one arm.
-//!
-//! The service owns AutoEq's job slots, [`JOBS`] at once, the shared state of the ops ([`core`]),
-//! serves the stream that follows its jobs, and is stopped first when the daemon stops. `search`
-//! and `upload` are plain requests; `preview` and `import` download a file, so they are jobs: the
+//! [`Daemon`] holds the service in one field and routes `Request::AutoEq` to it; the web and MCP
+//! reach it through `Fleet::request` and `Fleet::stream`. `search` and `upload` are plain
+//! requests; `preview` and `import` download a file, so they are jobs, [`JOBS`] at once: the
 //! request answers with the job's id and the result rides in the job's `done`. A front end tells
 //! whether a daemon has the ops by the feature `autoeq`.
 //!
-//! The repository the daemon reaches is the [`Client`] it is given ([`Daemon::with_autoeq`]):
-//! main reads `SVOLDER_AUTOEQ_URL` and the cache directory once, and a test hands in a loopback
-//! server's. A daemon given none answers every op that needs the repository with `internal`.
+//! The repository the daemon reaches is the [`Client`] it is given ([`Daemon::with_autoeq`]). A
+//! daemon given none answers every op that needs the repository with `internal`, so a test that
+//! gives none reaches nothing.
 //!
 //! - `core`: the index loaded one at a time, the downloaded corrections, the fits.
 //! - `search`: the search answer, grouped by headphone.
@@ -27,7 +21,6 @@ mod core;
 mod search;
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use futures::StreamExt;
 use futures::stream::BoxStream;
@@ -42,7 +35,7 @@ use svolder_profiles::tone::preset::{self, Imported, Preset};
 
 use self::core::{Core, Failure, Side};
 use super::Daemon;
-use super::jobs::{JobCtx, JobError, Jobs, Slots};
+use super::jobs::{JobCtx, JobError, Jobs, Slots, result_json};
 use crate::writer::Origin;
 
 /// How many AutoEq jobs run at once.
@@ -50,7 +43,7 @@ pub(super) const JOBS: usize = 4;
 
 /// AutoEq: its job slots and the state its ops share.
 pub(super) struct AutoEqService {
-    jobs: Jobs,
+    pub(super) jobs: Jobs,
     core: Arc<Core>,
 }
 
@@ -74,18 +67,6 @@ impl AutoEqService {
                 "that auto_eq op is not a stream",
             ))),
         }
-    }
-
-    /// Cancel AutoEq's jobs and wait for them no longer than `bound`; how many were given up
-    /// on.
-    pub(super) async fn shutdown(&self, bound: Duration) -> usize {
-        self.jobs.stop_all(bound).await
-    }
-
-    /// AutoEq's jobs, for the tests that start one.
-    #[cfg(test)]
-    pub(super) fn jobs(&self) -> &Jobs {
-        &self.jobs
     }
 }
 
@@ -216,7 +197,7 @@ impl Daemon {
                     };
                     Ok::<_, Failure>(AutoEqPreview { preview, compare })
                 };
-                raced(&ctx, work).await
+                result_json(raced(&ctx, work).await?)
             })
     }
 
@@ -263,16 +244,12 @@ impl Daemon {
                     }
                     Ok((named, imported, parsed.notes.len()))
                 };
-                let (named, imported, skipped) = tokio::select! {
-                    prepared = prepare => prepared.map_err(Failure::job)?,
-                    () = ctx.cancelled() => return Err(JobError::Cancelled),
-                };
+                let (named, imported, skipped) = raced(&ctx, prepare).await?;
                 let saved = daemon
                     .autoeq_save(&named, imported, skipped, force)
                     .await
                     .map_err(Failure::job)?;
-                serde_json::to_value(saved)
-                    .map_err(|error| JobError::failed(error.to_string(), Reason::Internal))
+                result_json(saved)
             })
     }
 
@@ -334,18 +311,15 @@ impl Daemon {
     }
 }
 
-/// Run a job's `work` until it ends or the job is asked to stop, and give its result as the
-/// job's.
-async fn raced<T: serde::Serialize>(
+/// Run a job's `work` until it ends or the job is asked to stop.
+async fn raced<T>(
     ctx: &JobCtx,
     work: impl std::future::Future<Output = Result<T, Failure>>,
-) -> Result<serde_json::Value, JobError> {
-    let done = tokio::select! {
-        done = work => done.map_err(Failure::job)?,
-        () = ctx.cancelled() => return Err(JobError::Cancelled),
-    };
-    serde_json::to_value(done)
-        .map_err(|error| JobError::failed(error.to_string(), Reason::Internal))
+) -> Result<T, JobError> {
+    tokio::select! {
+        done = work => done.map_err(Failure::job),
+        () = ctx.cancelled() => Err(JobError::Cancelled),
+    }
 }
 
 #[cfg(test)]

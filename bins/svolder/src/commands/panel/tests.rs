@@ -14,6 +14,7 @@ use svolder_profiles::Registry;
 use tokio::sync::mpsc;
 
 use super::*;
+use crate::test_support::globals;
 
 const BASE_MS: u64 = 1_000_000_000;
 
@@ -61,6 +62,7 @@ fn reading(id: &str, raw: u8) -> ValueObject {
         unit: None,
         heard_at_ms: None,
         kept: false,
+        on_way: None,
     }
 }
 
@@ -203,19 +205,11 @@ fn info(signal: Option<Signal>) -> DeviceInfo {
         name: "Bifrost 3".into(),
         unit: "0102030405060708".into(),
         product_id: 10,
-        product: None,
         firmware: 1,
         profile: "bifrost3".into(),
         connected: true,
-        stale: false,
-        retry_in_secs: None,
-        passphrase_note: None,
-        refused: false,
-        recalled: None,
         signal,
-        key_readings: Vec::new(),
-        adapter_hint: None,
-        unreachable: None,
+        ..DeviceInfo::default()
     }
 }
 
@@ -487,22 +481,12 @@ async fn a_suspend_cannot_keep_a_stale_signal_bright() {
     assert!(lines[1].0 <= DEVICES_EVERY, "{:?}", lines[1].0);
 }
 
-fn code_is(code: std::process::ExitCode, expected: u8) {
+fn code_is(done: Result<std::process::ExitCode, Failure>, expected: u8) {
+    let code = done.unwrap_or_else(Failure::report);
     assert_eq!(
         format!("{code:?}"),
         format!("{:?}", std::process::ExitCode::from(expected))
     );
-}
-
-/// The globals of a call that names `socket` and asks for `transport`.
-fn globals<'a>(socket: &'a str, transport: &'a str) -> Globals<'a> {
-    Globals {
-        transport,
-        adapter: None,
-        socket: Some(socket),
-        device: None,
-        verbose: false,
-    }
 }
 
 /// With a daemon stopped under it the real stream ends with exit 3 and the daemon's words, and
@@ -513,7 +497,7 @@ async fn the_daemon_stopping_ends_the_real_stream_with_exit_3() {
 
     let daemon = stub_daemon().await;
     let socket = daemon.socket.display().to_string();
-    let g = globals(&socket, "ble");
+    let g = globals("ble", Some(&socket));
     daemon.empty();
     let mut run = pin!(super::run(&g, true));
     tokio::select! {
@@ -535,7 +519,7 @@ async fn a_device_the_daemon_has_not_found_is_streamed_as_away() {
     let socket = daemon.socket.display().to_string();
     let g = Globals {
         device: Some("fake"),
-        ..globals(&socket, "auto")
+        ..globals("auto", Some(&socket))
     };
     let mut run = pin!(super::run(&g, true));
     tokio::select! {
@@ -560,7 +544,7 @@ async fn a_daemon_with_no_device_is_streamed_as_no_device() {
     let daemon = stub_daemon().await;
     daemon.empty();
     let socket = daemon.socket.display().to_string();
-    let g = globals(&socket, "auto");
+    let g = globals("auto", Some(&socket));
     let mut run = pin!(super::run(&g, true));
     tokio::select! {
         _ = &mut run => panic!("the stream ended for a daemon with no device"),
@@ -578,7 +562,7 @@ async fn several_devices_and_none_chosen_is_exit_2() {
 
     let daemon = stub_daemon().await;
     let socket = daemon.socket.display().to_string();
-    code_is(super::run(&globals(&socket, "auto"), true).await, 2);
+    code_is(super::run(&globals("auto", Some(&socket)), true).await, 2);
 }
 
 /// With no daemon on the socket the verb exits 3 and starts nothing, whatever `--transport` or
@@ -590,10 +574,13 @@ async fn no_daemon_is_exit_3_and_starts_nothing() {
     let none = SocketFile(fresh_socket());
     let nowhere = none.0.display().to_string();
     for transport in ["auto", "daemon", "ble", crate::backend::RUNNING] {
-        code_is(super::run(&globals(&nowhere, transport), true).await, 3);
+        code_is(
+            super::run(&globals(transport, Some(&nowhere)), true).await,
+            3,
+        );
     }
     assert!(!none.0.exists(), "no daemon was started");
-    code_is(super::run(&globals(&nowhere, "auto"), false).await, 1);
+    code_is(super::run(&globals("auto", Some(&nowhere)), false).await, 1);
 }
 
 /// A reader that goes away is noticed at the next look, with no change to write.
@@ -639,7 +626,7 @@ fn the_device_is_the_flags_else_the_configs_default() {
     };
     let g = |device| Globals {
         device,
-        ..globals("/x", "auto")
+        ..globals("auto", Some("/x"))
     };
     assert_eq!(super::selector(&g(Some("Desk")), &config), Some("Desk"));
     assert_eq!(super::selector(&g(None), &config), Some("Den"));

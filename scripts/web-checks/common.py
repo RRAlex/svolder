@@ -5,7 +5,11 @@ headless Firefox over geckodriver's W3C WebDriver HTTP. Profiles and copies of t
 under target/web-checks/ (both browsers are snaps and cannot see /tmp). Nothing here touches the
 user's browser, the installed binaries or ports 8737/8738. Env: SMOKE_WEB (the web dir to serve,
 default the tree's), SVOLDERD (a daemon binary, default target/debug/svolderd), SMOKE_EMBEDDED=1
-(serve the binary's own copies of the files)."""
+(serve the binary's own copies of the files).
+A `Daemon` takes `fleet=[(profile, name, udid)]` (more fake devices, each with its `[[device]]` block),
+reads its model (`model(name)`), writes through the web API (`post`) and can take its first device off
+the air on the check's own cue (`drop()`, through SVOLDER_FAKE_GONE_FILE: no clock, so a loaded machine
+cannot reorder it)."""
 import asyncio
 import atexit
 import base64

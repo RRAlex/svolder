@@ -54,8 +54,8 @@ const KEY_STEPS = {
 /**
  * The keys of a slider: arrows change it by one step (up and right more, down and left less),
  * Page Up and Page Down by ten, Home goes to the bottom. Only for keys pressed on an element of
- * `el` that `match` (a selector) names; others are left to the page. `step` and `home` are given
- * that element too.
+ * `el` that `match` (a selector) names; others are left to the page. `step(by, target, held)` and
+ * `home(target)` are given that element too; `held` says that the key is kept down and this is a repeat.
  */
 export function sliderKeys(el, {
   signal, match, step, home,
@@ -68,7 +68,7 @@ export function sliderKeys(el, {
       home(target);
     } else if (event.key in KEY_STEPS) {
       event.preventDefault();
-      step(KEY_STEPS[event.key], target);
+      step(KEY_STEPS[event.key], target, event.repeat);
     }
   }, { signal });
 }

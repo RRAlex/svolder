@@ -113,9 +113,9 @@ The rule below stands between a model and your amplifier. Set `max_volume_db` to
 - A gain or mode select that a profile marks as setting the output level (the Hati's and the Skoll's
   gain, the Saga 2's mode) asks when set to a higher value and allows a lower one; one whose present
   setting cannot be read asks.
-- Unmuting always asks, and is refused while the volume is above the cap. A device with no dB volume
-  (a fixed-output DAC, a phono stage, a power amp) asks too, saying the unmute lets sound through at
-  its full output. A volume the device has not reported yet is worded as such ("at a volume the
+- Unmuting always asks, and is refused while the volume is above the cap or on its way there. A
+  device with no dB volume (a fixed-output DAC, a phono stage, a power amp) asks too, saying the
+  unmute lets sound through at its full output. A volume the device has not reported yet is worded as such ("at a volume the
   device has not reported yet"), never as silence. An unreported volume never causes a refusal, with
   `max_volume_db` set or not: a volume set at or below the cap, an unmute and a power-on ask, in
   those words, and only a target above the cap is refused.
@@ -207,7 +207,9 @@ when one device is configured. Results are structured JSON.
   `unit` (the volume is in dB), the `values` a select accepts and the `range` of a level. A balance
   counts from its centre, as in MQTT: `0` centred, below 0 to the left, above to the right (-63 to
   63 on a DAC, -100 to 100 on a Freya 2). The keys are the ones `set_control` takes. A readout that
-  an `only_while` gates reads true only while its gate does, as in the TUI and MQTT.
+  an `only_while` gates reads true only while its gate does, as in the TUI and MQTT. A level that is
+  still on its way, as the volume of a Kara is for some seconds, has `on_its_way_to` with the `value`
+  and `display` it ends at: of a climb the end, not the next step.
 - `get_link_history` — `device`, `hours` (above 0, at most 24; 24 when left out); the Bluetooth
   link's transitions in that span, each with `connected`, `at_ms` and `seconds_ago`.
 - `list_presets` — `device`; the tone-control presets that fit its equalizer, each with `name`,
@@ -219,7 +221,8 @@ when one device is configured. Results are structured JSON.
   bands read). Any other device with no tone control is an error.
 - `set_control` (writes) — `device`, `key`, `value`, optional `confirm`; sets one control (a level
   as a number in its unit, a balance in steps from its centre, a toggle as `true` or `false`, a
-  select by name) and returns the reading the device confirmed. The volume rule applies: a rise of
+  select by name) and returns the reading the device confirmed, with `on_its_way_to` as in `get_state`
+  for a level that is not there yet. The volume rule applies: a rise of
   more than 6 dB, a higher gain or mode, an unmute and powering a device on (`power` set to true)
   ask first; powering off never does.
 - `load_preset` (writes) — `device`, `name`; recalls a preset onto the equalizer and returns how

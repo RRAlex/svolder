@@ -508,6 +508,34 @@ fn a_scene_without_tube_keys_reads_as_the_tube_unchanged() {
     assert_eq!(Config::load_from(&path).unwrap().scenes, config.scenes);
 }
 
+/// A value of the wrong shape in a scene's crossfeed is refused naming its key, what it takes and what
+/// is there, never a type of the program's own.
+#[test]
+fn a_wrong_shape_in_a_scenes_crossfeed_names_its_key() {
+    for (table, words) in [
+        (
+            "crossfeed = { model = 3 }",
+            "computer crossfeed: model must be ",
+        ),
+        (
+            "crossfeed = { model = \"moon\" }",
+            "computer crossfeed: model must be ",
+        ),
+        (
+            "crossfeed = { preset = 3 }",
+            "computer crossfeed: preset must be text in quotes, not a whole number",
+        ),
+    ] {
+        let got = parse_err(&format!(
+            "[[scene]]\nname = \"Desk\"\n[scene.computer]\neq_on = true\nname = \"x\"\npreamp = 0\nfilter = []\n{table}\n"
+        ));
+        assert!(got.contains(words), "{table}: {got}");
+        for inner in ["expected", "struct", "variant", "wanted", "`"] {
+            assert!(!got.contains(inner), "{table}: {got}");
+        }
+    }
+}
+
 /// A tube table that cannot be used is refused naming the scene and the table.
 #[test]
 fn a_bad_tube_table_names_itself() {

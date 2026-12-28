@@ -12,7 +12,7 @@ import {
   fixedEven, gainText, hzText, qText,
 } from '../../../core/words.js';
 import { curve } from './curve.js';
-import { attr, esc } from './html.js';
+import { attr, esc } from '../../../core/html.js';
 
 const MINUS = '−';
 

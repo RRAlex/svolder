@@ -11,6 +11,7 @@
 import { askExpiry, createVolumeAsker, noteReading } from '../../core/volume-ask.js';
 import { rawAt, showVolume } from './draw/volume.js';
 import { dragAlong, sliderKeys } from '../../core/gestures.js';
+import { keyClicks } from '../../core/repeat.js';
 
 const STEPS = '[data-act="volume-down"], [data-act="volume-up"]';
 
@@ -104,7 +105,7 @@ export function wireVolume({
   sliderKeys(box, {
     signal,
     match: '#sg-vtrack',
-    step: (delta) => nudge(delta),
+    step: (delta, _track, held) => nudge(delta, undefined, held),
     home() {
       const v = volume();
       if (v) ask(v.lo);
@@ -135,7 +136,7 @@ export function wireVolume({
     hold = core.repeat(event, {
       root: box,
       el: button,
-      step: (el) => nudge(el.dataset.act === 'volume-up' ? 1 : -1),
+      step: (el, held) => nudge(el.dataset.act === 'volume-up' ? 1 : -1, undefined, held),
       live: () => !inert() && !quiet(),
       leave: true,
       cap: Infinity,
@@ -153,13 +154,15 @@ export function wireVolume({
     if (event.target.closest?.(STEPS)) event.preventDefault();
   }, { signal });
 
+  const clicks = keyClicks();
+  box.addEventListener('keydown', clicks.note, { signal });
   box.addEventListener('click', (event) => {
     const word = event.target.closest?.('[data-act]');
     if (!word || !word.closest('#sg-volume')) return;
     const v = volume();
     // A press of the pointer stepped already (above); a click with no pointer is a key: one step.
     if (word.matches(STEPS)) {
-      if (event.detail === 0) nudge(word.dataset.act === 'volume-up' ? 1 : -1);
+      if (event.detail === 0) nudge(word.dataset.act === 'volume-up' ? 1 : -1, undefined, clicks.held(event));
     } else if (word.dataset.act === 'mute' && v) {
       const value = !v.muted;
       act.act('mute', value, (actions) => actions.setControl(word.dataset.key, { value }))

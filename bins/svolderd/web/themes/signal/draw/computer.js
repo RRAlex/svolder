@@ -16,7 +16,7 @@ import {
   CHAIN, COMPUTER, POINTS, SHELF, WORDS, rateWords,
 } from '../words.js';
 import { chip } from './choices.js';
-import { esc } from './esc.js';
+import { esc } from '../../../core/html.js';
 import { VIEW_HEIGHT, VIEW_WIDTH, plot } from './tone.js';
 import { vuArea } from './vu.js';
 import { button } from './word.js';

@@ -183,15 +183,7 @@ impl App {
         if !self.ld_shown() {
             return;
         }
-        let from = self.cursor_id();
-        if self.screen == Screen::Device {
-            self.frame_flags.pane_changed |= self.pane != super::Pane::Tone;
-            self.pane = super::Pane::Tone;
-        }
-        self.tone.xf_line = None;
-        self.tone.plays = None;
-        self.tone.row = ToneRow::Ld(row);
-        self.cursor_moved(from);
+        self.focus_stage_row(ToneRow::Ld(row));
     }
 
     /// A click on `row` of the section (`step` 0: it is focused), or on its `‹` or `›`, or the
@@ -269,13 +261,8 @@ impl App {
 
     /// Step the strength or the reference one of the view's steps: nothing at either end.
     pub(crate) fn ld_value_step(&mut self, row: Ld, dir: i64) -> Vec<Intent> {
-        let Some(view) = self.loudness_view() else {
+        let Some((range, now)) = self.ld_range(row) else {
             return Vec::new();
-        };
-        let (range, now) = match row {
-            Ld::On => return Vec::new(),
-            Ld::Strength => (view.ranges.strength_pct, view.strength_pct),
-            Ld::Reference => (view.ranges.reference_pct, view.reference_pct),
         };
         let next = range.snap(now + range.step * dir.signum() as f64);
         if (next - now).abs() < range.step / 2.0 {

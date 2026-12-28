@@ -1,28 +1,20 @@
 /* SPDX-FileCopyrightText: 2026 the svolder authors */
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 // The hands on the shelf's controls: a band's value stepped with `−` and `+` or typed (Enter writes
-// it, Escape puts the old one back), the loudness strength's two steppers, a switch, a choice's
-// chips and the list a longer one opens, and a scale dragged, stepped with the keys or sent to its
-// centre by a tap on its value. Every write goes through `core.actions` and is logged by `act`; a
-// scale writes the step under the hand at once, newest wins (one write in flight, the latest
-// waiting). A viewer who may not write taps the same words and the core says why nothing happens.
+// it, Escape puts the old one back) and the loudness strength's two steppers; the switches, the
+// choices and the scales are the core's (core/control-hands.js). Every write goes through
+// `core.actions`. A viewer who may not write taps the same words and the core says why nothing happens.
 //
 // The shelf is held while a value is being typed, while a list is open and while a scale is in
 // hand (a drag, a burst of keys, the write still to be answered), so a change from elsewhere does
 // not move what is under the hand: it is drawn from the newest model once the hand is away.
 
-import { rawAt } from './draw/volume.js';
-import { dragAlong, sliderKeys } from '../../core/gestures.js';
-import { stepWords } from '../../core/words.js';
-import { closeList, closeOf, openList } from './lists.js';
+import { createControlHands } from '../../core/control-hands.js';
+import { openList } from './lists.js';
 import { placeOpen } from './place.js';
 
 /** The shelf's steppers a long press repeats: a band's value and the loudness strength. */
 const STEPPERS = '[data-act="band"][data-step], [data-act="loudness"][data-step]';
-
-/** How long after the last key or move a scale is let go, so the echo of the last write lands
- * before the shelf is drawn again (ms). */
-const LET_GO_MS = 250;
 
 /** Wire the shelf's controls in `root` until `signal` aborts; `keep` is the shelf's count of holds and
  * `release()` gives one back once the press that closed a list is over
@@ -32,12 +24,9 @@ export function wireControls({
 }) {
   const box = root.querySelector('#sg-shelf');
   const { BAND_PARAM } = core.eq.bands;
-  const controlOf = (key) => (view.device()?.controls ?? []).find((c) => c.key === key);
-  const inert = () => Boolean(view.device()?.inert);
-
-  /** Write `body` to control `key` for `value`, logged, to `device` (the one shown now unless said). */
-  const write = (key, value, body, device = view.target()) => act.act(`control:${key}`, value,
-    (a) => a.setControl(key, body, { device })).catch(() => {});
+  const hands = createControlHands({
+    core, act, keep, release, openList, signal, device: () => view.device(), target: () => view.target(),
+  });
 
   // ---- a value typed ----
   let typing = null;
@@ -71,122 +60,12 @@ export function wireControls({
     }
   }, { signal });
 
-  // ---- a scale in hand ----
-  let pending = Promise.resolve();
-  const hand = keep.hand({ pending: () => pending, ms: LET_GO_MS });
-  signal.addEventListener('abort', () => hand.stop(), { once: true });
-
-  /** One write in flight per scale of a device, the latest waiting, each to the device the scale was
-   * shown for; `pending` is the write now in flight. */
-  const writers = new Map();
-  function send(key, raw) {
-    const device = view.target();
-    const id = `${device}|${key}`;
-    let w = writers.get(id);
-    if (!w) {
-      w = { busy: null, next: null };
-      writers.set(id, w);
-    }
-    if (w.busy) {
-      w.next = raw;
-      return;
-    }
-    w.busy = (async () => {
-      let now = raw;
-      while (now !== null && !signal.aborted) {
-        w.next = null;
-        await write(key, now, { raw: now }, device);
-        now = w.next;
-      }
-      w.busy = null;
-    })();
-    pending = w.busy;
-  }
-
-  /** The step the scale shows now. */
-  const shownRaw = (scale) => Number(scale.getAttribute('aria-valuenow'));
-
-  /** Show step `raw` on the scale of `c` at once: its knob, its words and its value. */
-  function show(scale, c, raw) {
-    const knob = scale.querySelector('.sg-sknob')
-      ?? scale.appendChild(Object.assign(scale.ownerDocument.createElement('span'),
-        { className: 'sg-sknob' }));
-    knob.dataset.at = ((raw - c.lo) / (c.hi - c.lo)).toFixed(5);
-    placeOpen(scale);
-    // The device's own words for the step where it gave them, the number where it did not.
-    const text = stepWords(c, raw);
-    scale.setAttribute('aria-valuenow', String(raw));
-    scale.setAttribute('aria-valuetext', text);
-    const word = scale.closest('.sg-level')?.querySelector('.sg-sval');
-    if (word) word.textContent = text;
-  }
-
-  /** Ask for step `raw` of the scale's control: held to the range, shown, sent; a viewer who may
-   * not write is told by the core and nothing moves. */
-  function ask(scale, raw) {
-    const c = controlOf(scale.dataset.key);
-    if (!c || typeof c.raw !== 'number') return;
-    const step = Math.min(c.hi, Math.max(c.lo, Math.round(raw)));
-    if (inert()) {
-      core.actions.setControl(c.key, { raw: step }, { device: view.target() });
-      return;
-    }
-    if (step === shownRaw(scale)) return;
-    hand.grip();
-    show(scale, c, step);
-    send(c.key, step);
-  }
-
-  let gripped = null;
-  dragAlong(box, {
-    signal,
-    pick: (event) => event.target.closest?.('.sg-scale'),
-    onStart(at, event) {
-      const scale = event.target.closest('.sg-scale');
-      const c = controlOf(scale.dataset.key);
-      gripped = null;
-      if (!c || typeof c.raw !== 'number') return;
-      if (inert()) {
-        ask(scale, rawAt(c, at));
-        return;
-      }
-      gripped = { scale, c };
-      scale.focus({ preventScroll: true });
-      ask(scale, rawAt(c, at));
-    },
-    onMove(at) {
-      if (gripped) ask(gripped.scale, rawAt(gripped.c, at));
-    },
-    onEnd() {
-      if (!gripped) return;
-      gripped = null;
-      hand.letGo();
-    },
+  const letGo = hands.scales({
+    box, match: '.sg-scale', knob: 'sg-sknob', place: placeOpen, row: '.sg-level', words: '.sg-sval',
   });
-
-  sliderKeys(box, {
-    signal,
-    match: '.sg-scale',
-    step(delta, scale) {
-      if (Number.isNaN(shownRaw(scale))) return;
-      ask(scale, shownRaw(scale) + delta);
-      hand.letGo();
-    },
-    home(scale) {
-      const c = controlOf(scale.dataset.key);
-      if (!c) return;
-      ask(scale, typeof c.centre === 'number' ? c.centre : c.lo);
-      hand.letGo();
-    },
-  });
-
-  // Another device is shown, or another hop chosen: a list is closed, the scale in hand is let go,
-  // the writes waiting for the old device are dropped.
+  // Another device is shown, or another hop chosen.
   const away = () => {
-    closeList();
-    for (const w of writers.values()) w.next = null;
-    hand.forget();
-    gripped = null;
+    letGo();
     typing = null;
     keep.reset();
   };
@@ -194,9 +73,6 @@ export function wireControls({
   live.onChoice(away);
 
   // ---- the words ----
-  /** The option of choice `c` that is current, for a tap that cannot write. */
-  const currentOption = (c) => c.options?.find((o) => o.on) ?? c.options?.[0];
-
   /** One step of the stepper `el`: a band's value or the loudness strength. */
   function stepOnce(el) {
     if (el.dataset.act === 'band') {
@@ -245,45 +121,11 @@ export function wireControls({
     const el = event.target.closest?.('[data-act]');
     // the input under the band table is the tone wiring's (tone-wire.js)
     if (!el || el.closest('#sg-choices')) return;
-    const what = el.dataset.act;
     if (el.matches(STEPPERS)) {
       // A press of the pointer stepped already; a click with no pointer is a key: one step.
       if (event.detail === 0) stepOnce(el);
       return;
     }
-    if (what === 'power' || what === 'power-toggle') {
-      const p = view.device()?.power;
-      const target = what === 'power' ? p : (p?.toggles ?? []).find((t) => t.key === el.dataset.key);
-      if (target?.json) write(el.dataset.key, target.on !== true, JSON.parse(target.json));
-      return;
-    }
-    const c = controlOf(el.dataset.key);
-    if (!c) return;
-    if (what === 'choice') {
-      const option = c.options?.find((o) => o.label === el.dataset.value);
-      if (option) write(c.key, option.label, JSON.parse(option.json));
-    } else if (what === 'toggle') {
-      write(c.key, c.on !== true, JSON.parse(c.json));
-    } else if (what === 'centre') {
-      if (typeof c.centre === 'number') write(c.key, c.centre, { raw: c.centre });
-    } else if (what === 'choice-list') {
-      if (inert()) {
-        const option = currentOption(c);
-        if (option) write(c.key, option.label, JSON.parse(option.json));
-        return;
-      }
-      if (closeOf(el)) return;
-      keep.around(() => openList({
-        opener: el,
-        label: c.label,
-        options: (c.options ?? []).map((o) => ({ value: o.label, text: o.label, on: o.on })),
-        choose(label) {
-          const option = c.options.find((o) => o.label === label);
-          if (option) write(c.key, option.label, JSON.parse(option.json));
-        },
-        signal,
-        onClose: release,
-      }));
-    }
+    hands.press(el);
   }, { signal });
 }

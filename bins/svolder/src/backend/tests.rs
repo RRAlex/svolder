@@ -2,19 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::*;
+use crate::test_support::globals;
 use svolder_profiles::ProfileError;
-
-/// Everything a device verb needs, for a case that only cares about `--transport` and
-/// `--socket`.
-fn globals<'a>(transport: &'a str, socket: Option<&'a str>) -> Globals<'a> {
-    Globals {
-        transport,
-        adapter: None,
-        socket,
-        device: None,
-        verbose: false,
-    }
-}
 
 /// A unique socket path for this case, inside a directory of the case's own that is
 /// removed with the socket in it when the case lets go of the directory, however it ends.

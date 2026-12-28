@@ -10,20 +10,13 @@ use serde_json::json;
 use svolder_ipc::{ColorDepth, TuiConfig};
 
 use super::*;
-use crate::tui::render;
-use crate::tui::test_support::{app_showing, hear, mouse_at, theme_for, vo};
+use crate::tui::test_support::{Drawn, app_showing, drawn_in, hear, mouse_at, theme_for, vo};
 use crate::tui::theme::Theme;
 
 /// One frame of `app` at 80×24 in `theme`: the cells, and where it put what.
 fn drawn(app: &App, theme: &Theme) -> (Buffer, HitMap) {
-    let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("a test terminal opens");
-    let mut hits = HitMap::default();
-    terminal
-        .draw(|frame| {
-            render::draw(frame, app, theme, &mut hits);
-        })
-        .expect("the frame draws");
-    (terminal.backend().buffer().clone(), hits)
+    let Drawn { buffer, hits, .. } = drawn_in(app, (80, 24), theme);
+    (buffer, hits)
 }
 
 /// The hits of the default frame of `app`.
@@ -469,12 +462,7 @@ fn the_tooltip_and_the_toast_are_both_reported_on_one_frame() {
         since: Instant::now(),
         shown: true,
     });
-    let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("a test terminal opens");
-    let mut hits = HitMap::default();
-    let mut areas = render::FrameAreas::default();
-    terminal
-        .draw(|frame| areas = render::draw(frame, &app, &Theme::new(false), &mut hits))
-        .expect("the frame draws");
+    let areas = drawn_in(&app, (80, 24), &Theme::new(false)).areas;
     assert!(areas.toast.is_some());
     let rect = areas.tooltip.expect("the tooltip");
     assert_eq!(rect.y, mark.1 + 1);
@@ -486,24 +474,11 @@ fn a_shown_tooltip_is_drawn_and_reported() {
     let hits = hits_of(&app);
     let at = cell_of(&hits, Hit::Tab(Screen::Tone));
     assert!(rest(&mut app, &hits, at, Instant::now(), DELAY));
-    let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("a test terminal opens");
-    let mut hits = HitMap::default();
-    let mut areas = render::FrameAreas::default();
-    terminal
-        .draw(|frame| areas = render::draw(frame, &app, &Theme::new(false), &mut hits))
-        .expect("the frame draws");
+    let Drawn { buffer, areas, .. } = drawn_in(&app, (80, 24), &Theme::new(false));
     let rect = areas.tooltip.expect("the tooltip's box is reported");
     assert_eq!(rect.y, at.1 + 1);
     let row: String = (rect.x..rect.right())
-        .map(|x| {
-            terminal
-                .backend()
-                .buffer()
-                .cell((x, rect.y))
-                .expect("cell")
-                .symbol()
-                .to_string()
-        })
+        .map(|x| buffer.cell((x, rect.y)).expect("cell").symbol().to_string())
         .collect();
     assert_eq!(row.trim(), "EQ · the tone control · e");
 }
@@ -873,15 +848,7 @@ fn a_drawn_tooltip_never_meets_the_toast_and_goes_above_where_it_must() {
                     since: Instant::now(),
                     shown: true,
                 });
-                let mut terminal =
-                    Terminal::new(TestBackend::new(80, 24)).expect("a test terminal opens");
-                let mut drawn = HitMap::default();
-                let mut areas = render::FrameAreas::default();
-                terminal
-                    .draw(|frame| {
-                        areas = render::draw(frame, &app, &Theme::new(false), &mut drawn);
-                    })
-                    .expect("the frame draws");
+                let areas = drawn_in(&app, (80, 24), &Theme::new(false)).areas;
                 if let Some(rect) = areas.tooltip {
                     assert!(!rect.intersects(toast), "({x}, {y}) meets the toast");
                     if wanted.intersects(toast) {

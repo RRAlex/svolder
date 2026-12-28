@@ -29,6 +29,18 @@ pub enum ProfileError {
     /// The profile names a family this crate does not recognise.
     #[error("profile {0}: unknown family {1} (expected dac, amp or preamp)")]
     Family(String, String),
+    /// A time the profile names is longer than svolder would wait, or below zero.
+    #[error("profile {profile}, {key} {value}: must be from 0 to {most} milliseconds")]
+    Millis {
+        /// The profile that names it.
+        profile: String,
+        /// The key.
+        key: &'static str,
+        /// The time as written.
+        value: i64,
+        /// The longest it may be.
+        most: u16,
+    },
     /// The profile's `firmware_subsystems` list cannot be asked.
     #[error("profile {profile}, firmware_subsystems {value:?}: {reason}")]
     FirmwareSubsystems {

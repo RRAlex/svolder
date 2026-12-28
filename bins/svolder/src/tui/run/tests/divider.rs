@@ -26,23 +26,12 @@ fn left(kind: fn(MouseButton) -> MouseEventKind, column: u16, row: u16) -> io::R
 async fn saved_after(script: Vec<io::Result<Event>>) -> (Option<f64>, std::path::PathBuf) {
     let (backend, _gate, mut app) = fake(SHORT_DEADLINE).await;
     app.mouse = true;
-    let (recorder, _frames) = Recorder::new(WIDE.0, WIDE.1);
-    let mut terminal = Terminal::new(recorder).expect("a test terminal opens");
-    let mut mouse = SpyMouse::default();
-    let look = look();
-    let path = look.path().to_path_buf();
+    let rig = Rig::new(WIDE);
+    let path = rig.look.path().to_path_buf();
 
-    let end = event_loop(LoopParts {
-        opener: &opener_over(never_opens()),
-        adder: &nothing_to_add(),
-        watching: watching(backend, app, None),
-        terminal: &mut terminal,
-        events: stream::iter(script),
-        mouse: &mut mouse,
-        title: &mut title(),
-        look,
-    })
-    .await;
+    let Ran { end, .. } = rig
+        .run_alone(watching(backend, app, None), stream::iter(script))
+        .await;
     assert_eq!(end.code, 0, "{:?}", end.why);
     end.watching.close().await;
     let text = std::fs::read_to_string(&path).unwrap_or_default();

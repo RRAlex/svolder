@@ -5,7 +5,9 @@
 // theme's real view shape, one ask (the Home key) and one nudge (an arrow key, the `−` button) each
 // reaching the core's `setVolume`. Paper's view has a getter-only `now`: the asker must not write
 // into a view. A drag of Paper's needle and Signal's knob goes through the core's real actions as
-// well, to what is posted. Run: node core-volume-wires.mjs
+// well, to what is posted. Each hand that can keep a `+` down says so to the asker: before a device that
+// walks its volume it stops 2 steps ahead, and a tap, the wheel and a `−` never do.
+// Run: node core-volume-wires.mjs
 import assert from 'node:assert/strict';
 import { page as domPage } from './dom.mjs';
 import { DAC, computerRig } from './nightdrive-rig.mjs';
@@ -24,6 +26,7 @@ const { wireVolume: wireSignal } = await import('../../../bins/svolderd/web/them
 const { wireDash } = await import('../../../bins/svolderd/web/themes/nightdrive/dash-wire.js');
 const { ember } = await import('../../../bins/svolderd/web/themes/ember/bind.js');
 await import('../../../bins/svolderd/web/themes/ember/knob.js');
+const { PARTS } = await import('../../../bins/svolderd/web/themes/ember/draw/parts.js');
 const { ASK_MS } = await import('../../../bins/svolderd/web/core/volume-ask.js');
 const { createActions } = await import('../../../bins/svolderd/web/core/actions.js');
 const { createStore } = await import('../../../bins/svolderd/web/core/store.js');
@@ -123,13 +126,14 @@ function answers() {
   };
 }
 
-/** Night drive's dash over the rig's real store; `clock` is performance.now. */
-function dashOn(raw) {
+/** Night drive's dash over the rig's real store, its volume at `raw` with `more`; `clock` is
+ * performance.now. */
+function dashOn(raw, more = {}) {
   const { window: w, document: d } = domPage(
     '<div id="nightdrive"><span id="nd-switch"></span><div id="nd-dash"></div></div>',
   );
   Object.assign(globalThis, { document: d, window: w });
-  const volume = { ...level(raw), text: `${raw}`, unit: 'dB', mute: 'mute' };
+  const volume = { ...level(raw, more), text: `${raw}`, unit: 'dB', mute: 'mute' };
   const rig = computerRig({ device: { ...DAC, volume }, side: 'device' });
   const sent = [];
   const froms = [];
@@ -153,7 +157,7 @@ function dashOn(raw) {
   wired.draw(rig.store.page());
   const press = (act) => d.querySelector(`[data-act="${act}"]`).click();
   return {
-    sent, froms, view, press, land, stop: () => control.abort(), core: rig.core,
+    sent, froms, view, press, land, stop: () => control.abort(), core: rig.core, doc: d, window: w,
   };
 }
 
@@ -556,5 +560,145 @@ for (const [name, wire, more] of [
     }
   });
 }
+
+// ---- a `+` kept down before a device that walks its volume ----
+
+/** What a hand on the button `el` of `window` does to the volume, by the real wire: `button(by, held)` is a
+ * press of the pointer, or a step the core's repeat takes after one, and `enter(by, held)` a press of Enter,
+ * or one the system repeats, with the click a browser makes of it. `el(by)` gives the button. */
+function onButtons(core, window, el) {
+  let step = null;
+  core.repeat = (_event, options) => { step = options.step; step(options.el, false); return { end() {} }; };
+  return {
+    button(by, held) {
+      if (held) step(el(by), true);
+      else {
+        el(by).dispatchEvent(Object.assign(new window.MouseEvent('pointerdown', {
+          bubbles: true, cancelable: true, button: 0,
+        }), { isPrimary: true, pointerId: 1, pointerType: 'mouse' }));
+      }
+    },
+    enter(by, held) {
+      el(by).dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', repeat: held, bubbles: true, cancelable: true }));
+      el(by).dispatchEvent(new window.MouseEvent('click', { bubbles: true, detail: 0 }));
+    },
+  };
+}
+
+/** Each theme's hands on a volume at 40 that says `more`, its writes never answered: `sent()` is the steps
+ * asked of the core, and every other entry a hand, `(by, held)`. */
+const kept = {
+  paper: (more) => sliderHands(wirePaper, 'p-volume', more),
+  signal: (more) => sliderHands(wireSignal, 'sg-open', more, { keep: { take() {}, drop() {} } }),
+  night_drive: (more) => {
+    const r = dashOn(40, more);
+    const hands = onButtons(r.core, r.window, (by) => r.doc.querySelector(`[data-act="volume-${by > 0 ? 'up' : 'down'}"]`));
+    return { sent: () => r.sent, stop: r.stop, hands };
+  },
+  ember: (more) => {
+    const sent = [];
+    const mount = new AbortController();
+    Object.assign(globalThis, { document: dom.document, window: dom.window });
+    ember.signal = mount.signal;
+    ember.core = {
+      actions: { setVolume: (step) => { sent.push(step); return new Promise(() => {}); }, canWrite: () => true },
+      model: { shown: () => 'dac', part: () => null },
+      climb: { cancel() {}, paint() {} },
+    };
+    const text = (raw) => `${raw} dB`;
+    const texts = Array.from({ length: 101 }, (_, raw) => text(raw));
+    const box = dom.document.createElement('div');
+    box.innerHTML = PARTS.volume({
+      inert: false,
+      volume: {
+        ...level(40), key: 'volume', mute: 'mute', text: text(40), target_text: null, silence: true, risk: null,
+        texts, db: texts.map((_, raw) => raw), marks: [], readout: '40', unit: 'dB', sub: null, notes: [],
+        room: false, aria: text(40), ...more,
+      },
+    }, {});
+    dom.document.body.append(box);
+    const knob = box.querySelector('sv-knob');
+    const dial = knob.querySelector('svg.dial');
+    const hands = onButtons(ember.core, dom.window, (by) => knob.querySelector(`.step[data-step="${by}"]`));
+    const key = (name) => (by, held) => dial.dispatchEvent(
+      new dom.window.KeyboardEvent('keydown', { key: name[by > 0 ? 0 : 1], repeat: held, bubbles: true }),
+    );
+    return {
+      sent: () => sent,
+      stop: () => { box.remove(); ember.signal = null; mount.abort(); },
+      hands: { ...hands, key: key(['ArrowUp', 'ArrowDown']), page_key: (by, held) => knob.step(by, held) },
+      wheel: (by) => dial.dispatchEvent(new dom.window.WheelEvent('wheel', { deltaY: -100 * by, bubbles: true, cancelable: true })),
+    };
+  },
+};
+
+/** Paper's or Signal's wire over a real `−` and `+` and the slider's element, in the box `id`. */
+function sliderHands(wire, id, more, extra = {}) {
+  const box = dom.document.createElement('div');
+  box.id = id;
+  box.innerHTML = '<div id="sg-volume"><div id="p-ruler"><div id="p-needle" tabindex="0"></div></div>'
+    + '<div id="sg-vtrack" tabindex="0"></div><button id="minus" data-act="volume-down">−</button>'
+    + '<button id="plus" data-act="volume-up">+</button></div>';
+  dom.document.body.append(box);
+  const { core, act, live, sent } = stubCore(level(40, more));
+  const steps = () => sent.map(([step]) => step);
+  core.actions.setVolume = (step, o) => { sent.push([step, o.device]); return new Promise(() => {}); };
+  const [minus, plus, slider] = ['#minus', '#plus', id === 'p-volume' ? '#p-needle' : '#sg-vtrack']
+    .map((selector) => box.querySelector(selector));
+  // the wire finds no drawing to bring up to date: the steps alone are looked at
+  box.querySelector = () => null;
+  const hands = onButtons(core, dom.window, (by) => (by > 0 ? plus : minus));
+  const control = new AbortController();
+  const view = { asked: null, get now() { return Date.now(); }, state: 'open' };
+  wire({ root: { querySelector: () => box }, core, live, act, view, signal: control.signal, ...extra });
+  // Paper's buttons step on a click alone: a pointer kept down on one is one step
+  if (id === 'p-volume') delete hands.button;
+  return {
+    sent: steps,
+    stop: () => { control.abort(); box.remove(); },
+    hands: {
+      ...hands,
+      key: (by, held) => slider.dispatchEvent(new dom.window.KeyboardEvent('keydown', {
+        key: by > 0 ? 'ArrowUp' : 'ArrowDown', repeat: held, bubbles: true, cancelable: true,
+      })),
+    },
+  };
+}
+
+const WALKS = { walk_step_ms: 300 };
+for (const [name, make] of Object.entries(kept)) {
+  const names = (() => { const r = make(WALKS); r.stop(); return Object.keys(r.hands); })();
+  for (const hand of names) {
+    await ok(`${name}_a_plus_kept_down_by_${hand}_stops_2_steps_ahead_of_a_device_that_walks`, async () => {
+      const steps = async (more, by, held) => {
+        const r = make(more);
+        try {
+          r.hands[hand](by, false);
+          for (let i = 0; i < 6; i++) r.hands[hand](by, held);
+          await tick();
+          return r.sent();
+        } finally {
+          r.stop();
+        }
+      };
+      const every = (by) => [1, 2, 3, 4, 5, 6, 7].map((i) => 40 + i * by);
+      assert.deepEqual(await steps(WALKS, 1, true), [41, 42], '+');
+      assert.deepEqual(await steps(WALKS, 1, false), every(1), 'taps');
+      assert.deepEqual(await steps(WALKS, -1, true), every(-1), 'a − kept down');
+      assert.deepEqual(await steps({}, 1, true), every(1), 'a device that does not walk');
+    });
+  }
+}
+
+await ok('ember_five_notches_of_the_wheel_are_five_steps_also_on_a_device_that_walks', async () => {
+  const r = kept.ember(WALKS);
+  try {
+    for (let i = 0; i < 5; i++) r.wheel(1);
+    await tick();
+    assert.deepEqual(r.sent(), [41, 42, 43, 44, 45]);
+  } finally {
+    r.stop();
+  }
+});
 
 console.log(`${n} core-volume-wires checks passed`);

@@ -39,27 +39,16 @@ import sys
 import time
 
 import common
+from tally import check, done, poller
+from computer_base import COMPUTER, FLEET
 
 os.environ.setdefault('SVOLDER_FAKE_COMPUTER_VOLUME', '42')
 
 browser = sys.argv[1] if len(sys.argv) > 1 else 'chromium'
 # the cases to run (their `one(...)` names), after the browser's; none runs them all (mutate_paper.py's)
 ONLY = set(sys.argv[2:])
-fails = []
-passed = 0
-t0 = time.time()
 SHOTS = f'{common.REPO}/target/web-shots/paper'
 os.makedirs(SHOTS, exist_ok=True)
-
-
-def check(name, cond, detail=''):
-    global passed
-    if cond:
-        passed += 1
-        print('ok  ', name)
-    else:
-        fails.append(name)
-        print('FAIL', name, detail)
 
 
 # every write the page posts, with the status the daemon answered
@@ -69,9 +58,9 @@ HOOK = ("window.__posts = []; const f = window.fetch; window.fetch = (...a) => {
         " return f(...a).then((r) => { entry[2] = r.status; return r; }); };")
 BOOT = """import(new URL('assets/core/boot.js', document.baseURI)).then(async (m) => {
   await m.mounted; await document.fonts.ready; window.__core = m.core; return m.core.theme.id; })"""
-COMPUTER = '__core.model.page().host?.computer'
+
+
 PENCIL = {'light': 'rgb(179, 38, 30)', 'dark': 'rgb(242, 120, 107)'}
-FLEET = [('fake-amp', 'Amp', '1112131415161718')]
 
 
 def make(size=(1280, 900)):
@@ -86,13 +75,7 @@ def errors(b):
             and 'status of 401' not in e]
 
 
-def poll(read, secs=6.0):
-    got = read()
-    end = time.time() + secs
-    while not got and time.time() < end:
-        time.sleep(0.1)
-        got = read()
-    return got
+poll = poller(6.0)
 
 
 def load(b, d, side=None):
@@ -949,6 +932,8 @@ def both(b, d):
     sent = [p for p in posts(b) if p[0] == 'api/v1/host/eq/preset']
     check(f'{name}: no sends nothing more and says nothing', len(sent) == 1 and sent[0][2] == 409
           and b.page("document.querySelectorAll('#toasts .toast').length") == 0, sent)
+    on_word = "document.activeElement === document.querySelector('[data-act=\"c-preset\"][data-name=\"Warm\"]')"
+    check(f'{name}: the focus is on the preset after no', b.page(on_word) is True, b.page('document.activeElement?.id'))
     click(b, '[data-act="c-preset"][data-name="Warm"]')
     poll(lambda: b.page("!!document.querySelector('#p-presets .p-askbox')"))
     b.page("document.querySelector('#p-presets [data-answer=\"apply\"]').click()")
@@ -958,6 +943,8 @@ def both(b, d):
     poll(lambda: 'Warm' not in (playing() or '') and b.page(f'{COMPUTER}.eq.preset') == 'Warm')
     status_line = ' '.join((text(b, '#p-presets .p-status') or '').split())
     check(f'{name}: the presets say Warm is on', status_line == 'Warm is on.', status_line)
+    check(f'{name}: the focus is on the preset after yes, the write and the redraw', poll(lambda: b.page(on_word)) is True,
+          b.page('document.activeElement?.id'))
 
 
 def amp_page(b, d):
@@ -1118,5 +1105,4 @@ one('the_same_preset_on_both_asks_and_yes_flattens_the_dac', both)
 one('the_amp_page_flips_to_the_computer_with_the_dac_parts', amp_page, fleet=FLEET, env={'SVOLDER_FAKE_SIGNAL': '1'})
 one('the_computer_side_fits_a_phone', phone)
 still_run()
-print(f'computer_paper.py {browser}: {passed} passed, {len(fails)} failed in {time.time() - t0:.0f} s')
-sys.exit(1 if fails else 0)
+done(f'computer_paper.py {browser}')

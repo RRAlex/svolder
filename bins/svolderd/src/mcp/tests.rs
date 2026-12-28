@@ -46,7 +46,7 @@ fn config() -> McpConfig {
 
 /// Start a server over [`TOKEN`] and say where it listens.
 fn serve(config: &McpConfig) -> (McpServer, SocketAddr) {
-    let auth = Arc::new(TokenAuth::new(TOKEN));
+    let auth = Arc::new(Key::for_test(TOKEN));
     let server = McpServer::start_with(config, auth.clone(), Some(auth)).expect("the server binds");
     let McpStatus::Listening { listen, .. } = server.status() else {
         panic!("the server is not listening");
@@ -269,12 +269,12 @@ async fn more_than_one_credential_is_refused() {
 
 #[tokio::test]
 async fn a_token_that_was_replaced_stops_working_at_once() {
-    let auth = Arc::new(TokenAuth::new(TOKEN));
+    let auth = Arc::new(Key::for_test(TOKEN));
     let server = McpServer::start_with(&config(), auth.clone(), Some(auth.clone())).unwrap();
     let McpStatus::Listening { listen: addr, .. } = server.status() else {
         panic!("not listening");
     };
-    auth.replace("the-next-token");
+    auth.replace_for_test("the-next-token");
     assert_eq!(list(addr, Some(TOKEN), &[]).await.status, 401);
     assert_eq!(list(addr, Some("the-next-token"), &[]).await.status, 200);
     server.stop().await;
@@ -478,7 +478,7 @@ async fn a_token_file_that_is_a_pipe_fails_the_server_at_once() {
 #[tokio::test]
 async fn the_header_cap_refuses_even_the_right_token_over_it() {
     let long = "t".repeat(MAX_AUTHORIZATION + 88);
-    let auth = Arc::new(TokenAuth::new(&long));
+    let auth = Arc::new(Key::for_test(&long));
     let server = McpServer::start_with(&config(), auth.clone(), Some(auth)).unwrap();
     let McpStatus::Listening { listen: addr, .. } = server.status() else {
         panic!("not listening");
@@ -541,9 +541,9 @@ async fn the_credential_is_removed_before_the_request_goes_on() {
             Response::new(body.boxed())
         })
     });
-    let auth = Arc::new(TokenAuth::new(TOKEN));
+    let auth = Arc::new(Key::for_test(TOKEN));
     let listener = bind("127.0.0.1:0".parse().unwrap()).unwrap();
-    let server = McpServer::launch(
+    let running = McpServer::launch(
         &config(),
         listener,
         auth.clone(),
@@ -556,6 +556,7 @@ async fn the_credential_is_removed_before_the_request_goes_on() {
         Some(echo),
     )
     .unwrap();
+    let server = McpServer::over(&config(), Ok(running));
     let McpStatus::Listening { listen: addr, .. } = server.status() else {
         panic!("not listening");
     };
@@ -611,7 +612,7 @@ async fn stopping_closes_the_port() {
 #[tokio::test]
 async fn a_wrong_token_is_never_counted() {
     let activity = Activity::default();
-    let auth = Arc::new(TokenAuth::new(TOKEN));
+    let auth = Arc::new(Key::for_test(TOKEN));
     let server = McpServer::start_counting(&config(), auth.clone(), Some(auth), activity.clone())
         .expect("the server binds");
     let McpStatus::Listening { listen: addr, .. } = server.status() else {
@@ -628,7 +629,7 @@ async fn a_wrong_token_is_never_counted() {
 #[tokio::test]
 async fn the_right_token_is_counted() {
     let activity = Activity::default();
-    let auth = Arc::new(TokenAuth::new(TOKEN));
+    let auth = Arc::new(Key::for_test(TOKEN));
     let server = McpServer::start_counting(&config(), auth.clone(), Some(auth), activity.clone())
         .expect("the server binds");
     let McpStatus::Listening { listen: addr, .. } = server.status() else {

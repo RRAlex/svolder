@@ -121,28 +121,7 @@ fn write_effects(
     if table_at(doc.as_table(), &path).is_none() {
         return set_key_at(doc, &["tui"], "effects", effects_value(after));
     }
-    for (switch, was, now) in [
-        ("enabled", before.enabled, after.enabled),
-        ("eased", before.eased, after.eased),
-        ("glow", before.glow, after.glow),
-        ("shimmer", before.shimmer, after.shimmer),
-        ("breathing", before.breathing, after.breathing),
-        ("frames", before.frames, after.frames),
-        (
-            "fault_presence",
-            before.fault_presence,
-            after.fault_presence,
-        ),
-        ("peak_hold", before.peak_hold, after.peak_hold),
-        ("hue_drift", before.hue_drift, after.hue_drift),
-        (
-            "spectrum_drift",
-            before.spectrum_drift,
-            after.spectrum_drift,
-        ),
-        ("list_fade", before.list_fade, after.list_fade),
-        ("mascot", before.mascot, after.mascot),
-    ] {
+    for ((switch, was), (_, now)) in before.switches().into_iter().zip(after.switches()) {
         if was != now {
             set_key_at(doc, &path, switch, Value::from(now))?;
         }
@@ -228,20 +207,7 @@ fn effects_value(effects: EffectsConfig) -> Value {
         return Value::from(false);
     }
     let mut table = InlineTable::new();
-    for (switch, on) in [
-        ("enabled", effects.enabled),
-        ("eased", effects.eased),
-        ("glow", effects.glow),
-        ("shimmer", effects.shimmer),
-        ("breathing", effects.breathing),
-        ("frames", effects.frames),
-        ("fault_presence", effects.fault_presence),
-        ("peak_hold", effects.peak_hold),
-        ("hue_drift", effects.hue_drift),
-        ("spectrum_drift", effects.spectrum_drift),
-        ("list_fade", effects.list_fade),
-        ("mascot", effects.mascot),
-    ] {
+    for (switch, on) in effects.switches() {
         table.insert(switch, Value::from(on));
     }
     Value::InlineTable(table)

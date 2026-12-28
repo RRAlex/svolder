@@ -4,16 +4,12 @@
 //! `daemon logs` against fake `journalctl` and `tail` programs: where it reads from, the banner
 //! it prints first and the colour it puts on each line.
 
-use std::sync::Arc;
 use std::time::Instant;
 
-use futures::StreamExt;
-use svolder_ipc::{Event, Handler, Request, Response};
-
 use super::*;
+use crate::commands::daemon::RUNTIME_LISTEN_STREAM;
 use crate::commands::daemon::test_support::{Tools, installed_units, no_units};
-use crate::commands::daemon::{POLL, RUNTIME_LISTEN_STREAM};
-use crate::test_support::{install_script, short_dir, temp_dir};
+use crate::test_support::{install_script, serve_answers, short_dir, temp_dir};
 
 /// `logs` reads the journal where systemd keeps it, following it when asked, and tells
 /// `journalctl` to page nothing and stamp in ISO form.
@@ -341,46 +337,14 @@ fn logs_in_a_container_still_reads_a_file_that_is_there() {
 /// one that said nothing, so `logs` falls back instead of hanging.
 #[tokio::test]
 async fn a_daemon_that_never_answers_does_not_hold_logs_up() {
-    struct Mute;
-
-    #[async_trait::async_trait]
-    impl Handler for Mute {
-        async fn handle(&self, _request: Request) -> Response {
-            std::future::pending().await
-        }
-
-        async fn subscribe(
-            &self,
-            _device: Option<String>,
-        ) -> futures::stream::BoxStream<'static, Event> {
-            futures::stream::pending().boxed()
-        }
-    }
-
     let dir = short_dir("daemon-logs-mute");
     let socket = dir.0.join("svolder.sock");
-    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let served = tokio::spawn({
-        let socket = socket.clone();
-        async move {
-            let _ = svolder_ipc::serve(&socket, Arc::new(Mute), async {
-                let _ = stopped.await;
-            })
-            .await;
-        }
-    });
-    for _ in 0..100 {
-        if svolder_ipc::is_running(&socket).await {
-            break;
-        }
-        tokio::time::sleep(POLL).await;
-    }
+    let served = serve_answers(&socket, |_| std::future::pending()).await;
     let start = Instant::now();
     let said = tokio::time::timeout(ASK_WAIT * 10, reported_log(&socket))
         .await
         .expect("the ask is bounded");
     assert_eq!(said, LogSaid::Unsaid);
     assert!(start.elapsed() < ASK_WAIT * 5, "{:?}", start.elapsed());
-    let _ = stop.send(());
-    let _ = served.await;
+    served.stop().await;
 }

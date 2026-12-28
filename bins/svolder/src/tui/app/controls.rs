@@ -9,8 +9,7 @@ use std::time::Instant;
 use crossterm::event::KeyCode;
 use svolder_host::Button;
 use svolder_ipc::host::{
-    DacFacts, DacStage, NOTHING_PLAYING, PathLine, ROUTE_NOT_READ, Verdict, judged_line,
-    plays_without_player,
+    DacFacts, NOTHING_PLAYING, PathLine, ROUTE_NOT_READ, Verdict, judged_line, plays_without_player,
 };
 use svolder_profiles::roles;
 use svolder_profiles::{Control, ControlKind, Family, Profile, Registry};
@@ -317,17 +316,10 @@ impl App {
     /// What the device reports of its end of the path: its name, the input it reads, the sample
     /// rate it reads and which USB ports are connected, as far as the profile names them and the
     /// device has said.
-    ///
-    /// While the link is down the readings held are from before the drop, so the DAC's own stage
-    /// is not claimed from them.
     pub(super) fn dac_facts(&self) -> DacFacts {
-        let mut facts = DacFacts::read(&self.profile, |id| {
+        DacFacts::of(&self.profile, !self.readings_old(), |id| {
             self.readings.values.get(&id)?.raw_or_flag()
-        });
-        if self.readings_old() {
-            facts.stage = DacStage::default();
-        }
-        facts
+        })
     }
 
     /// The Host group's rows, in the order the Controls pane draws them under the device's own:

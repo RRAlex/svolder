@@ -7,23 +7,13 @@ use super::*;
 use crate::advert::Advertisement;
 use crate::fake::FakeTransport;
 use crate::session::Session;
-use svolder_profiles::Registry;
-use svolder_proto::{Passphrase, UnitId, decode_command, decode_notification};
+use crate::test_support::{builtin, fake_of};
+use svolder_proto::{Passphrase, decode_command, decode_notification};
 
 /// A fake Gungnir 2 and the advertisement it sends.
 fn fake() -> (Arc<FakeTransport>, Advertisement, svolder_profiles::Profile) {
-    let profile = Registry::builtin()
-        .unwrap()
-        .get("gungnir2-v2")
-        .unwrap()
-        .clone();
-    let unit = "0102030405060708".parse::<UnitId>().unwrap();
-    let transport = Arc::new(FakeTransport::from_profile(
-        &profile,
-        unit,
-        3,
-        Passphrase::NONE,
-    ));
+    let profile = builtin("gungnir2-v2");
+    let transport = fake_of(&profile, Passphrase::NONE);
     let advert = transport.advertisement();
     (transport, advert, profile)
 }

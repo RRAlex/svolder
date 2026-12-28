@@ -177,3 +177,54 @@ async fn the_memory_and_the_climb_are_pushed_as_events() {
     .await
     .expect("test timed out");
 }
+
+/// A level that was on its way as the events said last and is no more is told again, whatever refreshed
+/// the feed in between.
+#[tokio::test]
+async fn a_level_told_to_be_on_its_way_is_told_again_once_it_is_not() {
+    let nowhere = Arc::new(svolder_ble::FakeTransport::from_profile(
+        Registry::builtin().unwrap().get("kara").unwrap(),
+        "0102030405060708".parse().unwrap(),
+        3,
+        Passphrase::NONE,
+    ));
+    let mut actor = connected_actor_on("kara", nowhere).await;
+    let volume = svolder_profiles::roles::volume(&actor.profile)
+        .expect("a volume")
+        .id;
+    let mut events = actor.events.subscribe();
+    actor.told.insert(volume, 80);
+    let mute = actor.profile.control_by_key("mute").expect("a mute").id;
+    actor.publish_status(&Message::status(mute, Value::Bool(true)));
+    actor.publish_turns();
+    actor.publish_turns();
+    let mut told = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        if let Event::Status { reading, .. } = event {
+            told.push((reading.key.unwrap_or_default(), reading.on_way.is_some()));
+        }
+    }
+    assert_eq!(told, [("mute".into(), false), ("volume".into(), false)]);
+}
+
+/// A step of a device that is there at once goes from the session's newest reading, whatever the feed
+/// has.
+#[tokio::test]
+async fn a_step_goes_from_the_newest_reading_of_the_session() {
+    let nowhere = Arc::new(svolder_ble::FakeTransport::from_profile(
+        Registry::builtin().unwrap().get("gungnir2-v2").unwrap(),
+        "0102030405060708".parse().unwrap(),
+        3,
+        Passphrase::NONE,
+    ));
+    let actor = connected_actor_on("gungnir2-v2", nowhere).await;
+    let volume = svolder_profiles::roles::volume(&actor.profile)
+        .expect("a volume")
+        .id;
+    let reads = actor.state_of().current(volume).expect("a reading");
+    let reads = reads.value.as_i64().expect("a step");
+    let older = Message::status(volume, Value::U8(reads as u8 - 9));
+    actor.feed.send_modify(|feed| feed.readings = vec![older]);
+    let (down, from) = actor.build_relative("volume", -1).expect("a step");
+    assert_eq!((down.value.as_i64(), from), (Some(reads - 1), reads));
+}

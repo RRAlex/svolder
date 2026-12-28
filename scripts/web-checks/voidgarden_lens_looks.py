@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 the svolder authors
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The look lenses made ahead (0.44.0 task 5.3): datamosh's lens composite binds the chain's kept previous picture, so it is
+"""The look lenses made ahead: datamosh's lens composite binds the chain's kept previous picture, so it is
 the look worth proving. On a page of its own for each mode (cold, warmed; programs are cached by shader code, so a style
 drawn before would make the next one cheap) a datamosh lens is picked in the full-frame shape and live frames run:
   the_look_is_made_ahead   WebGPU: the composite is built from the pick on and compiled on the draws that follow.
@@ -14,49 +14,20 @@ drawn before would make the next one cheap) a datamosh lens is picked in the ful
   prepare_is_called        the layer asked the real chain to prepare the composite (`prepareLens` ran, the plan is in the cache)
 Usage: python3 voidgarden_lens_looks.py chromium|firefox [webgl2,webgpu]"""
 import sys
-import time
 
 import common
+import voidgarden_base as vb
+from voidgarden_base import BOOT, check, done, engine, make_cell as make
 
-engine = sys.argv[1] if len(sys.argv) > 1 else 'chromium'
 CELLS = (sys.argv[2] if len(sys.argv) > 2 else 'webgl2,webgpu').split(',')
-fails = []
-passed = 0
-t0 = time.time()
-
-CHROMIUM_WEBGPU = ['--enable-unsafe-webgpu', '--enable-features=Vulkan',
-                   '--use-webgpu-adapter=swiftshader', '--use-angle=swiftshader']
-FIREFOX_WEBGPU = ['user_pref("dom.webgpu.enabled", true);']
-
-HOOK = """window.__vg = { logs: [], csp: [] };
-for (const k of ['warn', 'error']) { const o = console[k].bind(console);
-  console[k] = (...a) => { window.__vg.logs.push(k + ': ' + a.map(String).join(' ').slice(0, 300)); o(...a); }; }
-addEventListener('securitypolicyviolation', (e) => window.__vg.csp.push(e.violatedDirective + ' ' + e.blockedURI));
-addEventListener('error', (e) => window.__vg.logs.push('error: ' + e.message));
-addEventListener('unhandledrejection', (e) => window.__vg.logs.push('rejection: ' + e.reason));"""
-BOOT = """import(new URL('assets/core/boot.js', document.baseURI)).then(async (m) => {
-  await m.mounted; window.__core = m.core; return m.core.theme.id; })"""
 
 
-def check(name, cond, detail=''):
-    global passed
-    if cond:
-        passed += 1
-        print('ok  ', name)
-    else:
-        fails.append(name)
-        print('FAIL', name, detail)
-
-
-CASES = """(async (mode) => {
-  const base = new URL('assets/themes/voidgarden/', document.baseURI).href;
-  const { createGpu } = await import(base + 'gpu.js');
-  const { createLayers } = await import(base + 'layers.js');
+CASES = vb.page_js("""(async (mode) => {
+  __IMPORTS__
   const { createV } = await import(base + 'vj/state.js');
   const { STYLES } = await import(base + 'layers/lens.js');
   const W = 640, H = 400;
-  const canvas = document.createElement('canvas'); canvas.width = W; canvas.height = H; document.body.append(canvas);
-  const gpu = await createGpu({ canvas }); gpu.size(W, H);
+  __GPU__
   const layers = createLayers(gpu, { seed: 7 });
   layers.build(7);
   const post = layers.list.find((l) => l.name === 'post');
@@ -101,31 +72,11 @@ CASES = """(async (mode) => {
   P.forceVariant('lens'); layers.update(frame({ dt: 0.05, vj })); layers.draw(); P.forceVariant(null);
   out.forcedMs = performance.now() - t1; out.forced = made - b2;
   return out;
-})"""
+})""")
 
 
-def make(cell):
-    if engine == 'chromium':
-        b = common.Chromium(size=(1280, 800), args=CHROMIUM_WEBGPU if cell == 'webgpu' else [])
-    else:
-        b = common.Firefox(size=(1280, 800), extra_prefs=FIREFOX_WEBGPU if cell == 'webgpu' else [])
-    b.preload(HOOK)
-    return b
-
-
-def poll(b, js, tag, limit=1500.0):
-    b.page(f"(() => {{ window.__{tag}Done = null; window.__{tag}Err = null; ({js}).then((r) => {{ window.__{tag}Done = r; }}, "
-           f"(e) => {{ window.__{tag}Err = String((e && e.stack) || e); }}); return 1; }})()")
-    end = time.time() + limit
-    while time.time() < end:
-        err = b.page(f'window.__{tag}Err')
-        if err:
-            raise RuntimeError(err)
-        got = b.page(f'window.__{tag}Done')
-        if got:
-            return got
-        time.sleep(1.0)
-    raise RuntimeError(f'the cases did not finish in {limit:.0f} s')
+def poll(b, js, tag):
+    return vb.poll_cases(b, js, tag, 1500.0)
 
 
 def one_cell(cell):
@@ -145,7 +96,7 @@ def one_cell(cell):
                 bm.goto(f'{d.url}?theme=paper', settle=1.0)
                 bm.page(BOOT)
                 r = poll(bm, CASES + f"('{mode}')", 'ahead' + mode)
-                found += list(bm.page('window.__vg.logs') or []) + [f'csp: {c}' for c in bm.page('window.__vg.csp') or []]
+                found += vb.page_logs(bm)
                 errs = bm.errors if engine == 'chromium' else bm.collect_errors()
                 found += [e for e in errs if 'favicon' not in e]
             finally:
@@ -176,5 +127,4 @@ def one_cell(cell):
 
 for cell in CELLS:
     one_cell(cell)
-print(f'voidgarden_lens_looks.py {engine}: {passed} passed, {len(fails)} failed in {time.time() - t0:.0f} s')
-sys.exit(1 if fails else 0)
+done(f'voidgarden_lens_looks.py {engine}')

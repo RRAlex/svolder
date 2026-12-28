@@ -460,13 +460,11 @@ pub(super) fn too_small(frame: &mut Frame, area: Rect, theme: &Theme) {
 
 #[cfg(test)]
 mod tests {
-    use ratatui::Terminal;
-    use ratatui::backend::TestBackend;
     use ratatui::buffer::Buffer;
 
     use crate::tui::app::Pane;
     use crate::tui::mouse::Hit;
-    use crate::tui::test_support::{app_showing, raw_reading};
+    use crate::tui::test_support::{Drawn, app_showing, drawn_in, raw_reading};
     use crate::tui::theme::Theme;
 
     use super::*;
@@ -480,13 +478,7 @@ mod tests {
         let theme = crate::tui::test_support::theme_for("amber", ColorDepth::TrueColor);
         let ground = theme.surface(Surface::Ground).expect("a ground is painted");
         let app = app_showing(Screen::Device);
-        let mut terminal = Terminal::new(TestBackend::new(60, 10)).expect("a test terminal");
-        terminal
-            .draw(|frame| {
-                draw(frame, &app, &theme, &mut HitMap::default());
-            })
-            .expect("the frame draws");
-        let buffer = terminal.backend().buffer();
+        let buffer = drawn_in(&app, (60, 10), &theme).buffer;
         assert!(
             (0..10)
                 .flat_map(|y| (0..60).map(move |x| (x, y)))
@@ -502,13 +494,8 @@ mod tests {
     /// One frame of `app` in an 80×24 terminal: the cells it painted, and where it says it
     /// painted them.
     fn drawn(app: &App) -> (Buffer, FrameAreas) {
-        let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("a test terminal opens");
-        let mut hits = HitMap::default();
-        let mut areas = FrameAreas::default();
-        terminal
-            .draw(|frame| areas = draw(frame, app, &Theme::new(false), &mut hits))
-            .expect("the frame draws");
-        (terminal.backend().buffer().clone(), areas)
+        let Drawn { buffer, areas, .. } = drawn_in(app, (80, 24), &Theme::new(false));
+        (buffer, areas)
     }
 
     /// What `buffer` says at `(x, y)`.
@@ -609,12 +596,7 @@ mod tests {
             "the header is one line with no contour to run a light round"
         );
 
-        let mut terminal = Terminal::new(TestBackend::new(40, 10)).expect("a test terminal opens");
-        let mut hits = HitMap::default();
-        let mut small = FrameAreas::default();
-        terminal
-            .draw(|frame| small = draw(frame, &app, &Theme::new(false), &mut hits))
-            .expect("the frame draws");
+        let small = drawn_in(&app, (40, 10), &Theme::new(false)).areas;
         assert!(
             small.frames.is_empty(),
             "a terminal too small draws nothing"
@@ -688,26 +670,20 @@ mod tests {
 
     /// One frame of `app` in an 80×24 terminal drawn with `theme`.
     fn drawn_with(app: &App, theme: &Theme) -> (Buffer, FrameAreas) {
-        let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("a test terminal opens");
-        let mut hits = HitMap::default();
-        let mut areas = FrameAreas::default();
-        terminal
-            .draw(|frame| areas = draw(frame, app, theme, &mut hits))
-            .expect("the frame draws");
-        (terminal.backend().buffer().clone(), areas)
+        let Drawn { buffer, areas, .. } = drawn_in(app, (80, 24), theme);
+        (buffer, areas)
     }
 
     /// One frame of `app` in a terminal `width` by `height`: the cells it painted and the hits
     /// it pushed.
     fn drawn_at(app: &App, (width, height): (u16, u16)) -> (Buffer, HitMap, FrameAreas) {
-        let mut terminal =
-            Terminal::new(TestBackend::new(width, height)).expect("a test terminal opens");
-        let mut hits = HitMap::default();
-        let mut areas = FrameAreas::default();
-        terminal
-            .draw(|frame| areas = draw(frame, app, &Theme::new(false), &mut hits))
-            .expect("the frame draws");
-        (terminal.backend().buffer().clone(), hits, areas)
+        let Drawn {
+            buffer,
+            hits,
+            areas,
+            ..
+        } = drawn_in(app, (width, height), &Theme::new(false));
+        (buffer, hits, areas)
     }
 
     /// No screen draws a key row: the terminal's last row is the bottom border of the last

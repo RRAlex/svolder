@@ -29,7 +29,9 @@ how many at once). With WEB_CHECK_SHOTS=<folder> one picture per failing page is
 there. What the check cannot see: text clipped by its own box with no element to blame (an ellipsis is on
 purpose), content that wraps wrongly but fits, a control hidden behind another (`elementFromPoint` is read
 at the middle only), the real on-screen keyboard, a phone's own safe areas and zoom.
-Usage: python3 phone_sweep.py chromium|firefox [--update-baseline]"""
+It is in the full gate only. WEB_CHECK_THEMES and WEB_CHECK_WHO narrow a run.
+Usage: python3 phone_sweep.py chromium|firefox [--update-baseline]   (--self-test: the verdict, no
+browser)"""
 import json
 import os
 import sys
@@ -39,6 +41,8 @@ import common
 import modal
 import sweep_states as S
 from modal import check, poll
+import tally
+from tally import done
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TARGET_MIN = 24
@@ -242,8 +246,8 @@ def child(theme, out):
         b.close()
         rig.stop()
     with open(out, 'w') as f:
-        json.dump({'found': run.found, 'where': run.where, 'states': run.states, 'passed': modal.passed,
-                   'fails': modal.fails}, f)
+        json.dump({'found': run.found, 'where': run.where, 'states': run.states, 'passed': tally.passed,
+                   'fails': tally.fails}, f)
 
 
 def read_baseline():
@@ -274,8 +278,8 @@ def main():
             run.found[key] = measure
             run.where[key] = got['where'][key]
         run.states += got['states']
-        modal.passed += got['passed']
-        modal.fails.extend(got['fails'])
+        tally.passed += got['passed']
+        tally.fails.extend(got['fails'])
     report(run, update, time.time() - started)
 
 
@@ -307,8 +311,7 @@ def report(run, update, wall):
             json.dump(out, f, indent=1)
             f.write('\n')
         print(f'phone_sweep: baseline written, {len(out) - 2} entries')
-    print(f'phone_sweep.py: {modal.passed} passed, {len(modal.fails)} failed')
-    sys.exit(1 if modal.fails else 0)
+    done('phone_sweep.py', timed=False)
 
 
 if __name__ == '__main__':

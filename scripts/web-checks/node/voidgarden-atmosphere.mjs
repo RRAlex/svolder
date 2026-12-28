@@ -14,10 +14,10 @@ import {
 import { KINDS, atmosphereLayer } from '../../../bins/svolderd/web/themes/voidgarden/layers/atmosphere.js';
 import { BOLT, SEGMENTS, boltDue, flashAt, strikeFork } from '../../../bins/svolderd/web/themes/voidgarden/layers/atmo/storm.js';
 import { LIGHTS } from '../../../bins/svolderd/web/themes/voidgarden/layers/atmo/noir.js';
-import { ASH, LIGHT_SHARE, gradeAsh, pickAshLook } from '../../../bins/svolderd/web/themes/voidgarden/layers/atmo/ash.js'; // 0.44.0 2.2 hook; 0.46.0 2.16 hook
-import { SAND, gradeSand } from '../../../bins/svolderd/web/themes/voidgarden/layers/atmo/sandstorm.js'; // 0.44.0 2.2 hook
-import { SNOW, gradeSnow } from '../../../bins/svolderd/web/themes/voidgarden/layers/atmo/snow.js'; // 0.44.0 2.2 hook
-import { luma, tintTo } from '../../../bins/svolderd/web/themes/voidgarden/layers/atmo/drift.js'; // 0.44.0 2.2 hook
+import { ASH, LIGHT_SHARE, gradeAsh, pickAshLook } from '../../../bins/svolderd/web/themes/voidgarden/layers/atmo/ash.js';
+import { SAND, gradeSand } from '../../../bins/svolderd/web/themes/voidgarden/layers/atmo/sandstorm.js';
+import { SNOW, gradeSnow } from '../../../bins/svolderd/web/themes/voidgarden/layers/atmo/snow.js';
+import { luma, tintTo } from '../../../bins/svolderd/web/themes/voidgarden/layers/atmo/drift.js';
 import { debugOf } from '../../../bins/svolderd/web/themes/voidgarden/debug.js';
 import {
   IDENTITY, WORLD_KINDS, createWorldRuntime, moduleOf,
@@ -26,22 +26,10 @@ import { worldOf } from '../../../bins/svolderd/web/themes/voidgarden/worlds/ind
 import { createFeed } from '../../../bins/svolderd/web/themes/voidgarden/scene-wire.js';
 import { createMemory } from '../../../bins/svolderd/web/themes/voidgarden/vj/memory.js';
 import { songOf } from './fixtures/vj-songs.mjs';
+import { cases, n } from './tally.mjs';
 
-let n = 0;
 const only = process.argv[2];
-const ok = (name, fn) => {
-  if (only && !name.includes(only)) return;
-  fn();
-  n++;
-  console.log('ok', name);
-};
-
-const okLater = async (name, fn) => {
-  if (only && !name.includes(only)) return;
-  await fn();
-  n++;
-  console.log('ok', name);
-};
+const { ok, okLater } = cases(only);
 
 ok('the_table_names_seven_atmospheres_and_each_world_its_fits', () => {
   assert.deepEqual([...ATMOS], ['storm', 'snow', 'ash', 'neonrain', 'noir', 'blacklight', 'sandstorm']);
@@ -627,7 +615,7 @@ ok('storm_lightning_needs_a_loud_hit_motion_above_still_and_a_second_between_bol
   assert.equal(boltDue([{ type: 'kick', amp: 0.9 }], 1, 0.6, 5, 1), true, 'a hard kick');
   assert.equal(boltDue([{ type: 'kick', amp: 0.4 }], 1, 0.6, 5, 1), false, 'a soft kick is no bolt');
   assert.equal(boltDue([{ type: 'peak', flash: false }], 1, 0.6, 5, 1), false, 'a peak the director marked as no flash');
-  assert.equal(boltDue(peak, 0, 0.6, 5, 1), false, 'Motion Still and reduced motion (level 0): no lightning');
+  assert.equal(boltDue(peak, 0, 0.6, 5, 1), false, 'Motion Still (level 0): no lightning');
   assert.equal(boltDue(peak, 0.5, 0.6, 5, 1), true, 'Calm still has it (half as bright)');
   assert.equal(boltDue(peak, 1, 0.1, 5, 1), false, 'quiet music');
   assert.equal(boltDue(peak, 1, 0.6, BOLT.gapS - 0.1, 1), false, 'a second between bolts');

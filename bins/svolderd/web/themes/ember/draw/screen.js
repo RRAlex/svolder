@@ -6,7 +6,7 @@
 // alone. Pure, with no DOM.
 
 import { fixedEven } from '../../../core/words.js';
-import { attr } from './html.js';
+import { attr } from '../../../core/html.js';
 import { PARTS } from './parts.js';
 import { effective } from './computer.js';
 import { DEFAULT_ORDER, isDefault, resolveOrder } from '../order.js';

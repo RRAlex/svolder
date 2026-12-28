@@ -180,4 +180,17 @@ await ok('refresh_reads_the_model_and_republishes_what_changed_and_what_a_refusa
   assert.deepEqual(await gone.refresh(), { ok: false, status: 0, error: 'svolder did not answer.' });
 });
 
+await ok('a_refresh_lays_nothing_over_what_came_while_its_answer_was_on_its_way', async () => {
+  let answer;
+  const store = createStore(page(), { fetch: () => new Promise((resolve) => { answer = resolve; }) });
+  const old = { ...gungnir(), volume: volume(41), tone: tone('flat') };
+  const read = store.refresh();
+  const { url } = gungnir();
+  store.emit('volume', { device: url, raw: 12, target: null });
+  answer({ status: 200, json: async () => ({ device: old, strip: null }) });
+  assert.equal((await read).ok, true);
+  assert.equal(store.part('volume').raw, 12, 'the reading is newer than the model');
+  assert.deepEqual(store.part('tone'), old.tone, 'the rest is the model\'s');
+});
+
 console.log(`${n} core-store checks passed`);

@@ -25,34 +25,17 @@ Usage: python3 voidgarden_hero.py chromium|firefox [webgl2,webgpu]"""
 import json
 import os
 import sys
-import time
 
 import common
+import voidgarden_base as vb
+from voidgarden_base import BOOT, check, done, engine, make_cell as make
 
-engine = sys.argv[1] if len(sys.argv) > 1 else 'chromium'
 CELLS = (sys.argv[2] if len(sys.argv) > 2 else 'webgl2,webgpu').split(',')
-fails = []
-passed = 0
-t0 = time.time()
 
-CHROMIUM_WEBGPU = ['--enable-unsafe-webgpu', '--enable-features=Vulkan',
-                   '--use-webgpu-adapter=swiftshader', '--use-angle=swiftshader']
-FIREFOX_WEBGPU = ['user_pref("dom.webgpu.enabled", true);']
-
-HOOK = """window.__vg = { logs: [], csp: [] };
-for (const k of ['warn', 'error']) { const o = console[k].bind(console);
-  console[k] = (...a) => { window.__vg.logs.push(k + ': ' + a.map(String).join(' ').slice(0, 300)); o(...a); }; }
-addEventListener('securitypolicyviolation', (e) => window.__vg.csp.push(e.violatedDirective + ' ' + e.blockedURI));
-addEventListener('error', (e) => window.__vg.logs.push('error: ' + e.message));
-addEventListener('unhandledrejection', (e) => window.__vg.logs.push('rejection: ' + e.reason));"""
-BOOT = """import(new URL('assets/core/boot.js', document.baseURI)).then(async (m) => {
-  await m.mounted; window.__core = m.core; return m.core.theme.id; })"""
 
 # one gpu and the layers on a canvas of the page, with a rig and a director to make frames
-SETUP = """(async () => {
-  const base = new URL('assets/themes/voidgarden/', document.baseURI).href;
-  const { createGpu } = await import(base + 'gpu.js');
-  const { createLayers } = await import(base + 'layers.js');
+SETUP = vb.page_js("""(async () => {
+  __IMPORTS__
   const { createRig } = await import(base + 'motion.js');
   const { createDirector } = await import(base + 'director.js');
   const { particleCounts, flockAcc, SWARM } = await import(base + 'layers/particles.js');
@@ -100,32 +83,13 @@ SETUP = """(async () => {
     createDirector, target, heroLayer: () => layers.list.find((l) => l.name === 'hero'),
     swarmLayer: () => layers.list.find((l) => l.name === 'particles') };
   return { tier: gpu.tier, layers: ALL };
-})()"""
+})()""")
 
 STATE = 'svolder.theme.voidgarden.tier'
 
 
-def check(name, cond, detail=''):
-    global passed
-    if cond:
-        passed += 1
-        print('ok  ', name)
-    else:
-        fails.append(name)
-        print('FAIL', name, detail)
-
-
-def make(cell):
-    if engine == 'chromium':
-        b = common.Chromium(size=(1280, 800), args=CHROMIUM_WEBGPU if cell == 'webgpu' else [])
-    else:
-        b = common.Firefox(size=(1280, 800), extra_prefs=FIREFOX_WEBGPU if cell == 'webgpu' else [])
-    b.preload(HOOK)
-    return b
-
-
 def page_logs(b):
-    return (b.page('window.__vg.logs') or []) + [f'csp: {c}' for c in b.page('window.__vg.csp') or []]
+    return vb.page_logs(b)
 
 
 def js(b, body):
@@ -563,15 +527,9 @@ def one_cell(cell):
         if os.environ.get('WEB_CHECK_SHOTS'):
             stills(b, cell, os.environ['WEB_CHECK_SHOTS'])
     finally:
-        try:
-            b.goto(f'{d.url}assets/core/frame.css', settle=0.2)
-            b.page('localStorage.clear()')
-        finally:
-            b.close()
-            d.stop()
+        vb.end_cell(b, d)
 
 
 for cell in CELLS:
     one_cell(cell)
-print(f'voidgarden_hero.py {engine}: {passed} passed, {len(fails)} failed in {time.time() - t0:.0f} s')
-sys.exit(1 if fails else 0)
+done(f'voidgarden_hero.py {engine}')

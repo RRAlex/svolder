@@ -24,15 +24,9 @@ import { latticeZ } from '../../../bins/svolderd/web/themes/voidgarden/tsl/spong
 import { TUBE, createTunnel, tubePath, tubePhases } from '../../../bins/svolderd/web/themes/voidgarden/worlds/tunnel.js';
 import { GRID_BARS } from '../../../bins/svolderd/web/themes/voidgarden/layers/lens.js';
 import { rimAt, shapeOf } from '../../../bins/svolderd/web/themes/voidgarden/worlds/cave-mouth.js';
+import { cases, n } from './tally.mjs';
 
-let n = 0;
-const only = process.argv[2];
-const ok = (name, fn) => {
-  if (only && !name.includes(only)) return;
-  fn();
-  n++;
-  console.log('ok', name);
-};
+const { ok } = cases(process.argv[2]);
 const asked = (words) => { globalThis.location = { search: words ? `?vg-debug=${words}` : '' }; };
 const reset = () => {
   asked('');

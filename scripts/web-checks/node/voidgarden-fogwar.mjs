@@ -199,7 +199,7 @@ await ok('the_stage_feeds_the_fog_from_the_frames_events', async () => {
   assert.equal(stage.fog.state.kicks, 1, 'a frame with no events adds none');
   V.level = 0;
   stage.update(V, { dt: DT, events: [{ type: 'kick' }], director: { bpm: 120 } }, null);
-  assert.equal(stage.strengths.blackout.value, 0, 'Still and reduced motion see the plain scene');
+  assert.equal(stage.strengths.blackout.value, 0, 'Still sees the plain scene');
   assert.equal(stage.fog.state.open, 0, 'and open nothing');
   V.level = 1;
   V.moment.kind = null;

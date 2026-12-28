@@ -75,19 +75,13 @@ fn read_presets<O: Open>(opener: &Opener<O>, watching: &mut Watching) {
 pub(super) async fn take_intent<O: Open, M: MouseCapture>(
     intent: Intent,
     opener: &Opener<O>,
-    mut watching: Watching,
+    watching: &mut Watching,
     mouse: &mut M,
     look: &mut Look,
     screen: &mut dyn Shown,
 ) -> Flow {
     match intent {
-        Intent::Quit => {
-            return Flow::Ended(LoopEnd {
-                watching,
-                code: 0,
-                why: None,
-            });
-        }
+        Intent::Quit => return Flow::Ended(QUIT),
         // A setting is neither a write nor anything the device has heard of: it changes how
         // this loop draws, and is saved where a hand edit would have put it.
         Intent::Tui(change) => {
@@ -95,9 +89,9 @@ pub(super) async fn take_intent<O: Open, M: MouseCapture>(
             // With capture off, a drag button's release goes to the terminal instead, so let
             // the drag go where it last was.
             let let_go = curve_drag::capture_off(&mut watching.app);
-            send(let_go, &mut watching).await;
+            send(let_go, watching).await;
             let let_go = glide::capture_off(&mut watching.app);
-            send(let_go, &mut watching).await;
+            send(let_go, watching).await;
             divider::capture_off(&mut watching.app);
         }
         // The refresh applies whether or not it can be saved, as a `[tui]` change does.
@@ -107,7 +101,7 @@ pub(super) async fn take_intent<O: Open, M: MouseCapture>(
         Intent::Connection(change) => {
             Box::pin(connect::changed(
                 opener,
-                &mut watching,
+                watching,
                 &look.token_site,
                 &change,
                 look,
@@ -115,59 +109,49 @@ pub(super) async fn take_intent<O: Open, M: MouseCapture>(
             ))
             .await;
         }
-        Intent::ListAdapters => adapters::list(opener, &mut watching),
+        Intent::ListAdapters => adapters::list(opener, watching),
         Intent::PickAdapter { address, name } => {
             if Box::pin(adapters::pick(
-                opener,
-                &mut watching,
-                address,
-                name,
-                look,
-                screen,
+                opener, watching, address, name, look, screen,
             ))
             .await
                 == Switched::GaveUp
             {
-                return gave_up(watching);
+                return Flow::Ended(QUIT);
             }
         }
-        Intent::RevealToken => connect::reveal(&mut watching, &look.token_site),
+        Intent::RevealToken => connect::reveal(watching, &look.token_site),
         Intent::CopyToken => {
-            connect::copy(&mut watching, look);
+            connect::copy(watching, look);
         }
-        Intent::RotateToken => connect::rotate(&mut watching, &look.token_site).await,
-        Intent::WebLink => web_box::asked_by_key(&mut watching, true),
-        Intent::WebPair => web_box::asked_by_key(&mut watching, false),
-        Intent::CopyWebLink => web_box::copy(&mut watching, look),
-        Intent::OpenWebLink => web_box::open(&mut watching, look),
-        Intent::RotateWebToken => connect::rotate_web(&mut watching, &look.token_site).await,
+        Intent::RotateToken => connect::rotate(watching, &look.token_site).await,
+        Intent::WebLink => web_box::asked_by_key(watching, true),
+        Intent::WebPair => web_box::asked_by_key(watching, false),
+        Intent::CopyWebLink => web_box::copy(watching, look),
+        Intent::OpenWebLink => web_box::open(watching, look),
+        Intent::RotateWebToken => connect::rotate_web(watching, &look.token_site).await,
         Intent::SwitchDevice(name) => {
-            if Box::pin(switch_device(opener, &mut watching, &name, look, screen)).await
+            if Box::pin(switch_device(opener, watching, &name, look, screen)).await
                 == Switched::GaveUp
             {
-                return gave_up(watching);
+                return Flow::Ended(QUIT);
             }
         }
-        Intent::NewDevice => return Flow::Adding(watching),
+        Intent::NewDevice => return Flow::Adding,
         Intent::UpdateDevice(name, device) => {
             let switched = Box::pin(update_device(
-                opener,
-                &mut watching,
-                &name,
-                &device,
-                look,
-                screen,
+                opener, watching, &name, &device, look, screen,
             ))
             .await;
             if switched == Switched::GaveUp {
-                return gave_up(watching);
+                return Flow::Ended(QUIT);
             }
         }
         Intent::RemoveDevice(name) => {
-            match Box::pin(remove_device(opener, &mut watching, &name, look, screen)).await {
+            match Box::pin(remove_device(opener, watching, &name, look, screen)).await {
                 Removed::Kept => {}
-                Removed::Empty => return Flow::Adding(watching),
-                Removed::GaveUp => return gave_up(watching),
+                Removed::Empty => return Flow::Adding,
+                Removed::GaveUp => return Flow::Ended(QUIT),
             }
         }
         Intent::DefaultDevice(name) => {
@@ -177,7 +161,7 @@ pub(super) async fn take_intent<O: Open, M: MouseCapture>(
                 },
                 None => DeviceConfigOp::ClearDefault,
             };
-            write_device(opener, &mut watching, look, screen, op, move |path| {
+            write_device(opener, watching, look, screen, op, move |path| {
                 Config::set_default_device(path, name.as_deref())
             })
             .await;
@@ -189,23 +173,23 @@ pub(super) async fn take_intent<O: Open, M: MouseCapture>(
                 preset: Box::new(preset),
                 force: false,
             };
-            write_preset(opener, &mut watching, op);
+            write_preset(opener, watching, op);
         }
         Intent::UpdatePreset(name, mut preset) => {
             preset.name = name;
             let op = PresetOp::Update {
                 preset: Box::new(preset),
             };
-            write_preset(opener, &mut watching, op);
+            write_preset(opener, watching, op);
         }
         Intent::RenamePreset(from, to) => {
-            write_preset(opener, &mut watching, PresetOp::Rename { from, to });
+            write_preset(opener, watching, PresetOp::Rename { from, to });
         }
         Intent::RemovePreset(name) => {
-            write_preset(opener, &mut watching, PresetOp::Delete { name });
+            write_preset(opener, watching, PresetOp::Delete { name });
         }
         // The list shows the file as it stands when it opens, whatever wrote it since.
-        Intent::ReadPresets => read_presets(opener, &mut watching),
+        Intent::ReadPresets => read_presets(opener, watching),
         Intent::AutoEqSearch { ask, soon } => {
             let call = watching.backend.as_ref().and_then(|backend| {
                 let request = crate::autoeq::search_op(&ask.query, ask.refresh);
@@ -223,22 +207,22 @@ pub(super) async fn take_intent<O: Open, M: MouseCapture>(
             let socket = watching.backend.as_ref().and_then(Backend::daemon_socket);
             watching.jobs.import(socket, *variant, name, target);
         }
-        Intent::Speakers(call) => start_speakers(&mut watching, *call),
+        Intent::Speakers(call) => start_speakers(watching, *call),
         Intent::Scene(op) => {
             let socket = watching.backend.as_ref().and_then(Backend::daemon_socket);
             watching.jobs.scene(socket, op);
         }
-        Intent::HostEq(op) => computer::eq(&mut watching, *op),
-        Intent::MoveToDac(name) => computer::move_to_dac(&mut watching, name),
+        Intent::HostEq(op) => computer::eq(watching, *op),
+        Intent::MoveToDac(name) => computer::move_to_dac(watching, name),
         // The computer's volume and mute: a request to the daemon when joined to one, else the
         // loop's own sink. Nothing of it is asked while host audio is not shown.
         Intent::HostVolume(percent) if watching.app.host_shown() => {
-            computer::volume(&mut watching, percent);
+            computer::volume(watching, percent);
         }
-        Intent::HostMute if watching.app.host_shown() => computer::mute(&mut watching),
+        Intent::HostMute if watching.app.host_shown() => computer::mute(watching),
         Intent::HostPress(button) if watching.app.host_shown() => {
             if watching.app.host.daemon_owns() {
-                press_through_daemon(&mut watching, button);
+                press_through_daemon(watching, button);
             } else if !watching.host.press(button) {
                 watching.app.notify(crate::tui::host::NO_PLAYER);
             }
@@ -257,11 +241,11 @@ pub(super) async fn take_intent<O: Open, M: MouseCapture>(
             let stays = app.computer_alone() && (!landing || app.side_picked);
             // A start that found no computer to show has shown neither side yet.
             let switched = match landing && app.side == Side::Dac && !app.side_picked {
-                true => Box::pin(start_again(opener, &mut watching, look, screen)).await,
-                false => Box::pin(switch(opener, &mut watching, None, look, screen)).await,
+                true => Box::pin(start_again(opener, watching, look, screen)).await,
+                false => Box::pin(switch(opener, watching, None, look, screen)).await,
             };
             match switched {
-                Switched::GaveUp => return gave_up(watching),
+                Switched::GaveUp => return Flow::Ended(QUIT),
                 Switched::Opened if stays && watching.app.session.holding.is_none() => {
                     watching.app.say_here();
                 }
@@ -271,9 +255,9 @@ pub(super) async fn take_intent<O: Open, M: MouseCapture>(
                 Switched::Opened | Switched::Stayed => {}
             }
         }
-        other => dispatch(other, &mut watching).await,
+        other => dispatch(other, watching).await,
     }
-    Flow::Continue(watching)
+    Flow::Continue
 }
 
 /// Carry out one key press: whatever the app reads it as, carried out in the order it asked
@@ -284,7 +268,7 @@ pub(super) async fn take_intent<O: Open, M: MouseCapture>(
 pub(super) async fn take_key<O: Open, M: MouseCapture>(
     key: KeyEvent,
     opener: &Opener<O>,
-    mut watching: Watching,
+    watching: &mut Watching,
     mouse: &mut M,
     look: &mut Look,
     screen: &mut dyn Shown,
@@ -293,242 +277,111 @@ pub(super) async fn take_key<O: Open, M: MouseCapture>(
     take_intents(intents, opener, watching, mouse, look, screen).await
 }
 
-/// The end a `q` or Ctrl-C earned while a write of the configuration file was waited for: the
-/// write was seen through, and the loop ends now.
-fn quit_if_asked(flow: Flow) -> Flow {
-    match flow {
-        Flow::Continue(watching) if watching.give_up_asked => gave_up(watching),
-        other => other,
-    }
-}
-
 /// Carry out `intents` one after the other as [`take_intent`] does, stopping at the first that
-/// ends or changes what is watched.
+/// ends the loop or asks for a device to be added.
 pub(super) async fn take_intents<O: Open, M: MouseCapture>(
     intents: Vec<Intent>,
     opener: &Opener<O>,
-    mut watching: Watching,
+    watching: &mut Watching,
     mouse: &mut M,
     look: &mut Look,
     screen: &mut dyn Shown,
 ) -> Flow {
     for intent in intents {
-        match quit_if_asked(take_intent(intent, opener, watching, mouse, look, screen).await) {
-            Flow::Continue(next) => watching = next,
+        match take_intent(intent, opener, watching, mouse, look, screen).await {
+            // A `q` or Ctrl-C pressed while a write of the configuration file was waited for: the
+            // write was seen through, and the loop ends now.
+            Flow::Continue if watching.give_up_asked => return Flow::Ended(QUIT),
+            Flow::Continue => {}
             ended => return ended,
         }
     }
-    Flow::Continue(watching)
+    Flow::Continue
 }
 
-/// Carry out one [`MouseAction`] that mouse support resolved a click or the wheel to.
-///
-/// `Focus` and `Band` move where the keys already point; `Screen` shows another screen the way
-/// `e`, `t`, `d` or `Esc` would; `Key` presses a key the way the keyboard does; `Intent` is
-/// carried out through [`take_intent`] like any other, noting the row it writes to as a key
-/// press does. `BandEdit` is finished the same way a band key's writes are, so the wheel over a
-/// band in Flat mode switches the tone control to EQ as the key would; `ToggleTone` and
-/// `StepMode` likewise finish through `Intent`. `Setting` moves the Settings box to the category
-/// and row clicked. `Transport` focuses the Transport row on the
-/// button clicked and presses it, as `Enter` there would. `EditBand` opens the edit line on the
-/// value double-clicked. `BarPress`, `BarTo` and `BarRelease` set a level bar from the cell under
-/// the pointer, hold it while the button is down and write where it is let go
-/// ([`glide`]). `Grab` holds a band's point on the tone curve, focusing the band;
-/// `DragTo` carries out the drag, finished as a band key's writes are; `Release` lets go of it,
-/// writing where it let go.
+/// Carry out one [`MouseAction`] that mouse support resolved a click or the wheel to: what it
+/// moves in the app, then every intent it asks for, as a key press asks for its own.
 pub(super) async fn apply_action<O: Open, M: MouseCapture>(
     action: MouseAction,
     opener: &Opener<O>,
-    mut watching: Watching,
+    watching: &mut Watching,
     mouse: &mut M,
     look: &mut Look,
     screen: &mut dyn Shown,
 ) -> Flow {
+    let intents = asked_by(action, &mut watching.app);
+    take_intents(intents, opener, watching, mouse, look, screen).await
+}
+
+/// What `action` asks for once it has moved what it moves in the app: nothing for one that only
+/// moves the focus, a screen, a box or a divider.
+///
+/// A click that writes a value is the user changing it, as the key would, so the row it writes to
+/// earns the same sweep. `BandEdit` is finished the way a band key's writes are, so the wheel over
+/// a band in Flat mode switches the tone control to EQ as the key would. A level bar is set from
+/// the cell under the pointer, held while the button is down and written where it is let go
+/// ([`glide`]), and a band's point on the tone curve goes the same way ([`curve_drag`]).
+fn asked_by(action: MouseAction, app: &mut App) -> Vec<Intent> {
+    let enter = KeyEvent::from(crossterm::event::KeyCode::Enter);
+    let mut intents = Vec::new();
     match action {
-        MouseAction::Mascot => {
-            let now = watching.app.now;
-            watching.app.mascot.click(now);
-            Flow::Continue(watching)
-        }
-        MouseAction::Focus(pane, row) => {
-            watching.app.focus(pane, row);
-            Flow::Continue(watching)
-        }
-        MouseAction::Band(band) => {
-            watching.app.focus_band(band);
-            Flow::Continue(watching)
-        }
-        MouseAction::Screen(screen) => {
-            watching.app.show(screen);
-            Flow::Continue(watching)
-        }
-        MouseAction::Key(code) => {
-            take_key(KeyEvent::from(code), opener, watching, mouse, look, screen).await
-        }
-        MouseAction::Intent(intent) => {
-            // A click that writes a value is the user changing it, as the key would, so the
-            // row it writes to earns the same sweep.
-            watching.app.touched(std::slice::from_ref(&intent));
-            quit_if_asked(take_intent(intent, opener, watching, mouse, look, screen).await)
-        }
-        MouseAction::BandEdit(writes) => {
-            let intents = watching.app.band_edit(writes);
-            watching.app.touched(&intents);
-            take_intents(intents, opener, watching, mouse, look, screen).await
-        }
-        MouseAction::ToggleTone(row) => {
-            let intents = watching.app.click_tone_row(row);
-            watching.app.touched(&intents);
-            take_intents(intents, opener, watching, mouse, look, screen).await
-        }
-        MouseAction::PointField { point, field } => {
-            let intents = watching.app.click_point_field(point, field);
-            watching.app.touched(&intents);
-            take_intents(intents, opener, watching, mouse, look, screen).await
-        }
-        MouseAction::Crossfeed { row, step } => {
-            let intents = watching.app.click_crossfeed(row, step);
-            watching.app.touched(&intents);
-            take_intents(intents, opener, watching, mouse, look, screen).await
-        }
-        MouseAction::Tube { row, step } => {
-            let intents = watching.app.click_tube(row, step);
-            watching.app.touched(&intents);
-            take_intents(intents, opener, watching, mouse, look, screen).await
-        }
-        MouseAction::Ld { row, step } => {
-            let intents = watching.app.click_ld(row, step);
-            watching.app.touched(&intents);
-            take_intents(intents, opener, watching, mouse, look, screen).await
-        }
-        MouseAction::LdOn => {
-            let intents = watching.app.ld_toggle(None);
-            watching.app.touched(&intents);
-            take_intents(intents, opener, watching, mouse, look, screen).await
-        }
-        MouseAction::Stage(stage) => {
-            watching.app.enter_stage(stage);
-            Flow::Continue(watching)
-        }
-        MouseAction::Target(side) => {
-            let intents = watching.app.click_target(side);
-            take_intents(intents, opener, watching, mouse, look, screen).await
-        }
-        MouseAction::StepMode(dir) => {
-            let intents = watching.app.step_tone_mode(dir);
-            watching.app.touched(&intents);
-            take_intents(intents, opener, watching, mouse, look, screen).await
-        }
-        MouseAction::Transport(button) => {
-            let intents = watching.app.click_transport(button);
-            take_intents(intents, opener, watching, mouse, look, screen).await
-        }
+        // A key notes the row it writes to itself.
+        MouseAction::Key(code) => return app.key(KeyEvent::from(code)),
         MouseAction::PresetPick(row) => {
-            focus_list(&mut watching.app, row);
-            take_key(
-                KeyEvent::from(crossterm::event::KeyCode::Enter),
-                opener,
-                watching,
-                mouse,
-                look,
-                screen,
-            )
-            .await
+            focus_list(app, row);
+            return app.key(enter);
         }
         MouseAction::ScenePick(row) => {
-            let focused = watching.app.scenes.list.as_ref().map(|list| list.row);
-            match focused == Some(row) {
-                true => {
-                    take_key(
-                        KeyEvent::from(crossterm::event::KeyCode::Enter),
-                        opener,
-                        watching,
-                        mouse,
-                        look,
-                        screen,
-                    )
-                    .await
-                }
-                false => {
-                    crate::tui::boxes::scenes::focus(&mut watching.app, row);
-                    Flow::Continue(watching)
-                }
+            if app.scenes.list.as_ref().map(|list| list.row) == Some(row) {
+                return app.key(enter);
             }
+            crate::tui::boxes::scenes::focus(app, row);
         }
-        MouseAction::SetRow(row) => {
-            let intents = watching.app.click_set_row(row);
-            Box::pin(take_intents(intents, opener, watching, mouse, look, screen)).await
+        // Neither the switch, the player's buttons nor the set list marks a row as written to.
+        MouseAction::Target(side) => return app.click_target(side),
+        MouseAction::Transport(button) => return app.click_transport(button),
+        MouseAction::SetRow(row) => return app.click_set_row(row),
+        MouseAction::Intent(intent) => intents = vec![intent],
+        MouseAction::BandEdit(writes) => intents = app.band_edit(writes),
+        MouseAction::ToggleTone(row) => intents = app.click_tone_row(row),
+        MouseAction::StepMode(dir) => intents = app.step_tone_mode(dir),
+        MouseAction::PointField { point, field } => intents = app.click_point_field(point, field),
+        MouseAction::Crossfeed { row, step } => intents = app.click_crossfeed(row, step),
+        MouseAction::Tube { row, step } => intents = app.click_tube(row, step),
+        MouseAction::Ld { row, step } => intents = app.click_ld(row, step),
+        MouseAction::LdOn => intents = app.ld_toggle(None),
+        MouseAction::Grab { band, gesture, at } => curve_drag::start(app, band, gesture, at),
+        MouseAction::DragTo { at, curve } => intents = curve_drag::to(app, curve, at),
+        MouseAction::Release { at, curve } => {
+            intents = curve_drag::release(app, curve.map(|curve| (curve, at)));
         }
-        MouseAction::PresetGo(row) => {
-            focus_list(&mut watching.app, row);
-            Flow::Continue(watching)
+        MouseAction::BarPress { bar, at, area } => intents = glide::press(app, bar, area, at),
+        MouseAction::BarTo { at, area } => intents = glide::to(app, area, at),
+        MouseAction::BarRelease { at, area } => {
+            intents = glide::release(app, area.map(|area| (area, at)));
         }
-        MouseAction::Setting(at) => {
-            watching.app.overlays.settings = Some(at);
-            Flow::Continue(watching)
-        }
+        MouseAction::Mascot => app.mascot.click(app.now),
+        MouseAction::Focus(pane, row) => app.focus(pane, row),
+        MouseAction::Band(band) => app.focus_band(band),
+        MouseAction::Screen(screen) => app.show(screen),
+        MouseAction::Stage(stage) => app.enter_stage(stage),
+        MouseAction::PresetGo(row) => focus_list(app, row),
+        MouseAction::Setting(at) => app.overlays.settings = Some(at),
         MouseAction::AdapterAt(at) => {
-            if let Some(crate::tui::boxes::connections::Modal::Adapters(list)) =
-                watching.app.overlays.conn.modal.as_mut()
-            {
+            use crate::tui::boxes::connections::Modal;
+            if let Some(Modal::Adapters(list)) = app.overlays.conn.modal.as_mut() {
                 list.at = at;
             }
-            Flow::Continue(watching)
         }
-        MouseAction::DismissToast => {
-            watching.app.dismiss_toast();
-            Flow::Continue(watching)
-        }
-        MouseAction::EditBand { band, field } => {
-            edit_line::open_at(&mut watching.app, band, field);
-            Flow::Continue(watching)
-        }
-        MouseAction::Grab { band, gesture, at } => {
-            curve_drag::start(&mut watching.app, band, gesture, at);
-            Flow::Continue(watching)
-        }
-        MouseAction::DragTo { at, curve } => {
-            let intents = curve_drag::to(&mut watching.app, curve, at);
-            watching.app.touched(&intents);
-            take_intents(intents, opener, watching, mouse, look, screen).await
-        }
-        MouseAction::BarPress { bar, at, area } => {
-            let intents = glide::press(&mut watching.app, bar, area, at);
-            watching.app.touched(&intents);
-            take_intents(intents, opener, watching, mouse, look, screen).await
-        }
-        MouseAction::BarTo { at, area } => {
-            let intents = glide::to(&mut watching.app, area, at);
-            watching.app.touched(&intents);
-            take_intents(intents, opener, watching, mouse, look, screen).await
-        }
-        MouseAction::BarRelease { at, area } => {
-            let intents = glide::release(&mut watching.app, area.map(|area| (area, at)));
-            watching.app.touched(&intents);
-            take_intents(intents, opener, watching, mouse, look, screen).await
-        }
-        MouseAction::DividerPress { at } => {
-            divider::press(&mut watching.app, at);
-            Flow::Continue(watching)
-        }
-        MouseAction::DividerTo { at } => {
-            divider::to(&mut watching.app, at);
-            Flow::Continue(watching)
-        }
-        MouseAction::DividerRelease => {
-            divider::release(&mut watching.app);
-            Flow::Continue(watching)
-        }
-        MouseAction::DividerReset => {
-            divider::reset(&mut watching.app, Instant::now());
-            Flow::Continue(watching)
-        }
-        MouseAction::Release { at, curve } => {
-            let intents = curve_drag::release(&mut watching.app, curve.map(|curve| (curve, at)));
-            watching.app.touched(&intents);
-            take_intents(intents, opener, watching, mouse, look, screen).await
-        }
+        MouseAction::DismissToast => app.dismiss_toast(),
+        MouseAction::EditBand { band, field } => edit_line::open_at(app, band, field),
+        MouseAction::DividerPress { at } => divider::press(app, at),
+        MouseAction::DividerTo { at } => divider::to(app, at),
+        MouseAction::DividerRelease => divider::release(app),
+        MouseAction::DividerReset => divider::reset(app, Instant::now()),
     }
+    app.touched(&intents);
+    intents
 }
 
 /// Send a call to the virtual speakers' sets to the daemon, off the loop.

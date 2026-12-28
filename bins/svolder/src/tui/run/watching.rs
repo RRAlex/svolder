@@ -57,6 +57,23 @@ impl Kept {
             link: app.readings.link.clone(),
         }
     }
+
+    /// Hand `app` what every app that replaces the one kept takes over. The screen, whether the
+    /// computer shows and the histories are for the caller to judge.
+    pub(super) fn hand_to(self, app: &mut App) {
+        app.mouse = self.mouse;
+        // The host is the session's, not the device's, so its state carries over too. What a
+        // daemon said of it is asked again of the new backend's own daemon.
+        app.host = self.host;
+        app.host.daemon = None;
+        app.side = self.side;
+        app.side_picked = self.side_picked;
+        app.session.touched = self.touched;
+        app.mascot = self.mascot.reopened();
+        app.session.daemon_version_warned = self.daemon_version_warned;
+        app.session.config_changed_told = self.config_changed_told;
+        app.overlays.held_accents = self.held_accents;
+    }
 }
 
 /// Where a wait inside the loop draws: something that shows `app` once, as the terminal does.
@@ -136,16 +153,15 @@ pub(in crate::tui) struct Watching {
     /// opening a device afresh. An ended feed answers instantly forever, so the arm reading it
     /// must stop being polled rather than spin on that same answer every turn.
     pub(super) feed_open: bool,
-    /// Where the daemon's version lands once the request [`Opener::reopen`] spawned for this
-    /// connection answers, over its own socket so the draw loop never waits on it. Taken the
-    /// moment it answers, so the arm reading it stops being polled; a direct session, and a
-    /// daemon's connection before the answer, both leave this `None`.
     /// When a daemon that reads the file is to be told to reload after a Settings write, and the
     /// file: moved on by each further write ([`super::look::reload_soon`]).
     pub(super) reload_owed: Option<Box<(tokio::time::Instant, std::path::PathBuf)>>,
     /// Whether `q` or Ctrl-C was pressed while a write of the configuration file was waited for:
     /// the write was seen through, and the loop ends once the intent that made it is done.
     pub(super) give_up_asked: bool,
+    /// Where the daemon's answer (its version and status) lands while an ask is on its way, over a
+    /// connection of its own so the draw loop never waits on it. `None` between asks, which the
+    /// loop repeats, and always for a direct session.
     pub(super) daemon_version: Option<tokio::sync::oneshot::Receiver<Option<DaemonInfo>>>,
     /// The daemon's list of the configured devices, asked in a task of its own so the loop never
     /// waits on it, while it is on its way; `None` is the answer of a daemon that cannot give it.
@@ -193,6 +209,34 @@ pub(in crate::tui) struct Watching {
 const FETCH_LEAVE_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 impl Watching {
+    /// `app` with no backend behind it, nothing asked or on its way, and nothing of the host
+    /// reached.
+    pub(super) fn on(app: App) -> Watching {
+        Watching {
+            backend: None,
+            app: Box::new(app),
+            device: None,
+            feed_open: false,
+            reload_owed: None,
+            give_up_asked: false,
+            daemon_version: None,
+            view_ask: None,
+            view_off: false,
+            web_code: None,
+            web_check: None,
+            adapters_scan: None,
+            setup: Box::default(),
+            web_copy: None,
+            web_copy_next: None,
+            reconnect: None,
+            host_refresh: None,
+            host_wanted: false,
+            host: HostLink::none(),
+            jobs: Box::default(),
+            computer: Box::default(),
+        }
+    }
+
     /// Reach the host this session runs on, for the loop to follow from its first turn — or
     /// nothing of it at all under `SVOLDER_HOST=off`, which the app is told so its Settings row
     /// can say why. Under `SVOLDER_HOST=fake` the loop reaches nothing of its own either, and

@@ -82,7 +82,8 @@ pub struct Readings {
     /// is being answered follows on from the recall. A band edit notes each of its writes here
     /// ([`App::band_edit`]), a recall each of its own ([`App::note_writes`]); ended by a reading of
     /// the last function asked for (or that answers the last outstanding write), a refresh, a
-    /// failed write, or [`ANSWER_LIFETIME`](super::ANSWER_LIFETIME) passing with no such reading.
+    /// failed write, a lost link, or [`STEP_LIFETIME`](super::STEP_LIFETIME) passing after the last
+    /// ask. A level bar notes its writes here too, for [`ANSWER_LIFETIME`](super::ANSWER_LIFETIME).
     pub pending: BTreeMap<FunctionId, Pending>,
     /// The functions a slot recall changes, from the recall the TUI sent until each one reports
     /// again: the readings they hold are from before it, so a built-in setting is planned as
@@ -183,6 +184,10 @@ impl App {
     /// clock's now. Every path that changes the link goes through here, so the header and the
     /// strip never disagree.
     pub fn link_changed(&mut self, connected: bool) {
+        // Nothing asked for over a lost link is answered any more.
+        if !connected {
+            self.readings.pending.clear();
+        }
         // Nothing heard yet is nothing from before a drop.
         if self.readings.values.is_empty() {
             self.session.awaiting_fresh = false;
@@ -191,6 +196,8 @@ impl App {
             self.session.awaiting_fresh = true;
             for reading in self.readings.values.values_mut() {
                 reading.value.kept = true;
+                // Of a way it was on nothing outlives the link.
+                reading.value.on_way = None;
             }
         }
         self.session.connected = connected;
@@ -221,20 +228,20 @@ impl App {
             }
         }
         if let Entry::Occupied(mut pending) = self.readings.pending.entry(id) {
-            let answered = pending.get_mut().answered(value.raw.as_i64());
+            let answered = pending.get_mut().answered(value.ends_at());
             if answered {
                 pending.remove();
             }
         }
-        // The device now reads the last value sent, so the reading alone is the base a raise is
-        // judged from again: a change made elsewhere afterwards (a key, the wheel, the knob) is
-        // not held back by a value the device has already moved past.
-        if let Some(raw) = value.raw.as_i64()
+        // The device now reads the last value sent, or is on its way to it, so the reading alone is
+        // the base a raise is judged from again: a change made elsewhere afterwards (a key, the wheel,
+        // the knob) is not held back by a value the device has already moved past.
+        if let Some(raw) = value.ends_at()
             && self.readings.sent.get(&id) == Some(&raw)
         {
             self.readings.sent.remove(&id);
         }
-        if let Some(raw) = value.raw.as_i64().filter(|_| !value.kept) {
+        if let Some(raw) = value.ends_at().filter(|_| !value.kept) {
             self.heard_at(id, raw);
         }
         if self
@@ -499,6 +506,28 @@ impl App {
     pub(crate) fn current_raw(&self, id: FunctionId) -> Option<i64> {
         let reading = self.readings.values.get(&id)?;
         (!reading.value.kept).then(|| reading.raw_i64()).flatten()
+    }
+
+    /// The raw step a change of one level is worked out from: [`App::current_raw`], or the one it is
+    /// on its way to, on a device that takes its time ([`ValueObject::ends_at`]).
+    pub(crate) fn ends_raw(&self, id: FunctionId) -> Option<i64> {
+        let reading = self.readings.values.get(&id)?;
+        (!reading.value.kept)
+            .then(|| reading.value.ends_at())
+            .flatten()
+    }
+
+    /// Where one level goes while it is not there, as a row shows it: the end of a climb of the
+    /// daemon's too.
+    pub(crate) fn heads_to(&self, id: FunctionId) -> Option<i64> {
+        let on_way = self.readings.values.get(&id)?.value.on_way.as_ref();
+        on_way.map(|on_way| on_way.raw)
+    }
+
+    /// The raw step one level is on its way to, while it is not there.
+    pub(crate) fn on_way(&self, id: FunctionId) -> Option<i64> {
+        let on_way = self.readings.values.get(&id)?.value.on_way.as_ref();
+        on_way.filter(|on| !on.climbs).map(|on| on.raw)
     }
 
     /// The raw value one function was at before the link that is up, while the device has not

@@ -1,10 +1,13 @@
 /* SPDX-FileCopyrightText: 2026 the svolder authors */
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 // Node harness for core/repeat.js: the held `−` and `+` every theme gets from the core, over a fake
-// clock and fake event targets.
+// clock and fake event targets: a step at the press, the repeat after 380 ms every 70, the ways it
+// ends, a redraw that replaces the button and the 10 s cap; and which clicks a key kept down makes.
 // Run: node core-repeat.mjs
 import assert from 'node:assert/strict';
-import { REPEAT_AFTER_MS, REPEAT_CAP_MS, REPEAT_EVERY_MS, repeat } from '../../../bins/svolderd/web/core/repeat.js';
+import {
+  REPEAT_AFTER_MS, REPEAT_CAP_MS, REPEAT_EVERY_MS, keyClicks, repeat,
+} from '../../../bins/svolderd/web/core/repeat.js';
 
 let n = 0;
 
@@ -105,6 +108,39 @@ ok('a_press_steps_once_then_repeats_after_380_ms_every_70', () => {
   assert.equal(p.steps.length, 2);
   advance(210);
   assert.equal(p.steps.length, 5);
+});
+
+ok('a_step_says_whether_the_press_made_it_or_the_hold', () => {
+  const p = page();
+  const said = [];
+  p.press({ step: (_el, held) => said.push(held) });
+  advance(REPEAT_AFTER_MS + 3 * REPEAT_EVERY_MS);
+  assert.deepEqual(said, [false, true, true, true]);
+  p.doc.dispatchEvent(pointer('pointerup'));
+  p.press({ step: (_el, held) => said.push(held) });
+  assert.equal(said.at(-1), false, 'the next press is a press');
+  p.doc.dispatchEvent(pointer('pointerup'));
+});
+
+ok('a_click_is_held_only_where_enter_repeated_makes_it', () => {
+  const clicks = keyClicks();
+  const [byKey, byPointer] = [{ detail: 0 }, { detail: 1 }];
+  assert.equal(clicks.held(byKey), false, 'a screen reader');
+  // Enter clicks at each keydown
+  clicks.note({ key: 'Enter', repeat: false });
+  assert.equal(clicks.held(byKey), false, 'the press');
+  for (let i = 0; i < 2; i++) {
+    clicks.note({ key: 'Enter', repeat: true });
+    assert.equal(clicks.held(byKey), true);
+  }
+  assert.equal(clicks.held(byKey), false, 'one click for each');
+  // the click a repeat would have made was kept from the page, and the pointer comes next
+  clicks.note({ key: 'Enter', repeat: true });
+  assert.equal(clicks.held(byPointer), false);
+  // Space clicks once, as it is let go
+  clicks.note({ key: ' ', repeat: false });
+  clicks.note({ key: ' ', repeat: true });
+  assert.equal(clicks.held(byKey), false);
 });
 
 ok('the_release_anywhere_ends_it', () => {

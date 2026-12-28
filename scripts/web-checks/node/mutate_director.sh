@@ -1,43 +1,14 @@
 #!/usr/bin/env bash
 # SPDX-FileCopyrightText: 2026 the svolder authors
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Mutates a copy of smoke-director.js; director.mjs (pointed at the copy) must fail each time.
-# Run by hand, one worker: bash scripts/web-checks/node/mutate_director.sh
+# Mutates smoke-director.js; director.mjs must fail each time. Run by hand:
+# bash scripts/web-checks/node/mutate_director.sh
 # (No mutant for `|| push === 0` (scrollStir gives 0 only for dy === 0, which the floor catches), for
 # the away guards of noteAt and pointer (away resets the watch and stirs ignored while away are
 # forgotten on return): they are equivalent.)
-# A line is `from @@ to`; `\n` in either is a newline. Each `from` must occur in the file.
-H=$(dirname "$(readlink -f "$0")")
-ROOT=$(dirname "$(dirname "$(dirname "$H")")")
-SRC=$ROOT/bins/svolderd/web/themes/ember/smoke-director.js
-mkdir -p "$ROOT/target/web-checks"
-D=$(mktemp -d "$ROOT/target/web-checks/md-XXXX")
-cp "$H/look-values.mjs" "$D/"  # the harness imports it from beside itself
-web=../../../bins/svolderd/web/themes/ember
-sed "s|$web/smoke-director.js|$D/smoke-director.js|; s|$web/smoke-model.js|$ROOT/bins/svolderd/web/themes/ember/smoke-model.js|" \
-  "$H/director.mjs" > "$D/director.mjs"
-ln -s "$ROOT/bins/svolderd/web/themes/ember/smoke-model.js" "$D/smoke-model.js"
-cp "$SRC" "$D/smoke-director.js"  # the unmutated copy must pass, or every kill is a crash
-node "$D/director.mjs" >/dev/null 2>&1 || { echo "BASELINE FAILS"; rm -rf "$D"; exit 2; }
-i=0; killed=0
-while IFS= read -r line; do
-  from=${line%% @@ *}; to=${line#* @@ }
-  i=$((i+1))
-  python3 - "$SRC" "$D/smoke-director.js" "$from" "$to" <<'PY'
-import sys
-a, b = (x.replace('\\n', '\n') for x in sys.argv[3:5])
-s = open(sys.argv[1]).read()
-assert a in s, a
-open(sys.argv[2], 'w').write(s.replace(a, b, 1))
-PY
-  [ $? -eq 0 ] || { echo "ANCHOR MISSING: $from"; rm -rf "$D"; exit 2; }
-  if node "$D/director.mjs" >/dev/null 2>&1; then
-    echo "SURVIVED: $from -> $to"
-  else
-    killed=$((killed+1))
-    echo "killed:   $from -> $to"
-  fi
-done <<'LIST'
+# A line is `from @@ to`; `\n` in either is a newline (mutate_run.py says the rules).
+exec python3 "$(dirname "$(readlink -f "$0")")/mutate_run.py" --label director --dir themes/ember --file smoke-director.js \
+    --form at --run director <<'LIST'
 if (this.idle() || !Number.isFinite(now) @@ if (!Number.isFinite(now)
 this.fadedAt = next ? t + TUNING.fadeSecs : null; @@ this.fadedAt = null;
 if (now < this.fadeUntil) { @@ if (false) {
@@ -95,5 +66,3 @@ lattice.push({ x: place.x + i * step, y: place.y + j * step, d: Math.hypot(i, j)
 dt, this.shade.dial, @@ dt, this.shade.base,
 if (!spot) return null; @@ if (!spot) { this.gate.record(now); return null; }
 LIST
-echo "$killed of $i director mutations killed"
-rm -rf "$D"

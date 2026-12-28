@@ -20,12 +20,12 @@ function buttonOf(root, pressed) {
 }
 
 /**
- * Step on the pointer `event`'s press and keep stepping while it is held. `step(el)` takes one
- * step of the button `el`. `find()` gives the button to step (default: `buttonOf`), `live()` says
- * whether the page may repeat (false: the press steps once and that is all). `leave: true` ends it
- * also when the pointer leaves the button or the button loses the capture. `onStart()` and
- * `onEnd()` bracket a repeat that began, once each. `el` is the pressed button (default: the
- * event's target). Returns `{ end() }`.
+ * Step on the pointer `event`'s press and keep stepping while it is held. `step(el, held)` takes one
+ * step of the button `el`; `held` is false for the press itself and true for the steps after it.
+ * `find()` gives the button to step (default: `buttonOf`), `live()` says whether the page may repeat
+ * (false: the press steps once and that is all). `leave: true` ends it also when the pointer leaves
+ * the button or the button loses the capture. `onStart()` and `onEnd()` bracket a repeat that began,
+ * once each. `el` is the pressed button (default: the event's target). Returns `{ end() }`.
  */
 export function repeat(event, {
   root, step, find, live = () => true, leave = false, cap = REPEAT_CAP_MS, onStart, onEnd, signal,
@@ -33,7 +33,7 @@ export function repeat(event, {
 }) {
   const none = { end() {} };
   const button = find ?? (() => buttonOf(root, el));
-  step(el);
+  step(el, false);
   if (!live() || signal?.aborted) return none;
   event.preventDefault();
   try {
@@ -60,7 +60,7 @@ export function repeat(event, {
   const again = () => {
     const at = button();
     if (!at || doc.hidden || !live() || Date.now() - began > cap) end();
-    else step(at);
+    else step(at, true);
   };
   const same = (e) => e.pointerId === pointerId;
 
@@ -90,4 +90,22 @@ export function repeat(event, {
   }
   signal?.addEventListener('abort', end, { once: true, signal: done.signal });
   return { end };
+}
+
+/**
+ * Tells the clicks that a key kept down makes of a focused button from every other: Enter clicks it
+ * again at each of the system's repeats (Space once, as it is let go). `note(event)` hears each keydown
+ * that may click it, and `held(event)`, asked in the click's handler, says whether this click is such a
+ * repeat. A pointer's never is.
+ */
+export function keyClicks() {
+  let held = false;
+  return {
+    note(event) { held = event.key === 'Enter' && event.repeat === true; },
+    held(event) {
+      const was = held && event.detail === 0;
+      held = false;
+      return was;
+    },
+  };
 }

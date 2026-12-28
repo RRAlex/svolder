@@ -14,6 +14,7 @@ use svolder_profiles::{Action, BuiltinSetting, Profile, roles};
 use svolder_proto::FunctionId;
 
 use crate::tui::app::{App, Intent, stepped};
+use crate::tui::boxes::typing;
 
 /// What the header over the built-ins says.
 pub const BUILT_IN: &str = "Built in";
@@ -348,15 +349,13 @@ fn apply(app: &mut App, at: usize) -> Vec<Intent> {
 /// question's default is no — go back to the list with nothing written, and every other key is
 /// swallowed.
 fn answer(app: &mut App, code: KeyCode, question: &Question) -> Vec<Intent> {
-    match code {
-        KeyCode::Char('y' | 'Y') => {}
-        KeyCode::Enter | KeyCode::Esc | KeyCode::Char('n' | 'N') => {
-            back_to_list(app);
-            return Vec::new();
-        }
-        _ => return Vec::new(),
-    }
+    let Some(yes) = typing::answer(code) else {
+        return Vec::new();
+    };
     back_to_list(app);
+    if !yes {
+        return Vec::new();
+    }
     let Question::Save(slot) = *question;
     let Some(action) = roles::save_action(&app.profile) else {
         return Vec::new();

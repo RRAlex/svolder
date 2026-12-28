@@ -1,13 +1,14 @@
 /* SPDX-FileCopyrightText: 2026 the svolder authors */
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-// Node harness for the content seams of Void Garden 0.43.0 (task 3.1): the objects' six groups and every new
+// Node harness for the content seams of Void Garden: the objects' six groups and every new
 // kind's name (layers/objects-plan.js, the group modules layers/objects/*.js), the worlds' preference for
 // groups, the lens slots' levels (tsl/post.js) and uniforms (tsl/lens.js), the budget's `lenses` rung, the
 // eclipse's `u.dim`, `ctx.lightCue`, and the debug words `lenses:<n>`. Each case names what
-// it guards and fails on the code before the seams.
+// it guards.
 // Run: node voidgarden-content.mjs
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { cases, n, failed } from './tally.mjs';
 
 const WEB = '../../../bins/svolderd/web/themes/voidgarden/';
 const T = await import(`${WEB}vendor/three.webgpu.js`);
@@ -36,19 +37,8 @@ const stepPlan = (plan, t, events = []) => plan.step({
   world: FLAT, q: 1, calm: false, moonUp: false, worldKind: null,
 });
 
-let n = 0;
-let failed = 0;
 /** A case that throws prints FAIL and the run goes on, so one run shows every red. */
-const ok = (name, fn) => {
-  try {
-    fn();
-    n++;
-    console.log('ok', name);
-  } catch (e) {
-    failed++;
-    console.log('FAIL', name, '-', String(e.message).split('\n')[0]);
-  }
-};
+const { tried: ok } = cases();
 
 const NEW = {
   space: ['asteroids', 'ringed', 'station', 'meteors', 'eclipse', 'eclipsehole'],
@@ -235,7 +225,7 @@ ok('worlds_prefer_their_groups_over_200_seeds', () => {
     // the light show: anywhere on drops, nowhere else
     for (const world of [null, 'space', 'underwater', 'grid', 'data', 'ground', 'tunnel', 'mirror', 'sky']) {
       const drop = at(world, 'drop');
-      for (const k of NEW.lightshow) assert.equal(drop.kinds.includes(k), PLAN.kindFitsWorld(k, world), `${k} on a drop in ${world}`); // 0.43.0 R.2b-fix hook (the grounded ones skip the landless worlds)
+      for (const k of NEW.lightshow) assert.equal(drop.kinds.includes(k), PLAN.kindFitsWorld(k, world), `${k} on a drop in ${world}`); // the grounded ones skip the landless worlds
       for (const section of ['intro', 'build', 'break']) {
         const o = at(world, section);
         for (const k of NEW.lightshow) assert.ok(!o.kinds.includes(k), `${k} not in ${section}`);

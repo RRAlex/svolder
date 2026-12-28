@@ -166,10 +166,10 @@ async fn listening(daemon: &crate::handler::Daemon) -> std::net::SocketAddr {
         .handle_from(origin, svolder_ipc::Request::Version)
         .await
     {
-        svolder_ipc::Response::Version {
+        svolder_ipc::Response::Version(svolder_ipc::VersionInfo {
             web: Some(WebStatus::Listening { listen, .. }),
             ..
-        } => listen,
+        }) => listen,
         other => panic!("not listening: {other:?}"),
     }
 }

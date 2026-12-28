@@ -18,12 +18,11 @@ uses the timing check (nightdrive_timing.py) never runs in the pool: those run a
 every mutant that was not KILLED in the pool: only the alone result counts, and both are printed. The
 summary lists the mutants in the order of MUTATIONS. The pool is mutpool.py's. A baseline that failed is not kept:
 the mutant's alone run makes it again."""
+import functools
 import os
 import re
 import shutil
 import sys
-import threading
-import time
 
 import common
 import mutpool
@@ -42,7 +41,7 @@ MUTATIONS = {
     'focus does not wake the fade': ([
         (THEME, ['the_tab_order'], ['the_faded_hud_stays_in_the_tab_order_and_focus_wakes_it']),
     ], [
-        (N + 'hud-wire.js', "'touchstart', 'focusin'];", "'touchstart'];"),
+        ('core/idle-fade.js', "'touchstart', 'focusin'];", "'touchstart'];"),
     ]),
     'trouble fades': ([
         (THEME, ['the_trouble'], ['trouble_while_faded_shows_the_top_line']),
@@ -63,10 +62,10 @@ MUTATIONS = {
     ], [
         (N + 'scene-wire.js', "onShow: open, onHide: close }", "onShow: open, onHide: () => {} }"),
     ]),
-    'reduced motion starts on Full': ([
-        (TIMING, ['the_reduced_start'], ['reduced_motion_starts_on_calm_and_full_can_be_picked']),
+    'reduced motion starts on Calm': ([
+        (TIMING, ['the_reduced_start'], ['reduced_motion_changes_nothing_and_calm_can_be_picked']),
     ], [
-        (N + 'motion.js', "return reduced ? 'calm' : 'full';", "return 'full';"),
+        (N + 'motion.js', "return 'full';", "return globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'calm' : 'full';"),
     ]),
     'Still draws at the screen\'s rate': ([
         (THEME, ['the_pace_on_a_fake_clock'], ['still_draws_about_one_frame_a_second']),
@@ -100,11 +99,12 @@ MUTATIONS = {
     'a device switch mid-drag writes': ([
         (THEME, ['the_tuning', 'the_tuning_switch'], ['a_device_switch_mid_drag_writes_nothing_to_the_new_device']),
     ], [
-        (N + 'tune-wire.js', "    const ending = pending.splice(0);", "    const ending = [];"),
-        (N + 'tune-wire.js', "    snap = null;\n    active = null;\n    fingers = null;\n    lit = null;\n    unsay();",
+        ('core/band-hand.js', "      const ending = pending.splice(0);\n      heldRaws.clear();\n      active = null;",
+         "      const ending = [];\n      heldRaws.clear();"),
+        (N + 'tune-wire.js', "    snap = null;\n    fingers = null;\n    lit = null;\n    unsay();",
          "    fingers = null;\n    lit = null;\n    unsay();"),
-        (N + 'tune-wire.js', "        actions: core.actions,\n        band,\n        device,",
-         "        actions: { setBand: (b, p, body) => core.actions.setBand(b, p, body, { device: store.shown() }) },\n        band,\n        device,"),
+        ('core/band-hand.js', "          actions: core.actions,\n          band,\n          device,",
+         "          actions: { setBand: (b, p, body) => core.actions.setBand(b, p, body, { device: store.shown() }) },\n          band,\n          device,"),
     ]),
     'a guest\'s tap on the mountains morphs': ([
         (THEME, ['the_tuning', 'the_tuning_guest'], ['a_guest_tap_on_the_mountains_says_why']),
@@ -183,7 +183,7 @@ MUTATIONS = {
     'the first tap on a faded dash is let through': ([
         (THEME, ['the_dash_fade'], ['a_tap_on_a_faded_key_only_wakes_the_dash']),
     ], [
-        (N + 'dash-fade.js', "    if (woke !== event) return;\n    woke = null;", "    if (true) return;\n    woke = null;"),
+        ('core/idle-fade.js', "    if (!woke(event)) return;\n", "    if (true) return;\n"),
     ]),
     # the draw-cost case holds the budget still itself (`forceDrawMs`), so the mutant needs no edit to the budget
     'the sky is drawn twelve times in every draw': ([
@@ -197,7 +197,7 @@ MUTATIONS = {
     'a long press that woke the dash presses on its release': ([
         (THEME, ['the_dash_fade'], ['a_long_press_that_woke_a_faded_dash_presses_nothing_when_let_go']),
     ], [
-        (N + 'dash-fade.js', "    woke = null;\n    deaf = true;\n", "    woke = null;\n    deaf = true;\n    setTimeout(() => { deaf = false; }, 600);\n"),
+        ('core/idle-fade.js', "    deaf = true;\n", "    deaf = true;\n    setTimeout(() => { deaf = false; }, 600);\n"),
     ]),
     'the top line does not wrap on a phone': ([
         (THEME, ['the_phone_top_link'], ['the_top_line_with_the_link_words_has_room']),
@@ -272,7 +272,7 @@ MUTATIONS = {
     'the recalled preset\'s question is not asked in the sheet': ([
         ('computer_nightdrive.py', None, ['the_same_preset_on_both_asks_and_yes_flattens_the_dac: it asks in the sheet']),
     ], [
-        (N + 'presets-wire.js', "recallPreset(name, { asker: bothSides(el) })", "recallPreset(name)"),
+        (N + 'presets-wire.js', "recallPreset(name, { asker: asks.bothSides(el, core.ask) })", "recallPreset(name)"),
     ]),
     'a point\'s stepper steps the wrong way': ([
         ('computer_nightdrive.py', None, ['the_points_table_has_steppers_that_step_and_repeat: + steps the gain one tenth']),
@@ -404,39 +404,13 @@ def run_script(web, script, cases):
     return lines, r.returncode, r.stderr
 
 
-def web_copy(edits):
-    web = common.scratch('mut-web-')
-    try:
-        shutil.copytree(common.WEB, web + '/w')
-        for f, old, new in edits:
-            p = f'{web}/w/{f}'
-            s = open(p).read()
-            assert s.count(old) == 1, f'{old[:50]!r} not once in {f}'
-            open(p, 'w').write(s.replace(old, new, 1))
-    except BaseException:
-        shutil.rmtree(web, ignore_errors=True)
-        raise
-    return web
-
-
-BASELINE = {}  # the keys of the baselines that passed
-# one lock for the table of locks, and one lock per baseline: each baseline runs once, whichever thread asks first
-_LOCKS = {}
-_LOCKS_GUARD = threading.Lock()
+BASE = mutpool.Baselines()
 
 
 def baseline(script, cases, names):
     """The unmutated copy's run of the same cases: every name must exist and pass. Kept per run."""
-    key = (script, tuple(cases or ()), tuple(names))
-    with _LOCKS_GUARD:
-        lock = _LOCKS.setdefault(key, threading.Lock())
-    with lock:
-        return _baseline(key, script, cases, names)
-
-
-def _baseline(key, script, cases, names):
-    if key not in BASELINE:
-        web = web_copy([])
+    def unmutated():
+        web = mutpool.scratch_web([])
         try:
             lines, code, err = run_script(web + '/w', script, cases)
         finally:
@@ -448,12 +422,9 @@ def _baseline(key, script, cases, names):
                 bad.append(f'{n!r} does not exist in this run')
             elif any(line.startswith('FAIL') for _, line in mine):
                 bad.append(f'{n!r} fails unmutated')
-        problem = '; '.join(bad) or None
-        # only a passing baseline is kept: one that flaked under load must be run again, not repeated
-        if problem:
-            return problem
-        BASELINE[key] = None
-    return BASELINE[key]
+        return '; '.join(bad) or None
+
+    return BASE.problem((script, tuple(cases or ()), tuple(names)), unmutated)
 
 
 def run(name):
@@ -462,7 +433,7 @@ def run(name):
         problem = baseline(script, cases, names)
         if problem:
             return None, f'(error, not a kill) {script}: {problem}'
-    web = web_copy(edits)
+    web = mutpool.scratch_web(edits, name)
     killed, other, missing = [], [], []
     try:
         for script, cases, names in runs:
@@ -489,16 +460,10 @@ def run(name):
     return killed, note
 
 
-def attempt(name):
-    began = time.time()
-    killed, note = run(name)
-    return killed, note, time.time() - began
-
-
 def main():
     names = sys.argv[1:] or list(MUTATIONS)
     timed = [n for n in names if any(script == TIMING for script, _, _ in MUTATIONS[n][0])]
-    return mutpool.run_names(names, attempt, timed)
+    return mutpool.run_names(names, functools.partial(mutpool.timed_call, run), timed)
 
 
 sys.exit(main())

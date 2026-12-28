@@ -54,14 +54,14 @@ async fn each_family_follows_its_own_jobs() {
         .expect("the AutoEq stream");
     let id = daemon
         .walk
-        .jobs()
+        .jobs
         .start("test", |_| async { Ok(()) })
         .unwrap();
     assert_eq!(next(&mut walk).await, walk_event(id, JobState::Started));
     assert_eq!(next(&mut walk).await, walk_event(id, ended()));
     let other = daemon
         .autoeq
-        .jobs()
+        .jobs
         .start("test", |_| async { Ok(()) })
         .unwrap();
     assert_eq!(
@@ -94,7 +94,7 @@ async fn cancel_stops_a_job_by_its_id() {
         .unwrap();
     let id = daemon
         .walk
-        .jobs()
+        .jobs
         .start("test", |job| async move {
             job.cancelled().await;
             Err::<(), _>(JobError::Cancelled)
@@ -137,7 +137,7 @@ async fn the_walk_is_one_job_daemon_wide() {
     let held = Arc::clone(&gate);
     daemon
         .walk
-        .jobs()
+        .jobs
         .start("the TUI", |_| async move {
             held.notified().await;
             Ok(())
@@ -145,7 +145,7 @@ async fn the_walk_is_one_job_daemon_wide() {
         .unwrap();
     let refused = daemon
         .walk
-        .jobs()
+        .jobs
         .start("the web", |_| async { Ok(()) })
         .unwrap_err();
     let answer = refused.answer("walk");
@@ -178,7 +178,7 @@ async fn shutdown_cancels_the_running_jobs_and_returns_within_the_bound() {
         .unwrap();
     let w = daemon
         .walk
-        .jobs()
+        .jobs
         .start("test", |job| async move {
             job.cancelled().await;
             Err::<(), _>(JobError::Cancelled)
@@ -186,10 +186,10 @@ async fn shutdown_cancels_the_running_jobs_and_returns_within_the_bound() {
         .unwrap();
     let a = daemon
         .autoeq
-        .jobs()
+        .jobs
         .start("test", |job| async move {
             let flag = job.blocking(|stop| {
-                while !stop.load(std::sync::atomic::Ordering::SeqCst) {
+                while !stop.is_cancelled() {
                     std::thread::sleep(Duration::from_millis(2));
                 }
             });
@@ -217,7 +217,7 @@ async fn shutdown_cancels_the_running_jobs_and_returns_within_the_bound() {
     assert!(
         daemon
             .walk
-            .jobs()
+            .jobs
             .start("test", |_| async { Ok(()) })
             .is_err(),
         "nothing starts after the stop"
@@ -231,7 +231,7 @@ async fn a_stuck_job_holds_the_shutdown_for_the_bound_and_no_longer() {
     let daemon = daemon();
     daemon
         .autoeq
-        .jobs()
+        .jobs
         .start("test", |_| async {
             std::future::pending::<()>().await;
             Ok(())
@@ -262,7 +262,7 @@ async fn an_in_process_follower_sees_a_jobs_events_through_the_fleet() {
         .expect("the fleet follows the walk");
     let id = daemon
         .walk
-        .jobs()
+        .jobs
         .start("test", |job| async move {
             job.progress(serde_json::json!(1));
             Ok(())
@@ -296,7 +296,7 @@ async fn a_blocking_step_that_ignores_its_flag_does_not_hold_the_shutdown() {
     let (release, hold) = std::sync::mpsc::channel::<()>();
     let id = daemon
         .autoeq
-        .jobs()
+        .jobs
         .start("test", |job| async move {
             job.blocking(move |_flag| {
                 let _ = hold.recv();
@@ -332,7 +332,7 @@ async fn a_start_answers_the_id_the_stream_carries() {
         .await
         .map_err(|e| format!("{e:?}"))
         .expect("the walk stream");
-    let answer = daemon.walk.jobs().start_answer("walk", "test", |_| async {
+    let answer = daemon.walk.jobs.start_answer("walk", "test", |_| async {
         Ok(serde_json::json!({"device": "Gungnir"}))
     });
     let Response::Job { job } = answer else {
@@ -350,10 +350,10 @@ async fn a_start_answers_the_id_the_stream_carries() {
         .expect("the walk stream");
     assert_eq!(next(&mut late).await, walk_event(job, done));
 
-    daemon.walk.shutdown(Duration::from_secs(1)).await;
+    daemon.walk.jobs.stop_all(Duration::from_secs(1)).await;
     let refused = daemon
         .walk
-        .jobs()
+        .jobs
         .start_answer("walk", "test", |_| async { Ok(()) });
     assert_eq!(
         refused,

@@ -134,14 +134,7 @@ fn the_strip_styles_its_parts() {
 fn the_eq_tab_is_faint_on_a_device_with_no_tone_control() {
     let theme = Theme::new(false);
     let app = app_on(profile_named("lyr5"));
-    let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("a test terminal opens");
-    let mut hits = HitMap::default();
-    terminal
-        .draw(|f| {
-            render::draw(f, &app, &theme, &mut hits);
-        })
-        .expect("the frame draws");
-    let buffer = terminal.backend().buffer();
+    let Drawn { buffer, hits, .. } = drawn_in(&app, (80, 24), &theme);
     let faint = theme.style(Role::Faint).fg.expect("a colour");
     // `─┤ Controls ├── EQ ──`: the name sits on columns 16 and 17.
     for x in [16u16, 17] {
@@ -155,14 +148,8 @@ fn the_eq_tab_is_faint_on_a_device_with_no_tone_control() {
 fn the_strip_records_its_tabs_and_marks() {
     let theme = Theme::new(false);
     let app = mockup_app();
-    let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("a test terminal opens");
-    let mut hits = HitMap::default();
-    terminal
-        .draw(|f| {
-            render::draw(f, &app, &theme, &mut hits);
-        })
-        .expect("the frame draws");
-    let row = text(terminal.backend().buffer())[1].clone();
+    let Drawn { buffer, hits, .. } = drawn_in(&app, (80, 24), &theme);
+    let row = text(&buffer)[1].clone();
     let col = |word: &str| {
         u16::try_from(row[..row.find(word).expect("on the strip")].chars().count())
             .expect("a column")
@@ -206,14 +193,8 @@ fn tab_strip_on_visualizer() {
 fn click_on_visualizer_tab() {
     let theme = Theme::new(false);
     let app = mockup_app();
-    let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("a test terminal opens");
-    let mut hits = HitMap::default();
-    terminal
-        .draw(|f| {
-            render::draw(f, &app, &theme, &mut hits);
-        })
-        .expect("the frame draws");
-    let row = text(terminal.backend().buffer())[1].clone();
+    let Drawn { buffer, hits, .. } = drawn_in(&app, (80, 24), &theme);
+    let row = text(&buffer)[1].clone();
     let at = row.find("Visualizer").expect("on the strip");
     let col = u16::try_from(row[..at].chars().count()).expect("a column");
     assert_eq!(hits.hit_at(col, 1), Some(&Hit::Tab(Screen::Visualizer)));

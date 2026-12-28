@@ -11,24 +11,13 @@ import numpy as np
 from PIL import Image
 
 import common
+from tally import check, done
 
-fails = []
-passed = 0
 browser = sys.argv[1] if len(sys.argv) > 1 else 'chromium'
 
 
 def errors(b):
     return b.errors if browser == 'chromium' else b.collect_errors()
-
-
-def check(name, cond, detail=''):
-    global passed
-    if cond:
-        passed += 1
-        print('ok  ', name)
-    else:
-        fails.append(name)
-        print('FAIL', name, detail)
 
 
 def edge_report(b, tag):
@@ -187,5 +176,4 @@ def run():
 
 
 run()
-print(f'effects_layout.py {browser}: {passed} passed, {len(fails)} failed')
-sys.exit(1 if fails else 0)
+done(f'effects_layout.py {browser}', timed=False)

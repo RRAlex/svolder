@@ -22,7 +22,7 @@ const RUNS = {
   /** One step of the volume, unless the focus is on a control that has arrows of its own. */
   volume(event) {
     if (event.target.closest?.('sv-knob, sv-slider, .seg, .presets, .bands, .bedit')) return;
-    document.querySelector('sv-knob')?.step(event.key === 'ArrowRight' ? 1 : -1);
+    document.querySelector('sv-knob')?.step(event.key === 'ArrowRight' ? 1 : -1, event.repeat);
     event.preventDefault();
   },
   mute: () => document.querySelector('sv-knob')?.toggleMute(),

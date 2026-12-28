@@ -78,7 +78,8 @@ SHOT = f"""(async () => {{ const d = {DRIVER}; d.freeze(); d.hold(0, 60); await 
 
 
 def start(b, d, words, cell):
-    load(b, d, f'?theme=voidgarden&vg-debug={words}')
+    # no mood over the walls: the seed's own changes how bright they are
+    load(b, d, f'?theme=voidgarden&vg-debug={words},atmo:none')
     tier = poll(lambda: b.page(f'{DRIVER}.tier()'), 40.0, 0.3)
     return tier == cell and poll(lambda: b.page(f'{DRIVER}.perf().draws') > 2, 30.0)
 
@@ -112,7 +113,8 @@ def the_sponge_draws_and_differs_from_the_land_tube(b, d, cell):
     png = settle_shot(b)
     with open(f'{OUT}/sponge-{vb.engine}-{cell}-still.png', 'wb') as f:
         f.write(png)
-    check(f'[{cell}] the corridor is lit (the walls fill the view: {sponge["lit"]} lit pixels)', sponge['lit'] > 2000, sponge)
+    # without the corridor's mesh the share is under 0.01
+    check(f'[{cell}] the corridor is lit (the walls fill the view: {lit_share(png):.2f} of the picture)', lit_share(png) > 0.8, sponge)
     check(f'[{cell}] a still of the seed is the same twice (same lit places)', sponge['places'] == again['places'] and sponge['lit'] == again['lit'], [sponge, again])
     found = vb.logs(b)
     check(f'[{cell}] no console error or warning, no CSP violation, no page error', found == [], found[:4])

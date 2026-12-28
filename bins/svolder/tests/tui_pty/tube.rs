@@ -8,30 +8,16 @@
 use crate::harness::*;
 use crate::tap::*;
 
-/// The sizes of the cases: the smallest terminal and a wide, tall one.
-const SIZES: [(u16, u16); 2] = [(80, 24), (120, 36)];
-
 /// The tone screen's computer side with the keys in the Tube panel: the panel follows EQ,
 /// Loudness and Space in the chain's order.
 fn in_tube_panel(cols: u16, rows: u16) -> Tui {
-    let tui = Tui::start(cols, rows, Responder::None);
-    tui.wait_ready();
-    tui.send_keys("C");
-    tui.wait_for_text("Space");
-    tui.send_keys("e");
-    tui.wait_for("the tone screen, drawn whole", WAIT, |s| {
-        let text = s.contents();
-        text.contains("┏ EQ") && text.contains("Esc strip") && !text.contains("tui --join")
-    });
+    let tui = on_computer(cols, rows);
+    open_tone_screen(&tui);
     for panel in ["┏ Loudness", "┏ Space", "┏ Tube"] {
         tui.send_keys("\t");
         tui.wait_for(panel, WAIT, |s| s.contents().contains(panel));
     }
     tui
-}
-
-fn has(tui: &Tui, needle: &str) -> bool {
-    tui.screen_text().contains(needle)
 }
 
 /// The tube number the Tubes row says (`no. 1`), once it says one.

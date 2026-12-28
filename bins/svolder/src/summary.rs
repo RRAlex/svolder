@@ -149,7 +149,6 @@ mod tests {
     /// The daemon's view of one device.
     fn held(name: &str, connected: bool) -> DeviceInfo {
         DeviceInfo {
-            signal: None,
             name: name.to_string(),
             unit: "0102030405060708".to_string(),
             product_id: 1,
@@ -157,14 +156,7 @@ mod tests {
             firmware: 3,
             profile: "gungnir2-v2".to_string(),
             connected,
-            stale: false,
-            retry_in_secs: None,
-            passphrase_note: None,
-            refused: false,
-            recalled: None,
-            key_readings: Vec::new(),
-            adapter_hint: None,
-            unreachable: None,
+            ..DeviceInfo::default()
         }
     }
 

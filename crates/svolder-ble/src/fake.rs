@@ -68,6 +68,10 @@ struct Air {
     speaks_after: Mutex<Option<Duration>>,
     /// How long what the device answers a write with is on its way, when a test asked for it.
     answers_after: Mutex<Duration>,
+    /// How much longer the next answer is on its way, when a test asked for it.
+    late_once: Mutex<Option<Duration>>,
+    /// Whether the report of what a hand does on the device is on its way as long as an answer.
+    hands_late: AtomicBool,
     /// Whether what the device answers a write with is lost on its way.
     answers_lost: AtomicBool,
     /// How long a write is on its way to the device, when a test asked for it.
@@ -77,6 +81,10 @@ struct Air {
     /// What the device reports on its own just before it takes the next write of the same function,
     /// when a test asked for it.
     reports_first: Mutex<Option<svolder_proto::Message>>,
+    /// Every value written on a link, with when it went out.
+    written: Mutex<Vec<(tokio::time::Instant, svolder_proto::Message)>>,
+    /// Whether a task takes the steps of the volume on its way ([`Steps::take`]).
+    walked: AtomicBool,
     /// Off the air for good: not heard, not reached.
     gone: AtomicBool,
 }
@@ -91,6 +99,13 @@ fn go_away(current: &Mutex<Option<Current>>, air: &Air) {
 }
 
 impl Air {
+    /// When an answer that goes out now arrives.
+    fn answer_arrives(&self) -> tokio::time::Instant {
+        let once = self.late_once.lock().expect("answer mutex").take();
+        let after = *self.answers_after.lock().expect("answer mutex");
+        tokio::time::Instant::now() + after + once.unwrap_or_default()
+    }
+
     /// The device is on the air again after a link to it ended.
     fn link_ended(&self) {
         let mut advertised = self.advertised.lock().expect("advertised mutex");
@@ -114,6 +129,47 @@ type Note = (tokio::time::Instant, Vec<u8>);
 
 /// One write on its way to the device: when it lands, the link it went out on, and its frame.
 type Landing = (tokio::time::Instant, usize, Vec<u8>);
+
+/// What takes the steps of the volume on its way, one each time one is due, and reports each on the
+/// link that is up then, if one is.
+struct Steps {
+    device: Arc<Mutex<FakeDevice>>,
+    current: Arc<Mutex<Option<Current>>>,
+    air: Arc<Air>,
+}
+
+impl Steps {
+    /// When the next step is due: `None` once the volume stands, which ends the task there, so that
+    /// the write that sends it on its way again starts another.
+    fn due(&self) -> Option<std::time::Instant> {
+        let device = self.device.lock().expect("device mutex");
+        let due = device.next_step();
+        if due.is_none() {
+            self.air.walked.store(false, Ordering::SeqCst);
+        }
+        due
+    }
+
+    /// Take them until the volume stands.
+    async fn take(self) {
+        while let Some(due) = self.due() {
+            tokio::time::sleep_until(due.into()).await;
+            let now = tokio::time::Instant::now();
+            let mut device = self.device.lock().expect("device mutex");
+            let Some(report) = device.walk_on(now.into_std()) else {
+                continue;
+            };
+            if self.air.answers_lost.load(Ordering::SeqCst) {
+                continue;
+            }
+            let arrives = self.air.answer_arrives();
+            let current = self.current.lock().expect("current link mutex");
+            if let Some(current) = current.as_ref() {
+                let _ = current.tx.send((arrives, report));
+            }
+        }
+    }
+}
 
 /// A transport that talks to one in-process fake device.
 pub struct FakeTransport {
@@ -165,7 +221,7 @@ impl FakeTransport {
     }
 
     /// Wrap a fake device that is already built.
-    fn from_device(device: FakeDevice, unit: UnitId) -> Self {
+    pub fn from_device(device: FakeDevice, unit: UnitId) -> Self {
         Self {
             device: Arc::new(Mutex::new(device)),
             unit,
@@ -227,6 +283,10 @@ impl FakeTransport {
     ///   reporting them (see [`FakeDevice::silent_recall`]);
     /// - `SVOLDER_FAKE_QUIET_SAME`, `1` to have every control stay silent on a Command equal to
     ///   the value it holds (see [`FakeDevice::quiet_same`]);
+    /// - `SVOLDER_FAKE_WALK_MS`, the milliseconds the volume takes for each step on its way to the
+    ///   level written, reporting each (see [`FakeDevice::walk`]), which needs a Tokio runtime;
+    /// - `SVOLDER_FAKE_DEAF_MS`, the milliseconds after an echo in which the device ignores what is
+    ///   written to it (see [`FakeDevice::deaf`]);
     /// - `SVOLDER_FAKE_SEVER_AFTER_MS`, the milliseconds after which the first link is cut (see
     ///   [`FakeTransport::sever_next_link_after`]), which needs a Tokio runtime;
     /// - `SVOLDER_FAKE_GONE_AFTER_MS`, the milliseconds after which the device goes off the air
@@ -269,10 +329,19 @@ impl FakeTransport {
         };
         let silent_recall = knob("SVOLDER_FAKE_SILENT_RECALL").as_deref() == Some("1");
         let quiet_same = knob("SVOLDER_FAKE_QUIET_SAME").as_deref() == Some("1");
+        let millis = |name: &str| match knob(name) {
+            Some(ms) => ms
+                .parse::<u64>()
+                .map(Duration::from_millis)
+                .map_err(|_| format!("bad {name}")),
+            None => Ok(Duration::ZERO),
+        };
         let mut device = FakeDevice::from_profile(&profile, unit, firmware, passphrase)
             .report_aliases(report_aliases)
             .silent_recall(silent_recall)
-            .quiet_same(quiet_same);
+            .quiet_same(quiet_same)
+            .walk(millis("SVOLDER_FAKE_WALK_MS")?)
+            .deaf(millis("SVOLDER_FAKE_DEAF_MS")?);
         if let Some(text) = knob("SVOLDER_FAKE_READINGS") {
             for (key, value) in parse_readings(&text)? {
                 device
@@ -391,6 +460,18 @@ impl FakeTransport {
         *self.air.answers_after.lock().expect("answer mutex") = after;
     }
 
+    /// Test seam: have the next answer alone, a step of a walk included, arrive this much later still.
+    /// What comes after it does not overtake it.
+    pub fn answer_later_once(&self, by: Duration) {
+        *self.air.late_once.lock().expect("answer mutex") = Some(by);
+    }
+
+    /// Test seam: have what [`FakeTransport::turn`] does be reported as late as an answer
+    /// ([`FakeTransport::answer_late`]) from now on, as over a radio.
+    pub fn turn_late(&self, late: bool) {
+        self.air.hands_late.store(late, Ordering::SeqCst);
+    }
+
     /// Test seam: have every answer to a write from now on be `lost` on its way, or arrive again:
     /// the device has done what it was told. What it reports on its own arrives.
     pub fn lose_answers(&self, lost: bool) {
@@ -446,6 +527,47 @@ impl FakeTransport {
         if let Some(tx) = self.current_sender() {
             let _ = tx.send((tokio::time::Instant::now(), frame));
         }
+    }
+
+    /// Every value written so far on any link, with when it went out, whether or not the device took
+    /// it: a control's, not a request for its readings.
+    pub fn written(&self) -> Vec<(tokio::time::Instant, svolder_proto::Message)> {
+        self.air.written.lock().expect("written mutex").clone()
+    }
+
+    /// Test seam: turn the device's own knob, so that the level `id` is at `raw`, wherever it was on
+    /// its way to, or press a switch of its remote, and have it reported on the link that is up.
+    pub fn turn(&self, id: svolder_proto::FunctionId, raw: i64) {
+        let now = tokio::time::Instant::now();
+        let mut device = self.device.lock().expect("device mutex");
+        let report = device.turn(id, raw, now.into_std());
+        let arrives = match self.air.hands_late.load(Ordering::SeqCst) {
+            true => self.air.answer_arrives(),
+            false => now,
+        };
+        if let (Some(tx), Some(report)) = (self.current_sender(), report) {
+            let _ = tx.send((arrives, report));
+        }
+    }
+
+    /// Test seam: have the device take the write `frame` now, from a listener on another way to it than
+    /// this transport. What it reports goes to the link that is up, if one is. Returns whether the
+    /// device was listening.
+    pub fn ask_elsewhere(&self, frame: &[u8]) -> bool {
+        let now = tokio::time::Instant::now().into_std();
+        let hears = self.device.lock().expect("device mutex").hears(now);
+        let nobody = || mpsc::unbounded_channel().0;
+        let sender = self.current_sender().unwrap_or_else(nobody);
+        let link = FakeLink {
+            advert: self.advertisement(),
+            token: usize::MAX,
+            device: Arc::clone(&self.device),
+            current: Arc::clone(&self.current),
+            air: Arc::clone(&self.air),
+            rx: Arc::default(),
+        };
+        link.take(frame, &sender);
+        hears
     }
 
     /// The sender of the link that is up, if one is.
@@ -625,6 +747,18 @@ struct FakeLink {
 }
 
 impl FakeLink {
+    /// Keep the values `frame` writes ([`FakeTransport::written`]).
+    fn note(&self, frame: &[u8]) {
+        let Ok(decoded) = svolder_proto::decode_command(frame) else {
+            return;
+        };
+        let now = tokio::time::Instant::now();
+        let values = decoded.body.messages.into_iter();
+        let values = values.filter(|m| !matches!(m.value, svolder_proto::Value::Data(_)));
+        let mut written = self.air.written.lock().expect("written mutex");
+        written.extend(values.map(|message| (now, message)));
+    }
+
     /// The device takes the write `frame`: what it answers goes out to `sender`.
     fn take(&self, frame: &[u8], sender: &mpsc::UnboundedSender<Note>) {
         if let Some(report) = self.reported_first(frame) {
@@ -632,13 +766,26 @@ impl FakeLink {
         }
         let notifications = {
             let mut device = self.device.lock().expect("device mutex");
-            device.handle(frame)
+            let now = tokio::time::Instant::now();
+            let notifications = device.handle_at(frame, now.into_std());
+            let sets_out = device.next_step().is_some();
+            if sets_out && !self.air.walked.swap(true, Ordering::SeqCst) {
+                let steps = Steps {
+                    device: Arc::clone(&self.device),
+                    current: Arc::clone(&self.current),
+                    air: Arc::clone(&self.air),
+                };
+                tokio::spawn(steps.take());
+            }
+            notifications
         };
         if self.air.answers_lost.load(Ordering::SeqCst) {
             return;
         }
-        let arrives =
-            tokio::time::Instant::now() + *self.air.answers_after.lock().expect("answer mutex");
+        if notifications.is_empty() {
+            return;
+        }
+        let arrives = self.air.answer_arrives();
         for note in notifications {
             // A send fails only once the notification receiver has been dropped, so there
             // is nobody left to tell and the result is ignored.
@@ -703,6 +850,7 @@ impl Link for FakeLink {
         let Some(sender) = self.sender() else {
             return Err(BleError::Connection("link severed".into()));
         };
+        self.note(frame);
         let Some(at) = self.lands() else {
             self.take(frame, &sender);
             return Ok(());
@@ -763,6 +911,7 @@ impl Link for FakeLink {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::builtin;
     use crate::transport::Listening;
     use svolder_profiles::Registry;
     use svolder_proto::{
@@ -886,23 +1035,13 @@ mod tests {
     }
 
     fn transport() -> FakeTransport {
-        let reg = Registry::builtin().unwrap();
-        let profile = reg.get("gungnir2-v2").unwrap().clone();
-        let unit = "0102030405060708".parse::<UnitId>().unwrap();
-        FakeTransport::from_profile(
-            &profile,
-            unit,
-            3,
-            Passphrase::from_digits([1, 2, 3, 4]).unwrap(),
-        )
+        let code = Passphrase::from_digits([1, 2, 3, 4]).unwrap();
+        FakeTransport::from_profile(&builtin("gungnir2-v2"), unit(), 3, code)
     }
 
     /// A transport over the fake amplifier, whose meters have the scale a signal needs.
     fn amp_transport() -> FakeTransport {
-        let reg = Registry::builtin().unwrap();
-        let profile = reg.get("fake-amp").unwrap().clone();
-        let unit = "0102030405060708".parse::<UnitId>().unwrap();
-        FakeTransport::from_profile(&profile, unit, 3, Passphrase::NONE)
+        FakeTransport::from_profile(&builtin("fake-amp"), unit(), 3, Passphrase::NONE)
     }
 
     fn unit() -> UnitId {
@@ -1360,6 +1499,91 @@ mod tests {
             assert!(!answer(&t, band()).is_empty(), "a change is reported");
             assert_eq!(!answer(&t, band()).is_empty(), reports, "{set:?}");
         }
+    }
+
+    /// `SVOLDER_FAKE_WALK_MS` has the volume take a step at a time and report each on the link, and
+    /// `SVOLDER_FAKE_DEAF_MS` has the device ignore what comes too soon after an echo; unset, the
+    /// level written is reported at once. One that is no number is refused by name.
+    #[tokio::test(start_paused = true)]
+    async fn the_walk_and_deaf_knobs_reach_the_fake() {
+        let volume = FunctionId::one(6);
+        let kara = |knobs: &[(&str, &str)]| {
+            let knobs = [&[("SVOLDER_FAKE_PROFILE", "kara")][..], knobs].concat();
+            let registry = Registry::builtin().unwrap();
+            let value = |name: &str| knobs.iter().find(|(knob, _)| *knob == name);
+            let read = |name: &str| value(name).map(|(_, value)| value.to_string());
+            FakeTransport::from_knobs(&registry, read)
+        };
+        for knob in ["SVOLDER_FAKE_WALK_MS", "SVOLDER_FAKE_DEAF_MS"] {
+            let refused = kara(&[(knob, "soon")]).err().expect("not a number");
+            assert_eq!(refused, format!("bad {knob}"));
+        }
+        let code = Passphrase::from_text("1234").unwrap();
+        let write = |id, value| {
+            let command = Message::command(FunctionId::one(id), value);
+            encode_command(&command, code).unwrap()
+        };
+        let walks = [
+            ("SVOLDER_FAKE_WALK_MS", "300"),
+            ("SVOLDER_FAKE_DEAF_MS", "200"),
+        ];
+        for (knobs, steps, muted) in [
+            (&[][..], vec![(0, 32)], true),
+            (&walks[..], vec![(300, 31), (600, 32)], false),
+        ] {
+            let t = kara(knobs).unwrap();
+            t.device().lock().unwrap().set_raw(volume, Value::U8(30));
+            let link = t.connect(unit()).await.unwrap();
+            let mut notes = link.notifications();
+            let began = tokio::time::Instant::now();
+            link.write(&write(6, Value::U8(32))).await.unwrap();
+            for (after, level) in steps {
+                let report = decode_notification(&next_frame(&mut notes).await).unwrap();
+                assert_eq!(report.messages[0].value.as_i64(), Some(level));
+                assert_eq!(began.elapsed().as_millis(), after);
+            }
+            link.write(&write(4, Value::Bool(true))).await.unwrap();
+            let mute = t.device().lock().unwrap().reading(FunctionId::one(4));
+            assert_eq!(mute, Some(Value::Bool(muted)), "just after the echo");
+            let written: Vec<_> = t.written().into_iter().map(|(_, m)| m.value).collect();
+            assert_eq!(written, [Value::U8(32), Value::Bool(true)], "both went out");
+        }
+    }
+
+    /// A volume on its way goes on with its link gone, and a write that turns it is walked to from
+    /// where it is; the knob ends it.
+    #[tokio::test(start_paused = true)]
+    async fn a_walk_goes_on_without_a_link() {
+        let volume = FunctionId::one(6);
+        let device = FakeDevice::from_profile(&builtin("kara"), unit(), 3, Passphrase::NONE);
+        let t = FakeTransport::from_device(device.walk(Duration::from_millis(300)), unit());
+        t.device().lock().unwrap().set_raw(volume, Value::U8(30));
+        let level = || {
+            let device = t.device();
+            let device = device.lock().unwrap();
+            device.reading(volume).and_then(|value| value.as_i64())
+        };
+        let write = |raw| {
+            let command = Message::command(volume, Value::U8(raw));
+            encode_command(&command, Passphrase::NONE).unwrap()
+        };
+        let link = t.connect(unit()).await.unwrap();
+        link.write(&write(40)).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(650)).await;
+        t.sever();
+        assert_eq!(level(), Some(32));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(level(), Some(33));
+
+        let link = t.connect(unit()).await.unwrap();
+        link.write(&write(31)).await.unwrap();
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        assert_eq!(level(), Some(31), "it turned");
+        link.write(&write(60)).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        t.turn(volume, 20);
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        assert_eq!(level(), Some(20), "the knob took over");
     }
 
     /// A refresh frame under the fake's code.

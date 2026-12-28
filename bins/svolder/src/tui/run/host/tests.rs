@@ -16,40 +16,12 @@ use super::super::test_support::*;
 use super::super::*;
 use super::*;
 
-/// A stream that says nothing until `after`, then quits: the `q` that asks and the `q`
-/// that answers.
-fn quit_after(after: Duration) -> BoxStream<'static, std::io::Result<crossterm::event::Event>> {
-    Box::pin(
-        stream::once(async move {
-            tokio::time::sleep(after).await;
-            key('q')
-        })
-        .chain(stream::iter(vec![key('q')])),
-    )
-}
-
 /// Run the loop on `watching` with `script` as its input, until the script quits it.
 async fn run(
     watching: Watching,
     script: BoxStream<'static, std::io::Result<crossterm::event::Event>>,
 ) -> LoopEnd {
-    let (recorder, _frames) = Recorder::new(SIZE.0, SIZE.1);
-    let mut terminal = Terminal::new(recorder).expect("a test terminal opens");
-    let mut mouse = SpyMouse::default();
-    let adds = Adds {
-        effects: FakeEffects::healthy(),
-    };
-    let end = event_loop(LoopParts {
-        opener: &opener_over(never_opens()),
-        adder: &adds,
-        watching,
-        terminal: &mut terminal,
-        events: script,
-        mouse: &mut mouse,
-        title: &mut title(),
-        look: look(),
-    })
-    .await;
+    let (end, _) = looped(watching, script).await;
     assert_eq!(end.code, 0, "{:?}", end.why);
     end
 }
@@ -670,24 +642,9 @@ async fn a_press_with_no_player_reaches_nothing_and_says_so() {
     host_on(&mut watching, &sink, finds(players.clone()));
     let mut keys: Vec<_> = (0..own + 1).map(|_| press(KeyCode::Down)).collect();
     keys.push(press(KeyCode::Enter));
-    let (recorder, frames) = Recorder::new(SIZE.0, SIZE.1);
-    let mut terminal = Terminal::new(recorder).expect("a test terminal opens");
-    let mut mouse = SpyMouse::default();
-    let adds = Adds {
-        effects: FakeEffects::healthy(),
-    };
 
-    let end = event_loop(LoopParts {
-        opener: &opener_over(never_opens()),
-        adder: &adds,
-        watching,
-        terminal: &mut terminal,
-        events: pressed_after(Duration::from_millis(500), keys),
-        mouse: &mut mouse,
-        title: &mut title(),
-        look: look(),
-    })
-    .await;
+    let events = pressed_after(Duration::from_millis(500), keys);
+    let (end, frames) = looped(watching, events).await;
 
     assert_eq!(
         players.presses(),
@@ -717,25 +674,12 @@ async fn nothing_reaches_the_sink_while_host_audio_is_off() {
     watching
         .host
         .found(Ok(Arc::new(found) as Arc<dyn Players>), &mut watching.app);
-    let mut mouse = SpyMouse::default();
     for intent in [
         Intent::HostVolume(56),
         Intent::HostMute,
         Intent::HostPress(svolder_host::Button::Next),
     ] {
-        let flow = take_intent(
-            intent,
-            &opener_over(never_opens()),
-            watching,
-            &mut mouse,
-            &mut look(),
-            &mut (),
-        )
-        .await;
-        let Flow::Continue(next) = flow else {
-            panic!("a host intent ended the loop");
-        };
-        watching = next;
+        watching = taken(intent, &opener_over(never_opens()), watching, &mut look()).await;
     }
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(
@@ -873,6 +817,7 @@ fn the_capture_follows_the_switches_the_sink_and_the_meters() {
     let meter = svolder_ipc::ValueObject {
         heard_at_ms: None,
         kept: false,
+        on_way: None,
         id: "20.1".into(),
         key: None,
         label: "Meter".into(),
@@ -934,6 +879,7 @@ fn the_capture_runs_for_the_spectrum_row_while_it_is_on_the_screen() {
     let meter = svolder_ipc::ValueObject {
         heard_at_ms: None,
         kept: false,
+        on_way: None,
         id: "20.1".into(),
         key: None,
         label: "Meter".into(),
@@ -1142,25 +1088,14 @@ async fn the_capture_follows_the_spectrum_row_across_the_screens_and_the_tiers()
         }))
         .chain(quit_after(half)),
     );
-    let mut terminal = Terminal::new(recorder).expect("a test terminal opens");
-    let mut mouse = SpyMouse::default();
-    let adds = Adds {
-        effects: FakeEffects::healthy(),
+    let mut rig = Rig {
+        recorder,
+        frames: Arc::clone(&frames),
+        look: look(),
     };
-    let mut look = look();
-    look.tui.title_meter = false;
+    rig.look.tui.title_meter = false;
 
-    let end = event_loop(LoopParts {
-        opener: &opener_over(never_opens()),
-        adder: &adds,
-        watching,
-        terminal: &mut terminal,
-        events: script,
-        mouse: &mut mouse,
-        title: &mut title(),
-        look,
-    })
-    .await;
+    let Ran { end, .. } = rig.run_alone(watching, script).await;
 
     assert_eq!(end.code, 0, "{:?}", end.why);
     let taken = pushed.await.expect("the blocks were pushed");
@@ -1216,32 +1151,18 @@ async fn the_captures_blocks_reach_the_title_and_draw_no_frame_of_their_own() {
         }
         taken
     });
-    let (recorder, frames) = Recorder::new(SIZE.0, SIZE.1);
-    let mut terminal = Terminal::new(recorder).expect("a test terminal opens");
-    let mut mouse = SpyMouse::default();
-    let (mut title, titles) = spied_title();
-    let adds = Adds {
-        effects: FakeEffects::healthy(),
-    };
+    let rig = Rig::new(SIZE);
+    let frames = Arc::clone(&rig.frames);
 
-    let end = event_loop(LoopParts {
-        opener: &opener_over(never_opens()),
-        adder: &adds,
-        watching,
-        terminal: &mut terminal,
-        events: quit_after(Duration::from_millis(3_500)),
-        mouse: &mut mouse,
-        title: &mut title,
-        look: look(),
-    })
-    .await;
+    let Ran { end, titles, .. } = rig
+        .run_alone(watching, quit_after(Duration::from_millis(3_500)))
+        .await;
 
     assert_eq!(end.code, 0, "{:?}", end.why);
     let taken = pushed.await.expect("the blocks were pushed");
     assert!(taken > 250, "the capture took {taken} blocks");
     let drawn = drawn(&frames).len();
     assert!(drawn < taken / 4, "{drawn} frames for {taken} blocks");
-    let titles = titles.lock().expect("the titles mutex").clone();
     assert!(
         titles
             .iter()
@@ -1968,18 +1889,8 @@ async fn host_wave_listed_by_the_daemon_is_offered() {
     let mut watching = watching(backend, app, None);
     let said = |features: &[&str]| svolder_ipc::socket::daemon_version::DaemonInfo {
         version: env!("CARGO_PKG_VERSION").to_string(),
-        mqtt: None,
-        mcp: None,
-        config: None,
-        mcp_token: None,
-        web: None,
-        web_token: None,
         features: features.iter().map(|f| (*f).to_string()).collect(),
-        config_changed: false,
-        config_missing: false,
-        adapter: None,
-        adapter_pinned: false,
-        activity: None,
+        ..svolder_ipc::socket::daemon_version::DaemonInfo::default()
     };
     let path = std::path::Path::new("config.toml");
     assert!(!watching.app.wave_offered);

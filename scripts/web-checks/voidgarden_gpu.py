@@ -44,33 +44,20 @@ import sys
 import time
 
 import common
+from tally import poller
+import voidgarden_base as vb
+from voidgarden_base import BOOT, CHROMIUM_WEBGPU, FIREFOX_WEBGPU, check, done, engine
 
-engine = sys.argv[1] if len(sys.argv) > 1 else 'chromium'
 CELLS = (sys.argv[2] if len(sys.argv) > 2 else 'webgl2,webgpu,none').split(',')
-fails = []
-passed = 0
-t0 = time.time()
 
-CHROMIUM_WEBGPU = ['--enable-unsafe-webgpu', '--enable-features=Vulkan',
-                   '--use-webgpu-adapter=swiftshader', '--use-angle=swiftshader']
 CHROMIUM_NONE = ['--disable-3d-apis']
-FIREFOX_WEBGPU = ['user_pref("dom.webgpu.enabled", true);']
 FIREFOX_NONE = ['user_pref("webgl.disabled", true);', 'user_pref("dom.webgpu.enabled", false);']
 
-# console warnings and errors, CSP violations and page errors of every page, from its first script
-# (drawn in software WebGL2 can be as slow as WebGPU at every sixth frame, a tie the page settles for WebGPU: a slowed WebGPU
-# also takes 100 ms for each thing it is sent)
-HOOK = """window.__vg = { logs: [], csp: [] };
-for (const k of ['warn', 'error']) { const o = console[k].bind(console);
-  console[k] = (...a) => { window.__vg.logs.push(k + ': ' + a.map(String).join(' ').slice(0, 300)); o(...a); }; }
-addEventListener('securitypolicyviolation', (e) => window.__vg.csp.push(e.violatedDirective + ' ' + e.blockedURI));
-addEventListener('error', (e) => window.__vg.logs.push('error: ' + e.message));
-addEventListener('unhandledrejection', (e) => window.__vg.logs.push('rejection: ' + e.reason));
+# the page hook, and for the slowed WebGPU 100 ms more for each thing it is sent (drawn in software WebGL2 can be as slow as WebGPU
+# at every sixth frame, a tie the page settles for WebGPU)
+HOOK = vb.PAGE_HOOK + """
 if (window.GPUQueue && location.search.includes('vg-probe=slow-webgpu')) { const send = GPUQueue.prototype.submit;
   GPUQueue.prototype.submit = function (...a) { const end = performance.now() + 100; while (performance.now() < end); return send.apply(this, a); }; }"""
-
-BOOT = """import(new URL('assets/core/boot.js', document.baseURI)).then(async (m) => {
-  await m.mounted; window.__core = m.core; return m.core.theme.id; })"""
 DRIVER = '__core.theme.driver'
 HIDE = """(() => { Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
   Object.defineProperty(document, 'visibilityState', { configurable: true,
@@ -83,23 +70,7 @@ REC = """(() => { window.__posts = []; const f = window.fetch;
 STATE = 'svolder.theme.voidgarden.tier'
 
 
-def check(name, cond, detail=''):
-    global passed
-    if cond:
-        passed += 1
-        print('ok  ', name)
-    else:
-        fails.append(name)
-        print('FAIL', name, detail)
-
-
-def poll(read, secs=8.0, every=0.2):
-    got = read()
-    end = time.time() + secs
-    while not got and time.time() < end:
-        time.sleep(every)
-        got = read()
-    return got
+poll = poller(8.0, 0.2)
 
 
 def make(cell, size=(1280, 800)):
@@ -414,7 +385,7 @@ def the_composite(b, d, cell, resize=False):
     frame at the backdrop's last step keeps the hero's box (around `driver.heroAt()`) as bright and
     every band of the frame as lit (a front pass that lost the hero, or a quad that lost the
     backdrop, fails here). The river is off (`vg-debug=noriver`): its light pulses (the ripples' thin rings
-    reflected beside the hero, 0.41.0 4.1) are drawn finer at a full share than at half, by design, so
+    reflected beside the hero) are drawn finer at a full share than at half, by design, so
     they would count as the hero's own change."""
     load(b, d, '?theme=voidgarden&vg-debug=noriver,atmo:none,centre:sphere')
     scene_tier(b)
@@ -695,12 +666,7 @@ def session(cell, steps, **screen):
         found = logs(b)
         check(f'[{cell}] no console error or warning, no CSP violation, no page error', found == [], found[:4])
     finally:
-        try:
-            b.goto(f'{d.url}assets/core/frame.css', settle=0.2)
-            b.page('localStorage.clear()')
-        finally:
-            b.close()
-            d.stop()
+        vb.end_cell(b, d)
 
 
 def the_choice(b, d, cell):
@@ -733,5 +699,4 @@ def one_cell(cell):
 
 for cell in CELLS:
     one_cell(cell)
-print(f'voidgarden_gpu.py {engine}: {passed} passed, {len(fails)} failed in {time.time() - t0:.0f} s')
-sys.exit(1 if fails else 0)
+done(f'voidgarden_gpu.py {engine}')

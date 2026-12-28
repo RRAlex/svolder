@@ -23,15 +23,15 @@ import sys
 import time
 
 import common
+from tally import poller
+import voidgarden_base as vb
+from voidgarden_base import BOOT, FIREFOX_WEBGPU, check, engine
 
-engine = sys.argv[1] if len(sys.argv) > 1 else 'chromium'
 JOURNEYS = tuple(j for j in (sys.argv[2] if len(sys.argv) > 2 else 'approach,dissolve').split(',') if j != '-')
 if engine != 'chromium':
     JOURNEYS = ()
 FLAGS = ['--enable-unsafe-webgpu', '--enable-features=Vulkan', '--use-webgpu-adapter=swiftshader',
          '--use-angle=swiftshader']
-BOOT = """import(new URL('assets/core/boot.js', document.baseURI)).then(async (m) => {
-  await m.mounted; window.__core = m.core; return m.core.theme.id; })"""
 D = '__core.theme.driver'
 REC = """(() => { window.__rec = [];
   window.__vgSteps.addEventListener('step', (e) => { const s = e.detail;
@@ -51,40 +51,17 @@ SWAP_MODES = (sys.argv[3] if len(sys.argv) > 3 else 'centre-cold,centre-warm,cen
 SWAP_MODES = tuple(m for m in SWAP_MODES if m != '-') if engine == 'chromium' else ()
 # the world-take cases `to:from:word` (the word is a debug word, `piece:testcube` is the tunnel's one-box piece)
 TAKES = tuple(c.split(':', 2) for c in (sys.argv[4] if len(sys.argv) > 4 else 'underwater:grid:,tunnel:ground:piece:testcube,tunnel:ground:tube:sponge').split(',') if c != '-')
-FIREFOX_WEBGPU = ['user_pref("dom.webgpu.enabled", true);']
-fails = []
-passed = 0
-t0 = time.time()
 
 
-def check(name, cond, detail=''):
-    global passed
-    if cond:
-        passed += 1
-        print('ok  ', name)
-    else:
-        fails.append(name)
-        print('FAIL', name, detail)
+poll = poller(10.0, 0.5)
 
 
-def poll(read, secs, every=0.5):
-    end = time.time() + secs
-    got = read()
-    while not got and time.time() < end:
-        time.sleep(every)
-        got = read()
-    return got
-
-
-SWAPS = """(async (mode) => {
-  const base = new URL('assets/themes/voidgarden/', document.baseURI).href;
-  const { createGpu } = await import(base + 'gpu.js');
-  const { createLayers } = await import(base + 'layers.js');
+SWAPS = vb.page_js("""(async (mode) => {
+  __IMPORTS__
   const { createV } = await import(base + 'vj/state.js');
   const { FACTORIES } = await import(base + 'layers/centre-host.js');
   const W = 640, H = 400;
-  const canvas = document.createElement('canvas'); canvas.width = W; canvas.height = H; document.body.append(canvas);
-  const gpu = await createGpu({ canvas }); gpu.size(W, H);
+  __GPU__
   const layers = createLayers(gpu, { seed: 7 });
   const T = layers.ctx.T;
   const atmo = layers.list.find((l) => l.name === 'atmosphere');
@@ -221,7 +198,7 @@ SWAPS = """(async (mode) => {
   }
   out.labels = labels;
   return out;
-})"""
+})""")
 
 
 def swap_cell(b, mode):
@@ -240,14 +217,11 @@ def swap_cell(b, mode):
     raise RuntimeError('the swap cell did not finish')
 
 # one world prepared ahead, taken, drawn: the pipelines the draws make, against the ones the prepare made (same vertex and fragment programs)
-TAKE = """(async (to, from, w) => {
-  const base = new URL('assets/themes/voidgarden/', document.baseURI).href;
-  const { createGpu } = await import(base + 'gpu.js');
-  const { createLayers } = await import(base + 'layers.js');
+TAKE = vb.page_js("""(async (to, from, w) => {
+  __IMPORTS__
   const { createV } = await import(base + 'vj/state.js');
   const W = 640, H = 400;
-  const canvas = document.createElement('canvas'); canvas.width = W; canvas.height = H; document.body.append(canvas);
-  const gpu = await createGpu({ canvas }); gpu.size(W, H);
+  __GPU__
   const layers = createLayers(gpu, { seed: 7 });
   layers.list.find((l) => l.name === 'atmosphere').force('none');
   const word = (x) => history.replaceState(null, '', '?theme=paper&vg-debug=' + (x && x.includes('tube:') ? x : 'tube:land' + (x ? ',' + x : ''))); // the land tube unless a word names the corridor (half the seeds are the sponge)
@@ -293,7 +267,7 @@ TAKE = """(async (to, from, w) => {
   const drawn = recs.filter((r) => r.phase === 'draw' && !r.async);
   return { tier: gpu.tier, settled, prepared: prep.length, ids: prep.filter((r) => r.vs !== undefined && r.fs !== undefined).length,
     again: drawn.filter((r) => made.has(key(r))).map((r) => r.name), never: drawn.filter((r) => !made.has(key(r))).map((r) => r.name) };
-})"""
+})""")
 
 
 def take_cell(b, to, frm, w):
@@ -412,5 +386,4 @@ try:
 finally:
     b.close()
     d.stop()
-print(f'voidgarden_prepare_pipelines.py {engine}: {passed} passed, {len(fails)} failed in {time.time() - t0:.0f} s')
-sys.exit(1 if fails else 0)
+vb.done(f'voidgarden_prepare_pipelines.py {engine}')

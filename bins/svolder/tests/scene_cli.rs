@@ -5,11 +5,11 @@
 //! says scenes are kept by the daemon and exits 3, and the verb is listed in the help.
 
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 mod common;
 
-use common::TempPath;
+use common::TempDir;
 
 /// What one run printed.
 struct Ran {
@@ -20,49 +20,37 @@ struct Ran {
 
 /// Run the CLI with `home` as its config, state and runtime home and no daemon behind it.
 fn svolder(args: &[&str], home: &Path) -> Ran {
-    let out = Command::new(env!("CARGO_BIN_EXE_svolder"))
-        .env("SVOLDER_HOST", "off")
+    let out = common::sealed(home)
         .env("SVOLDER_TRANSPORT", "fake")
         .env("SVOLDER_ADAPTER", "hci-none")
-        .env("SVOLDER_SYSTEMCTL", home.join("no-systemctl"))
-        .env("SVOLDER_WIREPLUMBER", home.join("no-wireplumber"))
-        .env("XDG_CONFIG_HOME", home)
-        .env("XDG_STATE_HOME", home)
-        .env("XDG_RUNTIME_DIR", home)
-        .env_remove("SVOLDER_SOCKET")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .args(args)
         .output()
         .expect("the binary runs");
-    Ran {
-        code: out.status.code(),
-        out: String::from_utf8_lossy(&out.stdout).into_owned(),
-        err: String::from_utf8_lossy(&out.stderr).into_owned(),
-    }
+    let (code, out, err) = common::ran(out);
+    Ran { code, out, err }
 }
 
-fn home(tag: &str) -> TempPath {
-    let dir = common::short_join(&common::short_unique(&format!("scene-{tag}")));
-    std::fs::create_dir_all(&dir).unwrap();
-    TempPath(dir)
+fn home(tag: &str) -> TempDir {
+    TempDir::short(&format!("scene-{tag}"))
 }
 
 #[test]
 fn with_no_daemon_list_and_show_read_the_config_and_every_other_verb_exits_3() {
     let dir = home("none");
-    std::fs::create_dir_all(dir.0.join("svolder")).unwrap();
+    std::fs::create_dir_all(dir.join("svolder")).unwrap();
     std::fs::write(
-        dir.0.join("svolder/config.toml"),
+        dir.join("svolder/config.toml"),
         "schema = 1\n[[scene]]\nname = \"Desk\"\n[scene.computer]\neq_on = false\nname = \"Flat\"\npreamp = 0.0\nfilter = []\n",
     )
     .unwrap();
-    let ran = svolder(&["scene"], &dir.0);
+    let ran = svolder(&["scene"], dir.path());
     assert_eq!(ran.code, Some(0), "{}", ran.err);
     assert_eq!(ran.out, "Desk  computer\n");
     assert!(ran.err.contains("no daemon running"), "{}", ran.err);
-    let ran = svolder(&["scene", "show", "desk", "--json"], &dir.0);
+    let ran = svolder(&["scene", "show", "desk", "--json"], dir.path());
     assert_eq!(ran.code, Some(0), "{}", ran.err);
     assert_eq!(
         ran.out,
@@ -74,7 +62,7 @@ fn with_no_daemon_list_and_show_read_the_config_and_every_other_verb_exits_3() {
         &["scene", "rename", "Desk", "Movie"],
         &["scene", "delete", "Desk", "--yes"],
     ] {
-        let ran = svolder(args, &dir.0);
+        let ran = svolder(args, dir.path());
         assert_eq!(ran.code, Some(3), "{args:?}: {}", ran.err);
         assert!(ran.out.is_empty(), "{args:?}: {}", ran.out);
         assert!(
@@ -89,7 +77,7 @@ fn with_no_daemon_list_and_show_read_the_config_and_every_other_verb_exits_3() {
 #[test]
 fn the_help_lists_the_scene_verb_and_its_verbs() {
     let dir = home("help");
-    let top = svolder(&["--help"], &dir.0);
+    let top = svolder(&["--help"], dir.path());
     assert!(
         top.out
             .lines()
@@ -98,7 +86,7 @@ fn the_help_lists_the_scene_verb_and_its_verbs() {
         "{}",
         top.out
     );
-    let ran = svolder(&["scene", "--help"], &dir.0);
+    let ran = svolder(&["scene", "--help"], dir.path());
     for verb in ["list", "show", "save", "load", "rename", "delete", "--json"] {
         assert!(ran.out.contains(verb), "{verb} in {}", ran.out);
     }

@@ -4,7 +4,7 @@
 // change the device (a guest, a page whose writes are off) it is drawn `quiet`, with no underline
 // and `aria-disabled`; a tap on it still reaches the core, which says why it does nothing.
 
-import { esc } from './esc.js';
+import { esc } from '../../../core/html.js';
 
 /** The markup of the word `text` that does `act`: `inert` for a viewer who may not write, `attrs`
  * the rest of its attributes (already escaped, each beginning with a space), `cls` more classes. */

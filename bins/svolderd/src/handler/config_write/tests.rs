@@ -1,11 +1,11 @@
 // SPDX-FileCopyrightText: 2026 the svolder authors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use svolder_ipc::{CODE_USAGE, Reason, Response};
+use svolder_ipc::{CODE_USAGE, Reason, Response, VersionInfo};
 use svolder_profiles::tone::preset::NameRefusal;
 
 use super::*;
-use crate::handler::tests::daemon_over;
+use crate::handler::tests::{daemon_over, folder};
 
 /// A shared daemon reading the file at `path`, with no user profiles.
 fn shared(path: &std::path::Path) -> Arc<Daemon> {
@@ -13,10 +13,7 @@ fn shared(path: &std::path::Path) -> Arc<Daemon> {
 }
 
 fn dir(tag: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("svolderd-cw-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+    folder(&format!("cw-{tag}"))
 }
 
 fn curve(gain: f64) -> Preset {
@@ -392,7 +389,7 @@ async fn a_hand_edit_is_a_change_until_the_next_reload() {
     let version = |daemon: Arc<Daemon>| async move {
         use svolder_ipc::Handler;
         match daemon.handle(svolder_ipc::Request::Version).await {
-            Response::Version { config_changed, .. } => config_changed,
+            Response::Version(VersionInfo { config_changed, .. }) => config_changed,
             other => panic!("not a version answer: {other:?}"),
         }
     };
@@ -620,11 +617,11 @@ async fn a_missing_file_is_told_as_missing_and_a_reload_of_it_is_refused() {
         ))
     );
     match daemon.handle(svolder_ipc::Request::Version).await {
-        Response::Version {
+        Response::Version(VersionInfo {
             config_changed,
             config_missing,
             ..
-        } => assert!(config_changed && config_missing),
+        }) => assert!(config_changed && config_missing),
         other => panic!("not a version answer: {other:?}"),
     }
 

@@ -44,6 +44,7 @@ on the computer:
 Pictures of the computer side (desktop, phone, the phone's table) are saved under target/web-shots/signal/
 (Chromium run).
 Usage: python3 computer_signal.py chromium|firefox"""
+import functools
 import json
 import math
 import os
@@ -52,41 +53,22 @@ import sys
 import time
 
 import common
+from tally import BOOT, check, done, poller
+import computer_base
+from computer_base import (CARD, COMPUTER, FLEET, POINTS, a_full_table, bare, errors, forget, gesture, move, path_to, posts,
+                           press, release, tap, wheel)
 
 os.environ.setdefault('SVOLDER_FAKE_COMPUTER_VOLUME', '42')
 
 browser = sys.argv[1] if len(sys.argv) > 1 else 'chromium'
-fails = []
-passed = 0
-t0 = time.time()
 SHOTS = f'{common.REPO}/target/web-shots/signal'
 
-
-def bare(body):
-    """A point write's body without its `slot` (which names the point and is checked on its own)."""
-    return {k: v for k, v in body.items() if k != 'slot'}
-
-
-def check(name, cond, detail=''):
-    global passed
-    if cond:
-        passed += 1
-        print('ok  ', name)
-    else:
-        fails.append(name)
-        print('FAIL', name, detail)
-
-
-FLEET = [('fake-amp', 'Amp', '1112131415161718')]
-HOOK = ("window.__posts = []; const f = window.fetch; window.fetch = (...a) => {"
-        " if (!(a[1] && a[1].method === 'POST')) return f(...a);"
-        " const entry = [String(a[0]), a[1].body, null, performance.now()]; window.__posts.push(entry);"
-        " return f(...a).then((r) => { entry[2] = r.status; return r; }); };"
-        # every text the level has shown since the page began: a live 0 % must never be among them
-        " window.__nums = []; new MutationObserver(() => {"
-        " const n = document.querySelector('#sg-cbig .sg-num');"
-        " if (n && window.__nums[window.__nums.length - 1] !== n.textContent) window.__nums.push(n.textContent); })"
-        ".observe(document, { subtree: true, childList: true, characterData: true });")
+# the writes, and every text the level has shown since the page began: a live 0 % must never be among them
+HOOK = computer_base.HOOK + (
+    " window.__nums = []; new MutationObserver(() => {"
+    " const n = document.querySelector('#sg-cbig .sg-num');"
+    " if (n && window.__nums[window.__nums.length - 1] !== n.textContent) window.__nums.push(n.textContent); })"
+    ".observe(document, { subtree: true, childList: true, characterData: true });")
 # the touch listeners now registered on the computer's graph (a pinch adds and removes its own)
 LISTENERS = """(() => { const add = EventTarget.prototype.addEventListener;
   const rm = EventTarget.prototype.removeEventListener; const held = new WeakMap();
@@ -102,36 +84,16 @@ LISTENERS = """(() => { const add = EventTarget.prototype.addEventListener;
     if (all) held.set(this, all.filter((e) => !(e[0] === type && e[1] === fn && e[2] === cap)));
     return rm.call(this, type, fn, opts); };
   window.__touchListeners = () => (held.get(document.querySelector('#sg-cgraph')) || []).length; })();"""
-BOOT = """import(new URL('assets/core/boot.js', document.baseURI)).then(async (m) => {
-  await m.mounted; window.__core = m.core; return m.core.theme.id; })"""
-COMPUTER = '__core.model.page().host?.computer'
-POINTS = f'{COMPUTER}.eq.points'
-CARD = "document.querySelector('.ask')"
+
+
 ASK_BOX = '#sg-cpresets .sg-askbox'
 ASK = f"document.querySelector('{ASK_BOX}')"
 HOP = '#sg-line [data-hop="computer"]'
 DEVICE_HOP = '#sg-line [data-hop="device:Gungnir%202"]'
 
-
-def make(size=(1280, 1100)):
-    b = (common.Chromium if browser == 'chromium' else common.Firefox)(size=size)
-    b.preload(HOOK)
-    return b
-
-
-def errors(b):
-    """The page's errors, but for the console's lines about the refusal the question check makes on purpose."""
-    found = b.errors if browser == 'chromium' else b.collect_errors()
-    return [e for e in found if 'status of 409' not in e]
-
-
-def poll(read, secs=6.0):
-    got = read()
-    end = time.time() + secs
-    while not got and time.time() < end:
-        time.sleep(0.1)
-        got = read()
-    return got
+make = functools.partial(computer_base.make, hook=HOOK)
+poll = poller(6.0)
+seed = functools.partial(computer_base.seed, rest=0.6)
 
 
 def load(b, d, query='?theme=signal&effects=off'):
@@ -141,43 +103,11 @@ def load(b, d, query='?theme=signal&effects=off'):
     time.sleep(0.4)
 
 
-def posts(b, route=None):
-    log = b.page('window.__posts.map((p) => [p[0], JSON.parse(p[1] || "null"), p[2], p[3]])')
-    return [p for p in log if route is None or p[0].startswith(route)]
-
-
-def forget(b):
-    b.page('window.__posts.length = 0')
-
-
-def tap(b, selector):
-    b.page(f"document.querySelector({json.dumps(selector)}).scrollIntoView({{ block: 'center' }})")
-    time.sleep(0.15)
-    x, y = common.center(b, selector)
-    b.click(x, y)
-    time.sleep(0.4)
-
-
 def flip(b, side):
     """Choose the computer's hop (or the device's): what a person taps on the line."""
     tap(b, HOP if side == 'computer' else DEVICE_HOP)
     poll(lambda: b.page(f"__core.computer.side() === '{side}'"))
     time.sleep(0.5)
-
-
-def seed(b, count):
-    """The EQ holds `count` points (a spread of peaks and the two shelves), through the actions."""
-    plan = [('LSC', 105, 5.5, 0.7), ('PK', 180, -2.1, 0.9), ('PK', 1200, -1.8, 1.4),
-            ('PK', 2900, 3.2, 2.0), ('PK', 5600, -4.0, 3.1), ('PK', 8900, 2.4, 2.5),
-            ('HSC', 10000, -1.5, 0.7)]
-    extra = [('PK', round(40 * 1.28 ** i), 1.0 + (i % 3), 1.0) for i in range(9)]
-    have = b.page(f'{POINTS}.length')
-    for kind, f, g, q in (plan + extra)[have - 1:count - 1]:
-        b.page(f"__core.actions.computer.addPoint({{ type: {json.dumps(kind)}, f: {f}, g: {g}, q: {q} }}).then(() => 1)")
-        time.sleep(0.15)
-    poll(lambda: b.page(f'{POINTS}.length') >= count)
-    time.sleep(0.6)
-    forget(b)
 
 
 STATE = """(() => {
@@ -220,64 +150,6 @@ ON_CURVE = """(() => {
 
 
 # ------------------------------------------------------------------------------ pointer input
-
-def mouse_chromium(b, kind, x, y, button='left', buttons=0, **extra):
-    b.send('Input.dispatchMouseEvent', {'type': kind, 'x': x, 'y': y, 'button': button,
-                                        'buttons': buttons, 'clickCount': 1, **extra})
-
-
-def press(b, x, y, button='left'):
-    mouse_chromium(b, 'mouseMoved', x, y)
-    mouse_chromium(b, 'mousePressed', x, y, button, 1 if button == 'left' else 2)
-
-
-def move(b, x, y, button='left'):
-    mouse_chromium(b, 'mouseMoved', x, y, button, 1 if button == 'left' else 2)
-    b.sleep(0.03)
-
-
-def release(b, x, y, button='left'):
-    mouse_chromium(b, 'mouseReleased', x, y, button, 0)
-
-
-def path_to(x, y, to, step=4):
-    out = []
-    px, py = x, y
-    for tx, ty in to:
-        n = max(1, int(math.hypot(tx - px, ty - py) // step))
-        out += [(px + (tx - px) * i / n, py + (ty - py) * i / n) for i in range(1, n + 1)]
-        px, py = tx, ty
-    return out
-
-
-def gesture(b, x, y, to, button='left', step=4):
-    path = path_to(x, y, to, step)
-    if browser == 'chromium':
-        press(b, x, y, button)
-        for mx, my in path:
-            move(b, mx, my, button)
-        release(b, *path[-1], button)
-    else:
-        code = 0 if button == 'left' else 2
-        acts = [{'type': 'pointerMove', 'duration': 0, 'origin': 'viewport', 'x': int(x), 'y': int(y)},
-                {'type': 'pointerDown', 'button': code}]
-        for mx, my in path:
-            acts.append({'type': 'pointerMove', 'duration': 0, 'origin': 'viewport', 'x': int(mx), 'y': int(my)})
-        acts.append({'type': 'pointerUp', 'button': code})
-        b._post('/actions', {'actions': [{'type': 'pointer', 'id': 'mouse',
-                                          'parameters': {'pointerType': 'mouse'}, 'actions': acts}]})
-    b.sleep(1.2)
-
-
-def wheel(b, x, y, dy):
-    if browser == 'chromium':
-        b.send('Input.dispatchMouseEvent', {'type': 'mouseMoved', 'x': x, 'y': y})
-        b.send('Input.dispatchMouseEvent', {'type': 'mouseWheel', 'x': x, 'y': y, 'deltaX': 0, 'deltaY': dy})
-    else:
-        b._post('/actions', {'actions': [{'type': 'wheel', 'id': 'wheel', 'actions': [
-            {'type': 'scroll', 'x': int(x), 'y': int(y), 'deltaX': 0, 'deltaY': int(dy),
-             'duration': 0, 'origin': 'viewport'}]}]})
-    b.sleep(0.5)
 
 
 def type_into(b, selector, text):
@@ -567,31 +439,6 @@ def second_finger(b, d):
     b.page(f"(() => {{ const t = {touch}; t('pointerdown', {graph}, {x}, {y}, 5, true); t('pointerup', {graph}, {x}, {y}, 5, true); return 1; }})()")
     check(f'{name}: one finger alone still adds one', poll(lambda: b.page(f'{POINTS}.length') == n + 1) is True,
           b.page(f'{POINTS}.length'))
-
-
-def full_table(b, d):
-    """With sixteen points a tap on empty ground adds nothing and says how many the EQ holds at most."""
-    name = 'a_tap_on_a_full_table_says_so'
-    load(b, d)
-    flip(b, 'computer')
-    seed(b, 16)
-    s = state(b)
-    px, py, pw, ph = s['plot']
-    spot = None
-    for fx in (0.05, 0.12, 0.3, 0.45, 0.62, 0.78, 0.9, 0.97):
-        for fy in (0.06, 0.94, 0.12, 0.88, 0.25, 0.75):
-            x, y = px + fx * pw, py + fy * ph
-            if all(math.hypot(x - mx, y - my) > 20 for mx, my in s['marks'].values()):
-                spot = (x, y)
-                break
-        if spot:
-            break
-    most = b.page(f'{COMPUTER}.eq.max')
-    forget(b)
-    b.click(*spot)
-    said = poll(lambda: b.page("[...document.querySelectorAll('#toasts .toast')].map((t) => t.dataset.text)") or None)
-    check(f'{name}: a tap says the most the daemon holds', said == [f'{most} is the most'] and most is not None, [said, most])
-    check(f'{name}: and writes nothing', posts(b, 'api/v1/host/eq/points') == [], posts(b))
 
 
 def sorted_points(b, d):
@@ -1346,7 +1193,7 @@ one('a_keyboard_flip_puts_the_focus_on_the_chosen_hop', keyboard)
 one('minus_plus_mute_set_the_computer_volume', volume)
 one('a_point_drag_posts_live_and_done_at_release', drag)
 one('a_tap_adds_a_point_and_x_removes_it', add_remove)
-one('a_tap_on_a_full_table_says_so', full_table)
+one('a_tap_on_a_full_table_says_so', functools.partial(a_full_table, load=load, flip=flip, state=state, rest=0.6))
 one('a_second_finger_off_the_graph_makes_the_tap_no_tap', second_finger)
 one('the_mode_the_type_a_typed_value_and_the_presets_write', controls)
 one('an_untouched_cell_writes_nothing', untouched)
@@ -1372,5 +1219,4 @@ if browser == 'chromium':
     stage_strip_phone()
     touch()
     pictures()
-print(f'computer_signal.py {browser}: {passed} passed, {len(fails)} failed in {time.time() - t0:.0f} s')
-sys.exit(1 if fails else 0)
+done(f'computer_signal.py {browser}')

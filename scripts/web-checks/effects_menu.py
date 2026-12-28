@@ -11,20 +11,9 @@ import sys
 import urllib.request
 
 import common
+from tally import check, done
 
 browser = sys.argv[1] if len(sys.argv) > 1 else 'chromium'
-fails = []
-passed = 0
-
-
-def check(name, cond, detail=''):
-    global passed
-    if cond:
-        passed += 1
-        print('ok  ', name)
-    else:
-        fails.append(name)
-        print('FAIL', name, detail)
 
 
 def make(**kw):
@@ -960,5 +949,4 @@ finally:
     for d in (dac, amp, gone, host, two, guest):
         if d:
             d.stop()
-print(f'effects_menu.py {browser}: {passed} passed, {len(fails)} failed')
-sys.exit(1 if fails else 0)
+done(f'effects_menu.py {browser}', timed=False)

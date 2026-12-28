@@ -502,19 +502,13 @@ fn the_host_group_shows_in_the_tall_tier_and_goes_with_host_audio() {
 #[test]
 fn the_computer_volume_row_takes_a_click_and_the_wheel() {
     let app = on_the_computer(0.54, false, "USB DAC");
-    let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("a test terminal opens");
-    let mut hits = HitMap::default();
-    terminal
-        .draw(|frame| {
-            render::draw(frame, &app, &Theme::new(false), &mut hits);
-        })
-        .expect("the frame draws");
+    let (buffer, hits) = drawn(&app, 80, 24);
     use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 
     use crate::tui::app::Intent;
     use crate::tui::mouse::{self, MouseAction};
 
-    let y = u16::try_from(volume_row(&text(terminal.backend().buffer()))).expect("a row");
+    let y = u16::try_from(volume_row(&text(&buffer))).expect("a row");
     let at = |kind, column| MouseEvent {
         kind,
         column,
@@ -596,14 +590,8 @@ fn spectral() -> App {
 /// One frame of `app` in a terminal `width` by `height`, and where it says the Spectrum
 /// row landed.
 fn spectrum_of(app: &App, width: u16, height: u16) -> (Vec<String>, Option<Rect>) {
-    let mut terminal =
-        Terminal::new(TestBackend::new(width, height)).expect("a test terminal opens");
-    let mut hits = HitMap::default();
-    let mut areas = render::FrameAreas::default();
-    terminal
-        .draw(|f| areas = render::draw(f, app, &Theme::new(false), &mut hits))
-        .expect("the frame draws");
-    (text(terminal.backend().buffer()), areas.spectrum)
+    let Drawn { buffer, areas, .. } = drawn_in(app, (width, height), &Theme::new(false));
+    (text(&buffer), areas.spectrum)
 }
 
 /// The Spectrum row is the Host group's last, under the transport, in the wide and the tall
@@ -726,14 +714,8 @@ fn analysed(level: u8, beat: bool) -> svolder_host::Frame {
 
 /// Whether the Spectrum row's band cells are drawn bold in `app`'s frame.
 fn spectrum_is_bold(app: &App) -> bool {
-    let mut terminal = Terminal::new(TestBackend::new(80, 45)).expect("a test terminal opens");
-    let mut hits = HitMap::default();
-    let mut areas = render::FrameAreas::default();
-    terminal
-        .draw(|f| areas = render::draw(f, app, &Theme::new(false), &mut hits))
-        .expect("the frame draws");
+    let Drawn { buffer, areas, .. } = drawn_in(app, (80, 45), &Theme::new(false));
     let row = areas.spectrum.expect("the row is drawn");
-    let buffer = terminal.backend().buffer();
     let bold = |x: u16| {
         buffer
             .cell((x, row.y))
@@ -1003,13 +985,7 @@ fn the_transport_rows_cursor_stands_out_and_no_player_dims_it() {
 #[test]
 fn a_click_on_a_transport_button_lands_on_it() {
     let app = transporting(svolder_host::Status::Playing);
-    let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("a test terminal opens");
-    let mut hits = HitMap::default();
-    terminal
-        .draw(|frame| {
-            render::draw(frame, &app, &Theme::new(false), &mut hits);
-        })
-        .expect("the frame draws");
+    let hits = drawn_in(&app, (80, 24), &Theme::new(false)).hits;
     for (x, button) in [
         (17, 0),
         (18, 0),
@@ -1047,15 +1023,7 @@ fn the_focused_transport_key_box_is_its_hit_area_with_a_cell_either_side() {
             let mut app = transporting(svolder_host::Status::Playing);
             app.set_selected(app.rows().len());
             app.host.button = button;
-            let mut terminal =
-                Terminal::new(TestBackend::new(width, 24)).expect("a test terminal opens");
-            let mut hits = HitMap::default();
-            terminal
-                .draw(|frame| {
-                    render::draw(frame, &app, &theme, &mut hits);
-                })
-                .expect("the frame draws");
-            let buffer = terminal.backend().buffer().clone();
+            let Drawn { buffer, hits, .. } = drawn_in(&app, (width, 24), &theme);
             let row = text(&buffer)
                 .iter()
                 .position(|line| line.contains("Transport"))
@@ -1624,14 +1592,7 @@ fn the_host_volume_switch_has_the_look_and_the_chaser_of_the_target_row() {
     press(&mut app, KeyCode::Down);
 
     // the chaser's row is drawn, one line high
-    let mut terminal = Terminal::new(TestBackend::new(130, 50)).expect("a test terminal opens");
-    let mut hits = HitMap::default();
-    let mut rows = Vec::new();
-    terminal
-        .draw(|f| {
-            rows = render::draw(f, &app, &Theme::new(false), &mut hits).rows;
-        })
-        .expect("the frame draws");
+    let rows = drawn_in(&app, (130, 50), &Theme::new(false)).areas.rows;
     assert!(
         rows.iter()
             .any(|(id, rect)| *id == SWITCH_ROW && rect.height == 1)

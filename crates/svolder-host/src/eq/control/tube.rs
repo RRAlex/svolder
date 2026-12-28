@@ -32,8 +32,8 @@
 //!   the node, the stage off, a note in the view and the EQ playing.
 
 use super::*;
+use crate::eq::headroom::tube_reserve_db;
 use crate::eq::live::{TUBE_NODE, tube_params};
-use crate::eq::manage::tube_reserve_db;
 use crate::eq::tube::{PLUGIN_ENV, TubeOp, TubeSettings, TubeView};
 use svolder_tube::ports::CONTROL_INS;
 
@@ -332,16 +332,11 @@ impl EqControl {
         if !self.tb.on {
             return;
         }
-        match self.tb.for_output.as_deref() {
-            Some(was) if was != now.name => {
-                let name = now.description.clone().unwrap_or_else(|| now.name.clone());
-                self.tube_reset(
-                    format!("tube turned off: the output changed to {name}"),
-                    true,
-                );
-            }
-            Some(_) => {}
-            None => self.tb.for_output = Some(now.name.clone()),
+        if let Some(name) = changed_from(&mut self.tb.for_output, now) {
+            self.tube_reset(
+                format!("tube turned off: the output changed to {name}"),
+                true,
+            );
         }
     }
 
@@ -376,11 +371,14 @@ impl EqControl {
         self.params.send(vouched, &params).await
     }
 
+    /// Send the line that switches the node to its bypass: whether it went.
+    async fn tube_send_off(&mut self) -> bool {
+        self.tube_send(vec![(format!("{TUBE_NODE}:on"), 0.0)]).await
+    }
+
     /// Whether the running chain's node has the stage's controls, from a fresh look.
     async fn tube_in_chain(&mut self) -> bool {
-        self.params.forget_node();
-        self.params
-            .node()
+        self.fresh_node()
             .await
             .is_some_and(|node| node.has_tube_controls())
     }
@@ -411,8 +409,7 @@ impl EqControl {
         let done = if self.flat && !self.keeps_chain() {
             self.turn_off().await.is_ok()
         } else if self.live_now() && self.tube_in_chain().await {
-            let off = vec![(format!("{TUBE_NODE}:on"), 0.0)];
-            self.tube_send(off).await
+            self.tube_send_off().await
         } else if self.live_now() {
             // The node is not in the graph: nothing plays the stage.
             true
@@ -502,20 +499,8 @@ impl EqControl {
     /// no live changes, a rate it cannot run at, settings outside their ranges), as a refusal in
     /// words; `None` when it can start.
     pub(super) async fn tube_refusal(&mut self) -> Option<EqFailure> {
-        if let Some(failure) = self.chain.unavailable() {
+        if let Some(failure) = self.cannot_join("the tube") {
             return Some(failure);
-        }
-        if self.legacy {
-            return Some(refusal(
-                "an older svolder's computer EQ is playing, and the tube cannot join it",
-                "Turn the computer EQ off and on, which replaces it",
-            ));
-        }
-        if self.held {
-            return Some(refusal(
-                HELD_NOTE,
-                "Turn the computer EQ off, or change the output",
-            ));
         }
         if !self.live {
             return Some(refusal(
@@ -609,7 +594,7 @@ impl EqControl {
         self.tb.sent = Some(ports);
         self.tb.on = true;
         self.tb.dirty = false;
-        self.tb.for_output = self.output.as_ref().map(|out| out.name.clone());
+        self.tb.for_output = self.output_name();
         self.save().await
     }
 
@@ -622,44 +607,39 @@ impl EqControl {
         self.tb.on = false;
         self.tb.dirty = false;
         let for_output = self.tb.for_output.take();
-        if self.flat && !self.keeps_chain() {
+        let stopped = self.tube_stop_inner().await;
+        if stopped.is_err() {
+            self.tb.on = true;
+            self.tb.for_output = for_output;
+        }
+        match stopped? {
+            true => self.save().await,
+            false => Ok(()),
+        }
+    }
+
+    /// Take the stage off the chain: whether the state is still to be saved.
+    async fn tube_stop_inner(&mut self) -> Result<bool, EqFailure> {
+        let alone = self.flat && !self.keeps_chain();
+        let sent = self.tube_send_off().await;
+        if sent && let Some(ports) = self.tb.sent.as_mut() {
+            ports[0] = 0.0;
+        }
+        if alone {
             // With a stream playing through the chain it stays as a pass-through, node and
             // headroom included, so the comparison is not a step of the reserve; else it is
             // removed.
-            let off = vec![(format!("{TUBE_NODE}:on"), 0.0)];
-            if self.tube_send(off).await {
-                if let Some(sent) = self.tb.sent.as_mut() {
-                    sent[0] = 0.0;
-                }
-                match self.keep_passthrough().await {
-                    Ok(true) => return Ok(()),
-                    Ok(false) => {}
-                    Err(failure) => {
-                        self.tb.on = true;
-                        self.tb.for_output = for_output;
-                        return Err(failure);
-                    }
-                }
+            if !(sent && self.keep_passthrough().await?) {
+                self.turn_off().await?;
             }
-            let removed = self.turn_off().await;
-            if removed.is_err() {
-                self.tb.on = true;
-                self.tb.for_output = for_output;
-            }
-            return removed;
+            return Ok(false);
         }
-        let off = vec![(format!("{TUBE_NODE}:on"), 0.0)];
-        if !self.tube_send(off).await {
-            self.tb.on = true;
-            self.tb.for_output = for_output;
-            return Err(refusal(
+        match sent {
+            true => Ok(true),
+            false => Err(refusal(
                 "the tube stage could not be switched off: the line did not reach the chain",
                 "Try again",
-            ));
+            )),
         }
-        if let Some(sent) = self.tb.sent.as_mut() {
-            sent[0] = 0.0;
-        }
-        self.save().await
     }
 }

@@ -9,6 +9,7 @@ rerun it only to move the reference on purpose). Checks: the haze across the pag
 a steady density from 20 s to 40 s, the volume leaving it alone, the dial's cloud brightening with
 it, a resize and a device switch following the new margins within 2 s), the phone's edges, the
 shade drawn per load, and the pace of a stroke against the recorded baseline."""
+import functools
 import io
 import json
 import math
@@ -18,8 +19,11 @@ import sys
 
 import common
 import parts
+from tally import done
+from parts import check
+import smoke_base
+from smoke_base import browser, do, errors, line, make, pg, stroke, val
 
-browser = sys.argv[1] if len(sys.argv) > 1 and not sys.argv[1].startswith('--') else 'chromium'
 BASELINE_ONLY = '--baseline' in sys.argv
 BAND = [760, 700, 1800, 900]  # behind the column, between the dial's cloud and `bottom`
 PACE_LOADS = 3  # the pace probe's page loads; the median of them is what is compared
@@ -33,60 +37,6 @@ STEADY_FACTOR = 10  # the side bands' frame-to-frame change, at most this many t
 STEADY_ABS = 0.002  # and at most this share of their own level (0.0001 to 0.0007 now, 0.028 for a
 # pulsed feed)
 BASELINE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'smoke-baseline.json')
-fails = []
-passed = 0
-shown = 0
-
-
-def check(name, cond, detail='', timing=False):
-    global passed
-    if not parts.counts(timing):
-        return
-    if cond:
-        passed += 1
-        print('ok  ', name)
-    else:
-        fails.append(name)
-        print('FAIL', name, detail)
-
-
-def make(**kw):
-    if browser == 'chromium':
-        return common.Chromium(**kw)
-    return common.Firefox(**kw)
-
-
-def pg(b, expr):
-    """An expression's value in the page's own realm (Firefox's WebDriver scripts run in a sandbox
-    with module maps of their own, so there it goes through WebDriver BiDi)."""
-    return b.page(expr)
-
-
-def do(b, js):
-    """Run statements in the page's realm."""
-    return pg(b, f'(() => {{ {js} }})()')
-
-
-def val(b, expr, default=None):
-    """An expression's value, or `default` when it throws."""
-    global shown
-    try:
-        return pg(b, expr)
-    except Exception as e:  # noqa: BLE001
-        if shown < 3:
-            shown += 1
-            print('      (error:', str(e)[:300].replace('\n', ' '), ')')
-        return default
-
-
-def errors(b):
-    if browser == 'chromium':
-        return b.errors
-    try:
-        return b.errors + (pg(b, 'window.__errs || []') or [])
-    except Exception as e:  # noqa: BLE001
-        return b.errors + [f'collector unreadable: {e}']
-
 
 # The in-page helpers. `__keep(name)` stores the dye grid's amount channel (float readback);
 # `__sum(name, base, rect)` and `__cen(name, base, rect)` read the excess of one store over
@@ -186,52 +136,7 @@ window.__steady = (rects, secs) => new Promise((done) => {
   requestAnimationFrame(tick);
 });
 """
-
-
-def load(b, url, wait=3.0):
-    b.goto(url, settle=0.8)
-    do(b, PAGE)
-    for _ in range(50):
-        if val(b, 'window.__fx !== null', False):
-            break
-        b.sleep(0.1)
-    b.sleep(wait)
-
-
-def stroke(b, pts, pressed, ms=16):
-    """A pointer stroke through `pts` (viewport px): real pointer events, a button held when
-    `pressed`."""
-    if browser == 'chromium':
-        b.send('Input.dispatchMouseEvent', {'type': 'mouseMoved', 'x': pts[0][0], 'y': pts[0][1]})
-        if pressed:
-            b.send('Input.dispatchMouseEvent', {
-                'type': 'mousePressed', 'x': pts[0][0], 'y': pts[0][1],
-                'button': 'left', 'buttons': 1, 'clickCount': 1})
-        for x, y in pts[1:]:
-            b.send('Input.dispatchMouseEvent', {'type': 'mouseMoved', 'x': x, 'y': y,
-                                                'buttons': 1 if pressed else 0,
-                                                **({'button': 'left'} if pressed else {})})
-            b.sleep(ms / 1000)
-        if pressed:
-            b.send('Input.dispatchMouseEvent', {'type': 'mouseReleased', 'x': pts[-1][0],
-                                                'y': pts[-1][1], 'button': 'left', 'buttons': 0,
-                                                'clickCount': 1})
-        return
-    acts = [{'type': 'pointerMove', 'duration': 0, 'origin': 'viewport', 'x': int(pts[0][0]),
-             'y': int(pts[0][1])}]
-    if pressed:
-        acts.append({'type': 'pointerDown', 'button': 0})
-    for x, y in pts[1:]:
-        acts.append({'type': 'pointerMove', 'duration': ms, 'origin': 'viewport', 'x': int(x),
-                     'y': int(y)})
-    if pressed:
-        acts.append({'type': 'pointerUp', 'button': 0})
-    b._post('/actions', {'actions': [{'type': 'pointer', 'id': 'mouse',
-                                      'parameters': {'pointerType': 'mouse'}, 'actions': acts}]})
-
-
-def line(x0, y0, x1, y1, n):
-    return [(x0 + (x1 - x0) * i / n, y0 + (y1 - y0) * i / n) for i in range(n + 1)]
+load = functools.partial(smoke_base.load, page=PAGE)
 
 
 def column(b):
@@ -664,5 +569,4 @@ if __name__ == '__main__':
         baseline()
     else:
         run()
-    print(f'haze.py {browser}{parts.part_tag()}: {passed} passed, {len(fails)} failed')
-    sys.exit(1 if fails else 0)
+    done(f'haze.py {browser}{parts.part_tag()}', timed=False)

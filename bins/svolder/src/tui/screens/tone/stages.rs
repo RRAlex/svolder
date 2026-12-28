@@ -43,11 +43,14 @@ const INNER_TALL: u16 = 13;
 /// Rows from 48: the 16 points and their column titles.
 const INNER_TALLEST: u16 = 17;
 /// The columns of a row's label, the blank after it included.
-pub(super) const LABEL: usize = 11;
+const LABEL: usize = 11;
+/// Cells of the bars beside the numbers.
+const BAR: usize = 10;
 /// Columns of the side box the curves go in, from 120 columns.
-pub(super) const SIDE_WIDTH: u16 = 40;
-/// The fewest rows the side box needs: its borders, the key line and a few of the chart.
-pub(super) const SIDE_MIN_HEIGHT: u16 = 7;
+const SIDE_WIDTH: u16 = 40;
+/// The fewest rows the side box needs (its borders, the key line and a few of the chart), and
+/// the most it takes.
+const SIDE_HEIGHT: [u16; 2] = [7, 9];
 /// Columns under which the strip's Space stop drops its mode word.
 const NARROW_STRIP: u16 = 100;
 /// The strip's separator below the wide tier, and in it.
@@ -524,7 +527,7 @@ fn draw_points(
 }
 
 /// Pad `label` to the label column; a label as wide as the column keeps two blanks after it.
-pub(super) fn label_text(label: &str) -> String {
+fn label_text(label: &str) -> String {
     match widgets::text::cells(label) {
         n if n >= LABEL => format!("{label}  "),
         _ => format!("{label:<LABEL$}"),
@@ -563,44 +566,143 @@ pub(super) fn put_rows(frame: &mut Frame, inner: Rect, rows: Vec<Row>, hits: &mu
     }
 }
 
-/// A row with the cursor and the label (`head` where focused), whose value the caller adds.
-pub(super) fn start(
-    app: &App,
-    theme: &Theme,
-    row: ToneRow,
-    label: &str,
-) -> (Built, bool, [Style; 3]) {
-    let focused = app.tone.row == row;
-    let (head, lit, other) = switch::styles(theme, Style::default(), focused);
-    let mut built = Built::new();
-    // only the word takes the label's style: the blanks up to the value stay plain
-    let text = label_text(label);
-    let word = widgets::text::cells(label).min(widgets::text::cells(&text));
-    built.put(label.to_string(), head, None);
-    built.put(
-        " ".repeat(widgets::text::cells(&text) - word),
-        Style::default(),
-        None,
-    );
-    (built, focused, [head, lit, other])
+/// What a click on the value of panel row `row` is, or on the arrow that steps it `step` places:
+/// the Bypass row presses `f` wherever it is clicked.
+fn hit_of(row: ToneRow, step: Option<i64>) -> Hit {
+    match (row, step) {
+        (ToneRow::Ld(row), None) => Hit::Ld(row),
+        (ToneRow::Ld(row), Some(step)) => Hit::LdStep(row, step),
+        (ToneRow::Crossfeed(row), None) => Hit::Crossfeed(row),
+        (ToneRow::Crossfeed(row), Some(step)) => Hit::CrossfeedStep(row, step),
+        (ToneRow::Tube(row), None) => Hit::Tube(row),
+        (ToneRow::Tube(row), Some(step)) => Hit::TubeStep(row, step),
+        _ => Hit::Key(crossterm::event::KeyCode::Char('f')),
+    }
 }
 
-/// `‹ value ›` with a click on each arrow and on the value.
-pub(super) fn stepped(
-    built: &mut Built,
-    theme: &Theme,
-    value: &str,
-    style: Style,
-    (row, step): (Hit, impl Fn(i64) -> Hit),
-) {
-    let arrow = theme.style(Role::ModeArrow);
-    built.put("\u{2039} ", arrow, Some(step(-1)));
-    built.put(value.to_string(), style, Some(row));
-    built.put(" \u{203a}", arrow, Some(step(1)));
+/// A row of a panel being put together: its label, then the parts its caller adds. The label and
+/// the value stand out while the keys are on the row, as the `Target` switch's do.
+pub(super) struct PanelRow<'a> {
+    app: &'a App,
+    theme: &'a Theme,
+    width: usize,
+    row: ToneRow,
+    focused: bool,
+    /// Whether the row is drawn dim as a whole.
+    dim: bool,
+    built: Built,
+    /// The style of what is chosen, and of what is not.
+    lit: Style,
+    other: Style,
+}
+
+impl<'a> PanelRow<'a> {
+    /// Row `row`, `width` cells wide, with its label.
+    pub(super) fn new(
+        app: &'a App,
+        theme: &'a Theme,
+        width: usize,
+        row: ToneRow,
+        label: &str,
+    ) -> PanelRow<'a> {
+        let focused = app.tone.row == row;
+        let (head, lit, other) = switch::styles(theme, Style::default(), focused);
+        let mut built = Built::new();
+        // only the word takes the label's style: the blanks up to the value stay plain
+        let blanks = widgets::text::cells(&label_text(label)) - widgets::text::cells(label);
+        built.put(label, head, None);
+        built.put(" ".repeat(blanks), Style::default(), None);
+        PanelRow {
+            app,
+            theme,
+            width,
+            row,
+            focused,
+            dim: app.stale(),
+            built,
+            lit,
+            other,
+        }
+    }
+
+    /// Add `text` in `style`, a click on it being one on the value.
+    fn put(&mut self, text: impl Into<String>, style: Style) {
+        self.built.put(text, style, Some(hit_of(self.row, None)));
+    }
+
+    /// The style of a value: what is chosen while the keys are on the row, and plain otherwise.
+    fn value_style(&self) -> Style {
+        match self.focused {
+            true => self.lit,
+            false => Style::default(),
+        }
+    }
+
+    /// `‹ word ›` in `style`, with a click on each arrow and on the word.
+    fn select(&mut self, word: &str, style: Style) {
+        let arrow = self.theme.style(Role::ModeArrow);
+        let step = |step| Some(hit_of(self.row, Some(step)));
+        self.built.put("\u{2039} ", arrow, step(-1));
+        self.built.put(word, style, Some(hit_of(self.row, None)));
+        self.built.put(" \u{203a}", arrow, step(1));
+    }
+
+    /// `‹ value ›`.
+    pub(super) fn value(&mut self, value: &str) {
+        self.select(value, self.value_style());
+    }
+
+    /// `‹ on ›` or `‹ off ›`, the `off` of a row the keys are not on dim.
+    pub(super) fn on_off(&mut self, on: bool) {
+        let style = match on || self.focused {
+            true => self.lit,
+            false => self.other,
+        };
+        self.select(if on { "on" } else { "off" }, style);
+    }
+
+    /// The edit line open on `row`, if there is one, in place of a value; whether there is.
+    pub(super) fn edit_line(&mut self, row: LineRow) -> bool {
+        let line = self.app.tone.xf_line.as_ref();
+        let Some(line) = line.filter(|line| line.row == row) else {
+            return false;
+        };
+        self.built.put(edit_text(line), Style::default(), None);
+        true
+    }
+
+    /// The bar of a value of `now` between `min` and `max`, a click on it being `hit`.
+    pub(super) fn bar(&mut self, now: f64, (min, max): (f64, f64), hit: Hit) {
+        self.built.put("  ", Style::default(), None);
+        let spans = widgets::rows::bar_spans(
+            self.theme,
+            now.round() as i64,
+            (min.round() as i64, max.round() as i64),
+            BAR,
+            self.focused,
+            |_| self.theme.style(Role::Bar),
+        );
+        self.built.put_spans(spans, BAR, Some(hit));
+    }
+
+    /// What is said after the value, dim, cut to the row.
+    pub(super) fn note(&mut self, text: &str) {
+        let room = self.width.saturating_sub(self.built.col() + 2);
+        let text = format!("  {}", widgets::text::cut_to_cells(text, room));
+        self.built.put(text, self.theme.style(Role::Dim), None);
+    }
+
+    /// The row, a click anywhere else on it being one on its value.
+    pub(super) fn finish(self) -> Row {
+        let (line, spots) = self
+            .built
+            .finish(self.focused, self.dim, self.theme, self.width);
+        (line, spots, Some(hit_of(self.row, None)))
+    }
 }
 
 /// The edit line's text: `[37] %  Enter writes · Esc cancels`, or why the last key was refused.
-pub(super) fn edit_text(line: &crate::tui::app::XfLine) -> String {
+fn edit_text(line: &crate::tui::app::XfLine) -> String {
     let tail = match &line.refusal {
         Some(why) => why.clone(),
         None => "Enter writes \u{b7} Esc cancels".to_string(),
@@ -611,11 +713,6 @@ pub(super) fn edit_text(line: &crate::tui::app::XfLine) -> String {
         (_, true) => format!("[{}]  {tail}", line.text),
         _ => format!("[{}] {unit}  {tail}", line.text),
     }
-}
-
-/// The open edit line for `row`, if there is one.
-pub(super) fn line_of(app: &App, row: LineRow) -> Option<&crate::tui::app::XfLine> {
-    app.tone.xf_line.as_ref().filter(|line| line.row == row)
 }
 
 /// A row that says one thing, dim, as the panels' `Now` and `Level` rows do.
@@ -644,95 +741,30 @@ fn draw_loudness(
         return;
     };
     let width = usize::from(inner.width);
-    let stale = app.stale();
-    let plain = Style::default();
-    let mut rows: Vec<Row> = Vec::new();
-    // On or off.
-    {
-        let (mut built, focused, [_, lit, other]) =
-            start(app, theme, ToneRow::Ld(Ld::On), "Loudness");
-        let word = if view.on { "on" } else { "off" };
-        stepped(
-            &mut built,
-            theme,
-            word,
-            if view.on || focused { lit } else { other },
-            (Hit::Ld(Ld::On), |step| Hit::LdStep(Ld::On, step)),
-        );
-        let (line, spots) = built.finish_marked(focused, stale, theme, width);
-        rows.push((line, spots, Some(Hit::Ld(Ld::On))));
+    let row = |row: Ld, label| PanelRow::new(app, theme, width, ToneRow::Ld(row), label);
+    let mut on = row(Ld::On, "Loudness");
+    on.on_off(view.on);
+    let mut strength = row(Ld::Strength, "Strength");
+    if !strength.edit_line(LineRow::Ld(Ld::Strength)) {
+        strength.value(&format!("{:.0} %", view.strength_pct));
+        let range = view.ranges.strength_pct;
+        strength.bar(view.strength_pct, (range.min, range.max), Hit::LdBar);
     }
-    // Strength, with its bar.
-    {
-        let (mut built, focused, [_, lit, _]) =
-            start(app, theme, ToneRow::Ld(Ld::Strength), "Strength");
-        match line_of(app, LineRow::Ld(Ld::Strength)) {
-            Some(line) => built.put(edit_text(line), plain, None),
-            None => {
-                stepped(
-                    &mut built,
-                    theme,
-                    &format!("{:.0} %", view.strength_pct),
-                    if focused { lit } else { plain },
-                    (Hit::Ld(Ld::Strength), |step| {
-                        Hit::LdStep(Ld::Strength, step)
-                    }),
-                );
-                built.put("  ", plain, None);
-                let range = view.ranges.strength_pct;
-                let bar = 10;
-                let spans = widgets::rows::bar_spans(
-                    theme,
-                    view.strength_pct.round() as i64,
-                    (range.min.round() as i64, range.max.round() as i64),
-                    bar,
-                    focused,
-                    |_| theme.style(Role::Bar),
-                );
-                built.put_spans(spans, bar, Some(Hit::LdBar));
+    let mut reference = row(Ld::Reference, "Reference");
+    if !reference.edit_line(LineRow::Ld(Ld::Reference)) {
+        reference.value(&format!("{:.0} %", view.reference_pct));
+        let now = match (view.volume_pct, wide) {
+            (Some(volume), true) => {
+                format!("the volume you mixed at \u{b7} r: use the volume now ({volume:.0} %)")
             }
-        }
-        let (line, spots) = built.finish_marked(focused, stale, theme, width);
-        rows.push((line, spots, Some(Hit::Ld(Ld::Strength))));
-    }
-    // Reference.
-    {
-        let (mut built, focused, [_, lit, _]) =
-            start(app, theme, ToneRow::Ld(Ld::Reference), "Reference");
-        match line_of(app, LineRow::Ld(Ld::Reference)) {
-            Some(line) => built.put(edit_text(line), plain, None),
-            None => {
-                stepped(
-                    &mut built,
-                    theme,
-                    &format!("{:.0} %", view.reference_pct),
-                    if focused { lit } else { plain },
-                    (Hit::Ld(Ld::Reference), |step| {
-                        Hit::LdStep(Ld::Reference, step)
-                    }),
-                );
-                let now = match (view.volume_pct, wide) {
-                    (Some(volume), true) => {
-                        format!(
-                            "the volume you mixed at \u{b7} r: use the volume now ({volume:.0} %)"
-                        )
-                    }
-                    (Some(volume), false) => {
-                        format!("the volume you mixed at \u{b7} r: the volume now ({volume:.0} %)")
-                    }
-                    (None, _) => "the volume you mixed at \u{b7} r: needs the volume".to_string(),
-                };
-                let room = width.saturating_sub(built.col() + 2);
-                built.put(
-                    format!("  {}", widgets::text::cut_to_cells(&now, room)),
-                    theme.style(Role::Dim),
-                    None,
-                );
+            (Some(volume), false) => {
+                format!("the volume you mixed at \u{b7} r: the volume now ({volume:.0} %)")
             }
-        }
-        let (line, spots) = built.finish_marked(focused, stale, theme, width);
-        rows.push((line, spots, Some(Hit::Ld(Ld::Reference))));
+            (None, _) => "the volume you mixed at \u{b7} r: needs the volume".to_string(),
+        };
+        reference.note(&now);
     }
+    let mut rows = vec![on.finish(), strength.finish(), reference.finish()];
     // What it does now.
     let room = width.saturating_sub(CURSOR_WIDTH + LABEL + 1);
     let now = crate::tui::app::computer_loudness::readout(view, app.dac_loudness_on(), true, room);
@@ -743,54 +775,66 @@ fn draw_loudness(
 /// The Plays row: `Plays  ‹ Crossfeed ›   Off · Crossfeed · Virtual speakers`, the one that plays
 /// standing out and the highlighted one (before `Enter` applies it) reversed.
 fn plays_row(app: &App, theme: &Theme, width: usize) -> Row {
-    let stale = app.stale();
-    let row = ToneRow::Crossfeed(Xf::Space);
     let on_off = !app.space_shown();
     let label = match on_off {
         true => "Crossfeed",
         false => Xf::Space.label(),
     };
-    let (mut built, focused, [_, lit, other]) = start(app, theme, row, label);
-    let plain = Style::default();
-    let hit = Hit::Crossfeed(Xf::Space);
-    let step = |step: i64| Hit::CrossfeedStep(Xf::Space, step);
+    let mut row = PanelRow::new(app, theme, width, ToneRow::Crossfeed(Xf::Space), label);
     let now = app.space_now();
     if on_off {
-        let on = now == Space::Crossfeed;
-        stepped(
-            &mut built,
-            theme,
-            if on { "on" } else { "off" },
-            if on || focused { lit } else { other },
-            (hit, |step| Hit::CrossfeedStep(Xf::Space, step)),
-        );
-    } else {
-        let shown = app.plays_highlight();
-        stepped(
-            &mut built,
-            theme,
-            shown.word(),
-            if focused { lit } else { plain },
-            (hit, step),
-        );
-        built.put("   ", plain, Some(hit));
-        for (at, space) in app.plays_choices().into_iter().enumerate() {
-            if at > 0 {
-                built.put(" \u{b7} ", other, Some(hit));
-            }
-            let style = match (space == now, space == shown && shown != now) {
-                (_, true) => plain.add_modifier(Modifier::REVERSED),
-                (true, false) => lit,
-                (false, false) => other,
-            };
-            built.put(space.word(), style, Some(hit));
-        }
-        if shown != now {
-            built.put("  Enter plays this", theme.style(Role::Dim), Some(hit));
-        }
+        row.on_off(now == Space::Crossfeed);
+        return row.finish();
     }
-    let (line, spots) = built.finish_marked(focused, stale, theme, width);
-    (line, spots, Some(hit))
+    let shown = app.plays_highlight();
+    row.value(shown.word());
+    row.put("   ", Style::default());
+    for (at, space) in app.plays_choices().into_iter().enumerate() {
+        if at > 0 {
+            row.put(" \u{b7} ", row.other);
+        }
+        let style = match (space == now, space == shown && shown != now) {
+            (_, true) => Style::default().add_modifier(Modifier::REVERSED),
+            (true, false) => row.lit,
+            (false, false) => row.other,
+        };
+        row.put(space.word(), style);
+    }
+    if shown != now {
+        row.put("  Enter plays this", theme.style(Role::Dim));
+    }
+    row.finish()
+}
+
+/// Where the rows of a panel with a side box go in `inner`, and the box right of them: from 120
+/// columns (`wide`), in a panel tall enough for it.
+pub(super) fn beside(inner: Rect, wide: bool) -> (Rect, Option<Rect>) {
+    let [fewest, most] = SIDE_HEIGHT;
+    if !wide || inner.height < fewest {
+        return (inner, None);
+    }
+    let side = Rect {
+        x: inner.right().saturating_sub(SIDE_WIDTH + 1),
+        width: SIDE_WIDTH.min(inner.width.saturating_sub(1)),
+        height: inner.height.min(most),
+        ..inner
+    };
+    let rows = Rect {
+        width: inner.width.saturating_sub(side.width + 1),
+        ..inner
+    };
+    (rows, Some(side))
+}
+
+/// Draw the side box's thin border in `area`, titled `title`, and answer the cells inside it.
+pub(super) fn side_box(frame: &mut Frame, area: Rect, title: &'static str, theme: &Theme) -> Rect {
+    let dim = theme.style(Role::Dim);
+    let block = Block::bordered()
+        .border_style(dim)
+        .title(Span::styled(title, dim));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    inner
 }
 
 /// The Space panel: what plays, then the crossfeed's rows or the virtual speakers' facts, with
@@ -803,23 +847,7 @@ fn draw_space(
     hits: &mut HitMap,
 ) {
     let speakers = app.space_shown() && app.space_now() == Space::Speakers;
-    // The side box takes its columns first; the rows keep the rest.
-    let side = match (tier.wide, inner.height >= SIDE_MIN_HEIGHT) {
-        (true, true) => Some(Rect {
-            x: inner.right().saturating_sub(SIDE_WIDTH + 1),
-            width: SIDE_WIDTH.min(inner.width.saturating_sub(1)),
-            height: inner.height.min(SIDE_MIN_HEIGHT.max(inner.height.min(9))),
-            ..inner
-        }),
-        _ => None,
-    };
-    let rows_area = match side {
-        Some(side) => Rect {
-            width: inner.width.saturating_sub(side.width + 1),
-            ..inner
-        },
-        None => inner,
-    };
+    let (rows_area, side) = beside(inner, tier.wide);
     let width = usize::from(rows_area.width);
     let mut rows = vec![plays_row(app, theme, width)];
     if speakers {
@@ -870,14 +898,7 @@ fn draw_side(frame: &mut Frame, area: Rect, app: &App, speakers: bool, theme: &T
     let Some((hz, same, other)) = curves.filter(|(hz, ..)| !hz.is_empty()) else {
         return;
     };
-    let block = Block::bordered()
-        .border_style(theme.style(Role::Dim))
-        .title(Span::styled(
-            " Same ear \u{b7} other ear ",
-            theme.style(Role::Dim),
-        ));
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
+    let inner = side_box(frame, area, " Same ear \u{b7} other ear ", theme);
     draw_curves(frame, inner, (&hz, &same, &other), theme);
 }
 
@@ -902,93 +923,43 @@ fn crossfeed_rows(
     theme: &Theme,
     width: usize,
 ) -> Vec<Row> {
-    let plain = Style::default();
-    let dim = theme.style(Role::Dim);
-    let stale = app.stale();
-    let mut rows: Vec<Row> = Vec::new();
-    let model = view
-        .models
-        .iter()
-        .find(|m| m.word == view.model)
-        .map_or(view.model.as_str(), |m| m.name.as_str());
-    // Model.
-    {
-        let (mut built, focused, [_, lit, _]) =
-            start(app, theme, ToneRow::Crossfeed(Xf::Model), Xf::Model.label());
-        stepped(
-            &mut built,
-            theme,
-            model,
-            if focused { lit } else { plain },
-            (Hit::Crossfeed(Xf::Model), |step| {
-                Hit::CrossfeedStep(Xf::Model, step)
-            }),
-        );
-        let (line, spots) = built.finish_marked(focused, stale, theme, width);
-        rows.push((line, spots, Some(Hit::Crossfeed(Xf::Model))));
+    let start = |row: Xf| PanelRow::new(app, theme, width, ToneRow::Crossfeed(row), row.label());
+    let mut model = start(Xf::Model);
+    model.value(
+        view.models
+            .iter()
+            .find(|m| m.word == view.model)
+            .map_or(view.model.as_str(), |m| m.name.as_str()),
+    );
+    // A model with the one preset says so rather than offering an arrow that does nothing.
+    let mut preset = start(Xf::Preset);
+    let presets = app.xf_model().map_or(0, |model| model.presets.len());
+    let name = view.preset.as_deref().unwrap_or("your own");
+    match (view.preset.is_some(), presets) {
+        (true, 1) => preset.put(format!("{name} (the only one)"), preset.value_style()),
+        _ => preset.value(name),
     }
-    // Preset: a model with the one preset says so rather than offering an arrow that does nothing.
-    {
-        let (mut built, focused, [_, lit, _]) = start(
-            app,
-            theme,
-            ToneRow::Crossfeed(Xf::Preset),
-            Xf::Preset.label(),
-        );
-        let presets = app.xf_model().map_or(0, |model| model.presets.len());
-        let hit = Hit::Crossfeed(Xf::Preset);
-        let name = view.preset.as_deref().unwrap_or("your own");
-        match (view.preset.is_some(), presets) {
-            (true, 1) => built.put(
-                format!("{name} (the only one)"),
-                if focused { lit } else { plain },
-                Some(hit),
-            ),
-            _ => {
-                stepped(
-                    &mut built,
-                    theme,
-                    name,
-                    if focused { lit } else { plain },
-                    (hit, |step| Hit::CrossfeedStep(Xf::Preset, step)),
-                );
+    if let Some(from) = view.edited_from.as_ref().filter(|_| view.preset.is_none()) {
+        let from = format!("  edited from {from}");
+        preset.built.put(from, theme.style(Role::Dim), None);
+    }
+    let mut rows = vec![model.finish(), preset.finish()];
+    for xf in [Xf::Level, Xf::Crossover, Xf::Delay] {
+        let mut row = start(xf);
+        let settable = xf != Xf::Delay || view.delay_settable;
+        if !row.edit_line(LineRow::Xf(xf)) {
+            let value = match xf {
+                Xf::Level => format!("{:.0} %", view.amount_pct),
+                Xf::Crossover => xf_words::crossover_text(view),
+                _ => xf_words::delay_text(view),
+            };
+            match settable {
+                true => row.value(&value),
+                false => row.put(value, theme.style(Role::Dim)),
             }
         }
-        if let Some(from) = view.edited_from.as_ref().filter(|_| view.preset.is_none()) {
-            built.put(format!("  edited from {from}"), dim, None);
-        }
-        let (line, spots) = built.finish_marked(focused, stale, theme, width);
-        rows.push((line, spots, Some(hit)));
-    }
-    // Level, crossover, delay.
-    for row in [Xf::Level, Xf::Crossover, Xf::Delay] {
-        let (mut built, focused, [_, lit, _]) =
-            start(app, theme, ToneRow::Crossfeed(row), row.label());
-        let hit = Hit::Crossfeed(row);
-        let settable = row != Xf::Delay || view.delay_settable;
-        match line_of(app, LineRow::Xf(row)) {
-            Some(line) => built.put(edit_text(line), plain, None),
-            None => {
-                let value = match row {
-                    Xf::Level => format!("{:.0} %", view.amount_pct),
-                    Xf::Crossover => xf_words::crossover_text(view),
-                    _ => xf_words::delay_text(view),
-                };
-                match settable {
-                    true => stepped(
-                        &mut built,
-                        theme,
-                        &value,
-                        if focused { lit } else { plain },
-                        (hit, move |step| Hit::CrossfeedStep(row, step)),
-                    ),
-                    false => built.put(value, dim, Some(hit)),
-                }
-            }
-        }
-        let (line, spots) =
-            built.finish_marked(focused, stale || !settable && !focused, theme, width);
-        rows.push((line, spots, Some(hit)));
+        row.dim |= !settable && !row.focused;
+        rows.push(row.finish());
     }
     rows.push(fact_row(app, theme, "Plays at", &plays_at(app), width));
     rows
@@ -1050,35 +1021,21 @@ fn speakers_rows(
     width: usize,
     wide: bool,
 ) -> Vec<Row> {
-    let plain = Style::default();
-    let dim = theme.style(Role::Dim);
-    let stale = app.stale();
-    let mut rows: Vec<Row> = Vec::new();
-    {
-        let (mut built, focused, [_, lit, _]) =
-            start(app, theme, ToneRow::Crossfeed(Xf::Set), Xf::Set.label());
-        let hit = Hit::Crossfeed(Xf::Set);
-        let name = match (&view.room_name, &view.term) {
-            (Some(room), Some(term)) => format!("{room} \u{b7} {term}  {}", view.label),
-            _ => "none chosen".to_string(),
-        };
-        let room = width.saturating_sub(CURSOR_WIDTH + LABEL + 4 + 12);
-        stepped(
-            &mut built,
-            theme,
-            &widgets::text::cut_to_cells(&name, room),
-            if focused { lit } else { plain },
-            (hit, |step| Hit::CrossfeedStep(Xf::Set, step)),
-        );
-        built.put("   ", plain, Some(hit));
-        built.put(
-            "S sets\u{2026}",
-            dim,
-            Some(Hit::Key(crossterm::event::KeyCode::Char('S'))),
-        );
-        let (line, spots) = built.finish_marked(focused, stale, theme, width);
-        rows.push((line, spots, Some(hit)));
-    }
+    let row = ToneRow::Crossfeed(Xf::Set);
+    let mut set = PanelRow::new(app, theme, width, row, Xf::Set.label());
+    let name = match (&view.room_name, &view.term) {
+        (Some(room), Some(term)) => format!("{room} \u{b7} {term}  {}", view.label),
+        _ => "none chosen".to_string(),
+    };
+    let room = width.saturating_sub(CURSOR_WIDTH + LABEL + 4 + 12);
+    set.value(&widgets::text::cut_to_cells(&name, room));
+    set.put("   ", Style::default());
+    set.built.put(
+        "S sets\u{2026}",
+        theme.style(Role::Dim),
+        Some(Hit::Key(crossterm::event::KeyCode::Char('S'))),
+    );
+    let mut rows = vec![set.finish()];
     let angles = view
         .angles
         .replace(" deg", "\u{b0}")
@@ -1158,11 +1115,6 @@ fn stages_words(eq: &EqView, held: Option<&svolder_host::eq::HeldStages>) -> Str
     }
 }
 
-/// A click on the Bypass row presses `f`.
-fn bypass_key() -> Hit {
-    Hit::Key(crossterm::event::KeyCode::Char('f'))
-}
-
 /// The Bypass panel: on or off, what it turns off or brings back, and the level.
 fn draw_bypass(
     frame: &mut Frame,
@@ -1176,27 +1128,15 @@ fn draw_bypass(
         return;
     };
     let width = usize::from(inner.width);
-    let stale = app.stale();
-    let dim = theme.style(Role::Dim);
-    let mut rows: Vec<Row> = Vec::new();
-    {
-        let (mut built, focused, [_, lit, other]) = start(app, theme, ToneRow::Bypass, "Bypass");
-        stepped(
-            &mut built,
-            theme,
-            if view.on { "on" } else { "off" },
-            if view.on || focused { lit } else { other },
-            (bypass_key(), |_| bypass_key()),
-        );
-        let key = match wide {
-            true => "    f from anywhere on the computer side",
-            false => "    f anywhere on the computer side",
-        };
-        let room = width.saturating_sub(built.col());
-        built.put(widgets::text::cut_to_cells(key, room), dim, None);
-        let (line, spots) = built.finish_marked(focused, stale, theme, width);
-        rows.push((line, spots, Some(bypass_key())));
-    }
+    let mut row = PanelRow::new(app, theme, width, ToneRow::Bypass, "Bypass");
+    row.on_off(view.on);
+    let key = match wide {
+        true => "    f from anywhere on the computer side",
+        false => "    f anywhere on the computer side",
+    };
+    let key = widgets::text::cut_to_cells(key, width.saturating_sub(row.built.col()));
+    row.built.put(key, theme.style(Role::Dim), None);
+    let mut rows = vec![row.finish()];
     let levels = eq.levels.as_ref();
     match view.on {
         true => {

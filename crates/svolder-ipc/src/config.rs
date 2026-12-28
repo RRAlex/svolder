@@ -420,21 +420,5 @@ impl Config {
     }
 }
 
-/// The refusal for a `kind` block (`device`, `hop` or `preset`) no block of the file carries.
-fn missing(kind: &'static str, name: &str) -> ConfigError {
-    ConfigError::Missing {
-        kind,
-        name: name.to_string(),
-    }
-}
-
-/// The refusal for a block a writer found and then no longer holds.
-fn vanished(kind: &'static str, name: &str) -> ConfigError {
-    ConfigError::Vanished {
-        kind,
-        name: name.to_string(),
-    }
-}
-
 #[cfg(test)]
 mod tests;

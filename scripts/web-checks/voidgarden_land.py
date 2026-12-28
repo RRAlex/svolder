@@ -56,50 +56,21 @@ import sys
 import time
 
 import common
+from tally import poller
+import voidgarden_base as vb
+from voidgarden_base import BOOT, CHROMIUM_WEBGPU, FIREFOX_WEBGPU, check, done, engine
 
-engine = sys.argv[1] if len(sys.argv) > 1 else 'chromium'
 CELLS = (sys.argv[2] if len(sys.argv) > 2 else 'webgl2,webgpu').split(',')
 # a ground form draws when its lit pixels are at least this share of the river-follow ground's in the same call
 FORM_LIT_SHARE = 0.2
-fails = []
-passed = 0
-t0 = time.time()
 # the first line of the output: an empty .out then means the check waited (the gate lock), not that it hung
 print(f'voidgarden_land.py {engine}: started, cells {",".join(CELLS)}', flush=True)
 
-CHROMIUM_WEBGPU = ['--enable-unsafe-webgpu', '--enable-features=Vulkan',
-                   '--use-webgpu-adapter=swiftshader', '--use-angle=swiftshader']
-FIREFOX_WEBGPU = ['user_pref("dom.webgpu.enabled", true);']
 
-HOOK = """window.__vg = { logs: [], csp: [] };
-for (const k of ['warn', 'error']) { const o = console[k].bind(console);
-  console[k] = (...a) => { window.__vg.logs.push(k + ': ' + a.map(String).join(' ').slice(0, 300)); o(...a); }; }
-addEventListener('securitypolicyviolation', (e) => window.__vg.csp.push(e.violatedDirective + ' ' + e.blockedURI));
-addEventListener('error', (e) => window.__vg.logs.push('error: ' + e.message));
-addEventListener('unhandledrejection', (e) => window.__vg.logs.push('rejection: ' + e.reason));"""
-
-BOOT = """import(new URL('assets/core/boot.js', document.baseURI)).then(async (m) => {
-  await m.mounted; window.__core = m.core; return m.core.theme.id; })"""
 DRIVER = '__core.theme.driver'
 
 
-def check(name, cond, detail=''):
-    global passed
-    if cond:
-        passed += 1
-        print('ok  ', name)
-    else:
-        fails.append(name)
-        print('FAIL', name, detail)
-
-
-def poll(read, secs=8.0, every=0.2):
-    got = read()
-    end = time.time() + secs
-    while not got and time.time() < end:
-        time.sleep(every)
-        got = read()
-    return got
+poll = poller(8.0, 0.2)
 
 
 def page_long(b, expression, secs=900.0):
@@ -121,7 +92,7 @@ def make(cell):
     else:
         b = common.Firefox(size=(1280, 800),
                            extra_prefs=FIREFOX_WEBGPU if cell == 'webgpu' else [])
-    b.preload(HOOK)
+    b.preload(vb.PAGE_HOOK)
     return b
 
 
@@ -148,10 +119,8 @@ def logs(b):
 # builds the seed, puts the camera on the river at depth `z` and reads the pixels back (RGBA bytes). The pages
 # of these cases take the river-follow ground form (`vg-debug=ground:follow`, `forceForm: 0`): their pictures need a
 # river under the flight line; the form cases (`the_ground_forms`) draw every form.
-PRELUDE = """(async () => {
-  const base = new URL('assets/themes/voidgarden/', document.baseURI).href;
-  const { createGpu } = await import(base + 'gpu.js');
-  const { createLayers } = await import(base + 'layers.js');
+PRELUDE = vb.page_js("""(async () => {
+  __IMPORTS__
   const { createRig } = await import(base + 'motion.js');
   const land = await import(base + 'layers/land.js');
   const out = { logs: {} };
@@ -216,7 +185,7 @@ PRELUDE = """(async () => {
     return { n, lum: lum / Math.max(n, 1), grad: grad / Math.max(lum, 1) };
   };
   const only = (name) => layers.setOff(layers.list.map((l) => l.name).filter((n) => n !== name));
-"""
+""")
 
 TAIL = """  out.logs.all = window.__vg.logs.slice();
   return out;
@@ -658,7 +627,6 @@ PACKED_CASES = PRELUDE + """
     packedLayers.dispose();
   }
 """ + TAIL
-
 
 
 # The land types and the drift, on a page evaluation of their own (the land alone). `use` hands the
@@ -1286,15 +1254,9 @@ def one_cell(cell):
         check(f'[{cell}] no console error or warning, no CSP violation, no page error',
               found == [], found[:4])
     finally:
-        try:
-            b.goto(f'{d.url}assets/core/frame.css', settle=0.2)
-            b.page('localStorage.clear()')
-        finally:
-            b.close()
-            d.stop()
+        vb.end_cell(b, d)
 
 
 for cell in CELLS:
     one_cell(cell)
-print(f'voidgarden_land.py {engine}: {passed} passed, {len(fails)} failed in {time.time() - t0:.0f} s')
-sys.exit(1 if fails else 0)
+done(f'voidgarden_land.py {engine}')

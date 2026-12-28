@@ -5,48 +5,19 @@
 //! leave no filter hanging, and the set's WAV.
 
 use super::*;
-use crate::eq::live::OutputSink;
 use crate::eq::manage::SpeakersConf;
-use svolder_speakers::{SetMeta, Store, StoreError};
-
-fn sink(name: &str) -> OutputSink {
-    OutputSink {
-        name: name.to_string(),
-        description: Some(format!("{name} (description)")),
-        rate_hz: Some(48_000),
-    }
-}
+use svolder_speakers::{SetMeta, StoreError};
 
 fn spk_on() -> SpeakersEdit {
-    SpeakersEdit {
-        on: Some(true),
-        set: None,
-        done: true,
-    }
+    spk(Some(true), None)
 }
 
 fn spk_off() -> SpeakersEdit {
-    SpeakersEdit {
-        on: Some(false),
-        set: None,
-        done: true,
-    }
+    spk(Some(false), None)
 }
 
 fn spk_set(id: &str) -> SpeakersEdit {
-    SpeakersEdit {
-        on: None,
-        set: Some(id.to_string()),
-        done: true,
-    }
-}
-
-fn xf_edit(on: bool) -> CrossfeedEdit {
-    CrossfeedEdit {
-        on: Some(on),
-        done: true,
-        ..CrossfeedEdit::default()
-    }
+    spk(None, Some(id))
 }
 
 /// A node as a chain built with a set shows it: preamp, crossfeed and speakers ports, the
@@ -145,7 +116,7 @@ impl Chain for HookChain {
         self.inner.remove().await
     }
 
-    async fn status(&self) -> crate::eq::manage::Status {
+    async fn status(&self) -> crate::eq::status::Status {
         self.inner.status().await
     }
 
@@ -192,20 +163,13 @@ struct Rig {
 /// is a [`HookChain`] with no hook.
 fn rig() -> Rig {
     let dir = Dir::new();
-    let store = Arc::new(Store::new(&dir.0.join("speakers")));
-    put_set(&store, "set-a", "Dummy head, A");
-    put_set(&store, "set-b", "Dummy head, B");
+    let store = dir.store(&["a", "b"]);
     let chain = FakeChain::new();
     let hook = HookChain::over(chain.clone());
     let params = FakeParams::new();
     params.set_output(Some(sink("a")));
     params.with_speakers_ports(false);
-    let control = EqControl::new(
-        Arc::new(hook.clone()),
-        Box::new(params.clone()),
-        Keep::File(dir.state()),
-    )
-    .with_speakers(Arc::clone(&store));
+    let control = over(&hook, &params, Keep::File(dir.state())).with_speakers(Arc::clone(&store));
     Rig {
         control,
         chain,
@@ -225,25 +189,6 @@ async fn playing() -> Rig {
     rig
 }
 
-fn applies(chain: &FakeChain) -> Vec<ApplyRequest> {
-    chain
-        .calls()
-        .into_iter()
-        .filter_map(|call| match call {
-            ChainCall::Apply(request) => Some(request),
-            _ => None,
-        })
-        .collect()
-}
-
-fn removes(chain: &FakeChain) -> usize {
-    chain
-        .calls()
-        .iter()
-        .filter(|call| **call == ChainCall::Remove)
-        .count()
-}
-
 fn keeps(chain: &FakeChain) -> Vec<ApplyRequest> {
     chain
         .calls()
@@ -253,12 +198,6 @@ fn keeps(chain: &FakeChain) -> Vec<ApplyRequest> {
             _ => None,
         })
         .collect()
-}
-
-async fn looks(control: &mut EqControl, seconds: u64) {
-    for _ in 0..seconds * WATCH_EVERY {
-        control.tick().await;
-    }
 }
 
 fn gain2(sent: &[(String, f64)]) -> Option<f64> {
@@ -535,7 +474,7 @@ async fn the_speakers_take_no_part_of_the_preamp() {
 async fn crossfeed_on_turns_the_speakers_off_in_the_same_update_and_the_other_way_round() {
     let mut rig = playing().await;
     let sends = rig.params.sent().len();
-    rig.control.crossfeed(xf_edit(true)).await.unwrap();
+    rig.control.crossfeed(xf(true)).await.unwrap();
     let sent = rig.params.sent();
     assert_eq!(sent.len(), sends + 1, "one update");
     assert_eq!(value(&sent[sends], "lmix:Gain 2"), Some(1.0));
@@ -576,7 +515,7 @@ async fn crossfeed_on_turns_the_speakers_off_in_the_same_update_and_the_other_wa
 async fn a_failed_speakers_start_leaves_crossfeed_playing() {
     let mut rig = rig_with_set_chosen().await;
     rig.control.set_on(true).await.unwrap();
-    rig.control.crossfeed(xf_edit(true)).await.unwrap();
+    rig.control.crossfeed(xf(true)).await.unwrap();
     rig.chain.refuse(Some(EqFailure {
         what: "no".into(),
         next: "later".into(),
@@ -621,26 +560,13 @@ fn crashed_with_speakers_on(dir: &Dir, flat: bool) {
     HostEqState {
         on: true,
         name: "Saved".into(),
-        origin: None,
         target: "sink".into(),
-        route: crate::eq::Route::Smart,
-        manager: crate::eq::Manager::Child,
-        previous_default: None,
-        preamp_db: 0.0,
         filters: vec![pk(1000.0, 3.0, 1.0)],
         slots: vec![1],
-        crossfeed: None,
-        crossfeed_on: false,
         flat,
         speakers: Some("set-a".into()),
         speakers_on: true,
-        speakers_loaded: None,
-        crossfeed_loaded: None,
-        tube: None,
-        tube_on: false,
-        tube_loaded: false,
-        loudness: None,
-        bypass: None,
+        ..HostEqState::blank()
     }
     .save(&dir.state())
     .unwrap();
@@ -649,18 +575,12 @@ fn crashed_with_speakers_on(dir: &Dir, flat: bool) {
 #[tokio::test]
 async fn the_owner_start_turns_speakers_found_on_off_and_rewrites_the_config() {
     let dir = Dir::new();
-    let store = Arc::new(Store::new(&dir.0.join("speakers")));
-    put_set(&store, "set-a", "Dummy head, A");
+    let store = dir.store(&["a"]);
     crashed_with_speakers_on(&dir, false);
     let chain = FakeChain::with_state(HostEqState::load(&dir.state()).unwrap().unwrap());
     let params = FakeParams::new();
     params.with_speakers_ports(true);
-    let mut control = EqControl::new(
-        Arc::new(chain.clone()),
-        Box::new(params.clone()),
-        Keep::File(dir.state()),
-    )
-    .with_speakers(store.clone());
+    let mut control = over(&chain, &params, Keep::File(dir.state())).with_speakers(store.clone());
     let view = speakers(&control);
     assert!(!view.on, "never on from a file");
     assert_eq!(view.off_reason.as_deref(), Some("restart"));
@@ -682,16 +602,11 @@ async fn the_owner_start_turns_speakers_found_on_off_and_rewrites_the_config() {
 #[tokio::test]
 async fn the_owner_start_removes_a_chain_that_ran_for_the_speakers_alone() {
     let dir = Dir::new();
-    let store = Arc::new(Store::new(&dir.0.join("speakers")));
-    put_set(&store, "set-a", "Dummy head, A");
+    let store = dir.store(&["a"]);
     crashed_with_speakers_on(&dir, true);
     let chain = FakeChain::with_state(HostEqState::load(&dir.state()).unwrap().unwrap());
-    let mut control = EqControl::new(
-        Arc::new(chain.clone()),
-        Box::new(FakeParams::new()),
-        Keep::File(dir.state()),
-    )
-    .with_speakers(store);
+    let mut control =
+        over(&chain, &FakeParams::new(), Keep::File(dir.state())).with_speakers(store);
     control.sync_running().await;
     assert_eq!(removes(&chain), 1);
     let state = HostEqState::load(&dir.state()).unwrap().unwrap();
@@ -702,17 +617,12 @@ async fn the_owner_start_removes_a_chain_that_ran_for_the_speakers_alone() {
 #[tokio::test]
 async fn the_owner_start_with_no_chain_running_still_rewrites_the_config() {
     let dir = Dir::new();
-    let store = Arc::new(Store::new(&dir.0.join("speakers")));
-    put_set(&store, "set-a", "Dummy head, A");
+    let store = dir.store(&["a"]);
     crashed_with_speakers_on(&dir, false);
     let chain = FakeChain::with_state(HostEqState::load(&dir.state()).unwrap().unwrap());
     chain.die();
-    let mut control = EqControl::new(
-        Arc::new(chain.clone()),
-        Box::new(FakeParams::new()),
-        Keep::File(dir.state()),
-    )
-    .with_speakers(store);
+    let mut control =
+        over(&chain, &FakeParams::new(), Keep::File(dir.state())).with_speakers(store);
     control.tick().await;
     assert_eq!(
         keeps(&chain).last().map(|request| request.speakers.clone()),
@@ -1105,12 +1015,8 @@ async fn without_live_updates_the_stage_is_in_the_config_and_the_start_finds_it(
 
     // A new owner finds speakers_on and applies the chain without the stage.
     let chain = FakeChain::with_state(state_file(&rig));
-    let mut again = EqControl::new(
-        Arc::new(chain.clone()),
-        Box::new(FakeParams::new()),
-        Keep::File(rig.dir.state()),
-    )
-    .with_speakers(Arc::clone(&rig.store));
+    let mut again = over(&chain, &FakeParams::new(), Keep::File(rig.dir.state()))
+        .with_speakers(Arc::clone(&rig.store));
     again.sync_running().await;
     assert_eq!(
         keeps(&chain).last().map(|request| request.speakers.clone()),
@@ -1175,12 +1081,8 @@ async fn a_container_restart_with_the_chain_gone_applies_the_eq_again_without_th
     // The container's start finds the state on and no chain: the EQ is applied again, without
     // the convolvers.
     let built = applies(&rig.chain).len();
-    let mut again = EqControl::new(
-        Arc::new(rig.chain.clone()),
-        Box::new(rig.params.clone()),
-        Keep::File(rig.dir.state()),
-    )
-    .with_speakers(Arc::clone(&rig.store));
+    let mut again = over(&rig.chain, &rig.params, Keep::File(rig.dir.state()))
+        .with_speakers(Arc::clone(&rig.store));
     assert!(again.reapply_if_on().await.unwrap());
     assert!(!speakers(&again).on);
     let calls = applies(&rig.chain);
@@ -1270,12 +1172,8 @@ async fn a_new_owner_pins_the_set_the_chain_holds_when_another_was_chosen_while_
     // The owner starts again (a daemon restart, a TUI quit and reopened) over the same state,
     // chain and directory: the chain still holds set-a's convolvers, idle.
     let store = Arc::new(Store::new(rig.store.dir()));
-    let mut again = EqControl::new(
-        Arc::new(rig.chain.clone()),
-        Box::new(rig.params.clone()),
-        Keep::File(rig.dir.state()),
-    )
-    .with_speakers(Arc::clone(&store));
+    let mut again = over(&rig.chain, &rig.params, Keep::File(rig.dir.state()))
+        .with_speakers(Arc::clone(&store));
     again.sync_running().await;
     looks(&mut again, 1).await;
     assert!(
@@ -1392,8 +1290,7 @@ async fn a_rebuild_that_is_not_owed_any_more_is_not_said_to_be_tried_again() {
 #[tokio::test]
 async fn a_config_rewrite_that_fails_is_tried_once_a_second() {
     let dir = Dir::new();
-    let store = Arc::new(Store::new(&dir.0.join("speakers")));
-    put_set(&store, "set-a", "Dummy head, A");
+    let store = dir.store(&["a"]);
     crashed_with_speakers_on(&dir, false);
     let inner = FakeChain::with_state(HostEqState::load(&dir.state()).unwrap().unwrap());
     let chain = HookChain::over(inner);
@@ -1406,8 +1303,7 @@ async fn a_config_rewrite_that_fails_is_tried_once_a_second() {
     });
     let params = FakeParams::new();
     params.with_speakers_ports(true);
-    let mut control = EqControl::new(Arc::new(chain), Box::new(params), Keep::File(dir.state()))
-        .with_speakers(store);
+    let mut control = over(&chain, &params, Keep::File(dir.state())).with_speakers(store);
     control.sync_running().await;
     let before = writes.load(Ordering::SeqCst);
     looks(&mut control, 2).await;
@@ -1426,7 +1322,7 @@ async fn a_crossfeed_start_that_fails_gives_the_speakers_back_as_they_were() {
     rig.params.takes(false);
     rig.hook
         .set(|call| matches!(call, ChainCall::Apply(_)).then(no));
-    assert!(rig.control.crossfeed(xf_edit(true)).await.is_err());
+    assert!(rig.control.crossfeed(xf(true)).await.is_err());
     let view = speakers(&rig.control);
     assert!(view.on, "the chain still plays them");
     assert_eq!(view.note, before.note);
@@ -1449,7 +1345,7 @@ async fn a_crossfeed_start_that_rebuilt_the_chain_and_failed_leaves_the_speakers
         params.without_speakers_ports();
         (apply && applied > 1).then(no)
     });
-    assert!(rig.control.crossfeed(xf_edit(true)).await.is_err());
+    assert!(rig.control.crossfeed(xf(true)).await.is_err());
     assert_eq!(applies(&rig.chain).last().unwrap().speakers, None);
     let view = speakers(&rig.control);
     assert!(!view.on, "the chain has no convolvers: nothing plays");

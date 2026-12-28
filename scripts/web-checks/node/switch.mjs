@@ -5,7 +5,8 @@
 // first, a sheet that never answers times out and releases the switch, and a page where not even
 // Ember starts says so in a popup that stays. A small fake document, head and storage stand in for
 // the browser's; a policy says what each file added to the head does (loads, fails, never
-// answers). Run: node switch.mjs
+// answers). The meta tags go in first and the scripts in order, none added twice; a pick before the
+// first mount and an empty `?theme=` do nothing. Run: node switch.mjs
 import assert from 'node:assert/strict';
 import { bootScheme } from '../../../bins/svolderd/web/core/prefs.js';
 import { createRegistry } from '../../../bins/svolderd/web/core/registry.js';

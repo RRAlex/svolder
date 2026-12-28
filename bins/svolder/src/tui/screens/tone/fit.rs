@@ -107,6 +107,22 @@ pub(super) fn restyle(buffer: &mut Buffer, curve: Rect, theme: &Theme) {
     }
 }
 
+/// Draw the side pane's border in `area` and answer the cells its text goes in, a blank left of it
+/// and right.
+fn side_pane(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) -> Rect {
+    let border = device::border_style(app, theme);
+    let block = Block::bordered()
+        .border_style(device::contour(app, theme, false, border))
+        .title(Span::styled(SIDE_TITLE, device::pane_title(theme, false)));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    Rect {
+        x: inner.x + 1,
+        width: inner.width.saturating_sub(2),
+        ..inner
+    }
+}
+
 /// The side pane in `area`: the correction's source and how many filters it has, one row per
 /// filter, the preamp, and the fit line, wrapped. Filters the pane has no room for end in
 /// `… N more`.
@@ -117,17 +133,8 @@ pub(super) fn draw_side(
     app: &App,
     theme: &Theme,
 ) {
-    let block = Block::bordered()
-        .border_style(device::contour(
-            app,
-            theme,
-            false,
-            device::border_style(app, theme),
-        ))
-        .title(Span::styled(SIDE_TITLE, device::pane_title(theme, false)));
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    let width = usize::from(inner.width).saturating_sub(2);
+    let text = side_pane(frame, area, app, theme);
+    let width = usize::from(text.width);
     // The bands on the device, as the header reads them; the preset's own fit while one is unread.
     let bands = app
         .profile
@@ -142,7 +149,7 @@ pub(super) fn draw_side(
     // The heading, the preamp, the gap and the fit lines are always there; the filters take
     // what is left.
     let fixed = 2 + SIDE_GAP + fit.len();
-    let room = usize::from(inner.height).saturating_sub(fixed);
+    let room = usize::from(text.height).saturating_sub(fixed);
     let shown = match view.filters.len() > room {
         true => room.saturating_sub(1),
         false => view.filters.len(),
@@ -170,28 +177,14 @@ pub(super) fn draw_side(
         fit.into_iter()
             .map(|line| Line::from(Span::styled(line, dim))),
     );
-    let text = Rect {
-        x: inner.x + 1,
-        width: inner.width.saturating_sub(2),
-        ..inner
-    };
     frame.render_widget(Paragraph::new(lines), text);
 }
 
 /// The Correction pane on the computer: the preset the points came from and the preamp (and that
 /// the level is held, while it is), and that nothing is fitted there.
 pub(super) fn draw_computer_side(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
-    let block = Block::bordered()
-        .border_style(device::contour(
-            app,
-            theme,
-            false,
-            device::border_style(app, theme),
-        ))
-        .title(Span::styled(SIDE_TITLE, device::pane_title(theme, false)));
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    let width = usize::from(inner.width).saturating_sub(2);
+    let text = side_pane(frame, area, app, theme);
+    let width = usize::from(text.width);
     let mut lines = Vec::new();
     if let Some(eq) = app.computer_eq() {
         let name = eq.preset.clone().unwrap_or_else(|| "custom".to_string());
@@ -217,11 +210,6 @@ pub(super) fn draw_computer_side(frame: &mut Frame, area: Rect, app: &App, theme
             .into_iter()
             .map(|line| Line::from(Span::styled(line, dim))),
     );
-    let text = Rect {
-        x: inner.x + 1,
-        width: inner.width.saturating_sub(2),
-        ..inner
-    };
     frame.render_widget(Paragraph::new(lines), text);
 }
 

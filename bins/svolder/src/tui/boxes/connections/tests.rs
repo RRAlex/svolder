@@ -102,15 +102,7 @@ fn the_daemon_says_where_it_reads_and_the_rows_follow() {
         mqtt: Some(MqttStatus::Off),
         mcp: Some(McpStatus::Off),
         config: config.map(str::to_string),
-        mcp_token: None,
-        web: None,
-        web_token: None,
-        features: Vec::new(),
-        config_changed: false,
-        config_missing: false,
-        adapter: None,
-        adapter_pinned: false,
-        activity: None,
+        ..DaemonInfo::default()
     };
     let mut conn = Connections::default();
     conn.daemon_said(&said(Some("/home/user/.config/svolder/config.toml")), own);
@@ -152,22 +144,12 @@ fn read_as(conn: &mut Connections, source: TokenSource, tail: &str) {
 fn described(kind: TokenKind, path: Option<&str>, tail: &str) -> DaemonInfo {
     DaemonInfo {
         version: "0.0.0".into(),
-        mqtt: None,
-        mcp: None,
-        config: None,
         mcp_token: Some(TokenInfo {
             kind,
             path: path.map(str::to_string),
             tail: tail.into(),
         }),
-        web: None,
-        web_token: None,
-        features: Vec::new(),
-        config_changed: false,
-        config_missing: false,
-        adapter: None,
-        adapter_pinned: false,
-        activity: None,
+        ..DaemonInfo::default()
     }
 }
 
@@ -266,18 +248,7 @@ fn no_daemon_or_an_older_reply_leaves_the_sessions_own_reading() {
     assert_eq!(conn.token_state(), TokenState::Own);
     let older = DaemonInfo {
         version: "0.12.0".into(),
-        mqtt: None,
-        mcp: None,
-        config: None,
-        mcp_token: None,
-        web: None,
-        web_token: None,
-        features: Vec::new(),
-        config_changed: false,
-        config_missing: false,
-        adapter: None,
-        adapter_pinned: false,
-        activity: None,
+        ..DaemonInfo::default()
     };
     conn.daemon_said(&older, Path::new(OWN_CONFIG));
     assert_eq!(conn.token_state(), TokenState::Own);

@@ -6,56 +6,20 @@
 //! and brings it up at 0.32 dB a tick to the target, never above the ceiling; a lower target ends
 //! it at once.
 
-use super::vs::put_set;
 use super::*;
-use crate::eq::live::OutputSink;
-use svolder_speakers::Store;
-
-fn sink() -> OutputSink {
-    OutputSink {
-        name: "a".to_string(),
-        description: None,
-        rate_hz: Some(48_000),
-    }
-}
-
-fn xf(on: bool) -> CrossfeedEdit {
-    CrossfeedEdit {
-        on: Some(on),
-        done: true,
-        ..CrossfeedEdit::default()
-    }
-}
-
-fn mid_side() -> CrossfeedEdit {
-    CrossfeedEdit {
-        model: Some("mid-side".into()),
-        ..xf(true)
-    }
-}
-
-fn db(send: &[(String, f64)]) -> Option<f64> {
-    value(send, "lpre:Mult").map(|mult| 20.0 * mult.log10())
-}
 
 /// The preamps of the lines sent after the first `from` of them, in dB.
 fn preamps(params: &FakeParams, from: usize) -> Vec<f64> {
     params.sent()[from..]
         .iter()
-        .filter_map(|send| db(send))
+        .filter_map(|send| pre_db(send))
         .collect()
-}
-
-async fn ticks(control: &mut EqControl, count: u64) {
-    for _ in 0..count {
-        control.tick().await;
-    }
 }
 
 /// A chain a stream plays through, crossfeed (Mid/Side bass, about 3.1 dB) on.
 async fn playing_mid_side() -> (EqControl, FakeChain, FakeParams) {
     let (mut control, chain, params) = setup(Keep::Memory);
-    params.set_output(Some(sink()));
+    params.set_output(Some(bare_sink("a")));
     params.with_loudness_ports();
     control.crossfeed(mid_side()).await.unwrap();
     params.set_playing(true);
@@ -77,7 +41,11 @@ async fn crossfeed_off_starts_at_the_level_heard_and_climbs_to_zero_at_the_pace(
     control.crossfeed(xf(false)).await.unwrap();
     // The first line: the preamp where it was (the sound does not rise) and the stage bypassed.
     let first = &params.sent()[sends];
-    assert!((db(first).unwrap() + cost).abs() < 1e-6, "{:?}", db(first));
+    assert!(
+        (pre_db(first).unwrap() + cost).abs() < 1e-6,
+        "{:?}",
+        pre_db(first)
+    );
     assert_eq!(value(first, "lmix:Gain 2"), Some(0.0));
     let view = control.view();
     let levels = view.levels.clone().unwrap();
@@ -113,9 +81,9 @@ async fn a_lower_target_ends_the_climb_at_once() {
     let cost = control.stage_gain();
     let first = &params.sent()[sends];
     assert!(
-        (db(first).unwrap() + cost).abs() < 1e-6,
+        (pre_db(first).unwrap() + cost).abs() < 1e-6,
         "the preamp falls to the stage's at once, in the line that turns it on: {:?}",
-        db(first)
+        pre_db(first)
     );
     ticks(&mut control, 20).await;
     assert!(
@@ -130,7 +98,7 @@ async fn a_lower_target_ends_the_climb_at_once() {
 #[tokio::test]
 async fn the_eq_off_into_a_pass_through_keeps_its_cut_and_climbs() {
     let (mut control, _chain, params) = setup(Keep::Memory);
-    params.set_output(Some(sink()));
+    params.set_output(Some(bare_sink("a")));
     control.edit(gain(0, 6.0, true)).await.unwrap();
     params.set_playing(true);
     let cut = control.view().preamp_db;
@@ -138,7 +106,11 @@ async fn the_eq_off_into_a_pass_through_keeps_its_cut_and_climbs() {
     let sends = params.sent().len();
     control.set_on(false).await.unwrap();
     let first = &params.sent()[sends];
-    assert!((db(first).unwrap() - cut).abs() < 1e-6, "{:?}", db(first));
+    assert!(
+        (pre_db(first).unwrap() - cut).abs() < 1e-6,
+        "{:?}",
+        pre_db(first)
+    );
     assert_eq!(value(first, "l01:b0"), Some(1.0), "the slots go flat");
     assert_eq!(control.view().levels.unwrap().climb_to_db, Some(0.0));
     ticks(&mut control, 40).await;
@@ -149,19 +121,14 @@ async fn the_eq_off_into_a_pass_through_keeps_its_cut_and_climbs() {
 #[tokio::test]
 async fn speakers_off_drops_the_preamp_by_the_sets_level_in_the_line_that_turns_them_off() {
     let dir = Dir::new();
-    let store = Arc::new(Store::new(&dir.0.join("speakers")));
-    put_set(&store, "set-a", "Dummy head, A");
+    let store = dir.store(&["a"]);
     let (control, _chain, params) = setup(Keep::Memory);
-    params.set_output(Some(sink()));
+    params.set_output(Some(bare_sink("a")));
     params.with_speakers_ports(false);
     let mut control = control.with_speakers(store);
     control.edit(gain(0, 6.0, true)).await.unwrap();
     control
-        .speakers(SpeakersEdit {
-            on: Some(true),
-            set: Some("set-a".into()),
-            done: true,
-        })
+        .speakers(spk(Some(true), Some("set-a")))
         .await
         .unwrap();
     params.set_playing(true);
@@ -169,21 +136,14 @@ async fn speakers_off_drops_the_preamp_by_the_sets_level_in_the_line_that_turns_
     let before = control.view().levels.unwrap();
     assert!((before.space_db + 6.9).abs() < 1e-9, "{}", before.space_db);
     let sends = params.sent().len();
-    control
-        .speakers(SpeakersEdit {
-            on: Some(false),
-            set: None,
-            done: true,
-        })
-        .await
-        .unwrap();
+    control.speakers(spk(Some(false), None)).await.unwrap();
     let first = &params.sent()[sends];
     // The sound stays where it was: the preamp falls by the set's level, before the mixers.
     let want = before.total_db;
     assert!(
-        (db(first).unwrap() - want).abs() < 1e-6,
+        (pre_db(first).unwrap() - want).abs() < 1e-6,
         "{:?} vs {want}",
-        db(first)
+        pre_db(first)
     );
     let pre = first
         .iter()
@@ -216,7 +176,11 @@ async fn the_bypass_climbs_from_what_was_heard() {
     let sends = params.sent().len();
     control.bypass(true).await.unwrap();
     let first = &params.sent()[sends];
-    assert!((db(first).unwrap() - heard).abs() < 1e-6, "{:?}", db(first));
+    assert!(
+        (pre_db(first).unwrap() - heard).abs() < 1e-6,
+        "{:?}",
+        pre_db(first)
+    );
     assert_eq!(control.view().levels.unwrap().words, "climbing to 0.0 dB");
     ticks(&mut control, 80).await;
     assert_eq!(control.view().preamp_db, 0.0);
@@ -251,7 +215,7 @@ async fn a_rate_change_in_the_climb_goes_on_climbing() {
 #[tokio::test]
 async fn a_hand_edit_that_softens_the_curve_is_not_a_climb() {
     let (mut control, _chain, params) = setup(Keep::Memory);
-    params.set_output(Some(sink()));
+    params.set_output(Some(bare_sink("a")));
     control.edit(gain(0, 6.0, true)).await.unwrap();
     params.set_playing(true);
     ticks(&mut control, 40).await;
@@ -356,7 +320,7 @@ async fn a_fresh_identity_resend_revokes_untouched_until_a_look_after_it() {
 #[tokio::test]
 async fn a_chain_whose_config_holds_the_stage_is_never_untouched() {
     let (mut control, _chain, params) = setup(Keep::Memory);
-    params.set_output(Some(sink()));
+    params.set_output(Some(bare_sink("a")));
     // A PipeWire that takes no live changes: the stage is in the config.
     control.live = false;
     control.crossfeed(xf(true)).await.unwrap();

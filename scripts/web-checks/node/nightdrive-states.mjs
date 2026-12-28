@@ -1,18 +1,18 @@
 /* SPDX-FileCopyrightText: 2026 the svolder authors */
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-// Node harness for the theme Night drive's states (themes/nightdrive/states.js, draw/card.js): the mood
+// Node harness for the theme Night drive's states (core/page-mood.js, themes/nightdrive/states.js): the mood
 // of the page in each state, the card of a device out of reach with its Try now and its seconds, a
 // fault that leaves the controls live, and the quiet line that says why there is no music analysis.
 // Run: node nightdrive-states.mjs
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { drawCard } from '../../../bins/svolderd/web/themes/nightdrive/draw/card.js';
+import { drawCard as cardOf, moodOf, quietOf } from '../../../bins/svolderd/web/core/page-mood.js';
 import { drawFaults } from '../../../bins/svolderd/web/themes/nightdrive/draw/facts.js';
 import { drawDash } from '../../../bins/svolderd/web/themes/nightdrive/draw/dash.js';
 import { topLine } from '../../../bins/svolderd/web/themes/nightdrive/hud.js';
-import {
-  dullMood, flatMood, moodOf, quietOf,
-} from '../../../bins/svolderd/web/themes/nightdrive/states.js';
+import { dullMood, flatMood } from '../../../bins/svolderd/web/themes/nightdrive/states.js';
+
+const drawCard = (held, how) => cardOf('nd', 'nd-card', held, how);
 
 let n = 0;
 const ok = (name, fn) => { fn(); n++; console.log('ok', name); };

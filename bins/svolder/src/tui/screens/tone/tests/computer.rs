@@ -51,14 +51,8 @@ fn c_and_a_click_flip_the_side() {
     assert!(app.on_computer());
     assert!(app.key(KeyEvent::from(KeyCode::Char('C'))).is_empty());
     assert!(!app.on_computer());
-    let mut terminal = Terminal::new(TestBackend::new(120, 30)).expect("a test terminal opens");
-    let mut hits = HitMap::default();
-    terminal
-        .draw(|f| {
-            render::draw(f, &app, &Theme::new(false), &mut hits);
-        })
-        .expect("the frame draws");
-    let (y, row) = text(terminal.backend().buffer())
+    let (buffer, hits) = drawn(&app, 120, 30);
+    let (y, row) = text(&buffer)
         .into_iter()
         .enumerate()
         .find(|(_, row)| row.contains("Target"))
@@ -203,14 +197,8 @@ fn an_unknown_chain_is_marked_not_verified() {
 fn a_point_s_cells_are_clickable() {
     let mut app = computer_app();
     app.key(KeyEvent::from(KeyCode::Char('C')));
-    let mut terminal = Terminal::new(TestBackend::new(120, 30)).expect("a test terminal opens");
-    let mut hits = HitMap::default();
-    terminal
-        .draw(|f| {
-            render::draw(f, &app, &Theme::new(false), &mut hits);
-        })
-        .expect("the frame draws");
-    let rows = text(terminal.backend().buffer());
+    let (buffer, hits) = drawn(&app, 120, 30);
+    let rows = text(&buffer);
     let y = rows
         .iter()
         .position(|row| row.contains(" LSC "))
@@ -290,14 +278,7 @@ fn the_tone_screens_target_row_is_the_first_stop_both_ways() {
     key(&mut app, KeyCode::Up);
     assert_eq!(app.cursor_id(), Some(target));
     assert!(app.frame_flags.left_row.is_some(), "the trail leaves Mode");
-    let mut terminal = Terminal::new(TestBackend::new(120, 30)).expect("a test terminal opens");
-    let mut hits = HitMap::default();
-    let mut rows = Vec::new();
-    terminal
-        .draw(|f| {
-            rows = render::draw(f, &app, &Theme::new(false), &mut hits).rows;
-        })
-        .expect("the frame draws");
+    let rows = drawn_in(&app, (120, 30), &Theme::new(false)).areas.rows;
     assert!(
         rows.iter()
             .any(|(id, rect)| *id == target && rect.height == 1),

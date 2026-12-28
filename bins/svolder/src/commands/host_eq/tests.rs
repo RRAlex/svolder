@@ -8,6 +8,8 @@ use svolder_host::eq::{ApplyRequest, EqPaths, Host};
 use svolder_profiles::tone::apo::Correction;
 
 use super::*;
+use crate::commands::host_stage::test_support::serving;
+use crate::test_support::globals;
 
 /// A one-shot apply or remove under the child manager is refused before it writes anything: the
 /// chain would end with the command.
@@ -68,17 +70,6 @@ async fn a_one_shot_command_under_the_child_manager_is_refused_and_writes_nothin
     assert_eq!(left, ["host-eq.toml"]);
 }
 
-/// The arguments of a command that reaches the daemon on `socket` and nothing else.
-fn globals(socket: &str) -> Globals<'_> {
-    Globals {
-        transport: "daemon",
-        adapter: None,
-        socket: Some(socket),
-        device: None,
-        verbose: false,
-    }
-}
-
 /// Only a daemon that shows the computer EQ is the daemon the computer EQ commands go through:
 /// one that does not (an older one, or a host that is off) and none at all leave the command to
 /// do the work itself.
@@ -91,7 +82,9 @@ async fn only_a_daemon_that_shows_the_computer_eq_serves_the_commands() {
     let socket = daemon.socket.display().to_string();
     let config = Config::default();
     assert!(
-        served(&globals(&socket), &config).await.is_none(),
+        served(&globals("daemon", Some(&socket)), &config)
+            .await
+            .is_none(),
         "no host view at all"
     );
 
@@ -100,7 +93,9 @@ async fn only_a_daemon_that_shows_the_computer_eq_serves_the_commands() {
         ..HostView::default()
     });
     assert!(
-        served(&globals(&socket), &config).await.is_none(),
+        served(&globals("daemon", Some(&socket)), &config)
+            .await
+            .is_none(),
         "no EQ in the view"
     );
 
@@ -112,15 +107,12 @@ async fn only_a_daemon_that_shows_the_computer_eq_serves_the_commands() {
         }),
         ..HostView::default()
     });
-    let (path, eq) = served(&globals(&socket), &config)
+    let (path, eq) = served(&globals("daemon", Some(&socket)), &config)
         .await
         .expect("a serving daemon");
     assert_eq!(path, daemon.socket);
     assert!(eq.on);
-    let direct = Globals {
-        transport: "fake",
-        ..globals(&socket)
-    };
+    let direct = globals("fake", Some(&socket));
     assert!(
         served(&direct, &config).await.is_none(),
         "a direct transport asks no daemon"
@@ -129,7 +121,9 @@ async fn only_a_daemon_that_shows_the_computer_eq_serves_the_commands() {
     let none = SocketFile(fresh_socket());
     let nowhere = none.0.display().to_string();
     assert!(
-        served(&globals(&nowhere), &config).await.is_none(),
+        served(&globals("daemon", Some(&nowhere)), &config)
+            .await
+            .is_none(),
         "no daemon"
     );
 }
@@ -161,20 +155,15 @@ async fn an_operation_reaches_the_daemon_and_its_refusal_comes_back_in_its_words
 
 /// A stub daemon that serves the computer EQ, with the EQ on or off.
 async fn serving_daemon(on: bool) -> crate::test_support::stub_daemon::StubServer {
-    use crate::test_support::stub_daemon::stub_daemon;
-    let daemon = stub_daemon().await;
-    daemon.hosts(svolder_ipc::host::HostView {
-        available: true,
-        eq: Some(EqView {
-            on,
-            ..EqView::default()
-        }),
-        ..svolder_ipc::host::HostView::default()
-    });
-    daemon
+    serving(Some(EqView {
+        on,
+        ..EqView::default()
+    }))
+    .await
 }
 
-fn code_is(code: ExitCode, expected: u8) {
+fn code_is(done: Result<ExitCode, Failure>, expected: u8) {
+    let code = done.unwrap_or_else(Failure::report);
     assert_eq!(
         format!("{code:?}"),
         format!("{:?}", ExitCode::from(expected))
@@ -186,8 +175,14 @@ fn code_is(code: ExitCode, expected: u8) {
 async fn on_and_off_send_the_switch() {
     let daemon = serving_daemon(false).await;
     let socket = daemon.socket.display().to_string();
-    code_is(verbs::host_mode(&globals(&socket), true, true).await, 0);
-    code_is(verbs::host_mode(&globals(&socket), false, false).await, 0);
+    code_is(
+        verbs::host_mode(&globals("daemon", Some(&socket)), true, true).await,
+        0,
+    );
+    code_is(
+        verbs::host_mode(&globals("daemon", Some(&socket)), false, false).await,
+        0,
+    );
     assert_eq!(
         daemon.host_eq_ops(),
         [HostEqOp::Mode { on: true }, HostEqOp::Mode { on: false }]
@@ -206,7 +201,13 @@ async fn a_preset_asks_before_it_moves_a_device_s_preset_and_yes_confirms() {
         confirm,
     };
     code_is(
-        verbs::preset_on(&globals(&socket), "Warm", (false, false), false).await,
+        verbs::preset_on(
+            &globals("daemon", Some(&socket)),
+            "Warm",
+            (false, false),
+            false,
+        )
+        .await,
         0,
     );
     assert_eq!(daemon.host_eq_ops(), [preset(false)]);
@@ -214,12 +215,24 @@ async fn a_preset_asks_before_it_moves_a_device_s_preset_and_yes_confirms() {
     daemon.asks_before_a_preset();
     // No terminal and no --yes: the question is refused with the flag that answers it.
     code_is(
-        verbs::preset_on(&globals(&socket), "Warm", (false, false), false).await,
+        verbs::preset_on(
+            &globals("daemon", Some(&socket)),
+            "Warm",
+            (false, false),
+            false,
+        )
+        .await,
         1,
     );
     assert_eq!(daemon.host_eq_ops().len(), 2, "no confirm was sent");
     code_is(
-        verbs::preset_on(&globals(&socket), "Warm", (true, false), false).await,
+        verbs::preset_on(
+            &globals("daemon", Some(&socket)),
+            "Warm",
+            (true, false),
+            false,
+        )
+        .await,
         0,
     );
     assert_eq!(daemon.host_eq_ops()[2..], [preset(false), preset(true)]);
@@ -231,9 +244,18 @@ async fn without_a_serving_daemon_the_verbs_refuse() {
     use crate::test_support::stub_daemon::{SocketFile, fresh_socket, stub_daemon};
     let none = SocketFile(fresh_socket());
     let nowhere = none.0.display().to_string();
-    code_is(verbs::host_mode(&globals(&nowhere), true, false).await, 3);
     code_is(
-        verbs::preset_on(&globals(&nowhere), "Warm", (true, false), false).await,
+        verbs::host_mode(&globals("daemon", Some(&nowhere)), true, false).await,
+        3,
+    );
+    code_is(
+        verbs::preset_on(
+            &globals("daemon", Some(&nowhere)),
+            "Warm",
+            (true, false),
+            false,
+        )
+        .await,
         3,
     );
 
@@ -243,7 +265,10 @@ async fn without_a_serving_daemon_the_verbs_refuse() {
         ..svolder_ipc::host::HostView::default()
     });
     let socket = daemon.socket.display().to_string();
-    code_is(verbs::host_mode(&globals(&socket), true, false).await, 6);
+    code_is(
+        verbs::host_mode(&globals("daemon", Some(&socket)), true, false).await,
+        6,
+    );
     assert!(daemon.host_eq_ops().is_empty());
 }
 
@@ -255,7 +280,13 @@ async fn a_question_asked_again_after_a_yes_is_an_error() {
     daemon.asks_before_a_preset();
     daemon.asks_after_a_yes_too();
     code_is(
-        verbs::preset_on(&globals(&socket), "Warm", (true, false), false).await,
+        verbs::preset_on(
+            &globals("daemon", Some(&socket)),
+            "Warm",
+            (true, false),
+            false,
+        )
+        .await,
         3,
     );
     assert_eq!(

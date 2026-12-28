@@ -1,14 +1,14 @@
 /* SPDX-FileCopyrightText: 2026 the svolder authors */
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 // The hops the person declares: the sheet the `+` at the line's end opens (H6), the fields it shares
-// with Edit, and the open area of a declared hop (P3: its name and note, where it sits, Edit, Move
+// with Edit, and the open area of a declared hop (its name and note, where it sits, Edit, Move
 // earlier / later, Remove). A hop that links a device edits its note only: its name and kind are the
 // device's. Pure: the model in, markup out; the hands are in hops-wire.js. The whole `[[hop]]`
 // list's order is the model's `fleet.hops`, so a move names the place in that list.
 
 import { hopsOf } from '../line.js';
 import { HOPS, KIND_WORDS } from '../words.js';
-import { esc } from './esc.js';
+import { esc } from '../../../core/html.js';
 import { button } from './word.js';
 
 /** The longest a name or a note may be. */
@@ -113,7 +113,7 @@ function neighbours(page, id) {
   return { before: hops[at - 1]?.name ?? '', after: after?.name ?? null };
 }
 
-/** The open area of a declared hop (P3): its kind, its name, its note, where it sits, and the
+/** The open area of a declared hop: its kind, its name, its note, where it sits, and the
  * buttons that change it, then the place Edit opens its form in. */
 export function declaredScreen(page, hop, inert) {
   const rows = page.fleet?.hops ?? [];

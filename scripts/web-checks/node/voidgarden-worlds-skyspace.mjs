@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 the svolder authors
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Node harness for Void Garden's sky and space worlds (0.43.0 task 2.5: themes/voidgarden/worlds/{sky,space,field}.js
+// Node harness for Void Garden's sky and space worlds (themes/voidgarden/worlds/{sky,space,field}.js
 // and the `climb` / `climb-further` moves in vj/journey.js): the climb is a real continuous move (a lift past the
 // hills with the gaze going up, nothing at either end, the camera and its look-at point never step over 2 units in a
 // 30th of a second, on a real rig across the terrain swap too); the sky's flight line keeps the camera over the
@@ -20,6 +20,7 @@ import {
 import { SEA, seaLevel, greyOf } from '../../../bins/svolderd/web/themes/voidgarden/worlds/sky.js';
 import { STARS, ranges } from '../../../bins/svolderd/web/themes/voidgarden/worlds/space.js';
 import { wrapAt, edgeFade } from '../../../bins/svolderd/web/themes/voidgarden/worlds/field.js';
+import { cases, n } from './tally.mjs';
 
 const WEB = '../../../bins/svolderd/web/themes/voidgarden/';
 const T = await import(`${WEB}vendor/three.webgpu.js`);
@@ -27,14 +28,7 @@ const S = await import(`${WEB}vendor/three.tsl.js`);
 const { createLib } = await import(`${WEB}tsl/lib.js`);
 const { shading } = await import(`${WEB}layers/sky.js`);
 
-let n = 0;
-const only = process.argv[2];
-const ok = (name, fn) => {
-  if (only && !name.includes(only)) return;
-  fn();
-  n++;
-  console.log('ok', name);
-};
+const { ok } = cases(process.argv[2]);
 
 /** A camera path moving at `speed` units a second along z, as the rig's `cam` is. */
 const camAt = (t, speed = 30) => ({

@@ -4,6 +4,7 @@
 //! The computer's tools: `get_host`, `set_host_volume`, `host_mute` and `set_host_eq`.
 
 use super::*;
+use crate::test_support::passing_setup;
 
 #[tokio::test]
 async fn get_host_reads_volume_eq_and_player() {
@@ -491,45 +492,6 @@ fn route_to(
         host_eq: false,
         stages: None,
         setup,
-    }
-}
-
-/// The config facts of a sink that lets every line through.
-fn passing_setup() -> svolder_host::SetupFacts {
-    use svolder_host::{AlsaFacts, ClockFacts, Dither, Layout, Rates, SetupFacts, SinkOffer};
-    let stereo = Layout {
-        channels: 2,
-        positions: vec!["FL".into(), "FR".into()],
-    };
-    SetupFacts {
-        offer: Some(SinkOffer {
-            formats: vec!["S32LE".into(), "S24LE".into(), "S16LE".into()],
-            rates: Some(Rates::Range {
-                min: 44_100,
-                max: 384_000,
-            }),
-            layout: Some(stereo.clone()),
-        }),
-        clock: Some(ClockFacts {
-            rate: Some(48_000),
-            allowed_rates: vec![
-                44_100, 48_000, 88_200, 96_000, 176_400, 192_000, 352_800, 384_000,
-            ],
-            force_rate: None,
-        }),
-        sink_layout: Some(stereo.clone()),
-        stream_layout: Some(stereo),
-        dither: Some(Dither {
-            method: "none".into(),
-            noise: 0,
-        }),
-        sink_filter: Some(false),
-        stream_filter: Some(false),
-        alsa: Some(AlsaFacts {
-            path: Some("hw:Audio".into()),
-            ..AlsaFacts::default()
-        }),
-        ..SetupFacts::default()
     }
 }
 

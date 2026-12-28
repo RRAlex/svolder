@@ -6,7 +6,7 @@
 // settings. A form or a question for a word opens inside the section's `.p-ask`. Pure.
 
 import { WORDS } from '../words.js';
-import { esc } from './esc.js';
+import { esc } from '../../../core/html.js';
 import { word } from './word.js';
 
 /** The names of the words of one kind joined by dots. */

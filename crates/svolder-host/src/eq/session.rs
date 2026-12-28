@@ -44,10 +44,10 @@ use tokio::process::{Child, Command};
 use tokio::sync::watch;
 
 use super::live::{
-    LiveNode, NodeKey, OutputSink, key_of, output_sink, preamp_params, props_of, set_param_line,
+    LiveNode, NodeKey, OutputSink, key_of, output_in, preamp_params, props_in, set_param_line,
 };
 use super::paths::program;
-use crate::route::{PwDump, SinkLevel, computer_level};
+use crate::route::{PwDump, SinkLevel, level_in};
 
 /// The environment variable naming the `pw-cli` to run; `pw-cli` on `PATH` when unset or empty.
 pub const PW_CLI_ENV: &str = "SVOLDER_PW_CLI";
@@ -613,9 +613,12 @@ impl Link for PwLink {
 
     async fn read_node(&mut self) -> Option<LiveNode> {
         let dump = self.dump.read().await?;
-        self.output = output_sink(&dump);
-        self.level = computer_level(&dump);
-        let mut node = props_of(&dump)?;
+        // A dump that does not parse shows nothing.
+        let objects: Vec<serde_json::Value> = serde_json::from_str(&dump).unwrap_or_default();
+        let node = props_in(&objects);
+        self.output = output_in(&objects, node.as_ref());
+        self.level = level_in(&objects);
+        let mut node = node?;
         match node.rate_hz {
             Some(rate) => self.rate = Some(rate),
             None => node.rate_hz = self.rate,

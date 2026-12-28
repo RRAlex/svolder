@@ -5,17 +5,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::Body;
-use svolder_ipc::config::{WebConfig, WebGuest};
 use tower::ServiceExt;
 
 use crate::web::router;
 use crate::web::test_support::{
-    Code, FakeDaemon, call, events_until, fake_daemon, get, open, post, web, web_with,
+    Code, FakeDaemon, call, events_until, fake_daemon, get, guest_page, json as said, open, post,
+    read_only_page, web,
 };
-
-fn said(body: &str) -> serde_json::Value {
-    serde_json::from_str(body).unwrap_or_else(|e| panic!("{body}: {e}"))
-}
 
 /// Start a walk from `page`; its job's id.
 async fn started(page: &crate::web::Web) -> u64 {
@@ -169,22 +165,8 @@ async fn a_body_that_does_not_parse_is_refused_without_its_content() {
 #[tokio::test]
 async fn the_walk_routes_obey_the_write_gate() {
     let dac = fake_daemon("gungnir2-v2", "dac").await;
-    let guests = web_with(
-        WebConfig {
-            enabled: true,
-            guest: WebGuest::Read,
-            ..WebConfig::default()
-        },
-        Arc::clone(&dac.fleet),
-        Some("a-test-token-0123456789abcdefghijklmn"),
-    );
-    let read_only = web(
-        WebConfig {
-            writes: false,
-            ..open()
-        },
-        Arc::clone(&dac.fleet),
-    );
+    let guests = guest_page(Arc::clone(&dac.fleet));
+    let read_only = read_only_page(Arc::clone(&dac.fleet));
     for (page, status) in [(&guests, Code::UNAUTHORIZED), (&read_only, Code::FORBIDDEN)] {
         for path in [
             "/api/v1/walk",

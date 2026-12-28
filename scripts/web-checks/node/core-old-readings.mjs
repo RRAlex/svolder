@@ -1,6 +1,8 @@
 /* SPDX-FileCopyrightText: 2026 the svolder authors */
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-// Node harness for core/old-readings.js: the frame's badge on readings from before a link dropped.
+// Node harness for core/old-readings.js: the frame's badge on readings from before a link dropped. A
+// lost-link card or a lost stream shows it, the card going or the stream opening clears it; a
+// resting page, a dim or fault card and no device shown do not.
 // Run: node core-old-readings.mjs
 import assert from 'node:assert/strict';
 import { createStore } from '../../../bins/svolderd/web/core/store.js';

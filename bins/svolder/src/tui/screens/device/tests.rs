@@ -8,7 +8,6 @@ use std::time::{Duration, Instant};
 
 use crossterm::event::KeyCode;
 use ratatui::Terminal;
-use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier};
@@ -27,9 +26,9 @@ use crate::tui::host;
 use crate::tui::mouse::{Hit, HitMap};
 use crate::tui::render;
 use crate::tui::test_support::{
-    AEGIR_SCALE, animated, assert_rows, frame, frame_with_theme, hear, meter_reading,
-    profile_named, text, theme_for, tyr_following_its_floor, vo, with_log_scale, with_overcurrent,
-    with_range_on, without_scale,
+    AEGIR_SCALE, Drawn, animated, assert_rows, drawn, drawn_in, frame, frame_with_theme, hear,
+    meter_reading, press, profile_named, text, theme_for, tyr_following_its_floor, vo,
+    with_log_scale, with_overcurrent, with_range_on, without_scale,
 };
 use crate::tui::theme::{Role, Theme};
 use crate::tui::widgets;

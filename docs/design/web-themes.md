@@ -138,7 +138,7 @@ open) reads `api/v1/fleet` and moves the page as a `fleet` event would.
 | `keys` | `frame`, the frame's own keys as a table (`T`, Space, which Paper's sheet names, and `?`), and the key table's hands: `bind(table, { signal, ctx })`, `listed(table, ctx)`, `zonesOf(table, el)`, `zoneOf(table, el)` ([key-table.md](key-table.md)) |
 | `mounted` | what the theme on show returned from `mount()`, `{ unmount, menuRows?, keys?, zones? }`, or `null`: the frame's to read, not a theme's |
 | `title` | the browser tab's title for every theme: `<device> · connected — svolder` (`reconnecting`, `reading again`, `resting`, the lowercased title of a card for a device out of reach, `fault`); `add(fn)` puts a theme's words after the status and returns the function that takes them away (the open popup's name stands there the same way; with no device shown the title is those words alone, `Devices — svolder`, and `svolder` without any); `statusOf(page, state)` is the status word for a theme's own trouble line |
-| `repeat` | `repeat(event, { root, step, … })`: a pressed `−` or `+` steps once and, held, repeats after `REPEAT_AFTER_MS` (380) every `REPEAT_EVERY_MS` (70), up to a cap of 10 s; it follows the button of the pressed one's id through a redraw and ends at the pointer's release anywhere, the window's blur, the page hidden and the other ends the node harness lists. `core.hold` (`hold.repeat`, `hold.AFTER_MS`, `hold.EVERY_MS`) is the old name, kept as a pinned alias: the current name is `core.repeat` |
+| `repeat` | `repeat(event, { root, step, … })`: a pressed `−` or `+` steps once (`step(el, held)`; a theme hands `held` on to the volume's asker, `nudge(delta, device, held)`) and, held, repeats after `REPEAT_AFTER_MS` (380) every `REPEAT_EVERY_MS` (70), up to a cap of 10 s; it follows the button of the pressed one's id through a redraw and ends at the pointer's release anywhere, the window's blur, the page hidden and the other ends the node harness lists. `core.hold` (`hold.repeat`, `hold.AFTER_MS`, `hold.EVERY_MS`) is the old name, kept as a pinned alias: the current name is `core.repeat` |
 | `registry`, `theme`, `climb`, `toneNote`, `stream` | the registry of themes and the entry of the one mounted (`theme.id`, its `schemes`), the raised-volume toast, the tone mode's note, the stream |
 | `remount` | `remount()` unmounts the theme on show and mounts it again with its files in place, as a switch does it but with no reload: for a setting that only a fresh mount reads (Void Garden's Renderer row) |
 | `driver` | the checks' driver for the device's facts (`reach`, `shown`; see "Every theme is complete") and, as `driver.controls` (`reach`, `operate`, `shown`, `state`), for the Device controls popup ([controls-popup.md](controls-popup.md)): only a theme's test driver hands the targets it does not draw to it (a theme with no sheet of its own for the controls); test surface, no theme calls it at run time |
@@ -147,16 +147,18 @@ A theme reaches the core's services only through `core`; it imports a core modul
 what holds no state and reaches no service. `PURE` in `scripts/theme-css-check.py` is the one list
 (`make theme-css-check` fails on a theme file that imports anything else, a namespace or dynamic
 import included; it reads the imports by pattern, so a path put together elsewhere and handed to
-`import()` is not seen). Whole modules: `act`, `contract`, `html`, `path-words`, `phone`, `plot`,
-`tone-curve`, `viz-model` and `words`, and the two shared widgets `list` and `inline-ask`: they
+`import()` is not seen). Whole modules: `act`, `band-curve`, `band-hand`, `contract`, `control-hands`,
+`driver-hands`, `holds`, `html`, `idle-fade`, `page-mood`, `path-words`, `phone`, `plot`,
+`tone-curve`, `track`, `viz-model` and `words`, the two shared widgets `list` and `inline-ask`, and
+`preset-asks`, which dresses the two for a theme and holds what is asked around the presets: they
 reach no service, and the one thing each keeps is which list or question is open in each scope (a
 modal of the stack, else the page; [frame.md](frame.md), "Parts a popup shares with the themes"), so
 a theme and a popup can both import them without closing each other's. Some exports of a module that
 holds a service beside them: `clock` (every export but `tickAges`, which reads and writes the page
 and holds a timer: the Devices popup calls it as `core.clock.tickAges`), `computer` (`POINT_TYPES`,
 `ROWS_SHOWN`, `THIS_COMPUTER`, `markersOf`), `api` (`newest`), `write` (`mayWrite`), `repeat`
-(`REPEAT_AFTER_MS`, `REPEAT_EVERY_MS`), `registry` (`registerTheme`, which adds the theme to the
-registry's list: how a theme exists), `table` (`isLong`), `title` (`TITLE`, `statusOf`) and
+(`REPEAT_AFTER_MS`, `REPEAT_EVERY_MS`, `keyClicks`), `registry` (`registerTheme`, which adds the theme
+to the registry's list: how a theme exists), `table` (`isLong`), `title` (`TITLE`, `statusOf`) and
 `tone-drag` (the constants and the pure functions of a point). The model, the actions, the menu and
 its keys (`core.frame.menuOwns`), the page's visibility (`core.lifecycle.watchVisible`) and the
 drags (`core.eq.bands.createDrag`) are `core`'s.
@@ -192,9 +194,11 @@ goes one at a time with the newest waiting and is held to the cap.
 
 `core/actions.js` joins one file per domain: `write.js` (the turn-away and the finish every write
 shares), `device-actions.js` (the thin device writes), `volume-actions.js` (the volume's climb),
-`computer-actions.js` (`actions.computer`), `scenes-actions.js` (the Scenes popup's routes),
-`host-actions.js` (the player's buttons, the hops), `navigation.js` (showing a device, signing out)
-and `device-config-actions.js` (its settings).
+`computer-actions.js` (`actions.computer`, with the points of the computer's EQ in
+`computer-points.js` and the tube stage in `computer-tube.js`; its writes and those of
+`speakers-actions.js` wait their turn in `computer-lanes.js`), `scenes-actions.js` (the Scenes
+popup's routes), `host-actions.js` (the player's buttons, the hops), `navigation.js` (showing a
+device, signing out) and `device-config-actions.js` (its settings).
 
 Every action names the device it acts on. A call to a device takes a last `{ device }` (the model's
 URL segment of the device), and the page's `shown` device is only the default target: the public
@@ -350,7 +354,8 @@ One set of checks runs against every listed theme ([testing.md](testing.md)):
 
 - `contract.mjs` (node): the lists above and the actions' bodies.
 - `contract.py`: a short pass per theme in each browser, under five minutes: volume up and down,
-  mute, a band, a preset, a device lost and back, a refused write, resting and waking, the menu
+  mute, a band, a preset, a device lost and back, a refused write (the volume and an amp's meters
+  stay on the page through it), resting and waking, the menu
   button present and `T` opening the picker, also after a fade, `?theme=` switching, and the same as
   a guest. It checks what the fake daemon received and what the theme showed, never pixels.
 - `completeness.py`: every target and fact on a DAC, an amp, a five-meter amp, a mono amp and the

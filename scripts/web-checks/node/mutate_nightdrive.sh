@@ -1,31 +1,13 @@
 #!/usr/bin/env bash
 # SPDX-FileCopyrightText: 2026 the svolder authors
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Mutates a copy of the theme Night drive's sources (the camera, the axis, the music's levels, the sky, the ear, the
-# look, the budget, the floor's drawing, the tuning, the HUD's words and the dash); Night drive's node harnesses
-# (nightdrive-*.mjs, run from the copy's own tree, so they import the mutated files) must fail each time (a harness
-# that fails on the mutated copy while the unmutated copy passes is a kill: the harnesses are deterministic, with no
-# browser and no timing). Run by hand, slow: bash scripts/web-checks/node/mutate_nightdrive.sh
-# A line is `name|file|from|to`; lines of one name are one mutation (all its edits at once).
-H=$(dirname "$(readlink -f "$0")")
-ROOT=$(dirname "$(dirname "$(dirname "$H")")")
-mkdir -p "$ROOT/target/web-checks"
-D=$(mktemp -d "$ROOT/target/web-checks/mn-XXXX")
-# the copy goes on every way out: the end, an error, an interrupt
-trap 'rm -rf "$D"' EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
-# the harnesses sit where they sit in the repo, so their relative imports reach the copy of the web dir
-mkdir -p "$D/scripts/web-checks/node" "$D/bins/svolderd"
-cp "$H"/nightdrive-*.mjs "$D/scripts/web-checks/node/"
-ln -s "$H/fixtures" "$D/scripts/web-checks/node/fixtures"
-cp -r "$ROOT/bins/svolderd/web" "$D/bins/svolderd/web"
-P=$D/bins/svolderd/web/themes/nightdrive
-i=0; killed=0; names=()
-while IFS='|' read -r name file from to; do
-  case " ${names[*]} " in *" $name "*) ;; *) names+=("$name");; esac
-  echo "$name|$file|$from|$to" >> "$D/list"
-done <<'LIST'
+# Mutates the theme Night drive's sources (the camera, the axis, the music's levels, the sky, the ear,
+# the look, the budget, the floor's drawing, the tuning, the HUD's words and the dash); Night drive's
+# node harnesses (nightdrive-*.mjs) must fail each time. Deterministic, with no browser and no timing.
+# Run by hand, slow: bash scripts/web-checks/node/mutate_nightdrive.sh
+# A line is `name|file|from|to` (mutate_run.py says the rules).
+exec python3 "$(dirname "$(readlink -f "$0")")/mutate_run.py" --label 'Night drive source' --dir themes/nightdrive \
+    --run 'nightdrive-*' <<'LIST'
 the camera's K is 12 again|camera.js|K: 8, spread: 0.24|K: 12, spread: 0.24
 a band's column is off by one|axis.js|Math.floor(axisX(bandCentreHz(i), 1) * COLUMNS)),|Math.floor(axisX(bandCentreHz(i), 1) * COLUMNS) + 1),
 the ridge reads over -72 dB|music.js|(72 * v - 12) / 60|(72 * v) / 72
@@ -69,12 +51,12 @@ the map is built again for every ask|tune-wire.js|if (c && c.w === place.w && c.
 the hand's plot is not the curve's window|tune-wire.js|return { top: map.yOfDb(0) - range * perDb, height: 2 * range * perDb };|return { top: map.yOfDb(0) - range * perDb + 10, height: 2 * range * perDb };
 a finger on a point is left to its pointer|tune-wire.js|ph.touchStart(event, scene, { single: true });|void 0;
 a single finger lets go of a diamond|tune-wire.js|const pair = event.touches.length === 2;|const pair = true;
-a finger on a diamond starts a second drag|tune-wire.js|    if (!pair && (active || ph.active)) return;|
+a finger on a diamond starts a second drag|tune-wire.js|ph.active)) return;|ph.active) && false) return;
 a second finger leaves the tap|tune-wire.js|    if (event.touches.length > 1) ph.dropTap();|
-the memo of the map ignores the horizon|tune-wire.js|c.H === place.H && ||
-the memo of the map ignores the panel's height|tune-wire.js|c.v === place.v && ||
-the memo of the map ignores the scene's height|tune-wire.js|c.h === place.h && ||
-the memo of the map ignores the width|tune-wire.js|c.w === place.w && ||
+the memo of the map ignores the horizon|tune-wire.js|c.H === place.H && |
+the memo of the map ignores the panel's height|tune-wire.js|c.v === place.v && |
+the memo of the map ignores the scene's height|tune-wire.js|c.h === place.h && |
+the memo of the map ignores the width|tune-wire.js|c.w === place.w && |
 the memo of the map ignores the gain range|tune-wire.js|c.H === place.H && c.gMax === gMax)|c.H === place.H)
 a diamond drag with the EQ off keeps the dim|tune-wire.js|if (computerNow()?.mode === 'off') turnedOn = true;|
 a held point stepper steps the neighbour after a re-sort|../../core/point-drag.js|    if (burst?.n === from) burst.n = to;|    void from;
@@ -89,37 +71,3 @@ a held point stepper steps once its hold is over|bands-wire.js|      step: (el) 
 a point stepper steps while the stream is waiting or lost|bands-wire.js|usable: () => canStep() }|usable: () => !inert() }
 a flip leaves the point lit|tune-wire.js|if (type === 'flip') lit = null;|
 LIST
-total=${#names[@]}
-# the copy itself must pass, or a failure below proves nothing
-for h in "$D"/scripts/web-checks/node/nightdrive-*.mjs; do
-  node "$h" >/dev/null 2>&1 || { echo "the unmutated copy fails $(basename "$h")"; exit 2; }
-done
-for name in "${names[@]}"; do
-  rm -rf "$D/orig"; mkdir "$D/orig"; mkdir -p "$D/orig/draw"; cp "$P"/*.js "$D/orig/"; cp "$P"/draw/*.js "$D/orig/draw/"
-  while IFS='|' read -r n file from to; do
-    [ "$n" = "$name" ] || continue
-    python3 - "$P/$file" "$from" "$to" <<'PY'
-import sys
-s = open(sys.argv[1]).read()
-assert s.count(sys.argv[2]) == 1, sys.argv[2]
-open(sys.argv[1], 'w').write(s.replace(sys.argv[2], sys.argv[3], 1))
-PY
-  done < "$D/list"
-  failed=0; where=
-  for h in "$D"/scripts/web-checks/node/nightdrive-*.mjs; do
-    if ! out=$(node "$h" 2>&1); then
-      failed=1
-      # the failing test: the harness's own line in the stack, with the last test that passed before it
-      where=$(printf '%s\n' "$out" | grep -o 'nightdrive-[a-z]*\.mjs:[0-9]*' | head -n 1)
-      break
-    fi
-  done
-  cp "$D"/orig/*.js "$P/"; cp "$D"/orig/draw/*.js "$P/draw/"
-  if [ "$failed" -eq 1 ]; then
-    killed=$((killed+1)); echo "killed:   $name (${where:-?})"
-  else
-    echo "SURVIVED: $name"
-  fi
-done
-echo "$killed of $total Night drive source mutations killed"
-[ "$killed" -eq "$total" ]

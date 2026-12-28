@@ -1,8 +1,6 @@
 // SPDX-FileCopyrightText: 2026 the svolder authors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use ratatui::Terminal;
-use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
 use ratatui::style::{Color, Modifier};
 use svolder_ipc::{ColorDepth, TuiConfig};
@@ -12,9 +10,9 @@ use crossterm::event::{KeyCode, KeyEvent};
 use crate::backend::DeviceRow;
 use crate::tui::app::{App, Screen};
 use crate::tui::mouse::{Hit, HitMap};
-use crate::tui::render;
-use crate::tui::test_support::configured;
-use crate::tui::test_support::{assert_rows, frame, frame_with_theme, profile, text, theme_for};
+use crate::tui::test_support::{
+    Drawn, assert_rows, configured, drawn_in, frame, frame_with_theme, profile, text, theme_for,
+};
 use crate::tui::theme::{Role, Theme};
 
 /// One device the daemon reported.
@@ -249,14 +247,8 @@ fn the_editor_draws_the_passphrase_row_in_each_of_its_states() {
         KeyCode::Left,
     ] {
         app.key(KeyEvent::from(key));
-        let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("a test terminal");
-        let mut hits = HitMap::default();
-        terminal
-            .draw(|f| {
-                render::draw(f, &app, &theme, &mut hits);
-            })
-            .expect("the frame draws");
-        shown.push(text(terminal.backend().buffer())[11].clone());
+        let buffer = drawn_in(&app, (80, 24), &theme).buffer;
+        shown.push(text(&buffer)[11].clone());
     }
     // From auto: the code, with a digit typed and another, then back to auto, then to none.
     assert_eq!(
@@ -269,14 +261,7 @@ fn the_editor_draws_the_passphrase_row_in_each_of_its_states() {
             "│           │ ▶ Passphrase  ‹ none ›                               │           │",
         ]
     );
-    let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("a test terminal");
-    let mut hits = HitMap::default();
-    terminal
-        .draw(|f| {
-            render::draw(f, &app, &theme, &mut hits);
-        })
-        .expect("the frame draws");
-    let cursor = terminal.get_cursor_position().expect("the cursor");
+    let cursor = drawn_in(&app, (80, 24), &theme).cursor;
     assert_ne!(
         cursor.y, 11,
         "the terminal's cursor was placed in a row that has no caret"
@@ -292,20 +277,13 @@ fn a_long_device_name_scrolls_inside_the_editor() {
     app.devices.configured[0].name = long.into();
     app.devices.rows[0].name = long.into();
     app.key(KeyEvent::from(KeyCode::Char('u')));
-    let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("a test terminal");
-    let mut hits = HitMap::default();
     let theme = Theme::new(false);
-    terminal
-        .draw(|f| {
-            render::draw(f, &app, &theme, &mut hits);
-        })
-        .expect("the frame draws");
-    let rows = text(terminal.backend().buffer());
+    let Drawn { buffer, cursor, .. } = drawn_in(&app, (80, 24), &theme);
+    let rows = text(&buffer);
     assert_eq!(
         rows[10],
         "│           │ ▶ Name        …ng room on the left of the big shelf  │           │"
     );
-    let cursor = terminal.get_cursor_position().expect("the cursor");
     assert_eq!((cursor.x, cursor.y), (65, 10), "the cursor left the field");
 
     app.key(KeyEvent::from(KeyCode::Down));
@@ -365,14 +343,7 @@ fn the_editor_and_the_removal_are_drawn_in_the_themes_colours() {
         removing.key(KeyEvent::from(KeyCode::Char('x')));
         for (what, app) in [("editor", editing(daemon_rows())), ("removal", removing)] {
             let label = format!("{what} at {depth}");
-            let buffer = frame_with_theme(&app, 80, 24, &theme);
-            let mut hits = HitMap::default();
-            let mut terminal =
-                Terminal::new(TestBackend::new(80, 24)).expect("a test terminal opens");
-            let mut areas = render::FrameAreas::default();
-            terminal
-                .draw(|f| areas = render::draw(f, &app, &theme, &mut hits))
-                .expect("the frame draws");
+            let Drawn { buffer, areas, .. } = drawn_in(&app, (80, 24), &theme);
             let area = areas.modal.expect("the box is a modal");
             assert_drawn_in_focus(&buffer, area, &theme, &label);
             let keys = text(&buffer)
@@ -400,13 +371,7 @@ fn the_editor_and_the_removal_are_drawn_in_the_themes_colours() {
 #[test]
 fn each_row_pushes_a_list_row_hit_and_the_title_leads_back_to_the_device_screen() {
     let a = app(daemon_rows());
-    let mut hits = HitMap::default();
-    let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("a test terminal opens");
-    terminal
-        .draw(|f| {
-            render::draw(f, &a, &Theme::new(false), &mut hits);
-        })
-        .expect("the frame draws");
+    let hits = drawn_in(&a, (80, 24), &Theme::new(false)).hits;
 
     assert_eq!(hits.hit_at(2, 2), Some(&Hit::Tab(Screen::Device)));
     assert_eq!(hits.hit_at(4, 3), Some(&Hit::ListRow(0)), "the bifrost row");
@@ -617,14 +582,8 @@ fn crowded(count: usize, focused: usize) -> App {
 
 /// Draw `a` on an 80x24 frame, answering the text of every row and the hits it pushed.
 fn drawn(a: &App) -> (Vec<String>, HitMap) {
-    let mut hits = HitMap::default();
-    let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("a test terminal opens");
-    let done = terminal
-        .draw(|f| {
-            render::draw(f, a, &Theme::new(false), &mut hits);
-        })
-        .expect("the frame draws");
-    (text(done.buffer), hits)
+    let Drawn { buffer, hits, .. } = drawn_in(a, (80, 24), &Theme::new(false));
+    (text(&buffer), hits)
 }
 
 #[test]

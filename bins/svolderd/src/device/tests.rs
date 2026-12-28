@@ -8,6 +8,8 @@ use svolder_ble::adapters::Better;
 use svolder_ipc::CODE_NOT_FOUND;
 use svolder_ipc::{CODE_LINK, CODE_TIMEOUT, CODE_USAGE};
 
+use crate::test_support::live_info;
+
 /// A handle with nothing behind it: `matches` is the only thing exercised against it, and
 /// nothing it does reaches the channels this never spawned an actor to answer on.
 fn bare_handle(name: &str, unit: &str, product: Option<&str>) -> DeviceHandle {
@@ -21,21 +23,9 @@ fn bare_handle(name: &str, unit: &str, product: Option<&str>) -> DeviceHandle {
         writer: crate::writer::Writer::unattended(),
         events,
         info: Arc::new(Mutex::new(LiveInfo {
-            signal: None,
-            unit: unit.into(),
-            product_id: 0,
             product: product.map(str::to_string),
-            firmware: 0,
-            profile: String::new(),
             connected: false,
-            stale: false,
-            next_attempt: None,
-            passphrase_note: None,
-            adapter_hint: None,
-            hint_epoch: 0,
-            refused: false,
-            history: Arc::default(),
-            ring: Arc::default(),
+            ..live_info(unit)
         })),
         feed,
     }
@@ -338,27 +328,15 @@ async fn connected_actor_over(
         registry,
         scanner,
         events,
-        info: Arc::new(Mutex::new(LiveInfo {
-            signal: None,
-            unit: unit.to_string(),
-            product_id: 0,
-            product: None,
-            firmware: 0,
-            profile: String::new(),
-            connected: true,
-            stale: false,
-            next_attempt: None,
-            passphrase_note: None,
-            adapter_hint: None,
-            hint_epoch: 0,
-            refused: false,
-            history: Arc::default(),
-            ring: Arc::default(),
-        })),
+        info: Arc::new(Mutex::new(live_info(&unit.to_string()))),
         feed,
         session: Some(session),
         last_state: DeviceState::default(),
         written: HashMap::new(),
+        handed: None,
+        awaited: Vec::new(),
+        climb: watch::channel(None).1,
+        told: BTreeMap::new(),
         last_failure: None,
         note: None,
         failures: 0,
@@ -526,27 +504,15 @@ async fn unproven_actor() -> Actor {
         registry,
         scanner,
         events,
-        info: Arc::new(Mutex::new(LiveInfo {
-            signal: None,
-            unit: unit.to_string(),
-            product_id: 0,
-            product: None,
-            firmware: 0,
-            profile: String::new(),
-            connected: true,
-            stale: false,
-            next_attempt: None,
-            passphrase_note: None,
-            adapter_hint: None,
-            hint_epoch: 0,
-            refused: false,
-            history: Arc::default(),
-            ring: Arc::default(),
-        })),
+        info: Arc::new(Mutex::new(live_info(&unit.to_string()))),
         feed: watch::channel(Feed::default()).0,
         session: Some(session),
         last_state: DeviceState::default(),
         written: HashMap::new(),
+        handed: None,
+        awaited: Vec::new(),
+        climb: watch::channel(None).1,
+        told: BTreeMap::new(),
         last_failure: None,
         note: None,
         failures: 0,
@@ -597,6 +563,7 @@ mod requests;
 mod schedule;
 mod signal;
 mod unheard;
+mod walk;
 
 /// What `describe` says of the hint after the scan task has run, waiting under a deadline.
 async fn hint_of(actor: &Actor, wanted: bool) -> Option<svolder_ipc::AdapterHint> {

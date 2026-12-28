@@ -25,10 +25,6 @@ const LABELS: [&str; 7] = [
     "no filter in the sink",
 ];
 
-fn has(tui: &Tui, needle: &str) -> bool {
-    tui.screen_text().contains(needle)
-}
-
 /// The demo daemon's simulated host reads every line as a pass: the row carries no config tag and
 /// `k` opens the box with seven passing lines; `k` and `Esc` close it.
 #[test]

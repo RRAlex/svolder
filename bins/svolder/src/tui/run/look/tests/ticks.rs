@@ -211,6 +211,7 @@ fn a_gliding_value_is_redrawn_a_frame_at_a_time_until_it_lands() {
     let reading = |raw: i64| ValueObject {
         heard_at_ms: None,
         kept: false,
+        on_way: None,
         id: "10".into(),
         key: Some("volume".into()),
         label: "Volume".into(),
@@ -275,6 +276,7 @@ fn a_falling_peak_marker_redraws_fast_and_the_hue_drift_does_not() {
     let meter = |raw: i64| ValueObject {
         heard_at_ms: None,
         kept: false,
+        on_way: None,
         id: "20.1".into(),
         key: Some("meter_1".into()),
         label: "Meter L".into(),
@@ -378,6 +380,7 @@ fn the_hosts_level_is_redrawn_at_the_meters_pace_while_the_decoration_follows_it
         Update::Status(ValueObject {
             heard_at_ms: None,
             kept: false,
+            on_way: None,
             id: "20.1".into(),
             key: None,
             label: "Meter L".into(),

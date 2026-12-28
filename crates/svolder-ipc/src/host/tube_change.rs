@@ -145,11 +145,14 @@ pub fn tube_type_index(voicing: TubeVoicing, word: &str) -> Result<u8, EqFailure
 /// voicing and the input offset (the front knobs, the load, the imperfections and the raw
 /// constants).
 pub fn tube_knob_names() -> Vec<&'static str> {
+    knobs().map(|spec| spec.name).collect()
+}
+
+/// The ports [`tube_knob_names`] names.
+fn knobs() -> impl Iterator<Item = &'static tube_ports::PortSpec> {
     (0..tube_ports::CONTROL_INS)
         .map(tube_ports::control)
-        .map(|spec| spec.name)
-        .filter(|name| !matches!(*name, "on" | "voicing" | "offset"))
-        .collect()
+        .filter(|spec| !matches!(spec.name, "on" | "voicing" | "offset"))
 }
 
 /// The knobs a front shows: [`tube_knob_names`] without the raw constants (`t_...`), in the port
@@ -164,14 +167,8 @@ pub fn tube_front_knob_names() -> Vec<&'static str> {
 /// The port the knob `name` is (in any case); a name that is none is refused with the list.
 pub fn tube_knob(name: &str) -> Result<&'static tube_ports::PortSpec, EqFailure> {
     let wanted = name.trim().to_ascii_lowercase();
-    tube_knob_names()
-        .into_iter()
-        .find(|known| *known == wanted)
-        .and_then(|known| {
-            (0..tube_ports::CONTROL_INS)
-                .map(tube_ports::control)
-                .find(|spec| spec.name == known)
-        })
+    knobs()
+        .find(|spec| spec.name == wanted)
         .ok_or_else(|| EqFailure {
             what: format!("no tube knob {name:?}"),
             next: format!("The knobs are {}", tube_knob_names().join(", ")),
@@ -211,32 +208,7 @@ pub fn check_tube_knob(voicing: TubeVoicing, name: &str, value: f64) -> Result<(
 /// current voicing's own knob, the load's, the imperfections' or a raw constant.
 fn set_knob(settings: &mut TubeSettings, name: &str, value: f64) -> Result<(), EqFailure> {
     check_tube_knob(settings.voicing, name, value)?;
-    let v = value as f32;
-    let name = tube_knob(name)?.name;
-    let k = settings.knobs_mut();
-    match name {
-        "amount" => k.amount_db = v,
-        "even" => k.even = v,
-        "warmth" => k.warmth = v,
-        "sag" => k.sag = v,
-        "zout" => k.zout = v,
-        "tube" => k.tube = v as u8,
-        "number" => k.number = v as u32,
-        "t_sag_att" => k.tuning.sag_att_ms = v,
-        "t_sag_rel" => k.tuning.sag_rel_ms = v,
-        "t_grid" => k.tuning.grid_ms = v,
-        "t_heat" => k.tuning.heat_s = v,
-        "t_bias" => k.tuning.bias_offset = v,
-        "zload" => settings.load.rating_ohm = v,
-        "res_hz" => settings.load.res_hz = v,
-        "peak" => settings.load.peak = v,
-        "grid" => settings.imperfections.grid = v,
-        "heat" => settings.imperfections.heat = v,
-        "mismatch" => settings.imperfections.mismatch = v,
-        "drift" => settings.imperfections.drift = v,
-        "noise" => settings.imperfections.noise = v,
-        _ => unreachable!("every knob of the table is handled"),
-    }
+    settings.set_value(tube_knob(name)?.name, value as f32);
     Ok(())
 }
 

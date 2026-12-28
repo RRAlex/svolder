@@ -179,6 +179,19 @@ impl Header {
 mod tests {
     use super::*;
 
+    const TYPES: [ValueType; 10] = [
+        ValueType::Data,
+        ValueType::Bool,
+        ValueType::U8,
+        ValueType::U16,
+        ValueType::U32,
+        ValueType::U64,
+        ValueType::I8,
+        ValueType::I16,
+        ValueType::I32,
+        ValueType::I64,
+    ];
+
     fn h(direction: Direction, value_type: ValueType, bool_value: bool, id_len: u8) -> Header {
         Header {
             direction,
@@ -286,20 +299,8 @@ mod tests {
 
     #[test]
     fn round_trips_every_type_and_direction() {
-        let types = [
-            ValueType::Data,
-            ValueType::Bool,
-            ValueType::U8,
-            ValueType::U16,
-            ValueType::U32,
-            ValueType::U64,
-            ValueType::I8,
-            ValueType::I16,
-            ValueType::I32,
-            ValueType::I64,
-        ];
         for direction in [Direction::Command, Direction::Status] {
-            for value_type in types {
+            for value_type in TYPES {
                 for id_len in 1..=3u8 {
                     let original = h(direction, value_type, value_type == ValueType::Bool, id_len);
                     assert_eq!(Header::decode(original.encode()), original, "{original:?}");
@@ -310,19 +311,7 @@ mod tests {
 
     #[test]
     fn value_type_round_trips_through_text() {
-        let types = [
-            ValueType::Data,
-            ValueType::Bool,
-            ValueType::U8,
-            ValueType::U16,
-            ValueType::U32,
-            ValueType::U64,
-            ValueType::I8,
-            ValueType::I16,
-            ValueType::I32,
-            ValueType::I64,
-        ];
-        for value_type in types {
+        for value_type in TYPES {
             let text = value_type.to_string();
             assert_eq!(text.parse::<ValueType>().unwrap(), value_type, "{text}");
         }

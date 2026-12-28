@@ -1,61 +1,20 @@
 // SPDX-FileCopyrightText: 2026 the svolder authors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Option D: every chain is applied from an IDENTITY config (every slot flat, no stage, the
+//! Every chain is applied from an IDENTITY config (every slot flat, no stage, the
 //! preamp the first live line carries) and the curve and the stages are sent live as soon as the
 //! node's graph runs, so a rebuild of the graph puts back a flat chain under the last preamp sent.
 //! A PipeWire that takes no live changes keeps the curve and the stage in the config.
 
-use super::vs::put_set;
 use super::*;
-use crate::eq::live::OutputSink;
-use svolder_speakers::Store;
-
-fn sink() -> OutputSink {
-    OutputSink {
-        name: "a".to_string(),
-        description: None,
-        rate_hz: Some(48_000),
-    }
-}
-
-fn applied(chain: &FakeChain) -> Vec<ApplyRequest> {
-    chain
-        .calls()
-        .into_iter()
-        .filter_map(|call| match call {
-            ChainCall::Apply(request) => Some(request),
-            _ => None,
-        })
-        .collect()
-}
-
-async fn ticks(control: &mut EqControl, count: u64) {
-    for _ in 0..count {
-        control.tick().await;
-    }
-}
-
-fn db(send: &[(String, f64)]) -> Option<f64> {
-    value(send, "lpre:Mult").map(|mult| 20.0 * mult.log10())
-}
-
-fn xf_on() -> CrossfeedEdit {
-    CrossfeedEdit {
-        on: Some(true),
-        model: Some("mid-side".into()),
-        done: true,
-        ..CrossfeedEdit::default()
-    }
-}
 
 #[tokio::test]
 async fn the_config_written_is_the_identity_with_the_first_lines_preamp() {
     // The EQ alone.
     let (mut control, chain, params) = setup(Keep::Memory);
-    params.set_output(Some(sink()));
+    params.set_output(Some(bare_sink("a")));
     control.edit(gain(0, 6.0, true)).await.unwrap();
-    let request = applied(&chain).remove(0);
+    let request = applies(&chain).remove(0);
     let want = control.view().preamp_db;
     assert!(want < -5.0, "{want}");
     assert_eq!(request.identity, Some(want), "the cut the curve needs");
@@ -68,18 +27,18 @@ async fn the_config_written_is_the_identity_with_the_first_lines_preamp() {
 
     // The EQ and crossfeed: the cut includes the stage's, which goes live too.
     let (mut control, chain, params) = setup(Keep::Memory);
-    params.set_output(Some(sink()));
+    params.set_output(Some(bare_sink("a")));
     control.edit(gain(0, 6.0, true)).await.unwrap();
-    control.crossfeed(xf_on()).await.unwrap();
-    let both = applied(&chain);
+    control.crossfeed(mid_side()).await.unwrap();
+    let both = applies(&chain);
     let last = both.last().unwrap();
     assert!(last.crossfeed.is_none() && last.identity.is_some());
 
     // Crossfeed alone (the EQ plays flat), the speakers alone, loudness alone: identity as well.
     let (mut control, chain, params) = setup(Keep::Memory);
-    params.set_output(Some(sink()));
-    control.crossfeed(xf_on()).await.unwrap();
-    let request = applied(&chain).remove(0);
+    params.set_output(Some(bare_sink("a")));
+    control.crossfeed(mid_side()).await.unwrap();
+    let request = applies(&chain).remove(0);
     let cost = control.stage_gain();
     assert!(cost > 3.0);
     assert_eq!(
@@ -89,22 +48,17 @@ async fn the_config_written_is_the_identity_with_the_first_lines_preamp() {
     );
 
     let dir = Dir::new();
-    let store = Arc::new(Store::new(&dir.0.join("speakers")));
-    put_set(&store, "set-a", "Dummy head, A");
+    let store = dir.store(&["a"]);
     let (control, chain, params) = setup(Keep::Memory);
     chain.restarts_node_like_pipewire(&params);
-    params.set_output(Some(sink()));
+    params.set_output(Some(bare_sink("a")));
     params.with_speakers_ports(false);
     let mut control = control.with_speakers(store);
     control
-        .speakers(SpeakersEdit {
-            on: Some(true),
-            set: Some("set-a".into()),
-            done: true,
-        })
+        .speakers(spk(Some(true), Some("set-a")))
         .await
         .unwrap();
-    let request = applied(&chain).remove(0);
+    let request = applies(&chain).remove(0);
     // The config plays the dry sound until the first line turns the mixers wet: its preamp is the
     // first line's less the set's level, so it is no louder than that line.
     let level = control.view().speakers.unwrap().loudness_db;
@@ -121,7 +75,7 @@ async fn the_config_written_is_the_identity_with_the_first_lines_preamp() {
     assert!((levels.total_db - level).abs() < 1e-6, "{levels:?}");
 
     let (mut control, chain, params) = setup(Keep::Memory);
-    params.set_output(Some(sink()));
+    params.set_output(Some(bare_sink("a")));
     params.with_loudness_ports();
     control
         .loudness(LoudnessEdit {
@@ -131,7 +85,7 @@ async fn the_config_written_is_the_identity_with_the_first_lines_preamp() {
         })
         .await
         .unwrap();
-    assert_eq!(applied(&chain).remove(0).identity, Some(0.0));
+    assert_eq!(applies(&chain).remove(0).identity, Some(0.0));
 }
 
 /// An identity apply with the speakers on, then the speakers turned off before the node is
@@ -140,35 +94,23 @@ async fn the_config_written_is_the_identity_with_the_first_lines_preamp() {
 #[tokio::test]
 async fn a_first_line_that_cannot_give_the_sets_level_back_climbs_from_what_plays() {
     let dir = Dir::new();
-    let store = Arc::new(Store::new(&dir.0.join("speakers")));
-    put_set(&store, "set-a", "Dummy head, A");
+    let store = dir.store(&["a"]);
     let (control, chain, params) = setup(Keep::Memory);
     chain.restarts_node_like_pipewire(&params);
-    params.set_output(Some(sink()));
+    params.set_output(Some(bare_sink("a")));
     params.with_speakers_ports(false);
     let mut control = control.with_speakers(store);
     control
-        .speakers(SpeakersEdit {
-            on: Some(true),
-            set: Some("set-a".into()),
-            done: true,
-        })
+        .speakers(spk(Some(true), Some("set-a")))
         .await
         .unwrap();
     let level = control.view().speakers.unwrap().loudness_db;
     assert!(level < -5.0, "{level}");
-    assert_eq!(applied(&chain).remove(0).identity, Some(level));
+    assert_eq!(applies(&chain).remove(0).identity, Some(level));
     // Off while the graph lists no convolver: nothing to send, the config is all that is left to
     // write; the first line then goes from a tick, once the graph runs.
     params.without_speakers_ports();
-    control
-        .speakers(SpeakersEdit {
-            on: Some(false),
-            set: None,
-            done: true,
-        })
-        .await
-        .unwrap();
+    control.speakers(spk(Some(false), None)).await.unwrap();
     params.set_playing(true);
     ticks(&mut control, 20).await;
     params.run_graph();
@@ -176,7 +118,7 @@ async fn a_first_line_that_cannot_give_the_sets_level_back_climbs_from_what_play
     let sent = params.sent();
     let first = sent
         .iter()
-        .find_map(|line| db(line))
+        .find_map(|line| pre_db(line))
         .expect("a first line reached the node");
     assert!(
         first <= level + 0.4,
@@ -191,19 +133,19 @@ async fn a_first_line_that_cannot_give_the_sets_level_back_climbs_from_what_play
 #[tokio::test]
 async fn a_pipewire_that_takes_no_live_changes_keeps_the_curve_in_the_config() {
     let (mut control, chain, params) = setup(Keep::Memory);
-    params.set_output(Some(sink()));
+    params.set_output(Some(bare_sink("a")));
     control.live = false;
     control.edit(gain(0, 6.0, true)).await.unwrap();
-    assert_eq!(applied(&chain).remove(0).identity, None);
+    assert_eq!(applies(&chain).remove(0).identity, None);
 }
 
 #[tokio::test]
 async fn the_first_line_follows_the_node_and_carries_the_curve_under_the_configs_preamp() {
     let (mut control, chain, params) = setup(Keep::Memory);
     chain.restarts_node_like_pipewire(&params);
-    params.set_output(Some(sink()));
+    params.set_output(Some(bare_sink("a")));
     control.edit(gain(0, 6.0, true)).await.unwrap();
-    let cut = applied(&chain)[0].identity.unwrap();
+    let cut = applies(&chain)[0].identity.unwrap();
     // The graph has not run: what is sent to it is lost with it (the edit's own line, its repeat).
     ticks(&mut control, 60).await;
     let lost = params.sent().len();
@@ -216,9 +158,9 @@ async fn the_first_line_follows_the_node_and_carries_the_curve_under_the_configs
         .nth(lost)
         .expect("the curve went live");
     assert!(
-        (db(&first).unwrap() - cut).abs() < 1e-4,
+        (pre_db(&first).unwrap() - cut).abs() < 1e-4,
         "{:?} vs {cut}",
-        db(&first)
+        pre_db(&first)
     );
     let want = slot_params(1, Some(&pk(1000.0, 6.0, 1.0)), 48_000);
     assert_eq!(
@@ -237,7 +179,7 @@ async fn the_first_line_follows_the_node_and_carries_the_curve_under_the_configs
 async fn a_rebuild_puts_back_the_flat_chain_and_the_curve_is_sent_again() {
     let (mut control, chain, params) = setup(Keep::Memory);
     chain.restarts_node_like_pipewire(&params);
-    params.set_output(Some(sink()));
+    params.set_output(Some(bare_sink("a")));
     control.edit(gain(0, 6.0, true)).await.unwrap();
     params.run_graph();
     ticks(&mut control, 60).await;
@@ -265,11 +207,11 @@ async fn live_changes_that_do_not_take_apply_the_chain_again_with_the_curve_in_i
     let (mut control, chain, params) = setup(Keep::Memory);
     params.holds(false);
     control.edit(gain(0, 6.0, true)).await.unwrap();
-    assert_eq!(applied(&chain).len(), 1);
-    assert!(applied(&chain)[0].identity.is_some());
+    assert_eq!(applies(&chain).len(), 1);
+    assert!(applies(&chain)[0].identity.is_some());
     ticks(&mut control, 80).await;
     assert!(!control.view().live);
-    let all = applied(&chain);
+    let all = applies(&chain);
     assert_eq!(all.len(), 2, "applied again once live changes are given up");
     assert_eq!(all[1].identity, None, "with the curve in the config");
     assert_eq!(control.view().note.as_deref(), Some(LIVE_NOTE));
@@ -279,10 +221,10 @@ async fn live_changes_that_do_not_take_apply_the_chain_again_with_the_curve_in_i
 async fn a_node_that_started_again_before_its_first_look_has_the_curve_the_config_on_disk_holds() {
     let (mut control, chain, params) = setup(Keep::Memory);
     chain.restarts_node_like_pipewire(&params);
-    params.set_output(Some(sink()));
+    params.set_output(Some(bare_sink("a")));
     // The apply, and no look at its node yet (a drag's value waits for a tick).
     control.edit(gain(0, 6.0, false)).await.unwrap();
-    let cut = applied(&chain)[0].identity.unwrap();
+    let cut = applies(&chain)[0].identity.unwrap();
     // A restart nobody saw: the node holds the config on disk, the curve under its cut.
     params.run_graph();
     let curve = slot_params(1, Some(&pk(1000.0, 6.0, 1.0)), 48_000);
@@ -296,7 +238,7 @@ async fn a_node_that_started_again_before_its_first_look_has_the_curve_the_confi
     let after = &params.sent()[sends..];
     assert!(!after.is_empty());
     for send in after {
-        if let Some(sent) = db(send) {
+        if let Some(sent) = pre_db(send) {
             assert!(sent <= cut + 1e-4, "{sent} dB sent over the {cut} dB cut");
         }
     }
@@ -305,9 +247,9 @@ async fn a_node_that_started_again_before_its_first_look_has_the_curve_the_confi
 #[tokio::test]
 async fn the_ports_of_an_untouched_chain_are_every_one_listed_at_its_identity() {
     let (mut control, _chain, params) = setup(Keep::Memory);
-    params.set_output(Some(sink()));
+    params.set_output(Some(bare_sink("a")));
     params.with_loudness_ports();
-    control.crossfeed(xf_on()).await.unwrap();
+    control.crossfeed(mid_side()).await.unwrap();
     params.set_playing(true);
     control
         .crossfeed(CrossfeedEdit {
@@ -335,7 +277,7 @@ async fn a_pw_cli_that_keeps_failing_on_an_identity_chain_applies_the_curve_and_
 {
     let (mut control, chain, params) = setup(Keep::Memory);
     control.set_on(true).await.unwrap();
-    assert!(applied(&chain)[0].identity.is_some());
+    assert!(applies(&chain)[0].identity.is_some());
     params.takes(false);
     control.edit(gain(0, 3.0, false)).await.unwrap();
     ticks(&mut control, FAIL_LIMIT as u64 + 1).await;
@@ -343,7 +285,7 @@ async fn a_pw_cli_that_keeps_failing_on_an_identity_chain_applies_the_curve_and_
     assert!(!view.live);
     let why = view.unavailable.expect("it still says so");
     assert!(why.starts_with("computer controls unavailable: "), "{why}");
-    let all = applied(&chain);
+    let all = applies(&chain);
     assert_eq!(all.len(), 2, "applied again with the curve");
     assert_eq!(all[1].identity, None);
     ticks(&mut control, 10).await;
@@ -359,7 +301,7 @@ async fn a_pw_cli_that_keeps_failing_on_an_identity_chain_applies_the_curve_and_
 #[tokio::test]
 async fn a_rate_change_rereads_a_curve_in_config_ceiling() {
     let (mut control, _chain, params) = setup_curve(Keep::Memory);
-    params.set_output(Some(sink()));
+    params.set_output(Some(bare_sink("a")));
     control.edit(gain(0, 6.0, true)).await.unwrap();
     params.set_playing(true);
     ticks(&mut control, 40).await;
@@ -390,7 +332,7 @@ async fn a_rate_change_rereads_a_curve_in_config_ceiling() {
         (&params.sent()[at_48..], cut_96, 96),
     ] {
         for send in lines {
-            if let Some(sent) = db(send) {
+            if let Some(sent) = pre_db(send) {
                 assert!(
                     sent <= ceiling + 1e-4,
                     "{sent} dB sent over the {ceiling} dB ceiling at {rate} kHz"

@@ -50,6 +50,7 @@ HOST = args.gpu == 'host'
 os.environ['SMOKE_WEB'] = os.path.abspath(args.web)
 sys.path.insert(0, HERE)
 import common  # noqa: E402
+from tally import BOOT, poller
 
 if args.port:
     common.free_port = lambda: args.port
@@ -58,19 +59,11 @@ FLAGS = ['--enable-unsafe-webgpu', '--enable-features=Vulkan', '--use-webgpu-ada
 if HOST:
     FLAGS = ['--enable-unsafe-webgpu', '--enable-features=Vulkan', '--enable-gpu', '--ignore-gpu-blocklist',
              '--use-angle=gl']
-BOOT = """import(new URL('assets/core/boot.js', document.baseURI)).then(async (m) => {
-  await m.mounted; window.__core = m.core; return m.core.theme.id; })"""
 DRV = '__core.theme.driver'
 PICK = 'svolder.theme.voidgarden.renderer-pick'
 
 
-def poll(read, secs, every=0.5):
-    end = time.time() + secs
-    got = read()
-    while not got and time.time() < end:
-        time.sleep(every)
-        got = read()
-    return got
+poll = poller(10.0, 0.5)
 
 
 RAF = """(() => { if (!window.__raf) { window.__n = 0; window.__raf = 1; const f = () => { window.__n++; requestAnimationFrame(f); }; f(); }

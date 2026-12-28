@@ -16,6 +16,8 @@ use std::time::Duration;
 
 use svolder_ipc::{Client, Request, Response};
 
+pub mod mcp;
+
 #[path = "../../../../crates/svolder-host/tests/common/short_socket.rs"]
 mod short_socket;
 
@@ -337,6 +339,8 @@ fn daemon_command(dir: &Path, stderr: Option<Stdio>) -> Command {
         .env_remove("SVOLDER_FAKE_LOKI_REPORTS")
         .env_remove("SVOLDER_FAKE_SILENT_RECALL")
         .env_remove("SVOLDER_FAKE_QUIET_SAME")
+        .env_remove("SVOLDER_FAKE_WALK_MS")
+        .env_remove("SVOLDER_FAKE_DEAF_MS")
         .env_remove("SVOLDER_FAKE_SEVER_AFTER_MS")
         .env_remove("SVOLDER_FAKE_COVER_GONE_AFTER_MS")
         .env_remove("SVOLDER_FAKE_PLAYER_GONE_AFTER_MS")

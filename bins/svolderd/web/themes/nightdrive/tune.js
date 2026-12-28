@@ -6,9 +6,14 @@
 // Plain values in and out, no DOM and no clock of its own: the pointer's place is in CSS px of the
 // scene, the time is handed in.
 
-import { POINTS, logFreqs, responseDb } from '../../core/tone-curve.js';
+import { bandsOf } from '../../core/band-curve.js';
+import {
+  F_MAX, F_MIN, POINTS, logFreqs, responseDb,
+} from '../../core/tone-curve.js';
 import { axisHz, axisX } from './axis.js';
-import { inertOf } from './inert.js';
+import { inertOf } from '../../core/page-mood.js';
+
+export { bandsOf };
 
 /** How long the curve stays after the pointer last moved over the mountains, and after the last drag
  * end, wheel notch or lifted finger, ms. */
@@ -114,37 +119,6 @@ export function computerTone(tone) {
 /** Whether the computer's EQ can be tuned from the mountains: the viewer may write and its tone has points. */
 export const tunableComputer = (page, tone) => !inertOf(page) && Boolean(tone?.markers?.length && tone.response?.length);
 
-/** The value of step `raw` in `rows` (`[[value, words], …]`), or null for one that is not a number. */
-function entry(rows, raw) {
-  const row = Number.isInteger(raw) ? rows?.[raw] : null;
-  return row && typeof row[0] === 'number' && Number.isFinite(row[0]) ? row[0] : null;
-}
-
-/** Band `index` (0-based) as `{ f0, gainDb, q }` from its raw steps `[f, g, q]`, or null when a
- * step is unread. */
-function bandOf(steps, index, raws) {
-  const f0 = entry(steps.bands?.[index]?.f, raws[0]);
-  const gainDb = entry(steps.gain, raws[1]);
-  const q = entry(steps.q, raws[2]);
-  return f0 !== null && gainDb !== null && q !== null && f0 > 0 ? { f0, gainDb, q } : null;
-}
-
-/**
- * The bands of `tone` as `[{ f0, gainDb, q }]` while the drags of `held` (a `Map` of band number to
- * `{ f, g, q }` raw steps) are on: the other bands as the model reads them; null when a band is not
- * read in full.
- */
-export function bandsOf(tone, steps, held) {
-  const bands = [];
-  for (const [i, read] of (tone?.readings?.bands ?? []).entries()) {
-    const raws = held.get(i + 1);
-    const parsed = bandOf(steps, i, raws ? [raws.f, raws.g, raws.q] : read ?? []);
-    if (!parsed) return null;
-    bands.push(parsed);
-  }
-  return bands;
-}
-
 /**
  * `tone` as it stands while the drags of `held` are on: the markers and the curve the bands make.
  * The model's own tone when a band is not read in full.
@@ -159,8 +133,6 @@ export function heldTone(tone, steps, held) {
   };
 }
 
-const F_MIN = 20;
-const F_MAX = 20000;
 /** The gains under which a band is flat and its diamonds are at the analog width, dB. */
 const FLAT_DB = 0.05;
 /** Bisection steps on the log of the frequency: far below a pixel. */

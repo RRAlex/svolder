@@ -1073,4 +1073,17 @@ await ok('the_overlay_is_none_off_eq_without_a_target_and_on_the_computer_side',
   abort.abort();
 });
 
+await ok('the_mountains_are_being_tuned_while_a_band_of_the_device_is_in_the_hand', async () => {
+  const rig = computerRig({ side: 'dac', device: { ...RIG_DAC, tone: toneOf(), tone_steps: STEPS } });
+  const { scene, tune, abort } = mount(rig);
+  assert.equal(tune.active(), false, 'the curve is up and at rest');
+  const bubble = tune.read().bubbles[0];
+  scene.dispatchEvent(pointerEvent('pointerdown', bubble.x, bubble.y));
+  assert.equal(tune.read().held, 1);
+  assert.equal(tune.active(), true);
+  scene.dispatchEvent(pointerEvent('pointerup', bubble.x, bubble.y, { buttons: 0 }));
+  assert.equal(tune.active(), false);
+  abort.abort();
+});
+
 console.log(`nightdrive-tune.mjs: ${n} passed`);

@@ -372,11 +372,12 @@ pub(crate) fn json_line(row: &Row) -> serde_json::Value {
 /// Print every adapter, one text line or one JSON object each. Nothing is connected to and
 /// nothing is written: every adapter only listens. A device a running daemon holds is shown
 /// connected through the adapter in use.
-pub(crate) async fn run(g: &Globals<'_>, window: Duration, json: bool) -> Result<ExitCode, String> {
-    let config = match Config::load() {
-        Ok(config) => config,
-        Err(e) => return Err(e.to_string()),
-    };
+pub(crate) async fn run(
+    g: &Globals<'_>,
+    window: Duration,
+    json: bool,
+) -> Result<ExitCode, Failure> {
+    let config = Config::load().map_err(|e| e.to_string())?;
     let daemon_rows = crate::backend::Backend::devices_in(g, &config).await;
     let daemon = daemon_rows
         .as_ref()
@@ -405,10 +406,7 @@ pub(crate) async fn run(g: &Globals<'_>, window: Duration, json: bool) -> Result
         },
         false => Via::Direct,
     };
-    let survey = match survey_rows(g, &config, window, &held, via).await {
-        Ok(survey) => survey,
-        Err(failure) => return Ok(failure.report()),
-    };
+    let survey = survey_rows(g, &config, window, &held, via).await?;
     if let Some(note) = &survey.note {
         eprintln!("svolder: {note}");
     }

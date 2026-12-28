@@ -10,9 +10,9 @@
 //! question are boxes of their own size.
 
 use ratatui::Frame;
-use ratatui::layout::{Position, Rect};
+use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Paragraph};
+use ratatui::widgets::Block;
 use svolder_ipc::SpeakersRoom;
 
 use crate::tui::app::App;
@@ -21,11 +21,11 @@ use crate::tui::boxes::speakers::{
 };
 use crate::tui::mouse::{Hit, HitMap, Selected};
 use crate::tui::theme::{Role, Theme};
-use crate::tui::widgets::scroll::{MORE_DOWN, MORE_UP};
+use crate::tui::widgets::scroll::{ListWindow, say_hidden};
+use crate::tui::widgets::surfaces::{boxed, draw_modal, modal_block, put_cursor};
 use crate::tui::widgets::{self, CURSOR_WIDTH};
 
 use super::device::row_style;
-use super::devices::boxed;
 
 /// The most columns the list takes, borders and all: it is the terminal's width less a margin
 /// of one column on each side, up to this.
@@ -154,8 +154,8 @@ fn draw_list(
     let row = list.row.min(rows.len().saturating_sub(1));
     // Two borders, the filter, a blank, the licence and source lines, the status and the keys.
     let rows_room = usize::from(area.height.saturating_sub(9)).clamp(1, ROWS);
-    let shown = rows.len().min(rows_room);
-    let top = (row + 1).saturating_sub(shown);
+    let window = ListWindow::of(rows.len(), rows_room, row);
+    let ListWindow { top, shown, .. } = window;
     let width = area
         .width
         .saturating_sub(2)
@@ -313,33 +313,11 @@ fn draw_list(
     let (words, role) = status(app, rows.len());
     lines.push(Line::from(Span::styled(cut(&words), theme.style(role))));
     lines.push(widgets::surfaces::modal_keys(&KEYS, theme));
-    let mut block =
-        widgets::surfaces::modal_block(Block::bordered(), " Virtual speakers sets ", app, theme);
-    if top > 0 {
-        block = block.title(Line::from(MORE_UP).right_aligned());
-    }
-    if top + shown < rows.len() {
-        block = block.title_bottom(Line::from(MORE_DOWN).right_aligned());
-    }
-    widgets::surfaces::modal_ground(frame, box_area, theme);
-    frame.render_widget(Paragraph::new(lines).block(block), box_area);
+    let block = modal_block(" Virtual speakers sets ", app, theme);
+    let block = say_hidden(block, window.hidden());
+    draw_modal(frame, box_area, block, lines, theme);
     // The filter and a blank line come before the first row.
-    for (at, index) in (top..top + shown).enumerate() {
-        let line = Rect {
-            y: inner.y + 2 + u16::try_from(at).unwrap_or(u16::MAX),
-            height: 1,
-            ..inner
-        };
-        hits.push(line.intersection(inner), Hit::SetRow(index));
-    }
-    if !rows.is_empty() {
-        let at = Rect {
-            y: inner.y + 2 + u16::try_from(row - top).unwrap_or(0),
-            height: 1,
-            ..inner
-        };
-        hits.select(Selected::Sets, row, at.intersection(inner));
-    }
+    window.record(hits, (inner, 2), Selected::Sets, |at| Some(Hit::SetRow(at)));
     box_area
 }
 
@@ -368,13 +346,9 @@ fn draw_file(frame: &mut Frame, area: Rect, app: &App, line: &ImportLine, theme:
         Line::default(),
         widgets::surfaces::modal_keys(&FILE_KEYS, theme),
     ];
-    let block = widgets::surfaces::modal_block(Block::bordered(), " Import a file ", app, theme);
-    widgets::surfaces::modal_ground(frame, box_area, theme);
-    frame.render_widget(Paragraph::new(lines).block(block), box_area);
-    let x = inner.x + u16::try_from(1 + FIELD + column).unwrap_or(u16::MAX);
-    if x < inner.right() && inner.height > 0 {
-        frame.set_cursor_position(Position { x, y: inner.y });
-    }
+    let block = modal_block(" Import a file ", app, theme);
+    draw_modal(frame, box_area, block, lines, theme);
+    put_cursor(frame, inner, 1 + FIELD + column, 0);
     box_area
 }
 
@@ -392,9 +366,8 @@ fn draw_forget(frame: &mut Frame, area: Rect, app: &App, label: &str, theme: &Th
         Line::default(),
         widgets::surfaces::modal_keys(&FORGET_KEYS, theme),
     ];
-    let block = widgets::surfaces::modal_block(Block::bordered(), " Forget a set ", app, theme);
-    widgets::surfaces::modal_ground(frame, box_area, theme);
-    frame.render_widget(Paragraph::new(lines).block(block), box_area);
+    let block = modal_block(" Forget a set ", app, theme);
+    draw_modal(frame, box_area, block, lines, theme);
     box_area
 }
 

@@ -7,15 +7,16 @@ use super::discovery::{discovery_unit, fitting_presets, subscriptions};
 use super::*;
 use crate::device::Command;
 use crate::recall;
-use crate::test_support::shown;
+use crate::test_support::{live_info, passing_setup, shown};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use svolder_ipc::CODE_LINK;
-use svolder_ipc::Response;
+use svolder_ipc::{HostEqOp, Response, TubeChange};
 use svolder_profiles::{EqMode, tone::preset};
 use svolder_proto::Value;
 
 mod ha_fixtures;
 mod tube;
+mod volume;
 
 /// A broker in this process and a client that watches it, for the tests that look at what the
 /// bridge's client sends rather than at what the task holds.
@@ -249,21 +250,8 @@ fn stand_device_on(profile_name: &str, unit: &str, name: &str) -> (DeviceHandle,
         commands,
         events,
         info: Arc::new(std::sync::Mutex::new(crate::device::LiveInfo {
-            signal: None,
-            unit: unit.into(),
-            product_id: 0,
-            product: None,
-            firmware: 0,
             profile: profile_name.into(),
-            connected: true,
-            stale: false,
-            next_attempt: None,
-            passphrase_note: None,
-            adapter_hint: None,
-            hint_epoch: 0,
-            refused: false,
-            history: Arc::default(),
-            ring: Arc::default(),
+            ..live_info(unit)
         })),
         feed: feed_rx,
     };
@@ -282,20 +270,25 @@ async fn published_stand_on(profile_name: &str) -> (BridgeTask, Stand) {
 
 /// [`published_stand_on`] with its client connecting to the broker on `port`.
 async fn published_stand_at(profile_name: &str, port: u16) -> (BridgeTask, Stand) {
-    let (settings, _) = (
-        Settings {
-            host: "127.0.0.1".into(),
-            port,
-            client_id: "test".into(),
-            username: None,
-            password: None,
-            availability: "svolder/bridge/availability".into(),
-        },
-        (),
-    );
+    let mut task = task_at(port);
+    let (handle, stand) = stand_device_on(profile_name, UNIT, "fake");
+    task.track(UNIT.into(), &handle);
+    (task, stand)
+}
+
+/// A task with no device, its client connecting to the broker on `port`.
+fn task_at(port: u16) -> BridgeTask {
+    let settings = Settings {
+        host: "127.0.0.1".into(),
+        port,
+        client_id: "test".into(),
+        username: None,
+        password: None,
+        availability: "svolder/bridge/availability".into(),
+    };
     let (client, _events) = Client::start(settings);
     let (changes_tx, _changes) = mpsc::unbounded_channel();
-    let mut task = BridgeTask {
+    BridgeTask {
         commands_off: Default::default(),
         config: MqttConfig::default(),
         client,
@@ -314,10 +307,7 @@ async fn published_stand_at(profile_name: &str, port: u16) -> (BridgeTask, Stand
         computer: None,
         scenes: None,
         me: Computer::new("Reframe"),
-    };
-    let (handle, stand) = stand_device_on(profile_name, UNIT, "fake");
-    task.track(UNIT.into(), &handle);
-    (task, stand)
+    }
 }
 
 /// Let every write finish, handing each back as the task's loop does, and the writers settle:
@@ -361,6 +351,20 @@ fn band_gain(band: usize, value: f64) -> WriteRequest {
     }
 }
 
+fn to_preset(name: &str) -> WriteRequest {
+    WriteRequest::Preset { name: name.into() }
+}
+
+fn to_mode(mode: &str) -> WriteRequest {
+    WriteRequest::EqMode { mode: mode.into() }
+}
+
+/// The tone control of the device behind `feed`.
+fn tone_of(feed: &Feed) -> svolder_profiles::EqSpec {
+    let profile = feed.profile.as_ref();
+    profile.and_then(|p| p.eq.clone()).expect("eq")
+}
+
 /// The commands a recall of `name` sends given `readings`, as the stand-in logs them.
 fn recall_log(stand: &Stand, name: &str) -> Vec<String> {
     let feed = stand.feed.borrow();
@@ -386,12 +390,7 @@ async fn a_recall_sends_exactly_the_planned_writes_in_the_planned_order() {
     let (mut task, stand) = published_stand().await;
     let want = recall_log(&stand, "Warm");
     assert!(want.len() > 5, "{want:?}");
-    task.enqueue(
-        control("eq_preset"),
-        WriteRequest::Preset {
-            name: "Warm".into(),
-        },
-    );
+    task.enqueue(control("eq_preset"), to_preset("Warm"));
     settle(&mut task).await;
     assert_eq!(*stand.log.lock().expect("the log"), want);
 }
@@ -399,12 +398,7 @@ async fn a_recall_sends_exactly_the_planned_writes_in_the_planned_order() {
 #[tokio::test]
 async fn a_band_command_during_a_recall_is_sent_after_it() {
     let (mut task, stand) = published_stand().await;
-    task.enqueue(
-        control("eq_preset"),
-        WriteRequest::Preset {
-            name: "Warm".into(),
-        },
-    );
+    task.enqueue(control("eq_preset"), to_preset("Warm"));
     task.enqueue(control("eq_band_1_gain"), band_gain(1, 5.0));
     // Held, not sent beside the recall.
     assert_eq!(view(&task).await.held, 1);
@@ -412,11 +406,7 @@ async fn a_band_command_during_a_recall_is_sent_after_it() {
     let log = stand.log.lock().expect("the log").clone();
     assert_eq!(log.last().map(String::as_str), Some("eq 1 g 5"), "{log:?}");
     let feed = stand.feed.borrow();
-    let eq = feed
-        .profile
-        .as_ref()
-        .and_then(|p| p.eq.clone())
-        .expect("eq");
+    let eq = tone_of(&feed);
     let gain = feed
         .readings
         .iter()
@@ -438,12 +428,7 @@ async fn a_mode_command_during_a_recall_wins_and_held_commands_keep_their_arriva
     // The gate holds every write at the stand until the whole burst is in: a recall that ended
     // before the later commands came would leave them after it, which is another case.
     stand.gate.forget_permits(1000);
-    task.enqueue(
-        control("eq_preset"),
-        WriteRequest::Preset {
-            name: "Warm".into(),
-        },
-    );
+    task.enqueue(control("eq_preset"), to_preset("Warm"));
     tokio::time::timeout(Duration::from_secs(30), async {
         while !view(&task).await.recall_running {
             tokio::time::sleep(Duration::from_millis(1)).await;
@@ -451,20 +436,10 @@ async fn a_mode_command_during_a_recall_wins_and_held_commands_keep_their_arriva
     })
     .await
     .expect("the recall never started");
-    task.enqueue(
-        control("eq_mode"),
-        WriteRequest::EqMode {
-            mode: "flat".into(),
-        },
-    );
+    task.enqueue(control("eq_mode"), to_mode("flat"));
     task.enqueue(control("eq_band_2_gain"), band_gain(2, 1.0));
     task.enqueue(control("eq_band_2_gain"), band_gain(2, 2.0));
-    task.enqueue(
-        control("eq_mode"),
-        WriteRequest::EqMode {
-            mode: "flat".into(),
-        },
-    );
+    task.enqueue(control("eq_mode"), to_mode("flat"));
     stand.gate.add_permits(1000);
     settle(&mut task).await;
     let log = stand.log.lock().expect("the log").clone();
@@ -475,11 +450,7 @@ async fn a_mode_command_during_a_recall_wins_and_held_commands_keep_their_arriva
         "the last word was flat: {log:?}"
     );
     let feed = stand.feed.borrow();
-    let eq = feed
-        .profile
-        .as_ref()
-        .and_then(|p| p.eq.clone())
-        .expect("eq");
+    let eq = tone_of(&feed);
     let mode = svolder_mqtt::eq::raw_of(&feed.readings)(eq.mode_id());
     assert_eq!(mode, Some(EqMode::Flat as i64), "{log:?}");
 }
@@ -488,12 +459,7 @@ async fn a_mode_command_during_a_recall_wins_and_held_commands_keep_their_arriva
 async fn an_explicit_flat_followed_by_a_band_ends_in_eq() {
     let (mut task, stand) = published_stand().await;
     report_mode(&stand, EqMode::Eq);
-    task.enqueue(
-        control("eq_mode"),
-        WriteRequest::EqMode {
-            mode: "flat".into(),
-        },
-    );
+    task.enqueue(control("eq_mode"), to_mode("flat"));
     settle(&mut task).await;
     task.enqueue(control("eq_band_1_gain"), band_gain(1, 5.0));
     settle(&mut task).await;
@@ -510,23 +476,14 @@ async fn a_recall_that_starts_behind_a_band_in_flight_is_not_followed_by_a_switc
     report_mode(&stand, EqMode::Flat);
     stand.gate.forget_permits(1000);
     task.enqueue(control("eq_band_1_gain"), band_gain(1, 5.0));
-    task.enqueue(
-        control("eq_preset"),
-        WriteRequest::Preset {
-            name: "Quiet".into(),
-        },
-    );
+    task.enqueue(control("eq_preset"), to_preset("Quiet"));
     stand.gate.add_permits(1000);
     settle(&mut task).await;
     let log = stand.log.lock().expect("the log").clone();
     assert_eq!(log[0], "eq 1 g 5", "{log:?}");
     assert_ne!(log.last().map(String::as_str), Some("mode eq"), "{log:?}");
     let feed = stand.feed.borrow();
-    let eq = feed
-        .profile
-        .as_ref()
-        .and_then(|p| p.eq.clone())
-        .expect("eq");
+    let eq = tone_of(&feed);
     let mode = svolder_mqtt::eq::raw_of(&feed.readings)(eq.mode_id());
     assert_eq!(mode, Some(EqMode::Loudness as i64), "{log:?}");
 }
@@ -536,12 +493,7 @@ async fn a_recall_waits_for_a_tone_write_in_flight_and_plans_from_what_it_left()
     let (mut task, stand) = published_stand().await;
     stand.gate.forget_permits(1000);
     task.enqueue(control("eq_band_2_gain"), band_gain(2, 5.0));
-    task.enqueue(
-        control("eq_preset"),
-        WriteRequest::Preset {
-            name: "Warm".into(),
-        },
-    );
+    task.enqueue(control("eq_preset"), to_preset("Warm"));
     assert!(
         view(&task).await.recall_waiting.is_some(),
         "the recall did not wait"
@@ -576,18 +528,8 @@ async fn a_second_pick_replaces_a_recall_that_is_still_waiting() {
             value: 2.0,
         },
     );
-    task.enqueue(
-        control("eq_preset"),
-        WriteRequest::Preset {
-            name: "Warm".into(),
-        },
-    );
-    task.enqueue(
-        control("eq_preset"),
-        WriteRequest::Preset {
-            name: "Presence".into(),
-        },
-    );
+    task.enqueue(control("eq_preset"), to_preset("Warm"));
+    task.enqueue(control("eq_preset"), to_preset("Presence"));
     assert_eq!(
         view(&task).await.recall_waiting.as_deref(),
         Some("Presence")
@@ -601,12 +543,7 @@ async fn a_second_pick_replaces_a_recall_that_is_still_waiting() {
 async fn other_controls_are_not_held_by_a_recall() {
     let (mut task, stand) = published_stand().await;
     stand.gate.forget_permits(1000);
-    task.enqueue(
-        control("eq_preset"),
-        WriteRequest::Preset {
-            name: "Warm".into(),
-        },
-    );
+    task.enqueue(control("eq_preset"), to_preset("Warm"));
     task.enqueue(
         control("volume"),
         WriteRequest::Set {
@@ -624,20 +561,10 @@ async fn other_controls_are_not_held_by_a_recall() {
 async fn a_tone_change_held_before_a_queued_pick_is_dropped_by_it() {
     let (mut task, stand) = published_stand().await;
     stand.gate.forget_permits(1000);
-    task.enqueue(
-        control("eq_preset"),
-        WriteRequest::Preset {
-            name: "Warm".into(),
-        },
-    );
+    task.enqueue(control("eq_preset"), to_preset("Warm"));
     task.enqueue(control("eq_band_3_gain"), band_gain(3, 4.4));
     assert_eq!(view(&task).await.held, 1);
-    task.enqueue(
-        control("eq_preset"),
-        WriteRequest::Preset {
-            name: "Presence".into(),
-        },
-    );
+    task.enqueue(control("eq_preset"), to_preset("Presence"));
     assert_eq!(view(&task).await.held, 0, "not dropped");
     stand.gate.add_permits(1000);
     settle(&mut task).await;
@@ -648,18 +575,8 @@ async fn a_tone_change_held_before_a_queued_pick_is_dropped_by_it() {
 #[tokio::test]
 async fn a_tone_change_held_after_a_queued_pick_goes_out_after_it() {
     let (mut task, stand) = published_stand().await;
-    task.enqueue(
-        control("eq_preset"),
-        WriteRequest::Preset {
-            name: "Warm".into(),
-        },
-    );
-    task.enqueue(
-        control("eq_preset"),
-        WriteRequest::Preset {
-            name: "Presence".into(),
-        },
-    );
+    task.enqueue(control("eq_preset"), to_preset("Warm"));
+    task.enqueue(control("eq_preset"), to_preset("Presence"));
     task.enqueue(control("eq_band_3_gain"), band_gain(3, 4.4));
     assert_eq!(view(&task).await.held, 1);
     settle(&mut task).await;
@@ -674,11 +591,7 @@ async fn a_tone_change_held_after_a_queued_pick_goes_out_after_it() {
 
 fn loudness_request(stand: &Stand, raw: u8) -> (WriteRequest, String) {
     let feed = stand.feed.borrow();
-    let eq = feed
-        .profile
-        .as_ref()
-        .and_then(|p| p.eq.clone())
-        .expect("eq");
+    let eq = tone_of(&feed);
     let id = eq.loudness_id();
     (
         WriteRequest::Loudness { key: None, id, raw },
@@ -709,20 +622,10 @@ async fn a_held_loudness_survives_a_pick_that_leaves_the_strength_alone() {
     let (mut task, stand) = published_stand().await;
     stand.gate.forget_permits(1000);
     let (request, shown_request) = loudness_request(&stand, 80);
-    task.enqueue(
-        control("eq_preset"),
-        WriteRequest::Preset {
-            name: "Warm".into(),
-        },
-    );
+    task.enqueue(control("eq_preset"), to_preset("Warm"));
     task.enqueue(control("eq_loudness"), request);
     assert_eq!(view(&task).await.held, 1, "the strength was not held");
-    task.enqueue(
-        control("eq_preset"),
-        WriteRequest::Preset {
-            name: "Bass".into(),
-        },
-    );
+    task.enqueue(control("eq_preset"), to_preset("Bass"));
     assert_eq!(view(&task).await.held, 1, "the pick dropped the strength");
     stand.gate.add_permits(1000);
     settle(&mut task).await;
@@ -752,19 +655,9 @@ async fn a_held_loudness_is_dropped_by_a_pick_in_loudness_mode() {
     task.presets = vec![flat_preset("Loud", EqMode::Loudness, 99)];
     let (request, shown_request) = loudness_request(&stand, 80);
     let (_, last) = loudness_request(&stand, 99);
-    task.enqueue(
-        control("eq_preset"),
-        WriteRequest::Preset {
-            name: "Warm".into(),
-        },
-    );
+    task.enqueue(control("eq_preset"), to_preset("Warm"));
     task.enqueue(control("eq_loudness"), request);
-    task.enqueue(
-        control("eq_preset"),
-        WriteRequest::Preset {
-            name: "Loud".into(),
-        },
-    );
+    task.enqueue(control("eq_preset"), to_preset("Loud"));
     assert_eq!(view(&task).await.held, 0);
     settle(&mut task).await;
     let log = stand.log.lock().expect("the log").clone();
@@ -777,12 +670,7 @@ async fn a_tone_command_arriving_while_a_pick_waits_is_held_and_goes_out_last() 
     let (mut task, stand) = published_stand().await;
     stand.gate.forget_permits(1000);
     task.enqueue(control("eq_band_2_gain"), band_gain(2, 5.0));
-    task.enqueue(
-        control("eq_preset"),
-        WriteRequest::Preset {
-            name: "Warm".into(),
-        },
-    );
+    task.enqueue(control("eq_preset"), to_preset("Warm"));
     task.enqueue(control("eq_band_1_gain"), band_gain(1, 3.3));
     assert_eq!(
         view(&task).await.held,
@@ -806,12 +694,7 @@ async fn holds_are_per_device() {
     let (handle, other_stand) = stand_device(other, "other");
     task.track(other.into(), &handle);
     other_stand.gate.forget_permits(1000);
-    task.enqueue(
-        control("eq_preset"),
-        WriteRequest::Preset {
-            name: "Warm".into(),
-        },
-    );
+    task.enqueue(control("eq_preset"), to_preset("Warm"));
     let theirs = (other.to_string(), "eq_band_1_gain".to_string());
     task.enqueue(theirs.clone(), band_gain(1, 2.0));
     let band = FunctionId::three(12, 1, 3);
@@ -821,9 +704,7 @@ async fn holds_are_per_device() {
     );
     task.enqueue(
         (other.to_string(), "eq_preset".to_string()),
-        WriteRequest::Preset {
-            name: "Bass".into(),
-        },
+        to_preset("Bass"),
     );
     // The pick waits for its own device's band write, and for nothing of the first device.
     assert!(view_of(&task, other).await.recall_waiting.is_some());
@@ -840,12 +721,7 @@ async fn holds_are_per_device() {
 async fn a_recall_that_fails_partway_still_releases_the_held_writes() {
     let (mut task, stand) = published_stand().await;
     stand.fail_at.store(3, Ordering::SeqCst);
-    task.enqueue(
-        control("eq_preset"),
-        WriteRequest::Preset {
-            name: "Warm".into(),
-        },
-    );
+    task.enqueue(control("eq_preset"), to_preset("Warm"));
     task.enqueue(control("eq_band_1_gain"), band_gain(1, 3.3));
     settle(&mut task).await;
     let log = stand.log.lock().expect("the log").clone();
@@ -926,12 +802,7 @@ async fn an_imported_preset_is_recalled_as_its_fit_and_then_matches() {
     .collect();
     assert!(want.len() > 5, "{want:?}");
 
-    task.enqueue(
-        control("eq_preset"),
-        WriteRequest::Preset {
-            name: "Phones".into(),
-        },
-    );
+    task.enqueue(control("eq_preset"), to_preset("Phones"));
     settle(&mut task).await;
     assert_eq!(*stand.log.lock().expect("the log"), want);
     let readings = stand.feed.borrow().readings.clone();
@@ -946,11 +817,7 @@ async fn an_imported_preset_is_recalled_as_its_fit_and_then_matches() {
 /// Make the stand's tone control read `mode`, as a device that has reported it.
 fn report_mode(stand: &Stand, mode: EqMode) {
     stand.feed.send_modify(|feed| {
-        let eq = feed
-            .profile
-            .as_ref()
-            .and_then(|p| p.eq.clone())
-            .expect("eq");
+        let eq = tone_of(feed);
         let message = svolder_profiles::eq_mode(feed.profile.as_ref().expect("a profile"), mode)
             .expect("a mode message");
         feed.readings.retain(|m| m.id != eq.mode_id());
@@ -1038,12 +905,7 @@ async fn a_band_change_that_waited_out_a_recall_follows_the_mode_the_recall_left
     report_mode(&stand, EqMode::Flat);
     let mut want = recall_log(&stand, "Warm");
     want.push("eq 1 g 5".to_string());
-    task.enqueue(
-        control("eq_preset"),
-        WriteRequest::Preset {
-            name: "Warm".into(),
-        },
-    );
+    task.enqueue(control("eq_preset"), to_preset("Warm"));
     task.enqueue(control("eq_band_1_gain"), band_gain(1, 5.0));
     settle(&mut task).await;
     assert_eq!(*stand.log.lock().expect("the log"), want);
@@ -1052,12 +914,7 @@ async fn a_band_change_that_waited_out_a_recall_follows_the_mode_the_recall_left
     // switch follows the band.
     let (mut task, stand) = published_stand().await;
     task.presets = vec![flat_preset("Quiet", EqMode::Flat, 0)];
-    task.enqueue(
-        control("eq_preset"),
-        WriteRequest::Preset {
-            name: "Quiet".into(),
-        },
-    );
+    task.enqueue(control("eq_preset"), to_preset("Quiet"));
     task.enqueue(control("eq_band_1_gain"), band_gain(1, 5.0));
     settle(&mut task).await;
     let log = stand.log.lock().expect("the log").clone();
@@ -1479,71 +1336,78 @@ async fn ask_elsewhere(
 
 #[async_trait::async_trait]
 impl crate::host::EqSwitch for RecordingSwitch {
-    async fn set_on(&self, on: bool) -> Result<(), String> {
-        let line = self.line.lock().unwrap().clone();
-        match line {
-            Some(line) => line.serve(|| self.calls.lock().unwrap().push(on)).await,
-            None => self.calls.lock().unwrap().push(on),
+    /// Record `op`, which names nothing but what the bridge has an entity for.
+    async fn change(&self, op: HostEqOp) -> Result<(), String> {
+        match op {
+            HostEqOp::Mode { on } => {
+                let line = self.line.lock().unwrap().clone();
+                match line {
+                    Some(line) => line.serve(|| self.calls.lock().unwrap().push(on)).await,
+                    None => self.calls.lock().unwrap().push(on),
+                }
+            }
+            HostEqOp::Crossfeed {
+                on,
+                model,
+                preset,
+                amount_pct: None,
+                crossover_hz: None,
+                delay_ms: None,
+                done: true,
+            } => {
+                assert_eq!(model.is_some(), preset.is_some());
+                let choice = model.zip(preset);
+                self.crossfeeds.lock().unwrap().push((on, choice));
+            }
+            HostEqOp::Speakers {
+                on,
+                set,
+                done: true,
+            } => self.speakers.lock().unwrap().push((on, set)),
+            HostEqOp::Loudness {
+                on,
+                strength_pct,
+                reference_pct: None,
+                reference_now: None,
+                done: true,
+            } => {
+                if strength_pct == Some(1.0) {
+                    // A strength of 1 takes its time: the write is still running when the next is
+                    // asked.
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                self.loudnesses.lock().unwrap().push((on, strength_pct));
+            }
+            HostEqOp::Bypass { on } => self.bypasses.lock().unwrap().push(on),
+            HostEqOp::Tube { change } => {
+                if matches!(&change, TubeChange::Knobs { values } if values.get("amount") == Some(&1.0))
+                {
+                    // An amount of 1 takes its time: the write is still running when the next is
+                    // asked.
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                self.tubes.lock().unwrap().push(change);
+            }
+            other => panic!("not of the bridge: {other:?}"),
         }
-        self.answer.clone()
-    }
-
-    async fn crossfeed(
-        &self,
-        on: Option<bool>,
-        choice: Option<(String, String)>,
-    ) -> Result<(), String> {
-        self.crossfeeds.lock().unwrap().push((on, choice));
-        self.answer.clone()
-    }
-
-    async fn speakers(&self, on: Option<bool>, set: Option<String>) -> Result<(), String> {
-        self.speakers.lock().unwrap().push((on, set));
-        self.answer.clone()
-    }
-
-    async fn loudness(&self, on: Option<bool>, strength_pct: Option<f64>) -> Result<(), String> {
-        if strength_pct == Some(1.0) {
-            // A strength of 1 takes its time: the write is still running when the next is asked.
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-        self.loudnesses.lock().unwrap().push((on, strength_pct));
-        self.answer.clone()
-    }
-
-    async fn bypass(&self, on: bool) -> Result<(), String> {
-        self.bypasses.lock().unwrap().push(on);
-        self.answer.clone()
-    }
-
-    async fn tube(&self, change: svolder_ipc::TubeChange) -> Result<(), String> {
-        if matches!(&change, svolder_ipc::TubeChange::Knobs { values } if values.get("amount") == Some(&1.0))
-        {
-            // An amount of 1 takes its time: the write is still running when the next is asked.
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-        self.tubes.lock().unwrap().push(change);
         self.answer.clone()
     }
 
     async fn slide(
         &self,
-        op: svolder_ipc::HostEqOp,
+        op: HostEqOp,
         overtaken: crate::host::Overtaken,
     ) -> Option<Result<(), String>> {
-        use svolder_ipc::HostEqOp;
         let _turn = tokio::select! {
             biased;
             turn = self.sliding.lock() => turn,
             () = overtaken => return None,
         };
-        Some(match op {
-            HostEqOp::Tube { change } => self.tube(change).await,
-            HostEqOp::Loudness {
-                on, strength_pct, ..
-            } => self.loudness(on, strength_pct).await,
-            other => panic!("not a slider: {other:?}"),
-        })
+        assert!(
+            matches!(op, HostEqOp::Tube { .. } | HostEqOp::Loudness { .. }),
+            "not a slider: {op:?}"
+        );
+        Some(self.change(op).await)
     }
 }
 
@@ -1612,6 +1476,79 @@ async fn with_computer_at(
     (task, tx, switch)
 }
 
+/// A command on the computer's topic `key`, not retained.
+fn ask(task: &mut BridgeTask, key: &str, body: &[u8]) {
+    task.message(&format!("svolder/computer_reframe/{key}/set"), body, false);
+}
+
+/// The host's view becomes `view`, and the bridge publishes what changed.
+fn show(
+    task: &mut BridgeTask,
+    tx: &watch::Sender<svolder_ipc::host::HostView>,
+    view: svolder_ipc::host::HostView,
+) {
+    tx.send_replace(view);
+    task.changed("computer_reframe");
+    task.publish_computer();
+}
+
+/// What the computer's topics last carried.
+impl super::computer::Published {
+    /// The state of the entity `key`.
+    fn said(&self, key: &str) -> Option<&str> {
+        let topic = format!("svolder/computer_reframe/{key}/state");
+        self.states.get(&topic).map(String::as_str)
+    }
+
+    /// The attributes of the entity `key`.
+    fn attributes(&self, key: &str) -> Option<&str> {
+        let topic = format!("svolder/computer_reframe/{key}/attributes");
+        self.states.get(&topic).map(String::as_str)
+    }
+
+    /// A stage's switch, and its other entity's state; none while both are down.
+    fn pair(&self, switch: &str, other: &str) -> Option<(&str, String)> {
+        let other = self.said(other);
+        assert_eq!(self.said(switch).is_some(), other.is_some());
+        Some((self.said(switch)?, other?.to_string()))
+    }
+
+    fn state(&self) -> Option<(&str, String)> {
+        self.pair("computer_eq", "computer_eq_preset")
+    }
+
+    fn crossfeed_state(&self) -> Option<(&str, String)> {
+        self.pair("computer_crossfeed", "computer_crossfeed_preset")
+    }
+
+    fn speakers_state(&self) -> Option<(&str, String)> {
+        self.pair("computer_speakers", "computer_speakers_set")
+    }
+
+    fn loudness_state(&self) -> Option<(&str, String)> {
+        self.pair("computer_loudness", "computer_loudness_strength")
+    }
+
+    fn tube_state(&self) -> Option<(&str, String, String)> {
+        let (on, voicing) = self.pair("computer_tube", "computer_tube_voicing")?;
+        Some((on, voicing, self.said("computer_tube_amount")?.to_string()))
+    }
+
+    fn bypass_state(&self) -> Option<&str> {
+        self.said("computer_bypass")
+    }
+
+    /// The chain's, the EQ's and the space stage's level.
+    fn levels_state(&self) -> Option<[String; 3]> {
+        let level = |key| self.said(key).map(str::to_string);
+        Some([
+            level("computer_level_chain")?,
+            level("computer_level_eq")?,
+            level("computer_level_space")?,
+        ])
+    }
+}
+
 fn computer_calls(switch: &RecordingSwitch) -> Vec<bool> {
     switch.calls.lock().unwrap().clone()
 }
@@ -1620,21 +1557,17 @@ fn computer_calls(switch: &RecordingSwitch) -> Vec<bool> {
 async fn on_applies_the_kept_points_and_off_removes() {
     let (mut task, _tx, switch) =
         with_computer(computer_view(false, Some("Warm"), -3.0), Ok(())).await;
-    task.message("svolder/computer_reframe/computer_eq/set", b"ON", false);
+    ask(&mut task, "computer_eq", b"ON");
     settle(&mut task).await;
     assert_eq!(computer_calls(&switch), [true]);
-    task.message("svolder/computer_reframe/computer_eq/set", b" off ", false);
+    ask(&mut task, "computer_eq", b" off ");
     settle(&mut task).await;
     assert_eq!(computer_calls(&switch), [true, false]);
     // Anything else, and any other key, is dropped.
-    task.message("svolder/computer_reframe/computer_eq/set", b"toggle", false);
-    task.message("svolder/computer_reframe/computer_eq/set", &[0xff], false);
-    task.message("svolder/computer_reframe/volume/set", b"50", false);
-    task.message(
-        "svolder/computer_reframe/computer_eq_preset/set",
-        b"Warm",
-        false,
-    );
+    ask(&mut task, "computer_eq", b"toggle");
+    ask(&mut task, "computer_eq", &[0xff]);
+    ask(&mut task, "volume", b"50");
+    ask(&mut task, "computer_eq_preset", b"Warm");
     settle(&mut task).await;
     assert_eq!(computer_calls(&switch), [true, false]);
 }
@@ -1642,11 +1575,11 @@ async fn on_applies_the_kept_points_and_off_removes() {
 #[tokio::test]
 async fn on_with_nothing_kept_stays_off() {
     let (mut task, _tx, switch) = with_computer(computer_view(false, None, 0.0), Ok(())).await;
-    task.message("svolder/computer_reframe/computer_eq/set", b"ON", false);
+    ask(&mut task, "computer_eq", b"ON");
     settle(&mut task).await;
     assert!(computer_calls(&switch).is_empty());
     // OFF is still sent: it removes a chain the view does not know of.
-    task.message("svolder/computer_reframe/computer_eq/set", b"OFF", false);
+    ask(&mut task, "computer_eq", b"OFF");
     settle(&mut task).await;
     assert_eq!(computer_calls(&switch), [false]);
 }
@@ -1657,7 +1590,7 @@ async fn a_command_with_the_computer_unavailable_or_without_commands_does_nothin
     view.eq.as_mut().unwrap().unavailable =
         Some("computer controls unavailable: no pw-cli on this computer".into());
     let (mut task, _tx, switch) = with_computer(view, Ok(())).await;
-    task.message("svolder/computer_reframe/computer_eq/set", b"ON", false);
+    ask(&mut task, "computer_eq", b"ON");
     let (mut off, _tx2, switch2) =
         with_computer(computer_view(false, Some("Warm"), -3.0), Ok(())).await;
     off.config.commands = false;
@@ -1687,40 +1620,32 @@ async fn the_computer_publishes_its_state_and_preset_and_follows_the_view() {
         with_computer(computer_view(true, Some("Warm"), -3.0), Ok(())).await;
     task.publish_computer();
     let published = task.computer.as_ref().unwrap();
-    assert_eq!(published.state, Some(("ON", "Warm".to_string())));
+    assert_eq!(published.state(), Some(("ON", "Warm".to_string())));
     assert_eq!(published.available, Some(true));
     assert_eq!(published.configs.len(), 7);
 
-    tx.send_replace(computer_view(true, Some("custom"), -3.0));
-    task.changed("computer_reframe");
-    task.publish_computer();
+    show(&mut task, &tx, computer_view(true, Some("custom"), -3.0));
     assert_eq!(
-        task.computer.as_ref().unwrap().state,
+        task.computer.as_ref().unwrap().state(),
         Some(("ON", "custom".to_string()))
     );
 
-    tx.send_replace(computer_view(false, Some("custom"), -3.0));
-    task.changed("computer_reframe");
-    task.publish_computer();
+    show(&mut task, &tx, computer_view(false, Some("custom"), -3.0));
     assert_eq!(
-        task.computer.as_ref().unwrap().state,
+        task.computer.as_ref().unwrap().state(),
         Some(("OFF", String::new()))
     );
 
     // Unavailable: the EQ's entities stay, offline; the controller's own are not announced.
     let mut view = computer_view(false, None, 0.0);
     view.eq.as_mut().unwrap().unavailable = Some("computer controls unavailable: x".into());
-    tx.send_replace(view);
-    task.changed("computer_reframe");
-    task.publish_computer();
+    show(&mut task, &tx, view);
     let published = task.computer.as_ref().unwrap();
     assert_eq!(published.available, Some(false));
     assert_eq!(published.configs.len(), 4);
 
     // Host off: everything is taken down.
-    tx.send_replace(svolder_ipc::host::HostView::default());
-    task.changed("computer_reframe");
-    task.publish_computer();
+    show(&mut task, &tx, svolder_ipc::host::HostView::default());
     let published = task.computer.as_ref().unwrap();
     assert!(published.configs.is_empty() && published.available.is_none());
 }
@@ -1762,25 +1687,25 @@ async fn the_crossfeed_is_announced_and_its_states_follow_the_view() {
         "homeassistant/select/svolder_computer_reframe/computer_crossfeed_preset/config"
     ));
     assert_eq!(
-        published.crossfeed_state,
+        published.crossfeed_state(),
         Some(("ON", "Bauer · Chu Moy".to_string()))
     );
 
-    tx.send_replace(crossfeed_computer_view(false, "meier", None));
-    task.changed("computer_reframe");
-    task.publish_computer();
+    show(
+        &mut task,
+        &tx,
+        crossfeed_computer_view(false, "meier", None),
+    );
     assert_eq!(
-        task.computer.as_ref().unwrap().crossfeed_state,
+        task.computer.as_ref().unwrap().crossfeed_state(),
         Some(("OFF", "Custom".to_string()))
     );
 
     // A controller that no longer serves crossfeed takes its entities down, not the EQ's.
-    tx.send_replace(computer_view(false, None, 0.0));
-    task.changed("computer_reframe");
-    task.publish_computer();
+    show(&mut task, &tx, computer_view(false, None, 0.0));
     let published = task.computer.as_ref().unwrap();
     assert_eq!(published.configs.len(), 7);
-    assert_eq!(published.crossfeed_state, None);
+    assert_eq!(published.crossfeed_state(), None);
 }
 
 #[tokio::test]
@@ -1788,12 +1713,10 @@ async fn host_audio_off_clears_the_crossfeed_with_the_computer() {
     let (mut task, tx, _switch) =
         with_computer(crossfeed_computer_view(true, "bauer", None), Ok(())).await;
     task.publish_computer();
-    assert!(task.computer.as_ref().unwrap().crossfeed_state.is_some());
-    tx.send_replace(svolder_ipc::host::HostView::default());
-    task.changed("computer_reframe");
-    task.publish_computer();
+    assert!(task.computer.as_ref().unwrap().crossfeed_state().is_some());
+    show(&mut task, &tx, svolder_ipc::host::HostView::default());
     let published = task.computer.as_ref().unwrap();
-    assert!(published.configs.is_empty() && published.crossfeed_state.is_none());
+    assert!(published.configs.is_empty() && published.crossfeed_state().is_none());
 }
 
 #[tokio::test]
@@ -1803,26 +1726,14 @@ async fn crossfeed_commands_reach_the_controller_as_one_change_each() {
         Ok(()),
     )
     .await;
-    task.message(
-        "svolder/computer_reframe/computer_crossfeed/set",
-        b"ON",
-        false,
-    );
-    task.message(
-        "svolder/computer_reframe/computer_crossfeed/set",
-        b" off ",
-        false,
-    );
-    task.message(
-        "svolder/computer_reframe/computer_crossfeed_preset/set",
+    ask(&mut task, "computer_crossfeed", b"ON");
+    ask(&mut task, "computer_crossfeed", b" off ");
+    ask(
+        &mut task,
+        "computer_crossfeed_preset",
         "Bauer · Chu Moy".as_bytes(),
-        false,
     );
-    task.message(
-        "svolder/computer_reframe/computer_crossfeed_preset/set",
-        b"Linkwitz",
-        false,
-    );
+    ask(&mut task, "computer_crossfeed_preset", b"Linkwitz");
     settle(&mut task).await;
     let mut calls = crossfeed_calls(&switch);
     calls.sort();
@@ -1854,17 +1765,9 @@ async fn custom_and_unknown_crossfeed_commands_change_nothing() {
     )
     .await;
     for body in [&b"Custom"[..], b"custom", b"Bauer", b"nonsense", &[0xff]] {
-        task.message(
-            "svolder/computer_reframe/computer_crossfeed_preset/set",
-            body,
-            false,
-        );
+        ask(&mut task, "computer_crossfeed_preset", body);
     }
-    task.message(
-        "svolder/computer_reframe/computer_crossfeed/set",
-        b"toggle",
-        false,
-    );
+    ask(&mut task, "computer_crossfeed", b"toggle");
     settle(&mut task).await;
     assert!(crossfeed_calls(&switch).is_empty());
 }
@@ -1888,16 +1791,8 @@ async fn a_crossfeed_command_the_host_cannot_take_does_nothing() {
         svolder_ipc::host::HostView::default(),
     ] {
         let (mut task, _tx, switch) = with_computer(view, Ok(())).await;
-        task.message(
-            "svolder/computer_reframe/computer_crossfeed/set",
-            b"ON",
-            false,
-        );
-        task.message(
-            "svolder/computer_reframe/computer_crossfeed_preset/set",
-            b"Linkwitz",
-            false,
-        );
+        ask(&mut task, "computer_crossfeed", b"ON");
+        ask(&mut task, "computer_crossfeed_preset", b"Linkwitz");
         settle(&mut task).await;
         assert!(crossfeed_calls(&switch).is_empty());
     }
@@ -1909,11 +1804,7 @@ async fn a_crossfeed_command_the_host_cannot_take_does_nothing() {
         true,
     );
     task.config.commands = false;
-    task.message(
-        "svolder/computer_reframe/computer_crossfeed/set",
-        b"ON",
-        false,
-    );
+    ask(&mut task, "computer_crossfeed", b"ON");
     settle(&mut task).await;
     assert!(crossfeed_calls(&switch).is_empty());
 }
@@ -1926,18 +1817,14 @@ async fn a_refused_crossfeed_command_is_followed_by_the_views_state() {
     )
     .await;
     task.publish_computer();
-    task.message(
-        "svolder/computer_reframe/computer_crossfeed/set",
-        b"ON",
-        false,
-    );
+    ask(&mut task, "computer_crossfeed", b"ON");
     settle(&mut task).await;
     assert_eq!(crossfeed_calls(&switch), [(Some(true), None)]);
     // The refusal marks the computer for a publish, and the state stays the view's.
     assert!(task.computer.as_ref().unwrap().dirty);
     task.publish_computer();
     assert_eq!(
-        task.computer.as_ref().unwrap().crossfeed_state,
+        task.computer.as_ref().unwrap().crossfeed_state(),
         Some(("OFF", "Bauer · bs2b default".to_string()))
     );
 }
@@ -1978,9 +1865,7 @@ async fn a_computer_not_yet_reported_is_not_swept_before_it_is() {
         "cleared before it reported: {cleared:#?}"
     );
 
-    tx.send_replace(computer_view(true, Some("Warm"), -3.0));
-    task.changed("computer_reframe");
-    task.publish_computer();
+    show(&mut task, &tx, computer_view(true, Some("Warm"), -3.0));
     let published = task.computer.as_ref().unwrap();
     assert!(published.swept);
     assert_eq!(published.configs.len(), 7);
@@ -2164,55 +2049,36 @@ async fn the_speakers_are_announced_and_their_states_follow_the_view() {
     assert!(published.configs.contains_key(
         "homeassistant/select/svolder_computer_reframe/computer_speakers_set/config"
     ));
-    let state = published.speakers_state.clone().unwrap();
     assert_eq!(
-        (state.on, state.set.as_str()),
-        ("ON", "Set A · No room · HRTF")
+        published.speakers_state(),
+        Some(("ON", "Set A · No room · HRTF".to_string()))
     );
-    assert!(state.attributes.contains("CC-BY-4.0"));
+    let attributes = published.attributes("computer_speakers_set").unwrap();
+    assert!(attributes.contains("CC-BY-4.0"));
 
-    tx.send_replace(speakers_computer_view(false, Some("b")));
-    task.changed("computer_reframe");
-    task.publish_computer();
-    let state = task
-        .computer
-        .as_ref()
-        .unwrap()
-        .speakers_state
-        .clone()
-        .unwrap();
+    show(&mut task, &tx, speakers_computer_view(false, Some("b")));
     assert_eq!(
-        (state.on, state.set.as_str()),
-        ("OFF", "Set B · With room · BRIR")
+        task.computer.as_ref().unwrap().speakers_state(),
+        Some(("OFF", "Set B · With room · BRIR".to_string()))
     );
 
     // A controller that no longer serves the speakers takes its entities down, not the EQ's.
-    tx.send_replace(computer_view(false, None, 0.0));
-    task.changed("computer_reframe");
-    task.publish_computer();
+    show(&mut task, &tx, computer_view(false, None, 0.0));
     let published = task.computer.as_ref().unwrap();
     assert_eq!(published.configs.len(), 7);
-    assert_eq!(published.speakers_state, None);
+    assert_eq!(published.speakers_state(), None);
 }
 
 #[tokio::test]
 async fn speakers_commands_reach_the_controller_as_one_change_each() {
     let (mut task, _tx, switch) =
         with_computer(speakers_computer_view(false, Some("a")), Ok(())).await;
-    task.message(
-        "svolder/computer_reframe/computer_speakers/set",
-        b"ON",
-        false,
-    );
-    task.message(
-        "svolder/computer_reframe/computer_speakers/set",
-        b" off ",
-        false,
-    );
-    task.message(
-        "svolder/computer_reframe/computer_speakers_set/set",
+    ask(&mut task, "computer_speakers", b"ON");
+    ask(&mut task, "computer_speakers", b" off ");
+    ask(
+        &mut task,
+        "computer_speakers_set",
         " set b \u{b7} with room \u{b7} brir ".as_bytes(),
-        false,
     );
     settle(&mut task).await;
     let mut calls = speakers_calls(&switch);
@@ -2232,22 +2098,10 @@ async fn speakers_commands_the_host_cannot_take_do_nothing() {
     // ON with no set chosen, an unknown set, a payload that is no text or no switch word, a
     // controller without speakers, one whose speakers are unavailable, host audio off.
     let (mut task, _tx, switch) = with_computer(speakers_computer_view(false, None), Ok(())).await;
-    task.message(
-        "svolder/computer_reframe/computer_speakers/set",
-        b"ON",
-        false,
-    );
-    task.message(
-        "svolder/computer_reframe/computer_speakers/set",
-        b"toggle",
-        false,
-    );
+    ask(&mut task, "computer_speakers", b"ON");
+    ask(&mut task, "computer_speakers", b"toggle");
     for body in [&b"nonsense"[..], b"Set A", &[0xff]] {
-        task.message(
-            "svolder/computer_reframe/computer_speakers_set/set",
-            body,
-            false,
-        );
+        ask(&mut task, "computer_speakers_set", body);
     }
     settle(&mut task).await;
     assert!(speakers_calls(&switch).is_empty());
@@ -2266,15 +2120,11 @@ async fn speakers_commands_the_host_cannot_take_do_nothing() {
         svolder_ipc::host::HostView::default(),
     ] {
         let (mut task, _tx, switch) = with_computer(view, Ok(())).await;
-        task.message(
-            "svolder/computer_reframe/computer_speakers/set",
-            b"OFF",
-            false,
-        );
-        task.message(
-            "svolder/computer_reframe/computer_speakers_set/set",
+        ask(&mut task, "computer_speakers", b"OFF");
+        ask(
+            &mut task,
+            "computer_speakers_set",
             "Set A \u{b7} No room \u{b7} HRTF".as_bytes(),
-            false,
         );
         settle(&mut task).await;
         assert!(speakers_calls(&switch).is_empty());
@@ -2300,14 +2150,9 @@ async fn a_set_that_goes_leaves_the_select_unknown_and_the_attributes_empty() {
     let (mut task, tx, _switch) =
         with_computer(speakers_computer_view(false, Some("a")), Ok(())).await;
     task.publish_computer();
-    let state = task
-        .computer
-        .as_ref()
-        .unwrap()
-        .speakers_state
-        .clone()
-        .unwrap();
-    assert!(state.attributes_payload().contains("CC-BY-4.0"));
+    let published = task.computer.as_ref().unwrap();
+    let attributes = published.attributes("computer_speakers_set").unwrap();
+    assert!(attributes.contains("CC-BY-4.0"));
     // The chosen set is forgotten: the view keeps the choice's id away and lists only "b".
     let mut view = speakers_computer_view(false, None);
     view.eq
@@ -2318,19 +2163,14 @@ async fn a_set_that_goes_leaves_the_select_unknown_and_the_attributes_empty() {
         .unwrap()
         .sets
         .remove(0);
-    tx.send_replace(view);
-    task.changed("computer_reframe");
-    task.publish_computer();
-    let state = task
-        .computer
-        .as_ref()
-        .unwrap()
-        .speakers_state
-        .clone()
-        .unwrap();
+    show(&mut task, &tx, view);
+    let published = task.computer.as_ref().unwrap();
     assert_eq!(
-        (state.set_payload(), state.attributes_payload()),
-        ("None", "{}")
+        (
+            published.said("computer_speakers_set"),
+            published.attributes("computer_speakers_set")
+        ),
+        (Some("None"), Some("{}"))
     );
 }
 
@@ -2346,9 +2186,7 @@ async fn the_set_list_changing_announces_the_select_again_with_the_new_options()
     let mut third = speakers.sets[0].clone();
     (third.id, third.label) = ("c".into(), "Set C".into());
     speakers.sets.push(third);
-    tx.send_replace(view);
-    task.changed("computer_reframe");
-    task.publish_computer();
+    show(&mut task, &tx, view);
     let after = task.computer.as_ref().unwrap().configs[topic].clone();
     assert!(after.contains("Set C · No room · HRTF"), "{after}");
 }
@@ -2359,14 +2197,12 @@ async fn the_speakers_going_on_shows_the_crossfeed_switch_off_in_the_same_pass()
         with_computer(both_computer_view(true, false, Some("a")), Ok(())).await;
     task.publish_computer();
     let published = task.computer.as_ref().unwrap();
-    assert_eq!(published.crossfeed_state.as_ref().map(|s| s.0), Some("ON"));
-    assert_eq!(published.speakers_state.as_ref().map(|s| s.on), Some("OFF"));
-    tx.send_replace(both_computer_view(false, true, Some("a")));
-    task.changed("computer_reframe");
-    task.publish_computer();
+    assert_eq!(published.said("computer_crossfeed"), Some("ON"));
+    assert_eq!(published.said("computer_speakers"), Some("OFF"));
+    show(&mut task, &tx, both_computer_view(false, true, Some("a")));
     let published = task.computer.as_ref().unwrap();
-    assert_eq!(published.crossfeed_state.as_ref().map(|s| s.0), Some("OFF"));
-    assert_eq!(published.speakers_state.as_ref().map(|s| s.on), Some("ON"));
+    assert_eq!(published.said("computer_crossfeed"), Some("OFF"));
+    assert_eq!(published.said("computer_speakers"), Some("ON"));
 }
 
 #[tokio::test]
@@ -2374,22 +2210,13 @@ async fn a_refused_speakers_command_is_followed_by_the_views_state() {
     let (mut task, _tx, switch) =
         with_computer(speakers_computer_view(false, Some("a")), Err("no".into())).await;
     task.publish_computer();
-    task.message(
-        "svolder/computer_reframe/computer_speakers/set",
-        b"ON",
-        false,
-    );
+    ask(&mut task, "computer_speakers", b"ON");
     settle(&mut task).await;
     assert_eq!(speakers_calls(&switch), [(Some(true), None)]);
     assert!(task.computer.as_ref().unwrap().dirty);
     task.publish_computer();
     assert_eq!(
-        task.computer
-            .as_ref()
-            .unwrap()
-            .speakers_state
-            .as_ref()
-            .map(|s| s.on),
+        task.computer.as_ref().unwrap().said("computer_speakers"),
         Some("OFF")
     );
 }
@@ -2409,11 +2236,7 @@ async fn a_retained_speakers_command_and_one_with_commands_off_do_nothing() {
         true,
     );
     task.config.commands = false;
-    task.message(
-        "svolder/computer_reframe/computer_speakers/set",
-        b"ON",
-        false,
-    );
+    ask(&mut task, "computer_speakers", b"ON");
     settle(&mut task).await;
     assert!(speakers_calls(&switch).is_empty());
 }
@@ -2447,61 +2270,39 @@ async fn the_loudness_is_announced_and_its_states_follow_the_view() {
     assert!(published.configs.contains_key(
         "homeassistant/number/svolder_computer_reframe/computer_loudness_strength/config"
     ));
-    assert_eq!(published.loudness_state, Some(("ON", "35".to_string())));
+    assert_eq!(published.loudness_state(), Some(("ON", "35".to_string())));
 
-    tx.send_replace(loudness_computer_view(false, 50.0));
-    task.changed("computer_reframe");
-    task.publish_computer();
+    show(&mut task, &tx, loudness_computer_view(false, 50.0));
     assert_eq!(
-        task.computer.as_ref().unwrap().loudness_state,
+        task.computer.as_ref().unwrap().loudness_state(),
         Some(("OFF", "50".to_string()))
     );
 
     // A view without loudness takes its entities down, not the EQ's.
-    tx.send_replace(computer_view(false, None, 0.0));
-    task.changed("computer_reframe");
-    task.publish_computer();
+    show(&mut task, &tx, computer_view(false, None, 0.0));
     let published = task.computer.as_ref().unwrap();
     assert_eq!(published.configs.len(), 7);
-    assert_eq!(published.loudness_state, None);
+    assert_eq!(published.loudness_state(), None);
 }
 
 #[tokio::test]
 async fn host_audio_off_clears_the_loudness_with_the_computer() {
     let (mut task, tx, _switch) = with_computer(loudness_computer_view(true, 35.0), Ok(())).await;
     task.publish_computer();
-    assert!(task.computer.as_ref().unwrap().loudness_state.is_some());
-    tx.send_replace(svolder_ipc::host::HostView::default());
-    task.changed("computer_reframe");
-    task.publish_computer();
+    assert!(task.computer.as_ref().unwrap().loudness_state().is_some());
+    show(&mut task, &tx, svolder_ipc::host::HostView::default());
     let published = task.computer.as_ref().unwrap();
-    assert!(published.configs.is_empty() && published.loudness_state.is_none());
+    assert!(published.configs.is_empty() && published.loudness_state().is_none());
 }
 
 #[tokio::test]
 async fn loudness_commands_reach_the_controller_as_one_change_each() {
     let (mut task, _tx, switch) = with_computer(loudness_computer_view(false, 50.0), Ok(())).await;
-    task.message(
-        "svolder/computer_reframe/computer_loudness/set",
-        b"ON",
-        false,
-    );
-    task.message(
-        "svolder/computer_reframe/computer_loudness/set",
-        b" off ",
-        false,
-    );
-    task.message(
-        "svolder/computer_reframe/computer_loudness_strength/set",
-        b"35",
-        false,
-    );
+    ask(&mut task, "computer_loudness", b"ON");
+    ask(&mut task, "computer_loudness", b" off ");
+    ask(&mut task, "computer_loudness_strength", b"35");
     settle(&mut task).await;
-    task.message(
-        "svolder/computer_reframe/computer_loudness_strength/set",
-        b" 37.0 ",
-        false,
-    );
+    ask(&mut task, "computer_loudness_strength", b" 37.0 ");
     settle(&mut task).await;
     assert_eq!(
         loudness_calls(&switch),
@@ -2537,17 +2338,9 @@ async fn the_last_loudness_strength_asked_is_the_one_applied() {
 async fn bad_loudness_commands_change_nothing() {
     let (mut task, _tx, switch) = with_computer(loudness_computer_view(true, 35.0), Ok(())).await;
     for body in [&b"loud"[..], b"", b"NaN", &[0xff]] {
-        task.message(
-            "svolder/computer_reframe/computer_loudness_strength/set",
-            body,
-            false,
-        );
+        ask(&mut task, "computer_loudness_strength", body);
     }
-    task.message(
-        "svolder/computer_reframe/computer_loudness/set",
-        b"toggle",
-        false,
-    );
+    ask(&mut task, "computer_loudness", b"toggle");
     settle(&mut task).await;
     assert!(loudness_calls(&switch).is_empty());
 }
@@ -2563,16 +2356,8 @@ async fn a_loudness_command_while_loudness_cannot_follow_the_volume_still_reache
         .unwrap()
         .unavailable = Some("computer controls unavailable: x".into());
     let (mut task, _tx, switch) = with_computer(view, Ok(())).await;
-    task.message(
-        "svolder/computer_reframe/computer_loudness/set",
-        b"OFF",
-        false,
-    );
-    task.message(
-        "svolder/computer_reframe/computer_loudness_strength/set",
-        b"35",
-        false,
-    );
+    ask(&mut task, "computer_loudness", b"OFF");
+    ask(&mut task, "computer_loudness_strength", b"35");
     settle(&mut task).await;
     assert_eq!(
         loudness_calls(&switch),
@@ -2589,16 +2374,8 @@ async fn a_loudness_command_the_host_cannot_take_does_nothing() {
         svolder_ipc::host::HostView::default(),
     ] {
         let (mut task, _tx, switch) = with_computer(view, Ok(())).await;
-        task.message(
-            "svolder/computer_reframe/computer_loudness/set",
-            b"ON",
-            false,
-        );
-        task.message(
-            "svolder/computer_reframe/computer_loudness_strength/set",
-            b"35",
-            false,
-        );
+        ask(&mut task, "computer_loudness", b"ON");
+        ask(&mut task, "computer_loudness_strength", b"35");
         settle(&mut task).await;
         assert!(loudness_calls(&switch).is_empty());
     }
@@ -2614,11 +2391,7 @@ async fn a_loudness_command_the_host_cannot_take_does_nothing() {
         true,
     );
     task.config.commands = false;
-    task.message(
-        "svolder/computer_reframe/computer_loudness/set",
-        b"ON",
-        false,
-    );
+    ask(&mut task, "computer_loudness", b"ON");
     settle(&mut task).await;
     assert!(loudness_calls(&switch).is_empty());
     assert!(
@@ -2632,16 +2405,12 @@ async fn a_refused_loudness_command_is_followed_by_the_views_state() {
     let (mut task, _tx, switch) =
         with_computer(loudness_computer_view(false, 50.0), Err("no".into())).await;
     task.publish_computer();
-    task.message(
-        "svolder/computer_reframe/computer_loudness/set",
-        b"ON",
-        false,
-    );
+    ask(&mut task, "computer_loudness", b"ON");
     settle(&mut task).await;
     assert_eq!(loudness_calls(&switch), [(Some(true), None)]);
     task.publish_computer();
     assert_eq!(
-        task.computer.as_ref().unwrap().loudness_state,
+        task.computer.as_ref().unwrap().loudness_state(),
         Some(("OFF", "50".to_string()))
     );
 }
@@ -2678,46 +2447,6 @@ fn path_route(
         host_eq: false,
         stages: None,
         setup,
-    }
-}
-
-/// The config facts of a sink that lets every line through, with a filter in the sink when
-/// `filter` is set.
-fn path_setup(filter: bool) -> svolder_host::SetupFacts {
-    use svolder_host::{AlsaFacts, ClockFacts, Dither, Layout, Rates, SetupFacts, SinkOffer};
-    let stereo = Layout {
-        channels: 2,
-        positions: vec!["FL".into(), "FR".into()],
-    };
-    SetupFacts {
-        offer: Some(SinkOffer {
-            formats: vec!["S32LE".into(), "S24LE".into(), "S16LE".into()],
-            rates: Some(Rates::Range {
-                min: 44_100,
-                max: 384_000,
-            }),
-            layout: Some(stereo.clone()),
-        }),
-        clock: Some(ClockFacts {
-            rate: Some(48_000),
-            allowed_rates: vec![
-                44_100, 48_000, 88_200, 96_000, 176_400, 192_000, 352_800, 384_000,
-            ],
-            force_rate: None,
-        }),
-        sink_layout: Some(stereo.clone()),
-        stream_layout: Some(stereo),
-        dither: Some(Dither {
-            method: "none".into(),
-            noise: 0,
-        }),
-        sink_filter: Some(filter),
-        stream_filter: Some(false),
-        alsa: Some(AlsaFacts {
-            path: Some("hw:Audio".into()),
-            ..AlsaFacts::default()
-        }),
-        ..SetupFacts::default()
     }
 }
 
@@ -2787,27 +2516,30 @@ async fn with_dac_computer_at(
     (task, tx, stand)
 }
 
-/// What the computer last published for the path sensor and the config sensor, as attribute
-/// JSON.
-fn path_said(task: &BridgeTask) -> (&'static str, serde_json::Value) {
-    let said = task.computer.as_ref().unwrap().path_state.clone().unwrap();
-    (said.state, serde_json::from_str(&said.attributes).unwrap())
+/// What the computer last published for the path sensor and the config sensor (`None` for its text
+/// `None`, unknown to Home Assistant), as attribute JSON.
+fn path_said(task: &BridgeTask) -> (&str, serde_json::Value) {
+    let published = task.computer.as_ref().unwrap();
+    let attributes = published.attributes("computer_path").unwrap();
+    (
+        published.said("computer_path").unwrap(),
+        serde_json::from_str(attributes).unwrap(),
+    )
 }
 
-fn config_said(task: &BridgeTask) -> (Option<&'static str>, serde_json::Value) {
-    let said = task
-        .computer
-        .as_ref()
-        .unwrap()
-        .config_state
-        .clone()
-        .unwrap();
-    (said.state, serde_json::from_str(&said.attributes).unwrap())
+fn config_said(task: &BridgeTask) -> (Option<&str>, serde_json::Value) {
+    let published = task.computer.as_ref().unwrap();
+    let attributes = published.attributes("computer_config").unwrap();
+    let said = published.said("computer_config").unwrap();
+    (
+        Some(said).filter(|said| *said != "None"),
+        serde_json::from_str(attributes).unwrap(),
+    )
 }
 
 #[tokio::test]
 async fn an_untouched_path_to_the_dac_reads_untouched_with_a_config_that_is_off() {
-    let route = path_route("Schiit Gungnir 2", true, 48_000, Some(path_setup(false)));
+    let route = path_route("Schiit Gungnir 2", true, 48_000, Some(passing_setup()));
     let (mut task, _tx, _stand) = with_dac_computer(path_view(Some(route)), None).await;
     task.publish_computer();
     let (state, attributes) = path_said(&task);
@@ -2842,7 +2574,15 @@ async fn an_untouched_path_to_the_dac_reads_untouched_with_a_config_that_is_off(
 #[tokio::test]
 async fn a_changed_path_and_a_failing_config_line_read_changed_and_on() {
     // The player's stream is 44.1 kHz into a 48 kHz sink: resampled. A filter sits in the sink.
-    let route = path_route("Schiit Gungnir 2", true, 44_100, Some(path_setup(true)));
+    let route = path_route(
+        "Schiit Gungnir 2",
+        true,
+        44_100,
+        Some(svolder_host::SetupFacts {
+            sink_filter: Some(true),
+            ..passing_setup()
+        }),
+    );
     let (mut task, _tx, _stand) = with_dac_computer(path_view(Some(route)), None).await;
     task.publish_computer();
     let (state, attributes) = path_said(&task);
@@ -2864,7 +2604,7 @@ async fn a_changed_path_and_a_failing_config_line_read_changed_and_on() {
 
 #[tokio::test]
 async fn a_sink_that_is_no_configured_dac_reads_not_this_dac_and_names_the_sink() {
-    let route = path_route("DELL S2721QS", false, 48_000, Some(path_setup(false)));
+    let route = path_route("DELL S2721QS", false, 48_000, Some(passing_setup()));
     let (mut task, _tx, _stand) = with_dac_computer(path_view(Some(route)), None).await;
     task.publish_computer();
     let (state, attributes) = path_said(&task);
@@ -2895,14 +2635,11 @@ async fn an_unread_route_or_config_is_unknown_never_clean() {
     assert_eq!(config_said(&task).0, None);
 
     // A route whose config was not sent (an older daemon): the path is judged, the config is not.
-    tx.send_replace(path_view(Some(path_route(
-        "Schiit Gungnir 2",
-        true,
-        48_000,
-        None,
-    ))));
-    task.changed("computer_reframe");
-    task.publish_computer();
+    show(
+        &mut task,
+        &tx,
+        path_view(Some(path_route("Schiit Gungnir 2", true, 48_000, None))),
+    );
     assert_eq!(path_said(&task).0, "untouched");
     let (problem, attributes) = config_said(&task);
     assert_eq!(problem, None);
@@ -2914,7 +2651,7 @@ async fn an_unread_route_or_config_is_unknown_never_clean() {
 
 #[tokio::test]
 async fn the_path_follows_the_route_and_the_dac_and_goes_with_the_computer() {
-    let route = path_route("Schiit Gungnir 2", true, 48_000, Some(path_setup(false)));
+    let route = path_route("Schiit Gungnir 2", true, 48_000, Some(passing_setup()));
     let (mut task, tx, stand) = with_dac_computer(path_view(Some(route.clone())), None).await;
     task.publish_computer();
     assert_eq!(path_said(&task).0, "untouched");
@@ -2944,11 +2681,10 @@ async fn the_path_follows_the_route_and_the_dac_and_goes_with_the_computer() {
     assert_eq!(path_said(&task).0, "changed");
 
     // Host audio off: both entities and their states are taken down with the computer.
-    tx.send_replace(svolder_ipc::host::HostView::default());
-    task.changed("computer_reframe");
-    task.publish_computer();
+    show(&mut task, &tx, svolder_ipc::host::HostView::default());
     let published = task.computer.as_ref().unwrap();
-    assert!(published.path_state.is_none() && published.config_state.is_none());
+    assert!(published.said("computer_path").is_none());
+    assert!(published.said("computer_config").is_none());
     assert!(published.configs.is_empty());
 }
 
@@ -2957,7 +2693,7 @@ async fn the_slow_hold_is_kept_while_connected_and_published_and_dropped_otherwi
     use crate::host::{HostMode, HostService};
     use svolder_ipc::config::HostConfig;
     let service = HostService::start(&HostConfig::default(), HostMode::Off);
-    let route = path_route("Schiit Gungnir 2", true, 48_000, Some(path_setup(false)));
+    let route = path_route("Schiit Gungnir 2", true, 48_000, Some(passing_setup()));
     let (mut task, tx, _stand) =
         with_dac_computer(path_view(Some(route)), Some(service.slow_holds())).await;
     task.publish_computer();
@@ -2984,19 +2720,14 @@ async fn the_slow_hold_is_kept_while_connected_and_published_and_dropped_otherwi
     task.publish_computer();
     assert_eq!(service.slow_count(), 1);
 
-    tx.send_replace(svolder_ipc::host::HostView::default());
-    task.changed("computer_reframe");
-    task.publish_computer();
+    show(&mut task, &tx, svolder_ipc::host::HostView::default());
     assert_eq!(service.slow_count(), 0, "nothing published, nothing held");
 
-    tx.send_replace(path_view(Some(path_route(
-        "Schiit Gungnir 2",
-        true,
-        48_000,
-        None,
-    ))));
-    task.changed("computer_reframe");
-    task.publish_computer();
+    show(
+        &mut task,
+        &tx,
+        path_view(Some(path_route("Schiit Gungnir 2", true, 48_000, None))),
+    );
     assert_eq!(service.slow_count(), 1);
     task.computer_farewell();
     assert_eq!(service.slow_count(), 0, "a stop lets go");
@@ -3009,7 +2740,7 @@ async fn the_slow_hold_is_kept_while_connected_and_published_and_dropped_otherwi
 async fn a_config_that_stops_being_judged_sends_the_unknown_payload() {
     let broker = broker::TestBroker::start();
     let mut watcher = broker::Watcher::connect(broker.port, &["svolder/computer_reframe/#"]).await;
-    let route = path_route("Schiit Gungnir 2", true, 48_000, Some(path_setup(false)));
+    let route = path_route("Schiit Gungnir 2", true, 48_000, Some(passing_setup()));
     let (mut task, tx, _stand) =
         with_dac_computer_at(broker.port, path_view(Some(route)), None).await;
     task.publish_computer();
@@ -3018,14 +2749,16 @@ async fn a_config_that_stops_being_judged_sends_the_unknown_payload() {
         .wait_for_each(&[(topic, "OFF")], Duration::from_secs(5))
         .await;
     // The sink becomes one that is no configured DAC.
-    tx.send_replace(path_view(Some(path_route(
-        "DELL S2721QS",
-        false,
-        48_000,
-        Some(path_setup(false)),
-    ))));
-    task.changed("computer_reframe");
-    task.publish_computer();
+    show(
+        &mut task,
+        &tx,
+        path_view(Some(path_route(
+            "DELL S2721QS",
+            false,
+            48_000,
+            Some(passing_setup()),
+        ))),
+    );
     let seen = watcher
         .wait_for_each(&[(topic, "None")], Duration::from_secs(5))
         .await;
@@ -3044,7 +2777,7 @@ async fn the_slow_hold_is_kept_with_discovery_off_too() {
     use crate::host::{HostMode, HostService};
     use svolder_ipc::config::HostConfig;
     let service = HostService::start(&HostConfig::default(), HostMode::Off);
-    let route = path_route("Schiit Gungnir 2", true, 48_000, Some(path_setup(false)));
+    let route = path_route("Schiit Gungnir 2", true, 48_000, Some(passing_setup()));
     let (mut task, _tx, _stand) =
         with_dac_computer(path_view(Some(route)), Some(service.slow_holds())).await;
     task.config.discovery_prefix = String::new();
@@ -3057,7 +2790,7 @@ async fn the_slow_hold_is_kept_with_discovery_off_too() {
 
 #[tokio::test]
 async fn forgetting_the_dac_marks_the_computer_for_a_new_judgement() {
-    let route = path_route("Schiit Gungnir 2", true, 48_000, Some(path_setup(false)));
+    let route = path_route("Schiit Gungnir 2", true, 48_000, Some(passing_setup()));
     let (mut task, _tx, _stand) = with_dac_computer(path_view(Some(route)), None).await;
     task.publish_computer();
     assert_eq!(path_said(&task).1["dac"], "Gungnir 2");
@@ -3070,8 +2803,8 @@ async fn forgetting_the_dac_marks_the_computer_for_a_new_judgement() {
     assert!(attributes["dac"].is_null());
 }
 
-/// Every discovery topic the releases before per-computer ids announced for the computer, both
-/// component kinds, written out from their code (unit `computer`).
+/// Every discovery topic a broker may still hold for the computer under the unit `computer`, both
+/// component kinds, written out by hand.
 #[cfg(feature = "broker-tests")]
 fn old_computer_topics() -> Vec<String> {
     let at = |component: &str, key: &str| {
@@ -3098,8 +2831,8 @@ fn old_computer_topics() -> Vec<String> {
     ]
 }
 
-/// The retained availability, state and attributes topics the earlier releases kept under the
-/// unit `computer`, written out from their code.
+/// The retained availability, state and attributes topics a broker may still hold under the unit
+/// `computer`, written out by hand.
 #[cfg(feature = "broker-tests")]
 fn old_computer_state_topics() -> Vec<String> {
     [
@@ -3165,8 +2898,8 @@ async fn a_device_is_announced_after_the_wait_when_the_computer_never_reports() 
     assert!(!task.devices[UNIT].configs.is_empty());
 }
 
-/// The first publish of a bridge clears the old `This computer` discovery topics, exactly the
-/// list the earlier releases announced, and none of the named computer's own.
+/// The first publish of a bridge clears the discovery topics under the unit `computer`, exactly
+/// that list, and none of the named computer's own.
 #[cfg(feature = "broker-tests")]
 #[tokio::test]
 async fn the_first_start_clears_the_old_this_computer_topics() {
@@ -3365,8 +3098,8 @@ async fn commands_off_announce_a_sensor_and_no_text_and_take_no_command() {
         keys,
         ["homeassistant/sensor/svolder_computer_reframe/scene/config"]
     );
-    task.message("svolder/computer_reframe/scene/set", b"Desk", false);
-    task.message("svolder/computer_reframe/scene_save/set", b"Quiet", false);
+    ask(&mut task, "scene", b"Desk");
+    ask(&mut task, "scene_save", b"Quiet");
     settle(&mut task).await;
     assert!(scene_ops(&desk).is_empty());
 }
@@ -3435,7 +3168,7 @@ async fn choosing_a_scene_recalls_it_once_and_keeps_the_answer_as_the_outcome() 
     let (mut task, _tx, desk, switch) =
         with_scenes(true, scenes_view(&["Late night", "Movie"], None, true)).await;
     *desk.answer.lock().unwrap() = scene_done("Movie", PartStatus::Partial);
-    task.message("svolder/computer_reframe/scene/set", b" movie ", false);
+    ask(&mut task, "scene", b" movie ");
     settle(&mut task).await;
     task.flush();
     assert_eq!(
@@ -3461,12 +3194,12 @@ async fn choosing_a_scene_recalls_it_once_and_keeps_the_answer_as_the_outcome() 
 async fn custom_an_unknown_name_a_bad_payload_and_a_retained_command_recall_nothing() {
     let (mut task, _tx, desk, _switch) =
         with_scenes(true, scenes_view(&["Movie"], None, true)).await;
-    task.message("svolder/computer_reframe/scene/set", b"custom", false);
-    task.message("svolder/computer_reframe/scene/set", b"Party", false);
-    task.message("svolder/computer_reframe/scene/set", &[0xff], false);
+    ask(&mut task, "scene", b"custom");
+    ask(&mut task, "scene", b"Party");
+    ask(&mut task, "scene", &[0xff]);
     task.message("svolder/computer_reframe/scene/set", b"Movie", true);
     task.message("svolder/computer_reframe/scene_save/set", b"Quiet", true);
-    task.message("svolder/computer_reframe/scene_save/set", b"   ", false);
+    ask(&mut task, "scene_save", b"   ");
     settle(&mut task).await;
     assert!(scene_ops(&desk).is_empty(), "{:?}", scene_ops(&desk));
 }
@@ -3480,11 +3213,7 @@ async fn a_typed_name_saves_without_force_and_a_refusal_goes_in_saved_in_the_dae
         name: "Quiet".into(),
         outcome: Vec::new(),
     };
-    task.message(
-        "svolder/computer_reframe/scene_save/set",
-        b"  Quiet ",
-        false,
-    );
+    ask(&mut task, "scene_save", b"  Quiet ");
     settle(&mut task).await;
     task.flush();
     assert_eq!(
@@ -3496,7 +3225,7 @@ async fn a_typed_name_saves_without_force_and_a_refusal_goes_in_saved_in_the_dae
         message: "a scene named Movie exists".into(),
         reason: Some(Reason::Taken),
     };
-    task.message("svolder/computer_reframe/scene_save/set", b"Movie", false);
+    ask(&mut task, "scene_save", b"Movie");
     settle(&mut task).await;
     task.flush();
     assert_eq!(
@@ -3529,7 +3258,7 @@ async fn a_recall_the_daemon_asks_about_or_refuses_is_an_outcome_with_its_words_
         name: "Movie".into(),
         devices: vec!["Desk".into()],
     };
-    task.message("svolder/computer_reframe/scene/set", b"Movie", false);
+    ask(&mut task, "scene", b"Movie");
     settle(&mut task).await;
     task.flush();
     assert_eq!(
@@ -3541,7 +3270,7 @@ async fn a_recall_the_daemon_asks_about_or_refuses_is_an_outcome_with_its_words_
         message: "busy".into(),
         reason: Some(Reason::Busy),
     };
-    task.message("svolder/computer_reframe/scene/set", b"Movie", false);
+    ask(&mut task, "scene", b"Movie");
     settle(&mut task).await;
     task.flush();
     assert_eq!(scene_ops(&desk).len(), 2);
@@ -3619,7 +3348,7 @@ async fn no_path_of_this_machine_reaches_the_broker() {
             ],
         }],
     };
-    task.message("svolder/computer_reframe/scene/set", b"Movie", false);
+    ask(&mut task, "scene", b"Movie");
     settle(&mut task).await;
     task.flush();
     let attributes = attributes_of(&task);
@@ -3633,7 +3362,7 @@ async fn no_path_of_this_machine_reaches_the_broker() {
     assert!(!attributes.to_string().contains("/home"), "{attributes}");
     // A name with a slash in it is no path.
     *desk.answer.lock().unwrap() = refusal("no scene named \"a/b\"", Some(Reason::Missing));
-    task.message("svolder/computer_reframe/scene/set", b"a/b", false);
+    ask(&mut task, "scene", b"a/b");
     settle(&mut task).await;
     task.flush();
     assert_eq!(
@@ -3652,7 +3381,7 @@ async fn a_repeated_answer_is_a_new_payload_with_a_higher_seq() {
     let mut seen = Vec::new();
     for _ in 0..2 {
         *desk.answer.lock().unwrap() = scene_done("Movie", PartStatus::Done);
-        task.message("svolder/computer_reframe/scene/set", b"Movie", false);
+        ask(&mut task, "scene", b"Movie");
         settle(&mut task).await;
         task.flush();
         let a = attributes_of(&task);
@@ -3667,7 +3396,7 @@ async fn a_repeated_answer_is_a_new_payload_with_a_higher_seq() {
             message: "a scene named Movie exists".into(),
             reason: Some(Reason::Taken),
         };
-        task.message("svolder/computer_reframe/scene_save/set", b"Movie", false);
+        ask(&mut task, "scene_save", b"Movie");
         settle(&mut task).await;
         task.flush();
         let a = attributes_of(&task);
@@ -3749,41 +3478,33 @@ async fn the_bypass_and_levels_are_announced_and_their_states_follow_the_view() 
             "homeassistant/sensor/svolder_computer_reframe/computer_level_chain/config"
         )
     );
-    assert_eq!(published.bypass_state, Some("OFF"));
+    assert_eq!(published.bypass_state(), Some("OFF"));
     assert_eq!(
-        published.levels_state,
+        published.levels_state(),
         Some(["-14.8".to_string(), "-7.8".to_string(), "-7.0".to_string()])
     );
 
     tokio::time::advance(METERS_EVERY).await;
-    tx.send_replace(bypass_computer_view(true, -7.6));
-    task.changed("computer_reframe");
-    task.publish_computer();
+    show(&mut task, &tx, bypass_computer_view(true, -7.6));
     let published = task.computer.as_ref().unwrap();
-    assert_eq!(published.bypass_state, Some("ON"));
-    assert_eq!(published.levels_state.as_ref().unwrap()[0], "-7.6");
+    assert_eq!(published.bypass_state(), Some("ON"));
+    assert_eq!(published.levels_state().unwrap()[0], "-7.6");
 
     // A view without the fields takes its entities down, not the EQ's.
-    tx.send_replace(computer_view(false, None, 0.0));
-    task.changed("computer_reframe");
-    task.publish_computer();
+    show(&mut task, &tx, computer_view(false, None, 0.0));
     let published = task.computer.as_ref().unwrap();
     assert_eq!(published.configs.len(), 7);
     assert_eq!(
-        (&published.bypass_state, &published.levels_state),
-        (&None, &None)
+        (published.bypass_state(), published.levels_state()),
+        (None, None)
     );
 
     // Host audio off takes the whole computer down, the new states with it.
-    tx.send_replace(bypass_computer_view(true, -7.6));
-    task.changed("computer_reframe");
-    task.publish_computer();
-    tx.send_replace(svolder_ipc::host::HostView::default());
-    task.changed("computer_reframe");
-    task.publish_computer();
+    show(&mut task, &tx, bypass_computer_view(true, -7.6));
+    show(&mut task, &tx, svolder_ipc::host::HostView::default());
     let published = task.computer.as_ref().unwrap();
     assert!(published.configs.is_empty());
-    assert!(published.bypass_state.is_none() && published.levels_state.is_none());
+    assert!(published.bypass_state().is_none() && published.levels_state().is_none());
 }
 
 /// The Chain level sensor carries the daemon's words as its attributes; a change of the words
@@ -3804,9 +3525,8 @@ async fn the_chain_levels_words_are_attributes_that_follow_the_view() {
         task.computer
             .as_ref()
             .unwrap()
-            .levels_attributes
-            .clone()
-            .map(|text| serde_json::from_str::<serde_json::Value>(&text).unwrap())
+            .attributes("computer_level_chain")
+            .map(|text| serde_json::from_str::<serde_json::Value>(text).unwrap())
     };
     let first = attributes(&task).expect("published");
     assert_eq!(first["words"], "climbing to 0.0 dB");
@@ -3819,16 +3539,12 @@ async fn the_chain_levels_words_are_attributes_that_follow_the_view() {
 
     tokio::time::advance(METERS_EVERY).await;
     words(&mut view, "pass-through, untouched", true);
-    tx.send_replace(view);
-    task.changed("computer_reframe");
-    task.publish_computer();
+    show(&mut task, &tx, view);
     let second = attributes(&task).unwrap();
     assert_eq!(second["words"], "pass-through, untouched");
     assert_eq!(second["untouched"], true);
 
-    tx.send_replace(computer_view(false, None, 0.0));
-    task.changed("computer_reframe");
-    task.publish_computer();
+    show(&mut task, &tx, computer_view(false, None, 0.0));
     assert_eq!(attributes(&task), None);
 }
 
@@ -3858,13 +3574,13 @@ async fn a_bypass_command_the_host_cannot_take_does_nothing() {
         svolder_ipc::host::HostView::default(),
     ] {
         let (mut task, _tx, switch) = with_computer(view, Ok(())).await;
-        task.message("svolder/computer_reframe/computer_bypass/set", b"ON", false);
+        ask(&mut task, "computer_bypass", b"ON");
         settle(&mut task).await;
         assert!(bypass_calls(&switch).is_empty());
     }
     let (mut task, _tx, switch) = with_computer(bypass_computer_view(false, 0.0), Ok(())).await;
     task.config.commands = false;
-    task.message("svolder/computer_reframe/computer_bypass/set", b"ON", false);
+    ask(&mut task, "computer_bypass", b"ON");
     settle(&mut task).await;
     assert!(bypass_calls(&switch).is_empty());
 }
@@ -3877,14 +3593,14 @@ async fn a_refused_bypass_marks_the_computer_and_the_state_stays_the_views() {
     )
     .await;
     task.publish_computer();
-    task.message("svolder/computer_reframe/computer_bypass/set", b"ON", false);
+    ask(&mut task, "computer_bypass", b"ON");
     settle(&mut task).await;
     assert_eq!(bypass_calls(&switch), [true]);
     // The refusal marks the computer for a publish, and the switch keeps saying what the view
     // says: the refusal changed nothing.
     assert!(task.computer.as_ref().unwrap().dirty);
     task.publish_computer();
-    assert_eq!(task.computer.as_ref().unwrap().bypass_state, Some("OFF"));
+    assert_eq!(task.computer.as_ref().unwrap().bypass_state(), Some("OFF"));
 }
 
 /// A climb moves the chain level every tick: the level goes out at once the first time, then at
@@ -3893,23 +3609,18 @@ async fn a_refused_bypass_marks_the_computer_and_the_state_stays_the_views() {
 async fn a_burst_of_level_changes_is_one_publish_and_then_the_last_value() {
     let (mut task, tx, _switch) = with_computer(bypass_computer_view(false, -14.8), Ok(())).await;
     task.publish_computer();
-    let chain = |task: &BridgeTask| {
-        task.computer
-            .as_ref()
-            .unwrap()
-            .levels_state
-            .clone()
-            .unwrap()[0]
-            .clone()
-    };
+    let chain =
+        |task: &BridgeTask| task.computer.as_ref().unwrap().levels_state().unwrap()[0].clone();
     assert_eq!(chain(&task), "-14.8");
     let first = tokio::time::Instant::now();
     // Nine ticks of 50 ms, each a new level: none is published.
     for tick in 1..=9 {
         tokio::time::advance(Duration::from_millis(50)).await;
-        tx.send_replace(bypass_computer_view(false, -14.8 + 0.32 * f64::from(tick)));
-        task.changed("computer_reframe");
-        task.publish_computer();
+        show(
+            &mut task,
+            &tx,
+            bypass_computer_view(false, -14.8 + 0.32 * f64::from(tick)),
+        );
         assert_eq!(chain(&task), "-14.8", "tick {tick} was published");
         assert!(
             task.computer.as_ref().unwrap().dirty,
@@ -3931,9 +3642,7 @@ async fn a_burst_of_level_changes_is_one_publish_and_then_the_last_value() {
     task.publish_computer();
     assert!(!task.computer.as_ref().unwrap().dirty);
     tokio::time::advance(Duration::from_millis(50)).await;
-    tx.send_replace(bypass_computer_view(false, -10.0));
-    task.changed("computer_reframe");
-    task.publish_computer();
+    show(&mut task, &tx, bypass_computer_view(false, -10.0));
     assert_eq!(chain(&task), "-11.9");
 }
 
@@ -3960,9 +3669,7 @@ async fn a_level_is_published_once_per_change() {
         .await;
 
     // Only the chain level moves; it goes out when the hold on levels ends.
-    tx.send_replace(bypass_computer_view(false, -12.3));
-    task.changed("computer_reframe");
-    task.publish_computer();
+    show(&mut task, &tx, bypass_computer_view(false, -12.3));
     tokio::time::sleep(METERS_EVERY).await;
     task.flush();
     watcher
@@ -3990,9 +3697,9 @@ async fn a_level_is_published_once_per_change() {
 async fn an_oversized_command_reaches_nothing() {
     let (mut task, _tx, desk, switch) = with_scenes(true, scenes_view(&["Desk"], None, true)).await;
     let huge = vec![0x01_u8; 50_000];
-    task.message("svolder/computer_reframe/scene_save/set", &huge, false);
-    task.message("svolder/computer_reframe/scene/set", &huge, false);
-    task.message("svolder/computer_reframe/computer_eq/set", &huge, false);
+    ask(&mut task, "scene_save", &huge);
+    ask(&mut task, "scene", &huge);
+    ask(&mut task, "computer_eq", &huge);
     settle(&mut task).await;
     assert!(scene_ops(&desk).is_empty());
     assert!(computer_calls(&switch).is_empty());
@@ -4005,17 +3712,9 @@ async fn a_refused_long_name_is_published_back_cut() {
         with_scenes(true, scenes_view(&["Desk"], None, true)).await;
     *desk.answer.lock().unwrap() = Response::error(CODE_LINK, "too long");
     let long = "\u{1}".repeat(COMMAND_MAX);
-    task.message(
-        "svolder/computer_reframe/scene_save/set",
-        format!("a{long}").as_bytes(),
-        false,
-    );
+    ask(&mut task, "scene_save", format!("a{long}").as_bytes());
     settle(&mut task).await;
-    task.message(
-        "svolder/computer_reframe/scene_save/set",
-        "n".repeat(200).as_bytes(),
-        false,
-    );
+    ask(&mut task, "scene_save", "n".repeat(200).as_bytes());
     settle(&mut task).await;
     task.flush();
     let name = attributes_of(&task)["saved"]["name"]
@@ -4274,7 +3973,7 @@ async fn a_computer_command_from_home_assistant_is_not_applied_after_a_later_one
     task.message(eq, b"ON", false);
     let other = {
         let switch = switch.clone();
-        ask_elsewhere(async move { crate::host::EqSwitch::set_on(&*switch, false).await }).await
+        ask_elsewhere(async move { switch.change(HostEqOp::Mode { on: false }).await }).await
     };
     line.open_all();
     settle(&mut task).await;
@@ -4349,41 +4048,17 @@ struct Broken {
     later: bool,
 }
 
-impl Broken {
-    async fn change(&self) -> Result<(), String> {
+#[async_trait::async_trait]
+impl crate::host::EqSwitch for Broken {
+    async fn change(&self, _: HostEqOp) -> Result<(), String> {
         if self.later {
             tokio::task::yield_now().await;
         }
         panic!("a broken switch");
     }
-}
 
-#[async_trait::async_trait]
-impl crate::host::EqSwitch for Broken {
-    async fn set_on(&self, _: bool) -> Result<(), String> {
-        self.change().await
-    }
-    async fn crossfeed(&self, _: Option<bool>, _: Option<(String, String)>) -> Result<(), String> {
-        self.change().await
-    }
-    async fn speakers(&self, _: Option<bool>, _: Option<String>) -> Result<(), String> {
-        self.change().await
-    }
-    async fn loudness(&self, _: Option<bool>, _: Option<f64>) -> Result<(), String> {
-        self.change().await
-    }
-    async fn bypass(&self, _: bool) -> Result<(), String> {
-        self.change().await
-    }
-    async fn tube(&self, _: svolder_ipc::TubeChange) -> Result<(), String> {
-        self.change().await
-    }
-    async fn slide(
-        &self,
-        _: svolder_ipc::HostEqOp,
-        _: crate::host::Overtaken,
-    ) -> Option<Result<(), String>> {
-        Some(self.change().await)
+    async fn slide(&self, op: HostEqOp, _: crate::host::Overtaken) -> Option<Result<(), String>> {
+        Some(self.change(op).await)
     }
 }
 

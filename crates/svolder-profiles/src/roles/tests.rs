@@ -257,6 +257,44 @@ fn a_lowering_is_never_above_the_reading_less_its_step() {
     assert_eq!(next_step(Some((98, true)), 100, -1, VOLUME_RANGE), 97);
 }
 
+/// Two steps up close together are a key held down, which is followed two steps ahead of the level at
+/// most; a hand's presses, further apart, and the first of any are not.
+#[test]
+fn a_held_key_is_followed_two_steps_ahead_at_most() {
+    let ms = |ms| Some(Duration::from_millis(ms));
+    for (since, ends, step, held) in [
+        (ms(30), 50, 1, false),
+        (ms(30), 51, 1, false),
+        (ms(30), 52, 1, true),
+        (ms(79), 90, 1, true),
+        (ms(80), 90, 1, false),
+        (None, 90, 1, false),
+        (ms(30), 53, 3, false),
+        (ms(30), 54, 3, true),
+        (ms(30), 40, 1, false),
+    ] {
+        let said = format!("{since:?}, {ends}, {step}");
+        assert_eq!(held_ahead(since, (50, ends), step), held, "{said}");
+    }
+}
+
+/// A step goes from where the level ends, but one down with more than two such steps of the way up to
+/// go from where it stands.
+#[test]
+fn a_step_down_ends_a_long_way_up() {
+    for (ends, delta, from) in [
+        (52, -1, 52),
+        (53, -1, 50),
+        (56, -3, 56),
+        (57, -3, 50),
+        (40, -1, 40),
+        (90, 1, 90),
+        (40, 1, 40),
+    ] {
+        assert_eq!(step_from((50, ends), delta), from, "{ends}, {delta}");
+    }
+}
+
 #[test]
 fn a_step_stays_inside_the_range() {
     assert_eq!(next_step(None, 127, 1, VOLUME_RANGE), 127);

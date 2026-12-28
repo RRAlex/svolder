@@ -1,14 +1,14 @@
 /* SPDX-FileCopyrightText: 2026 the svolder authors */
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-// Node harness for Void Garden's grid and data worlds (0.43.0 task 2.8: themes/voidgarden/worlds/{grid,data}.js,
+// Node harness for Void Garden's grid and data worlds (themes/voidgarden/worlds/{grid,data}.js,
 // the dissolve and glyph-rise moves of vj/journey.js, the `grid:` and `data:` words of debug.js): each seed picks a
 // style (all of them over 200 seeds), the land's height is squashed in one function the terrain and the hooks
 // share (and put back on dispose), the hooks are real TSL nodes set once and the same each build, the dissolve and
 // the rise are 1 for a still and ease over a journey's second half, the camera's moves are smooth bumps (no step
 // over 2 u in a 30th of a second, nothing at both ends), the columns are one instanced draw freed with the world
 // and gated by `wfx`, their place is the lattice's function of the depth (always ahead, off the flight line), the
-// marks atlas is reused (no second atlas), a ring of the kick follows the music (Calm halves it, Still and
-// reduced stop it), nothing in the step allocates. Run: node voidgarden-world-griddata.mjs [part of a case's name]
+// marks atlas is reused (no second atlas), a ring of the kick follows the music (Calm halves it, Still
+// stops it), nothing in the step allocates. Run: node voidgarden-world-griddata.mjs [part of a case's name]
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
@@ -25,19 +25,13 @@ import { shading } from '../../../bins/svolderd/web/themes/voidgarden/layers/sky
 import { ATLAS, CHARS } from '../../../bins/svolderd/web/themes/voidgarden/layers/marks-plan.js';
 import { createRig } from '../../../bins/svolderd/web/themes/voidgarden/motion.js';
 import { debugOf } from '../../../bins/svolderd/web/themes/voidgarden/debug.js';
+import { cases, n } from './tally.mjs';
 
 const WEB = '../../../bins/svolderd/web/themes/voidgarden/';
 const T = await import(`${WEB}vendor/three.webgpu.js`);
 const S = await import(`${WEB}vendor/three.tsl.js`);
 
-let n = 0;
-const only = process.argv[2];
-const ok = (name, fn) => {
-  if (only && !name.includes(only)) return;
-  fn();
-  n++;
-  console.log('ok', name);
-};
+const { ok } = cases(process.argv[2]);
 const src = (f) => readFileSync(new URL(`${WEB}worlds/${f}`, import.meta.url), 'utf8');
 
 /** A context the modules build in: real three nodes, a spy scene, the land's own nodes (its lattice), a mirror. */
@@ -146,7 +140,7 @@ ok('the_hooks_are_real_nodes_set_once_and_the_same_each_build', () => {
     assert.ok(lit.isNode, 'the colour hook returns a node');
     // the data world's colour hook is its fill's pair on show (the visit's first pair, made once for the pair): the same
     // function for the same pair, which another seed may start on or not
-    // 0.44.0 4.5 hook: data's colour hook is its first pair's, so another seed that starts on the same pair is looked for
+    // data's colour hook is its first pair's, so another seed that starts on the same pair is looked for
     let other = 9;
     if (kind === 'data') {
       const first = ctx.fill.initialPair('data', 7);
@@ -159,8 +153,8 @@ ok('the_hooks_are_real_nodes_set_once_and_the_same_each_build', () => {
     }
     rt.build(other);
     assert.equal(ctx.world.vertex, vertex, 'the same function for another seed');
-    // 0.44.0 4.4 hook: the grid's colour hook is one per pair of fill surfaces (a seed's first run), so seed 7 again;
-    // 0.44.0 4.5 hook: data's is its first pair's, so the seed above starts on the same pair
+    // the grid's colour hook is one per pair of fill surfaces (a seed's first run), so seed 7 again;
+    // data's is its first pair's, so the seed above starts on the same pair
     if (kind === 'grid') {
       rt.build(7);
       assert.equal(ctx.world.colour, colour, 'the same pair, the same function');
@@ -413,11 +407,11 @@ ok('the_ring_of_the_kick_follows_the_music_calm_halves_it_still_and_reduced_stop
   assert.equal(pulseOf(5, 1), 0.45);
   assert.equal(pulseOf(4, 0.5), 0.5);
   assert.equal(pulseOf(4, 0), 0);
-  const read = (level, { wfx = true, reduced = false, beat = 8, steps = 6, cues = {} } = {}) => {
+  const read = (level, { wfx = true, dark = false, beat = 8, steps = 6, cues = {} } = {}) => {
     const ctx = fakeCtx();
     const g = walk(createGrid(), ctx, 7);
     const vj = { level, journey: { kind: null } };
-    const u = { light: reduced ? 0 : 1 };
+    const u = { light: dark ? 0 : 1 };
     const ts = level === 1 ? 1 : 0.5;
     g.update(ctx, frame({ ts, vj, u, wfx }));
     g.update(ctx, frame({ events: [{ type: 'beat', beat }], ts, vj, u, wfx, cues }));
@@ -432,7 +426,7 @@ ok('the_ring_of_the_kick_follows_the_music_calm_halves_it_still_and_reduced_stop
   assert.ok(Math.abs(calm.flow - full.flow * 0.5) < 1e-9, 'and the swell flows half as fast');
   const weak = read(1, { beat: 9 });
   assert.ok(weak.pulse.w < full.pulse.w * 0.6, 'an offbeat sends less');
-  for (const [name, got] of [['Still', read(0)], ['reduced motion', read(0, { reduced: true })], ['reduced at Full', read(1, { reduced: true })]]) {
+  for (const [name, got] of [['Still', read(0)], ['Still with no light', read(0, { dark: true })], ['no light at Full', read(1, { dark: true })]]) {
     assert.equal(got.pulse.w, 0, `${name}: no ring`);
     assert.equal(got.pulse.z, 0, `${name}: no ring travel`);
     assert.equal(got.flow, 0, `${name}: the swell stands still`);

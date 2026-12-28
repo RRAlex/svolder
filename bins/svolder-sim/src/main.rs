@@ -9,6 +9,7 @@
 //! - [`peripheral`]: the BlueZ side: the GATT service, the advertisement and the run loop.
 
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use clap::{Parser, ValueEnum};
 use svolder_fake::FakeDevice;
@@ -97,6 +98,14 @@ struct Args {
     /// every control. Without it the simulator is silent only on a repeated tone-control mode.
     #[arg(long)]
     quiet_same: bool,
+    /// Have the volume walk to the level written, a step each time this many milliseconds pass,
+    /// and report each. 0 is a device that is there at once.
+    #[arg(long, value_name = "MS", default_value_t = 0)]
+    walk_ms: u64,
+    /// Ignore a value written within this many milliseconds of the last echo, the report of a step
+    /// on the way being one. 0 ignores nothing.
+    #[arg(long, value_name = "MS", default_value_t = 0)]
+    deaf_ms: u64,
     /// Accept every pairing request a central makes (Just Works), as a Forkbeard device does
     /// when a phone asks to bond. The agent is bluetoothd's default while this runs, so it
     /// answers for every adapter on the host.
@@ -118,8 +127,8 @@ struct Args {
     sample_rate: Option<u32>,
 }
 
-/// The fake device the flags describe: its faults, and how it reports a Loki Max's bands and its
-/// recalls.
+/// The fake device the flags describe: its faults, how it takes what is written to it, and how it
+/// reports a Loki Max's bands and its recalls.
 fn seed_device(
     args: &Args,
     profile: &svolder_profiles::Profile,
@@ -130,6 +139,8 @@ fn seed_device(
         .report_aliases(args.loki_reports == LokiReports::Short)
         .silent_recall(args.silent_recall)
         .quiet_same(args.quiet_same)
+        .walk(Duration::from_millis(args.walk_ms))
+        .deaf(Duration::from_millis(args.deaf_ms))
         // The official app answers every report of the mode with a write of it.
         .quiet_mode(true);
     if args.faults {
@@ -299,6 +310,37 @@ mod tests {
             FunctionId::two(6, 3)
         );
         assert!(handle(&mut device, recall()).is_empty());
+    }
+
+    /// `--walk-ms` has the volume take its steps one at a time, and `--deaf-ms` has the device
+    /// ignore what comes within that time of an echo; without them it is there at once and takes
+    /// everything.
+    #[test]
+    fn the_walk_and_the_deaf_window_reach_the_fake() {
+        use svolder_proto::{FunctionId, Message, Value, encode_command};
+        let reg = svolder_profiles::Registry::builtin().expect("the built-in profiles");
+        let profile = reg.get("kara").expect("the Kara profile").clone();
+        let unit: UnitId = "0102030405060708".parse().expect("a unit id");
+        let now = std::time::Instant::now();
+        let answers = |flags: &[&str], after: u64| {
+            let mut argv = vec!["svolder-sim", "--adapter", "hci0"];
+            argv.extend_from_slice(flags);
+            let mut device = seed_device(&Args::parse_from(argv), &profile, unit, Passphrase::NONE);
+            let mut write = |id, value, at| {
+                let command = Message::command(FunctionId::one(id), value);
+                let frame = encode_command(&command, Passphrase::NONE).expect("a frame");
+                device.handle_at(&frame, at).len()
+            };
+            let mute = write(4, Value::Bool(true), now);
+            let volume = write(6, Value::U8(9), now + Duration::from_millis(after));
+            let due = device.next_step().map(|due| due - now);
+            (mute, volume, due)
+        };
+        assert_eq!(answers(&[], 0), (1, 1, None));
+        assert_eq!(answers(&["--deaf-ms", "200"], 199), (1, 0, None));
+        assert_eq!(answers(&["--deaf-ms", "200"], 200), (1, 1, None));
+        let first = Some(Duration::from_millis(300));
+        assert_eq!(answers(&["--walk-ms", "300"], 0), (1, 0, first));
     }
 
     /// The start flags set the readings a central finds at its first refresh; a flag the

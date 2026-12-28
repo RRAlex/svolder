@@ -65,42 +65,7 @@ fn the_template_uncommented_is_the_default_config() {
              # password = \"\"\n"
     ));
     assert!(Config::template().contains("# max_volume_db = -10.0"));
-    assert!(Config::template().contains("# palette = \"amber\""));
-    assert!(Config::template().contains(
-        "# Whether the terminal's title carries one bar per channel of the device's meters, \
-             else of what the host plays.\n# title_meter = true\n"
-    ));
-    assert!(Config::template().contains(
-        "# Whether q asks before svolder tui quits; Ctrl-C quits at once either way.\n\
-             # confirm_quit = true\n"
-    ));
-    assert!(Config::template().contains(
-        "# Whether svolder tui shows what the host plays, with its volume and transport.\n\
-             # host_audio = true\n"
-    ));
-    assert!(Config::template().contains(
-        "# Whether the device screen draws a spectrum of what the host plays.\n\
-             # visualizer = true\n"
-    ));
     assert!(Config::template().contains("# autospawn = true"));
-    assert!(Config::template().contains(
-        "# How one screen gives way to the next: none, trace, noise or melt.\n\
-             # transition = \"trace\"\n"
-    ));
-    assert!(Config::template().contains("\n[tui.spectrum]\n"));
-    assert!(Config::template().contains("# stops = [\"#5a1a08\", "));
-    assert!(Config::template().contains(
-        "# Whether a light runs once round the frame the keys move or arrive to.\n\
-             # frames = true\n"
-    ));
-    assert!(Config::template().contains(
-        "# Whether the tone curve's colours scroll: round the hue circle, or along red's and \
-             neon's ramps.\n# spectrum_drift = false\n"
-    ));
-    assert!(Config::template().contains(
-        "# Whether the rows of a list dim with their distance from the selected row.\n\
-             # list_fade = true\n"
-    ));
     // The example hops uncomment into a declared one and a linked one.
     assert_eq!(parsed.hops.len(), 2);
     assert_eq!(parsed.hops[0].id(), "HD 650");
@@ -294,22 +259,13 @@ fn template_has_the_host_table() {
     );
 }
 
-/// The device block `docs/usage/config.md` shows is the one the template writes, line for line.
+/// `docs/usage/config.md` shows the template as it is written, word for word.
 #[test]
-fn the_docs_device_block_is_the_templates() {
-    let template = Config::template();
-    let start = template
-        .find("# [[device]]\n")
-        .expect("the template has a device block");
-    let end = template[start..]
-        .find("\n\n")
-        .expect("a blank line ends it")
-        + start;
-    let block = &template[start..end];
+fn the_usage_page_shows_the_whole_template() {
     let docs = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/usage");
     let usage = std::fs::read_to_string(docs.join("config.md")).expect("usage/config.md reads");
     assert!(
-        usage.contains(block),
-        "usage/config.md's device block differs from the template's:\n{block}"
+        usage.contains(&Config::template()),
+        "usage/config.md's file differs from what `svolder config template` prints"
     );
 }

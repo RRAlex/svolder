@@ -13,6 +13,7 @@
 // and says why, the daemon's parse refusal as it words it); the saved presets (the marks, Overwrite
 // asked once and refused with its reason on each row that cannot); the computer's side. Nothing
 // reaches a network: the daemon is the `fetch` of the page. Run: node core-eq-library.mjs
+import { cases, n } from './tally.mjs';
 process.env.TZ = 'UTC';
 const { default: assert } = await import('node:assert/strict');
 const { page } = await import('./dom.mjs');
@@ -25,14 +26,7 @@ const { DEBOUNCE_MS } = await import('../../../bins/svolderd/web/core/popups/eq-
 const { AUTOEQ_REFUSALS } = await import('../../../bins/svolderd/web/core/autoeq-actions.js');
 const { logFreqs } = await import('../../../bins/svolderd/web/core/tone-curve.js');
 
-let n = 0;
-const wanted = process.env.WEB_CHECK_CASE ?? '';
-const ok = async (name, fn) => {
-  if (!name.includes(wanted)) return;
-  await fn();
-  n++;
-  console.log('ok', name);
-};
+const { okLater: ok } = cases(process.env.WEB_CHECK_CASE);
 console.warn = () => {};
 
 const BODY = '<div id="frame"><button id="fx-button">Menu</button></div>'
@@ -909,7 +903,7 @@ await ok('the_words_and_keys_of_the_draws_are_what_the_page_shows', async () => 
   assert.equal(eid('x'), 'popup-eq-library-x');
 });
 
-// ---- fix round 1 ----
+// ---- the focus, comparing, imports and uploads ----
 
 await ok('the_focus_stays_where_the_person_was_after_a_compare_pick_stop_comparing_an_import_and_an_upload', async () => {
   const second = PREVIEW({ preamp_db: -2 });

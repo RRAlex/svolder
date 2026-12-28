@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 the svolder authors
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The theme Void Garden's live VJ seams in a browser (0.43.0 task 1.1): the post chain built with
+"""The theme Void Garden's live VJ seams in a browser: the post chain built with
 its three VJ stages (drift, hits, moments) and the drain, and the held targets, compiles on both
 tiers and draws what the chain drew before (the VJ neutral), and the scene can be left in the middle
 of a drift or a hold. A cell is one engine at one tier (`webgl2`: the stock browser; `webgpu`: the
@@ -39,10 +39,10 @@ RECORD = '--record' in sys.argv
 
 # the mean colour (0-255 per channel) of the three stills of GRAB on the chain before the VJ's stages,
 # per engine and tier (recorded with `--record`: SwiftShader, 1280x800, the top step; seeds 7 and 3 show a centre kind
-# other than the sphere, seed 8 shows the section's pick; re-recorded at 0.46.0 on the palette engine's picks, with the depth
+# other than the sphere, seed 8 shows the section's pick; recorded on the palette engine's picks, with the depth
 # haze in the composite (a still draws it whole: seed 7's dark blue sky lifts by 2.8/255; `haze:off,shafts:off` gives the
 # earlier numbers back): a still's colour pair comes from the seed's title through the OKLab clusters)
-# wave 4's land objects (4.3 beacons and crystals, 4.4 spires) are in the stills, recorded at release-0.46.0 909ef247b
+# the land objects (beacons, crystals, spires) are in the stills
 # recorded again with the shorter shots (motion.js SHOT_BARS): seeds 7 and 3 are in another shot by then, 8 (at 2 s) is exact
 # seed 8 looks at a sun behind a hill: its land no longer glows through the hill, so it is darker
 BASE = {
@@ -148,7 +148,7 @@ def switch_theme_mid_drift_and_mid_hold(b, d, cell):
         # the moment stage's held-frame sampler already makes the two targets' 1 x 1 textures; the capture
         # sizes them (and makes them, where nothing samples them)
         # (a drift's own capture may have sized them already; either way the width is the buffer's now, never an
-        # older one: the scene's budget resizes the buffer under load, 861 -> 384 in the 0.45.3 gate)
+        # older one: the scene's budget resizes the buffer under load)
         check(f'[{cell}] [{what}] the capture makes the held targets (textures {held[:2]}, width {held[3]} before, {held[2]} after)',
               bool(held) and held[2] == held[4] and (held[1] > held[0] or (held[3] == 1 and held[2] > 1) or held[3] > 1), held)
         b.page(PICK.replace('THEME', 'nightdrive'))
@@ -187,7 +187,7 @@ def remount_is_neutral(b, d, cell):
 
 # the held targets' width at each drift rung: a still is drawn at the budget's step and a capture sizes the
 # targets. The drift's rungs are read by name from the ladder (the `drift` rungs at 0.5 and 0), never by index: the
-# ladder's head is another lane's (the edge smoothing's rung), and a step n holds the ladder with n rungs given up
+# ladder's head is another rung (the edge smoothing's), and a step n holds the ladder with n rungs given up
 HELD_SIZE = """(async () => { const d = __core.theme.driver; d.freeze(); const out = [];
   const { ladderOf } = await import(new URL('assets/themes/voidgarden/budget.js', document.baseURI).href);
   const ladder = ladderOf(1);

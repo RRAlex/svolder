@@ -16,6 +16,7 @@ fn latest(item: &'static str) -> Queued<&'static str> {
         barrier: false,
         echoes: Vec::new(),
         pick: false,
+        sound: Sound::Apart,
         item,
     }
 }
@@ -27,6 +28,7 @@ fn ordered(item: &'static str) -> Queued<&'static str> {
         barrier: false,
         echoes: Vec::new(),
         pick: false,
+        sound: Sound::Apart,
         item,
     }
 }
@@ -38,6 +40,7 @@ fn tone(item: &'static str) -> Queued<&'static str> {
         barrier: false,
         echoes: Vec::new(),
         pick: false,
+        sound: Sound::Apart,
         item,
     }
 }
@@ -49,6 +52,7 @@ fn typed_tone(item: &'static str) -> Queued<&'static str> {
         barrier: false,
         echoes: Vec::new(),
         pick: false,
+        sound: Sound::Apart,
         item,
     }
 }
@@ -143,6 +147,7 @@ fn a_pick_drops_the_held_tone_writes_it_rewrites_and_keeps_the_others() {
             barrier: false,
             echoes: Vec::new(),
             pick: false,
+            sound: Sound::Apart,
             item: "typed band",
         },
     );
@@ -280,6 +285,7 @@ fn a_later_latest_write_held_behind_an_ordered_one_goes_out_after_it() {
                 barrier: false,
                 echoes: Vec::new(),
                 pick: false,
+                sound: Sound::Apart,
                 item: "y",
             }
         )),
@@ -348,6 +354,7 @@ fn barrier(item: &'static str) -> Queued<&'static str> {
         barrier: true,
         echoes: Vec::new(),
         pick: false,
+        sound: Sound::Apart,
         item,
     }
 }
@@ -418,4 +425,181 @@ fn an_awaited_echo_on_another_control_does_not_hold_a_barrier_write() {
         ..barrier("recall")
     };
     assert_eq!(said(slots.submit(id(70), waits)), ["send 70 recall"]);
+}
+
+fn of(sound: Sound, item: &'static str) -> Queued<&'static str> {
+    Queued {
+        sound,
+        ..ordered(item)
+    }
+}
+
+#[test]
+fn a_silencing_write_goes_ahead_of_the_line_and_the_rest_keep_their_order() {
+    let mut slots = S::default();
+    slots.submit(id(10), ordered("60"));
+    slots.submit(id(10), ordered("40"));
+    slots.submit(id(7), ordered("balance"));
+    let muted = slots.submit(id(5), of(Sound::Mutes, "mute"));
+    assert_eq!(said(muted), ["send 5 mute"]);
+    slots.submit(id(6), of(Sound::SwitchesOff, "off"));
+    assert_eq!(
+        said(slots.answered(id(10))),
+        ["send 10 40", "send 7 balance"]
+    );
+}
+
+#[test]
+fn a_silencing_write_stays_behind_what_decides_about_sound() {
+    let mut slots = S::default();
+    slots.submit(id(10), ordered("60"));
+    slots.submit(id(10), ordered("40"));
+    slots.submit(id(8), of(Sound::Decides, "gain"));
+    assert!(said(slots.submit(id(5), of(Sound::Mutes, "mute"))).is_empty());
+    assert!(said(slots.submit(id(6), of(Sound::SwitchesOff, "off"))).is_empty());
+    assert_eq!(
+        said(slots.answered(id(10))),
+        ["send 10 40", "send 8 gain", "send 5 mute", "send 6 off"]
+    );
+}
+
+/// A mute takes the place of every unmute that waits, and of nothing else.
+#[test]
+fn a_mute_takes_the_place_of_the_unmutes_that_wait() {
+    for mode in [Mode::Ordered, Mode::Latest] {
+        let mut slots = S::default();
+        slots.submit(id(10), ordered("60"));
+        slots.submit(id(10), ordered("40"));
+        slots.submit(id(5), of(Sound::Decides, "unmute"));
+        slots.submit(id(7), ordered("balance"));
+        slots.submit(id(5), of(Sound::Decides, "unmute again"));
+        let mute = Queued {
+            mode,
+            ..of(Sound::Mutes, "mute")
+        };
+        let muted = slots.submit(id(5), mute);
+        let wanted = ["supersede unmute", "supersede unmute again", "send 5 mute"];
+        assert_eq!(said(muted), wanted, "{mode:?}");
+        let rest = ["send 10 40", "send 7 balance"];
+        assert_eq!(said(slots.answered(id(10))), rest, "{mode:?}");
+    }
+}
+
+/// The lowerings asked for before a power-off go out before it, ahead of the other controls' writes
+/// but never of a write of the volume's own.
+#[test]
+fn a_power_off_waits_for_the_lowerings_before_it_alone() {
+    let mut slots = S::default();
+    slots.submit(id(10), ordered("60"));
+    slots.submit(id(7), ordered("balance"));
+    slots.submit(id(7), ordered("balance again"));
+    slots.submit(id(10), ordered("70"));
+    slots.submit(id(10), of(Sound::Lowers, "40"));
+    slots.submit(id(10), ordered("50"));
+    assert!(said(slots.submit(id(6), of(Sound::SwitchesOff, "off"))).is_empty());
+    let muted = slots.submit(id(5), of(Sound::Mutes, "mute"));
+    assert!(said(muted).is_empty(), "nothing goes ahead of a power-off");
+    assert_eq!(said(slots.answered(id(10))), ["send 10 70"]);
+    let answered = slots.answered(id(10));
+    assert_eq!(said(answered), ["send 10 40", "send 6 off", "send 5 mute"]);
+    assert_eq!(said(slots.answered(id(7))), ["send 7 balance again"]);
+    assert_eq!(slots.take_passed(id(10)), ["50"]);
+    assert!(said(slots.answered(id(10))).is_empty());
+}
+
+fn slid(sound: Sound, item: &'static str) -> Queued<&'static str> {
+    Queued {
+        mode: Mode::Latest,
+        ..of(sound, item)
+    }
+}
+
+/// A slider's write takes no place in front of a power-on asked for after the one it replaces, but
+/// for a lowering in front of the power-off between the two.
+#[test]
+fn a_sliders_write_does_not_go_ahead_of_a_power_on() {
+    let mut slots = S::default();
+    slots.submit(id(10), ordered("61"));
+    slots.submit(id(6), ordered("power"));
+    slots.submit(id(10), slid(Sound::Lowers, "60"));
+    slots.submit(id(6), of(Sound::SwitchesOn, "on"));
+    let slid_on = slots.submit(id(10), slid(Sound::Lowers, "30"));
+    assert_eq!(said(slid_on), ["supersede 60"]);
+    assert_eq!(said(slots.answered(id(6))), ["send 6 on"]);
+    assert_eq!(said(slots.answered(id(10))), ["send 10 30"]);
+
+    let lowered = (["send 10 again", "send 6 off"], ["send 6 on"].to_vec());
+    let raised = (["send 6 off", ""], ["send 6 on", "send 10 again"].to_vec());
+    for (sound, (before, after)) in [(Sound::Lowers, lowered), (Sound::Apart, raised)] {
+        let mut slots = S::default();
+        slots.submit(id(10), ordered("61"));
+        slots.submit(id(6), ordered("power"));
+        slots.submit(id(10), slid(Sound::Lowers, "50"));
+        slots.submit(id(6), of(Sound::SwitchesOff, "off"));
+        slots.submit(id(6), of(Sound::SwitchesOn, "on"));
+        slots.submit(id(10), slid(sound, "again"));
+        let mut sent = said(slots.answered(id(10)));
+        sent.extend(said(slots.answered(id(6))));
+        sent.resize(2, String::new());
+        assert_eq!(sent, before, "{sound:?}");
+        assert_eq!(said(slots.answered(id(6))), after, "{sound:?}");
+    }
+}
+
+/// What lets sound through takes no place in front of a lowering asked for after the one it replaces.
+#[test]
+fn an_unmute_does_not_go_ahead_of_a_lowering_in_the_place_of_a_mute() {
+    let mut slots = S::default();
+    slots.submit(id(5), ordered("unmute"));
+    slots.submit(id(10), ordered("60"));
+    slots.submit(id(5), slid(Sound::Mutes, "mute"));
+    slots.submit(id(10), of(Sound::Lowers, "20"));
+    let unmuted = slots.submit(id(5), slid(Sound::Decides, "unmute again"));
+    assert_eq!(said(unmuted), ["supersede mute"]);
+    assert!(said(slots.answered(id(5))).is_empty());
+    let sent = said(slots.answered(id(10)));
+    assert_eq!(sent, ["send 10 20", "send 5 unmute again"]);
+}
+
+/// A power-on goes ahead of what the power-off went ahead of, and so does what was asked for since,
+/// but never of a write to its own control.
+#[test]
+fn a_power_on_goes_ahead_of_what_the_power_off_did() {
+    let switched_off = || {
+        let mut slots = S::default();
+        slots.submit(id(7), ordered("balance"));
+        slots.submit(id(7), ordered("balance again"));
+        let off = slots.submit(id(6), of(Sound::SwitchesOff, "off"));
+        assert_eq!(said(off), ["send 6 off"]);
+        slots
+    };
+    let mut slots = switched_off();
+    assert!(said(slots.submit(id(6), of(Sound::SwitchesOn, "on"))).is_empty());
+    assert_eq!(said(slots.answered(id(6))), ["send 6 on"]);
+    assert_eq!(said(slots.answered(id(7))), ["send 7 balance again"]);
+
+    let mut slots = switched_off();
+    assert!(said(slots.submit(id(8), ordered("input"))).is_empty());
+    let on = slots.submit(id(6), of(Sound::SwitchesOn, "on"));
+    assert_eq!(said(on), ["send 8 input"]);
+    assert_eq!(said(slots.answered(id(6))), ["send 6 on"]);
+
+    let mut slots = switched_off();
+    assert!(said(slots.submit(id(7), ordered("the last balance"))).is_empty());
+    assert!(said(slots.submit(id(6), of(Sound::SwitchesOn, "on"))).is_empty());
+    assert!(said(slots.answered(id(6))).is_empty());
+    assert_eq!(said(slots.answered(id(7))), ["send 7 balance again"]);
+    let last = ["send 7 the last balance", "send 6 on"];
+    assert_eq!(said(slots.answered(id(7))), last);
+}
+
+#[test]
+fn a_silencing_write_that_cannot_go_holds_back_nothing_before_it() {
+    let mut slots = S::default();
+    slots.submit(id(5), of(Sound::Decides, "unmute"));
+    slots.submit(id(10), ordered("60"));
+    slots.submit(id(10), ordered("40"));
+    assert!(said(slots.submit(id(5), of(Sound::Mutes, "mute"))).is_empty());
+    assert_eq!(said(slots.answered(id(10))), ["send 10 40"]);
+    assert_eq!(said(slots.answered(id(5))), ["send 5 mute"]);
 }

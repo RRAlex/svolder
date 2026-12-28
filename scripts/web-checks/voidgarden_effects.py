@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 the svolder authors
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The theme Void Garden's veils in a browser (0.44.0 task 5.1): a soft film drawn by a pass of its own over the post chain's
+"""The theme Void Garden's veils in a browser: a soft film drawn by a pass of its own over the post chain's
 picture. A cell is one engine at one tier (as voidgarden_lens.py); every cell is the software renderer. The pixel cases are
 mean absolute differences of two 640 x 400 readbacks (0 to 255).
   flash_sweep_draws_and_differs_from_rest / the_flash_pass_is_made_at_a_half_bar / the_flash_pass_is_kept / the_first_frame_of_a_flash_hit_builds_nothing
@@ -13,55 +13,26 @@ mean absolute differences of two 640 x 400 readbacks (0 to 255).
                                     veil with nothing ahead builds its nodes at the swap; the first draw after the swap is faster
 With WEB_CHECK_SHOTS=<dir>, a still per veil is written there as veil-<engine>-<cell>-<name>-<world>.png.
 Usage: python3 voidgarden_effects.py chromium|firefox [webgl2,webgpu]"""
-import base64
 import os
 import sys
 import time
 
 import common
+import voidgarden_base as vb
+from voidgarden_base import BOOT, check, done, engine, make_cell as make
 
-engine = sys.argv[1] if len(sys.argv) > 1 else 'chromium'
 CELLS = (sys.argv[2] if len(sys.argv) > 2 else 'webgl2,webgpu').split(',')
-fails = []
-passed = 0
-t0 = time.time()
 SHOTS = os.environ.get('WEB_CHECK_SHOTS')
 
-CHROMIUM_WEBGPU = ['--enable-unsafe-webgpu', '--enable-features=Vulkan',
-                   '--use-webgpu-adapter=swiftshader', '--use-angle=swiftshader']
-FIREFOX_WEBGPU = ['user_pref("dom.webgpu.enabled", true);']
 
-HOOK = """window.__vg = { logs: [], csp: [] };
-for (const k of ['warn', 'error']) { const o = console[k].bind(console);
-  console[k] = (...a) => { window.__vg.logs.push(k + ': ' + a.map(String).join(' ').slice(0, 300)); o(...a); }; }
-addEventListener('securitypolicyviolation', (e) => window.__vg.csp.push(e.violatedDirective + ' ' + e.blockedURI));
-addEventListener('error', (e) => window.__vg.logs.push('error: ' + e.message));
-addEventListener('unhandledrejection', (e) => window.__vg.logs.push('rejection: ' + e.reason));"""
-BOOT = """import(new URL('assets/core/boot.js', document.baseURI)).then(async (m) => {
-  await m.mounted; window.__core = m.core; return m.core.theme.id; })"""
-
-
-def check(name, cond, detail=''):
-    global passed
-    if cond:
-        passed += 1
-        print('ok  ', name)
-    else:
-        fails.append(name)
-        print('FAIL', name, detail)
-
-
-CASES = """(async (withShots, mode) => {
-  const base = new URL('assets/themes/voidgarden/', document.baseURI).href;
-  const { createGpu } = await import(base + 'gpu.js');
-  const { createLayers } = await import(base + 'layers.js');
+CASES = vb.page_js("""(async (withShots, mode) => {
+  __IMPORTS__
   const { createV } = await import(base + 'vj/state.js');
   const { pickVeil } = await import(base + 'layers/veil-kinds.js');
   const { BODIES } = await import(base + 'tsl/veil.js');
   const W = 640, H = 400;
   const out = { stats: {}, still: {}, pass: {}, motion: {} };
-  const canvas = document.createElement('canvas'); canvas.width = W; canvas.height = H; document.body.append(canvas);
-  const gpu = await createGpu({ canvas }); gpu.size(W, H);
+  __GPU__
   const layers = createLayers(gpu, { seed: 7 });
   out.tier = gpu.tier;
   const veil = layers.list.find((l) => l.name === 'veil');
@@ -70,9 +41,9 @@ CASES = """(async (withShots, mode) => {
   const director = (sections = 0) => ({ groove: { kick: 0.5, snare: 0.2, hat: 0.1, energy: 0.7, bar: 0.2, down: 0.1 }, beat: 9, bpm: 120, hits: [3, 1, 0], section: 'build', sections });
   const VJ = createV(); VJ.level = 1;
   const frame = (o = {}) => ({ t: 3, dt: 0.1, cam, budget: { grit: true, bloom2: true, q: 1, wfx: true }, palette: ['#7fe0ff', '#ff7a4d'], seed: 7, director: director(o.sections ?? 0), section: 'build', events: [], vj: VJ, looping: true, ...o, u: { ...baseU, ...(o.u || {}) } });
-  const grab = () => { const c = document.createElement('canvas'); c.width = W; c.height = H; const x = c.getContext('2d'); x.drawImage(canvas, 0, 0); return [c, x.getImageData(0, 0, W, H).data]; };
+  __GRAB__
   const tick = () => new Promise((r) => setTimeout(r, 0));
-  const diff = (a, b) => { let s = 0; for (let i = 0; i < W * H * 4; i += 4) s += Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]); return s / (W * H * 3); };
+  __DIFF__
   const luma = (d) => { let l = 0; for (let i = 0; i < W * H * 4; i += 4) l += 0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2]; return l / (W * H); };
   // a pause between two waiting frames that also lets the draws asked for run: a WebGPU queue that only grows keeps a compile behind it for minutes
   const drained = async () => { await new Promise((r) => setTimeout(r, 50)); await gpu.renderer.backend.device?.queue.onSubmittedWorkDone(); };
@@ -81,7 +52,7 @@ CASES = """(async (withShots, mode) => {
     veil.force(word);
     layers.update(f({ dt: 0 }));
     const drawn = veil.state.warmed;
-    if (still) layers.build(seed); else layers.build(seed, kind); // 0.44.0 5.5 hook (the shot draws the kind it is asked for)
+    if (still) layers.build(seed); else layers.build(seed, kind); // the shot draws the kind it is asked for
     for (let i = 0; i < 3; i++) layers.update(f({ dt: 0 }));
     // the SMAA pass draws once compiled and its lookups decoded: the shot waits for it, so it is the same picture whenever it is made
     for (let i = 0; i < 1200 && layers.list.find((l) => l.name === 'post').post.smaa.pass === 'pending'; i++) await new Promise((r) => setTimeout(r, 50));
@@ -100,7 +71,7 @@ CASES = """(async (withShots, mode) => {
     let at = null;
     for (let s = 1; s < 800 && !at; s += 0.37) for (let k = 1; k < 30 && !at; k++) if (pickVeil(s, k, BODIES) === null && pickVeil(s, k + 1, BODIES) === 'grain') at = { s, k };
     veil.force(mode === 'bare' ? 'none' : null);
-    layers.build(at.s, 'ground'); // 0.44.0 5.5 hook (a build with a kind is not a still: no veil of section 0 is on show)
+    layers.build(at.s, 'ground'); // a build with a kind is not a still: no veil of section 0 is on show
     if (mode === 'warmed' || mode === 'bare') {
       // two bars in (4 s at 120 a minute), then a half bar: the layer makes the grain ahead, the render draws it once at no strength
       for (let i = 0; i < 9; i++) { layers.update(frame({ dt: 0.5, sections: at.k })); layers.draw(); }
@@ -108,7 +79,7 @@ CASES = """(async (withShots, mode) => {
       for (let i = 0; i < 1200 && mode === 'warmed' && veil.state.warmed === 0; i++) { await drained(); layers.draw(); }
       await new Promise((r) => setTimeout(r, 200));
     }
-    if (mode === 'cold') { layers.update(frame({ dt: 0.05, sections: at.k })); layers.draw(); } // 0.44.0 5.5 hook
+    if (mode === 'cold') { layers.update(frame({ dt: 0.05, sections: at.k })); layers.draw(); }
     const nodes = gpu.renderer._nodes;
     let made = 0;
     const was = nodes._createNodeBuilderState.bind(nodes);
@@ -145,7 +116,7 @@ CASES = """(async (withShots, mode) => {
     out.stats[kind] = { rest: luma(rest[kind][1]), grain: luma(grain[kind][1]), d: diff(rest[kind][1], grain[kind][1]), built: veil.built };
     if (withShots) out.stats[kind].png = { rest: rest[kind][0].toDataURL('image/png'), grain: grain[kind][0].toDataURL('image/png') };
   }
-  out.kinds = { rest: diff(rest.ground[1], rest.grid[1]), grain: diff(grain.ground[1], grain.grid[1]) }; // 0.44.0 5.5 hook
+  out.kinds = { rest: diff(rest.ground[1], rest.grid[1]), grain: diff(grain.ground[1], grain.grid[1]) };
   // the pass exists only while a veil shows
   veil.force('none'); layers.build(7); out.pass.none = veil.built;
   veil.force('grain'); layers.build(7); out.pass.grain = veil.built;
@@ -158,7 +129,7 @@ CASES = """(async (withShots, mode) => {
   // a still is deterministic: the same seed, the veil built as a still, the same pixels twice (the VJ neutral, then running)
   for (const [name, vj] of [['neutral', null], ['running', Object.assign(createV(), { level: 1, tension: 0.9 })]]) {
     const f = (o = {}) => frame({ ...o, vj: vj ?? undefined });
-    const a = await shot('grain', { seed: 5, f, still: true }); // 0.44.0 5.5 hook
+    const a = await shot('grain', { seed: 5, f, still: true });
     await shot('none', { seed: 9, still: true });
     const b = await shot('grain', { seed: 5, f, still: true });
     out.still[name] = diff(a[1], b[1]);
@@ -204,19 +175,10 @@ CASES = """(async (withShots, mode) => {
     if (withShots) out.flash.png = sweep[0].toDataURL('image/png'); }
   out.csp = window.__vg.csp;
   return out;
-})"""
+})""")
 
 
-def make(cell):
-    if engine == 'chromium':
-        b = common.Chromium(size=(1280, 800), args=CHROMIUM_WEBGPU if cell == 'webgpu' else [])
-    else:
-        b = common.Firefox(size=(1280, 800), extra_prefs=FIREFOX_WEBGPU if cell == 'webgpu' else [])
-    b.preload(HOOK)
-    return b
-
-
-def load(b, url):  # 0.44.0 5.5 hook
+def load(b, url):
     """Open the page and boot the core; ask again when the page is busy and the CDP call times out (software renderer under load)."""
     for tries in range(5):
         try:
@@ -230,29 +192,11 @@ def load(b, url):  # 0.44.0 5.5 hook
             time.sleep(20)
 
 
-def poll_cases(b, js, tag, limit=1500.0):
-    b.page(f"(() => {{ window.__{tag}Done = null; window.__{tag}Err = null; ({js}).then((r) => {{ window.__{tag}Done = r; }}, "
-           f"(e) => {{ window.__{tag}Err = String((e && e.stack) || e); }}); return 1; }})()")
-    end = time.time() + limit
-    while time.time() < end:
-        try:  # 0.44.0 5.5 hook: a page busy in one long draw (software renderer under load) can leave the CDP call waiting: ask again
-            err = b.page(f'window.__{tag}Err')
-            if err:
-                raise RuntimeError(err)
-            got = b.page(f'window.__{tag}Done')
-            if got:
-                return got
-        except TimeoutError:
-            print(f'info retry: asking the page for {tag} timed out, asking again', flush=True)
-        time.sleep(1.0)
-    raise RuntimeError(f'the cases did not finish in {limit:.0f} s')
+def poll_cases(b, js, tag):
+    return vb.poll_cases(b, js, tag, 1500.0, retry=True)
 
 
-def save(name, data_url):
-    os.makedirs(SHOTS, exist_ok=True)
-    with open(f'{SHOTS}/{name}.png', 'wb') as f:
-        f.write(base64.b64decode(data_url.split(',')[1]))
-    print('still', f'{SHOTS}/{name}.png')
+save = vb.saver(SHOTS)
 
 
 def cases(b, cell):
@@ -265,7 +209,7 @@ def cases(b, cell):
         if SHOTS and 'png' in s:
             for name, png in s['png'].items():
                 save(f'veil-{engine}-{cell}-{name}-{kind}', png)
-    for name, d in got['kinds'].items():  # 0.44.0 5.5 hook
+    for name, d in got['kinds'].items():
         check(f'[{cell}] the_grid_is_drawn: the grid shot of {name} differs from the ground shot ({d:.2f})', d > 0.5, got['kinds'])
     check(f'[{cell}] veil_grain_differs_from_rest: at Motion Still the veil still shows ({got["motion"]["d"]:.2f})', got['motion']['d'] > 1.5, got['motion'])
     for name, d in got['still'].items():
@@ -292,15 +236,15 @@ def one_cell(cell):
         ms = {'cold': [], 'warmed': [], 'bare': []}
         first = {'cold': [], 'warmed': [], 'bare': []}
         made = {'cold': [], 'warmed': [], 'bare': []}
-        for mode in ('cold', 'warmed', 'bare', 'cold', 'warmed'):  # 0.44.0 5.5 hook (a bare floor: veil:none through the same section change)
-            load(b, d.url)  # 0.44.0 5.5 hook
+        for mode in ('cold', 'warmed', 'bare', 'cold', 'warmed'):  # a bare floor: veil:none through the same section change
+            load(b, d.url)
             r = poll_cases(b, CASES + f"(false, '{mode}')", 'ahead' + mode)
             ms[mode].append(r['ms'])
             first[mode].append(r['first'])
             made[mode].append(r['made'])
             shows = r['name'] is None and r['shownAt'] < 0 if mode == 'bare' else r['name'] == 'grain' and (r['shownAt'] < 0 and r['later'] if mode == 'cold' else r['shownAt'] >= 0)
             check(f'[{cell}] the_next_veil_is_made_ahead: the {mode} swap {"shows none" if mode == "bare" else "shows the grain"}', shows, r)
-            found += list(b.page('window.__vg.logs') or []) + [f'csp: {c}' for c in b.page('window.__vg.csp') or []]
+            found += vb.page_logs(b)
         print(f'info [{cell}] first draw after the swap, ms: cold {[round(x) for x in ms["cold"]]}, warmed {[round(x) for x in ms["warmed"]]}, '
               f'bare {[round(x) for x in ms["bare"]]}; node builds in it: cold {first["cold"]}, warmed {first["warmed"]}, bare {first["bare"]}; '
               f'in the 12 frames after: cold {made["cold"]}, warmed {made["warmed"]}, bare {made["bare"]}')
@@ -310,22 +254,13 @@ def one_cell(cell):
         check(f'[{cell}] the_next_veil_is_made_ahead: the 12 frames after the swap build no more than with none '
               f'(warmed {made["warmed"]}, cold {made["cold"]} <= bare {made["bare"]})', max(made['warmed'] + made['cold']) <= min(made['bare']), made)
         print(f'info [{cell}] the first draw after the swap, best warmed {min(ms["warmed"]):.0f} ms against cold {min(ms["cold"]):.0f} ms (the build counts are the proof)')
-        load(b, d.url)  # 0.44.0 5.5 hook
+        load(b, d.url)
         cases(b, cell)
-        found += list(b.page('window.__vg.logs') or []) + [f'csp: {c}' for c in b.page('window.__vg.csp') or []]
-        errs = b.errors if engine == 'chromium' else b.collect_errors()
-        found += [e for e in errs if 'favicon' not in e]
-        check(f'[{cell}] no console error or warning, no CSP violation, no page error', found == [], found[:4])
+        vb.clean_log(b, cell, found)
     finally:
-        try:
-            b.goto(f'{d.url}assets/core/frame.css', settle=0.2)
-            b.page('localStorage.clear()')
-        finally:
-            b.close()
-            d.stop()
+        vb.end_cell(b, d)
 
 
 for cell in CELLS:
     one_cell(cell)
-print(f'voidgarden_effects.py {engine}: {passed} passed, {len(fails)} failed in {time.time() - t0:.0f} s')
-sys.exit(1 if fails else 0)
+done(f'voidgarden_effects.py {engine}')

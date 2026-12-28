@@ -19,9 +19,6 @@ async fn the_loop_brackets_its_frames_only_while_the_exit_plays() {
 
     for handed in [true, false] {
         let (backend, _gate, app) = fake(SHORT_DEADLINE).await;
-        let (recorder, frames) = Recorder::new(SIZE.0, SIZE.1);
-        let mut terminal = Terminal::new(recorder).expect("a test terminal opens");
-        let mut mouse = SpyMouse::default();
         let mut look = Look::new(
             TuiConfig::default(),
             false,
@@ -40,17 +37,17 @@ async fn the_loop_brackets_its_frames_only_while_the_exit_plays() {
                     &look.theme,
                 ));
         }
-        let end = event_loop(LoopParts {
-            opener: &opener_over(never_opens()),
-            adder: &nothing_to_add(),
-            watching: watching(backend, app, None),
-            terminal: &mut terminal,
-            events: quit_after(Duration::from_millis(400)),
-            mouse: &mut mouse,
-            title: &mut title(),
+        let rig = Rig {
             look,
-        })
-        .await;
+            ..Rig::new(SIZE)
+        };
+        let frames = Arc::clone(&rig.frames);
+        let Ran { end, .. } = rig
+            .run_alone(
+                watching(backend, app, None),
+                quit_after(Duration::from_millis(400)),
+            )
+            .await;
         end.watching.close().await;
         let marks = marks.borrow();
         assert_eq!(marks.is_empty(), !handed, "{marks:?}");
@@ -87,9 +84,6 @@ async fn a_click_ends_the_exit_and_its_synchronized_frames() {
 
     let (backend, _gate, mut app) = fake(SHORT_DEADLINE).await;
     app.mouse = true;
-    let (recorder, frames) = Recorder::new(SIZE.0, SIZE.1);
-    let mut terminal = Terminal::new(recorder).expect("a test terminal opens");
-    let mut mouse = SpyMouse::default();
     let mut look = Look::new(
         TuiConfig::default(),
         false,
@@ -112,17 +106,12 @@ async fn a_click_ends_the_exit_and_its_synchronized_frames() {
     })
     .chain(quit_after(Duration::from_millis(400)));
     let script: BoxStream<'static, io::Result<Event>> = Box::pin(script);
-    let end = event_loop(LoopParts {
-        opener: &opener_over(never_opens()),
-        adder: &nothing_to_add(),
-        watching: watching(backend, app, None),
-        terminal: &mut terminal,
-        events: script,
-        mouse: &mut mouse,
-        title: &mut title(),
+    let rig = Rig {
         look,
-    })
-    .await;
+        ..Rig::new(SIZE)
+    };
+    let frames = Arc::clone(&rig.frames);
+    let Ran { end, .. } = rig.run_alone(watching(backend, app, None), script).await;
     end.watching.close().await;
     let marks = marks.borrow();
     let begins = marks.iter().filter(|m| **m == SyncEdge::Begin).count();

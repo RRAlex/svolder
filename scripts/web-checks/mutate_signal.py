@@ -9,12 +9,11 @@ With more workers the mutants run in a pool, each in its own scratch web copy wi
 browser (nothing is shared between runs, and there is no baseline). A mutant whose named check measures
 repeat timing (TIMING_CHECKS) never runs in the pool: those run alone after it. Every mutant not KILLED in the pool runs again alone after it: only the
 alone result counts, and both are printed. The summary lists the mutants in the order of MUTATIONS."""
+import functools
 import os
 import shutil
 import sys
-import time
 
-import common
 import mutpool
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -22,7 +21,7 @@ S = 'themes/signal/'
 # name: ([the checks that must fail, by the start of their names], edits[, the check script])
 MUTATIONS = {
     'an amp control is written without the amp\'s url': (['an_amp_control_writes_to_the_amps_url'], [
-        (S + 'amp-wire.js', "JSON.parse(target.json), { device: amp.url })", "JSON.parse(target.json), {})"),
+        (S + 'amp-wire.js', "target: () => current()?.url,", "target: () => store.shown(),"),
     ]),
     'the dots ignore reduced motion': (['the_dots_stand_still_under_reduced_motion'], [
         (S + 'signal.js', "matchMedia: (query) => window.matchMedia(query),",
@@ -74,8 +73,8 @@ MUTATIONS = {
          "el[call]('touchmove', (event) => move(event), { passive: false });"),
     ], 'computer_signal.py'),
     'the question opens in the chip the shelf had': (['a_question_opens_after_the_shelf_was_drawn_again'], [
-        (S + 'computer-wire.js', "const here = opener.isConnected ? opener : (doc.getElementById(opener.id) ?? opener);",
-         "const here = opener;"),
+        ('core/preset-asks.js', "within(opener.isConnected ? opener\n    : opener.ownerDocument.getElementById(opener.id));",
+         "within(opener);"),
     ], 'computer_signal.py'),
     'the wheel is not forwarded to the hand': (['the_wheel_sets_the_q'], [
         (S + 'computer-wire.js', "    if (graph) hand.wheel(event, graph);", "    if (graph) void hand;"),
@@ -84,7 +83,7 @@ MUTATIONS = {
         (S + 'computer-wire.js', "    if (dot) hand.key(event, Number(dot.dataset.n));", "    if (dot) void hand;"),
     ], 'computer_signal.py'),
     'the recall question is the core card': (['the_same_preset_on_both_asks_and_yes_flattens_the_dac'], [
-        (S + 'computer-wire.js', "act.recallPreset(el.dataset.name, { asker: asker(el) })", "act.recallPreset(el.dataset.name)"),
+        (S + 'computer-wire.js', "act.recallPreset(el.dataset.name, { asker: asks.bothSides(el, core.ask) })", "act.recallPreset(el.dataset.name)"),
     ], 'computer_signal.py'),
     # three layers each stop the repeat after a flip (the hop's own end, the core's lookup of the pressed
     # button, the step's `shown()` guard): one removed alone leaves the others, so the mutant removes all
@@ -120,25 +119,15 @@ def timed(name):
 
 
 def run(name):
-    web = common.scratch('mut-web-')
-    shutil.copytree(common.WEB, web + '/w')
     named, edits, *script = MUTATIONS[name]
-    for f, old, new in edits:
-        p = f'{web}/w/{f}'
-        s = open(p).read()
-        assert old in s, f'{name}: {old[:50]!r} not in {f}'
-        open(p, 'w').write(s.replace(old, new, 1))
-    env = dict(os.environ, SMOKE_WEB=web + '/w')
-    r = mutpool.launch([sys.executable, f'{HERE}/{script[0] if script else "signal_theme.py"}', 'chromium'], env=env)
-    shutil.rmtree(web, ignore_errors=True)
-    # a check's own line names it; the indented lines after it are parts of it
-    failed, fails, current = [], [], ''
-    for line in r.stdout.splitlines():
-        if not line.startswith(('ok  ', 'FAIL')):
-            continue
-        text = line[5:]
-        if not text.startswith('  '):
-            current = text
+    web = mutpool.scratch_web(edits, name)
+    try:
+        env = dict(os.environ, SMOKE_WEB=web + '/w')
+        r = mutpool.launch([sys.executable, f'{HERE}/{script[0] if script else "signal_theme.py"}', 'chromium'], env=env)
+    finally:
+        shutil.rmtree(web, ignore_errors=True)
+    failed, fails = [], []
+    for current, line in mutpool.checks(r.stdout):
         if line.startswith('FAIL'):
             failed.append(line)
             # only a check the mutant names counts; any other failure is listed and is not a kill
@@ -146,20 +135,14 @@ def run(name):
                 fails.append(line)
     if not fails and r.returncode and not failed:
         tail = (r.stderr.strip().splitlines() or ['no output'])[-1][:200]
-        return name, None, '(error, not a kill) ' + tail
+        return None, '(error, not a kill) ' + tail
     other = [x for x in failed if x not in fails]
-    return name, fails, ('(failed only other checks, not a kill) ' + other[0][:120] if other and not fails else '')
-
-
-def attempt(name):
-    began = time.time()
-    _, fails, err = run(name)
-    return fails, err, time.time() - began
+    return fails, ('(failed only other checks, not a kill) ' + other[0][:120] if other and not fails else '')
 
 
 def main():
     names = sys.argv[1:] or list(MUTATIONS)
-    return mutpool.run_names(names, attempt, [n for n in names if timed(n)])
+    return mutpool.run_names(names, functools.partial(mutpool.timed_call, run), [n for n in names if timed(n)])
 
 
 sys.exit(main())

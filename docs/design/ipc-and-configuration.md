@@ -83,16 +83,16 @@ something could not be read (the DAC's input included), and the words never clai
 rates, volumes, mixing and EQ show. Both front ends join the words with ` · `.
 
 A reading always travels as a `ValueObject`: the function id, the profile's key and label, the wire
-type and raw value, a display string, and the converted number and unit when the control has one. A
-front end therefore never converts a value itself, and a TUI on the socket and a session of its own
-hand the same object to the same screen. It carries `heard_at_ms`, when the daemon last heard that
-reading, when it knows, so an age survives a page or a TUI that reconnects, and `kept: true` for one
-from before the link that is up, which a client shows and never steps from. `DeviceInfo.signal` is a `Signal`: the device's
-strength in dBm, whether it came from an advertisement or the live link, and when it was heard;
-`Signal::describe` (`crates/svolder-ipc/src/socket/signal.rs`) is the one way the CLI, the TUI and
-the web word it, and `SignalSource::word` the one word for a source. A source a newer daemon adds
-decodes as `SignalSource::Unknown` (`#[serde(other)]`), worded `unknown`, so an older client still
-reads the whole answer.
+type and raw value, a display string, and the converted number and unit when the control has one. So
+no front end converts a value itself, and a TUI shows the same object from the socket and from a
+session of its own. It carries `heard_at_ms`, when the daemon last heard it, where known, so an age
+survives a reconnect of a page or a TUI, and `kept: true` for one from before the link that is up,
+which a client shows and never steps from. `on_way` is the step a level that takes its time is on
+its way to, and changes go from there (`ValueObject::ends_at`); with `climbs: true` that is a
+climb's end, never stepped from. `DeviceInfo.signal` is a `Signal`: the strength in dBm, whether
+from an advertisement or the live link, and when it was heard; `Signal::describe`
+(`crates/svolder-ipc/src/socket/signal.rs`) words it for the CLI, the TUI and the web, and
+`SignalSource::word` a source. One a client does not know is `SignalSource::Unknown`.
 
 The server (`crates/svolder-ipc/src/socket/server.rs`) is generic over a `Handler` trait with
 `handle`, `subscribe` and `stream`; the daemon's `Daemon` implements it. `bind` creates the socket's

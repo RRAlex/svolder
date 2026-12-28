@@ -10,6 +10,7 @@
 // target's size and the projection) and an edge carries `fwidth`. Run: node voidgarden-thin-edges.mjs [part of a case's name].
 // `VG_WEB=<web dir>/themes/voidgarden/` runs it against another tree (the base, to see the cases red).
 import assert from 'node:assert/strict';
+import { cases, n } from './tally.mjs';
 
 const WEB = process.env.VG_WEB ?? new URL('../../../bins/svolderd/web/themes/voidgarden/', import.meta.url).href;
 const base = WEB.endsWith('/') ? WEB : `${WEB}/`;
@@ -21,14 +22,7 @@ const lib = createLib(T, S, 'webgl2');
 const u = { time: S.uniform(0), fade: S.uniform(1), colA: S.uniform(new T.Vector3(1, 0.5, 0.2)), colB: S.uniform(new T.Vector3(0.2, 0.5, 1)), bass: S.uniform(0) };
 const ctx = { T, S, lib, u };
 
-let n = 0;
-const only = process.argv[2];
-const ok = async (name, fn) => {
-  if (only && !name.includes(only)) return;
-  await fn();
-  n++;
-  console.log('ok', name);
-};
+const { okLater: ok } = cases(process.argv[2]);
 
 /** The kinds of node reachable from `node`, as `Class:method` strings. */
 function kinds(node) {
@@ -125,7 +119,7 @@ for (const [name, bell, halfOf] of [['rain', false, (w) => w / 2], ['dust_and_la
 }
 
 await ok('a_beam_with_its_ends_at_two_depths_keeps_the_unwidened_lights_along_it', async () => {
-  // 0.46.0 2.4 fix 2: the width goes to the fragment in world units and is divided by the fragment's own pixel size; the
+  // the width goes to the fragment in world units and is divided by the fragment's own pixel size; the
   // vertices' varyings are interpolated in t (exact in perspective), the pixel's size is linear in depth, so linear in t too
   const k = 0.001; // one pixel at depth z is k * z world units
   const rows = [];

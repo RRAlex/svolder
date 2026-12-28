@@ -8,12 +8,13 @@
 use svolder_host::eq::speakers::Room;
 use svolder_host::eq::speakers::SetView;
 use svolder_host::eq::{CrossfeedView, EqView, SpeakersView};
-use svolder_ipc::host::HostView;
 use svolder_ipc::{Config, HostEqOp, Reason, SpeakersOp, SpeakersRoom};
 
 use super::*;
+use crate::commands::host_stage::test_support::sent;
+use crate::test_support::globals;
 use crate::test_support::speakers_script::set;
-use crate::test_support::stub_daemon::{StubServer, stub_daemon};
+use crate::test_support::stub_daemon::StubServer;
 
 /// A view with a chosen set of invented words, playing.
 fn view() -> SpeakersView {
@@ -46,27 +47,12 @@ fn view() -> SpeakersView {
 
 /// A daemon that serves the computer EQ with `speakers` in it.
 async fn serving(speakers: Option<SpeakersView>) -> StubServer {
-    let daemon = stub_daemon().await;
-    daemon.hosts(HostView {
-        available: true,
-        eq: Some(EqView {
-            speakers,
-            crossfeed: Some(CrossfeedView::default()),
-            ..EqView::default()
-        }),
-        ..HostView::default()
-    });
-    daemon
-}
-
-fn globals(socket: &str) -> Globals<'_> {
-    Globals {
-        transport: "daemon",
-        adapter: None,
-        socket: Some(socket),
-        device: None,
-        verbose: false,
-    }
+    host_stage::test_support::serving(Some(EqView {
+        speakers,
+        crossfeed: Some(CrossfeedView::default()),
+        ..EqView::default()
+    }))
+    .await
 }
 
 /// Run `verb` against `daemon`, with the progress lines it printed.
@@ -78,7 +64,7 @@ async fn verb_with(
     let socket = daemon.socket.display().to_string();
     let mut lines = Vec::new();
     let answered = answer(
-        &globals(&socket),
+        &globals("daemon", Some(&socket)),
         Ok(&Config::default()),
         Saved::default(),
         json,
@@ -96,13 +82,6 @@ async fn verb(
     command: Option<HostSpeakersCommand>,
 ) -> Result<Answer, Failure> {
     verb_with(daemon, json, command).await.0
-}
-
-/// The one request a verb sent to the computer EQ.
-fn sent(daemon: &StubServer) -> HostEqOp {
-    let mut ops = daemon.host_eq_ops();
-    assert_eq!(ops.len(), 1, "{ops:?}");
-    ops.remove(0)
 }
 
 fn on(on: Option<bool>, set: Option<&str>) -> HostEqOp {
@@ -195,7 +174,7 @@ async fn show_without_a_daemon_reads_the_saved_state_and_says_it_is_unknown() {
     let socket = crate::test_support::stub_daemon::fresh_socket();
     let socket = socket.display().to_string();
     let said = answer(
-        &globals(&socket),
+        &globals("daemon", Some(&socket)),
         Ok(&Config::default()),
         Saved {
             set: Some("alpha".to_string()),
@@ -253,7 +232,7 @@ async fn a_verb_without_a_daemon_says_the_daemon_is_needed_in_the_speakers_own_w
         ),
     ] {
         let failure = answer(
-            &globals(&socket),
+            &globals("daemon", Some(&socket)),
             Ok(&Config::default()),
             Saved::default(),
             false,
@@ -600,7 +579,7 @@ async fn a_press_ends_a_fetch_as_interrupted_with_the_shell_s_code_for_it() {
     presses.press();
     let socket = daemon.socket.display().to_string();
     let failure = answer(
-        &globals(&socket),
+        &globals("daemon", Some(&socket)),
         Ok(&Config::default()),
         Saved::default(),
         false,

@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { debugOf } from '../../../bins/svolderd/web/themes/voidgarden/debug.js';
 import { WORLD_KINDS } from '../../../bins/svolderd/web/themes/voidgarden/worlds/index.js';
+import { cases, n } from './tally.mjs';
 
 const WEB = new URL('../../../bins/svolderd/web/themes/voidgarden/', import.meta.url);
 const T = await import(new URL('vendor/three.webgpu.js', WEB).href);
@@ -22,14 +23,7 @@ const {
   AIR, DRIFT, OPEN, RAY, createAir, lightOpen, pathOpen,
 } = await import(new URL('tsl/shafts.js', WEB).href);
 
-let n = 0;
-const only = process.argv[2];
-const ok = (name, fn) => {
-  if (only && !name.includes(only)) return;
-  fn();
-  n++;
-  console.log('ok', name);
-};
+const { ok } = cases(process.argv[2]);
 
 const caps = { tier: 'webgl2', compute: true, neighbours: false, timestamps: false, maxParticles: 40000 };
 const gpu = { T, S, tier: 'webgl2', caps, renderer: { compute() {}, getDrawingBufferSize: (v) => v.set(1280, 800) }, render() {} };
@@ -347,7 +341,7 @@ ok('the_shafts_drift_follows_the_frames_motion_level_calm_slower_still_and_reduc
   const full = run({ light: 1 });
   assert.ok(Math.abs(full - 5 * DRIFT.rate) < 1e-9, `full ${full}`);
   assert.ok(Math.abs(run({ light: 0.5 }) - full * 0.5) < 1e-9, 'Calm: half');
-  assert.equal(run({ light: 0 }), 0, 'Still and reduced motion under a kept Full: none');
+  assert.equal(run({ light: 0 }), 0, 'Still under a kept Full: none');
   assert.ok(Math.abs(run({ light: 1 }, { level: 0.5 }) - full * 0.5) < 1e-9, 'the VJ\'s level too');
   const still = make('on');
   still.layer.build(3, true);

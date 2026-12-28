@@ -11,6 +11,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use futures::stream::{self, BoxStream};
+use futures::{Stream, StreamExt};
+use ratatui::Terminal;
 use ratatui::backend::{ClearType, TestBackend, WindowSize};
 use ratatui::buffer::Cell;
 use ratatui::layout::{Position, Size};
@@ -32,7 +35,10 @@ use super::connect::TokenSite;
 use super::devices::relisted;
 use super::host::Connect;
 use super::input::take_intent;
-use super::{Adding, Backend, Failure, Flow, HostLink, Look, Open, Opener, OwnedGlobals, Watching};
+use super::{
+    Adding, Backend, Event, Failure, Flow, HostLink, Look, LoopEnd, LoopParts, Open, Opener,
+    OwnedGlobals, Watching, event_loop,
+};
 
 /// How long a reconnect attempt is given for a case that wants it to give up.
 pub(super) const SHORT_DEADLINE: Duration = Duration::from_millis(50);
@@ -324,25 +330,9 @@ pub(super) fn watching(backend: Backend, app: App, device: Option<&str>) -> Watc
     Watching {
         backend: Some(backend),
         host_wanted: app.asks_host(),
-        app: Box::new(app),
         device: device.map(str::to_string),
         feed_open: true,
-        reload_owed: None,
-        give_up_asked: false,
-        daemon_version: None,
-        view_ask: None,
-        view_off: false,
-        web_code: None,
-        web_check: None,
-        adapters_scan: None,
-        web_copy: None,
-        web_copy_next: None,
-        setup: Box::default(),
-        reconnect: None,
-        host_refresh: None,
-        host: HostLink::none(),
-        jobs: Box::default(),
-        computer: Box::default(),
+        ..Watching::on(app)
     }
 }
 
@@ -475,6 +465,124 @@ impl Adding for Adds {
     }
 }
 
+/// A walk no case takes: the key that asks for one is not among the ones they press, so
+/// being asked for a wizard at all is the case having gone wrong.
+pub(super) fn nothing_to_add() -> Adds {
+    Adds {
+        effects: FakeEffects::healthy(),
+    }
+}
+
+/// A stream that reports `qq` `after` a delay and nothing before it: the `q` that asks
+/// and the second `q` that answers the question it asks.
+///
+/// The delay is what lets a case say when the loop is interrupted: with the clock paused
+/// it costs nothing, and until it passes the loop has only its own tick and the device to
+/// wake on.
+pub(super) fn quit_after(after: Duration) -> BoxStream<'static, io::Result<Event>> {
+    Box::pin(
+        stream::once(async move {
+            tokio::time::sleep(after).await;
+            key('q')
+        })
+        .chain(stream::iter(vec![key('q')])),
+    )
+}
+
+/// What a run of the loop is drawn on and with, which a case changes before [`Rig::run`].
+pub(super) struct Rig {
+    /// The terminal it draws to.
+    pub(super) recorder: Recorder,
+    /// The frames it draws, for a case that reads them as they come.
+    pub(super) frames: Frames,
+    /// How the screens draw.
+    pub(super) look: Look,
+}
+
+/// What a run of the loop left behind.
+pub(super) struct Ran {
+    /// How it ended, and what it was watching.
+    pub(super) end: LoopEnd,
+    /// The titles it wrote.
+    pub(super) titles: Vec<String>,
+    /// The mouse capture it turned.
+    pub(super) mouse: SpyMouse,
+}
+
+impl Rig {
+    /// A terminal of `size` and [`look`].
+    pub(super) fn new(size: (u16, u16)) -> Rig {
+        let (recorder, frames) = Recorder::new(size.0, size.1);
+        Rig {
+            recorder,
+            frames,
+            look: look(),
+        }
+    }
+
+    /// Run the loop on `watching` over `events` to its end.
+    pub(super) async fn run<O: Open, A: Adding>(
+        self,
+        opener: &Opener<O>,
+        adder: &A,
+        watching: Watching,
+        events: impl Stream<Item = io::Result<Event>> + Unpin,
+    ) -> Ran {
+        let mut terminal = Terminal::new(self.recorder).expect("a test terminal opens");
+        let mut mouse = SpyMouse::default();
+        let (mut title, titles) = spied_title();
+        let end = event_loop(LoopParts {
+            opener,
+            adder,
+            watching,
+            terminal: &mut terminal,
+            events,
+            mouse: &mut mouse,
+            title: &mut title,
+            look: self.look,
+        })
+        .await;
+        let titles = titles.lock().expect("the titles mutex").clone();
+        Ran { end, titles, mouse }
+    }
+
+    /// [`Rig::run`] for a case that opens nothing and adds nothing.
+    pub(super) async fn run_alone(
+        self,
+        watching: Watching,
+        events: impl Stream<Item = io::Result<Event>> + Unpin,
+    ) -> Ran {
+        self.run(
+            &opener_over(never_opens()),
+            &nothing_to_add(),
+            watching,
+            events,
+        )
+        .await
+    }
+}
+
+/// Run the loop on `watching` over `events` to its end, opening through `opener`, and give back
+/// the end and the frames.
+pub(super) async fn looped_over<O: Open>(
+    opener: &Opener<O>,
+    watching: Watching,
+    events: impl Stream<Item = io::Result<Event>> + Unpin,
+) -> (LoopEnd, Frames) {
+    let rig = Rig::new(SIZE);
+    let frames = Arc::clone(&rig.frames);
+    let ran = rig.run(opener, &nothing_to_add(), watching, events).await;
+    (ran.end, frames)
+}
+
+/// [`looped_over`] for a case that opens nothing.
+pub(super) async fn looped(
+    watching: Watching,
+    events: impl Stream<Item = io::Result<Event>> + Unpin,
+) -> (LoopEnd, Frames) {
+    looped_over(&opener_over(never_opens()), watching, events).await
+}
+
 /// The devices every open was asked for, and whether the loop's own was released first.
 pub(super) fn opens(log: &Log) -> Vec<(Option<String>, bool)> {
     log.lock().expect("log mutex").clone()
@@ -496,6 +604,7 @@ pub(super) fn absent_reading() -> svolder_ipc::ValueObject {
     svolder_ipc::ValueObject {
         heard_at_ms: None,
         kept: false,
+        on_way: None,
         id: ABSENT.to_string(),
         key: None,
         label: "?".into(),
@@ -624,12 +733,12 @@ pub(super) fn opener_on_nothing(path: PathBuf) -> Opener<impl Open> {
 pub(super) async fn taken<O: Open>(
     intent: Intent,
     opener: &Opener<O>,
-    watching: Watching,
+    mut watching: Watching,
     look: &mut Look,
 ) -> Watching {
     let mut mouse = SpyMouse::default();
-    match take_intent(intent, opener, watching, &mut mouse, look, &mut ()).await {
-        Flow::Continue(watching) => watching,
+    match take_intent(intent, opener, &mut watching, &mut mouse, look, &mut ()).await {
+        Flow::Continue => watching,
         _ => panic!("the intent ended the loop or asked for a walk"),
     }
 }

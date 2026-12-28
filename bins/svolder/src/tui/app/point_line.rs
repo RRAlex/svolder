@@ -15,6 +15,7 @@ use crossterm::event::KeyCode;
 use svolder_host::eq::{HAND, hold};
 use svolder_profiles::convert::{frequency_text, gain_text, q_text};
 
+use super::crossfeed::number;
 use super::side::set_point;
 use super::{App, Intent};
 
@@ -42,15 +43,6 @@ pub struct PointLine {
     pub fresh: bool,
     /// Why the last key was refused, shown in place of the line's keys until the next key.
     pub refusal: Option<String>,
-}
-
-/// A number's text: the comma a keypad sends is a decimal point.
-fn number(text: &str) -> Option<f64> {
-    text.trim()
-        .replace(',', ".")
-        .parse::<f64>()
-        .ok()
-        .filter(|n| n.is_finite())
 }
 
 impl App {

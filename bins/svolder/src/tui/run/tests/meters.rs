@@ -10,6 +10,7 @@ fn meter_reading(id: &str, raw: i64) -> ValueObject {
     ValueObject {
         heard_at_ms: None,
         kept: false,
+        on_way: None,
         id: id.into(),
         key: None,
         label: "Meter".into(),
@@ -46,27 +47,25 @@ async fn the_title_carries_the_levels_the_device_streams() {
     ] {
         let (backend, _gate, _) = fake(SHORT_DEADLINE).await;
         let app = metered_app(&backend);
-        let (recorder, _frames) = Recorder::new(SIZE.0, SIZE.1);
-        let mut terminal = Terminal::new(recorder).expect("a test terminal opens");
-        let mut mouse = SpyMouse::default();
-        let (mut title, titles) = spied_title();
         let mut look = look();
         look.tui.title_meter = on;
 
-        let end = event_loop(LoopParts {
-            opener: &opener_over(never_opens()),
-            adder: &nothing_to_add(),
-            watching: watching(backend, app, None),
-            terminal: &mut terminal,
-            events: quit_after(Duration::from_millis(400)),
-            mouse: &mut mouse,
-            title: &mut title,
+        let rig = Rig {
             look,
-        })
-        .await;
+            ..Rig::new(SIZE)
+        };
+        let Ran {
+            end,
+            titles: written,
+            ..
+        } = rig
+            .run_alone(
+                watching(backend, app, None),
+                quit_after(Duration::from_millis(400)),
+            )
+            .await;
 
         assert_eq!(end.code, 0, "{:?}", end.why);
-        let written = titles.lock().expect("the titles mutex").clone();
         assert_eq!(
             written.first().map(String::as_str),
             Some(wanted),

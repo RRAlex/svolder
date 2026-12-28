@@ -2,14 +2,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The frames stream: `GET api/v1/host/frames`, the daemon's analysis of what the computer plays
-//! as server-sent events, for the page's visualizer.
+//! as server-sent events, for the page's visualizer. docs/design/web-ui.md ("Now playing") and
+//! docs/design/host-capture.md ("Over the web") describe it.
 //!
-//! It opens with `retry: 2000` and a `hello` event: `{"now_ms", "capture", "sink", "why"}`,
-//! the daemon's clock (the page's offset to it comes from here, taken again on each reconnect;
-//! each frame's `t` gives the delay behind it, not a correction of the offset) and where the
-//! capture stands (`capture` is `starting`, `running` or `unavailable`;
-//! `sink` is the captured sink's name while it runs and `why` the reason while it is
-//! unavailable, each null otherwise). Then each change of the capture is a `capture` event of
+//! It opens with `retry: 2000` and a `hello` event, `{"now_ms", "capture", "sink", "why"}`: the
+//! daemon's clock and where the capture stands. Each change of the capture is a `capture` event of
 //! the same shape without the clock, and while it runs every frame is a `frame` event:
 //!
 //! ```text
@@ -17,33 +14,22 @@
 //!  "lv": [rmsL, rmsR, peakL, peakR], "beat": 0, "bpm": 120, "phase": 77}
 //! ```
 //!
-//! With `?only=levels` a frame is just `{"t", "lv"}` (about 45 bytes instead of 700), for a
-//! page that draws meters only; the other events are the same, and any other query is ignored.
-//! With `?with=wave` a signed-in viewer's frame also carries `"w"`, its last samples for a scope:
-//! the base64 of 1024 bytes, the left channel's 512 then the right's, each a signed byte
-//! (`i8`, two's complement) at a fixed gain of 127 for full scale (see
-//! [`Frame::wave`](svolder_host::Frame::wave)); it adds about 1.4 kB. The two combine:
-//! `?only=levels&with=wave` is `{"t", "lv", "w"}`. Only the exact pairs `only=levels` and
-//! `with=wave` count; without `with=wave` a frame is the bytes it always was. A guest's frames never
-//! carry `w`, whatever the query: the windows of successive frames join up into the sound itself.
-//! In `lv` a peak byte of 255 is an over (a sample at or above 16-bit full scale).
+//! With `?only=levels` a frame is just `{"t", "lv"}`. With `?with=wave` a signed-in viewer's frame
+//! also carries `"w"`, its last samples ([`Frame::wave`](svolder_host::Frame::wave)): the base64 of
+//! 1024 bytes, the left channel's 512 then the right's, each an `i8`. The two combine. A guest's
+//! frames never carry `w`, whatever the query: the windows of successive frames join up into the
+//! sound itself.
 //!
-//! `t` is the capture's unix milliseconds on the daemon's clock, `l` and `r` the bands of the
-//! channels from 20 Hz up (a byte maps dB over a range that is a tuning, not a promise), `bpm`
-//! a number or null and `phase` 0–255 along the beat. A keep-alive comment goes out every 3 s, so a
-//! connection that is gone is noticed within that even while no frame flows.
-//!
-//! The stream holds the daemon's capture for as long as it is open: the capture starts with
-//! the first and stops 2 s after the last. It is read as the device stream is: a guest may (the
-//! levels and the bands, not the samples), and a rotated token ends it. A page that reads slowly loses the frames it is too late for,
-//! never the capture's pace. With no host (off) the route is a 404.
+//! The stream holds the daemon's capture for as long as it is open. It is read as the device
+//! stream is: a guest may, and a rotated token ends it. A page that reads slowly loses the frames
+//! it is too late for, never the capture's pace. With no host (off) the route is a 404.
 
 use std::convert::Infallible;
 use std::time::Duration;
 
 use axum::extract::{RawQuery, State};
+use axum::response::IntoResponse;
 use axum::response::sse::{Event, KeepAlive, Sse};
-use axum::response::{IntoResponse, Response};
 use futures::StreamExt;
 use hyper::{HeaderMap, StatusCode};
 use svolder_host::{Frame, unix_ms};
@@ -52,7 +38,7 @@ use tokio_stream::wrappers::ReceiverStream;
 
 use crate::host::{CaptureState, FramesEvent};
 use crate::web::api::reader;
-use crate::web::router::error;
+use crate::web::router::{Answered, error};
 use crate::web::{Viewer, Web};
 
 /// How many events wait for the connection before newer frames are dropped.
@@ -67,16 +53,13 @@ pub(super) async fn frames(
     State(web): State<Web>,
     headers: HeaderMap,
     RawQuery(query): RawQuery,
-) -> Response {
+) -> Answered {
     // Subscribed before the cookie is looked at: a token rotated between the two ends the
     // stream, instead of slipping past a check that read the old one.
     let signed_out = web.signed_out.subscribe();
-    let viewer = match reader(&web, &headers) {
-        Ok(viewer) => viewer,
-        Err(refused) => return refused,
-    };
+    let viewer = reader(&web, &headers)?;
     let Some(events) = web.fleet.host_frames() else {
-        return error(StatusCode::NOT_FOUND, "host audio is not available");
+        return Err(error(StatusCode::NOT_FOUND, "host audio is not available"));
     };
     let (tx, rx) = mpsc::channel(QUEUE);
     let shape = Shape {
@@ -84,9 +67,9 @@ pub(super) async fn frames(
         with_wave: viewer == Viewer::Signed && with_wave(query.as_deref()),
     };
     tokio::spawn(follow(web.clone(), events, signed_out, tx, shape));
-    Sse::new(ReceiverStream::new(rx).map(Ok::<_, Infallible>))
+    Ok(Sse::new(ReceiverStream::new(rx).map(Ok::<_, Infallible>))
         .keep_alive(KeepAlive::new().interval(KEEP_ALIVE).text(""))
-        .into_response()
+        .into_response())
 }
 
 /// Send the events until the page goes or a rotated token signs it out; the stream, and with it

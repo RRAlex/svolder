@@ -11,10 +11,9 @@
 // take the words from under it; it is drawn from the newest model when the last one closes. What is
 // asked is asked of the device that was shown when it opened.
 
-import { askForm, askQuestion, closeAsk } from './ask.js';
+import { presetOf } from '../../core/preset-asks.js';
+import { closeAsk, shelfAsks } from './ask.js';
 import { closeList } from './lists.js';
-import { presetOf } from './presets.js';
-import { shelfAsks } from './shelf-asks.js';
 import { SHELF } from './words.js';
 
 /** Wire the presets of the shelf in `root` until `signal` aborts; `keep` is the shelf's count of
@@ -26,9 +25,7 @@ export function wirePresets({
   const box = root.querySelector('#sg-shelf');
   const target = () => ({ device: view.target() });
 
-  const {
-    within, ask, pick, ownPreset, rename, remove,
-  } = shelfAsks({
+  const asks = shelfAsks({
     shelf: box, keep, release, signal,
   });
 
@@ -42,8 +39,8 @@ export function wirePresets({
   live.onChoice(away);
 
   /** The preset the bands are on if it is the person's own, else a list of the person's own. */
-  const ownPresetOf = (el, device, label, then) => ownPreset(el,
-    (device.presets?.rows ?? []).filter((r) => !r.built_in), presetOf(device.presets)?.name, label, then);
+  const ownPresetOf = (el, { presets }, label, then) => asks.ownPreset(
+    el, presets?.rows, presetOf(presets)?.name, label, then);
 
   box.addEventListener('click', (event) => {
     const el = event.target.closest?.('[data-act]');
@@ -58,15 +55,12 @@ export function wirePresets({
     if (what === 'preset') {
       act.act('preset', el.dataset.name, (a) => a.recallPreset(el.dataset.name, opened)).catch(() => {});
     } else if (what === 'preset-save') {
-      ask((onClose) => askForm({
-        within: within(el), kind: 'save', value: '', signal, opener: el, onClose,
-        submit: (text) => act.act('preset', text, (a) => a.savePreset(text, opened)),
-      }));
+      asks.save(el, (text) => act.act('preset', text, (a) => a.savePreset(text, opened)));
     } else if (what === 'preset-rename') {
-      ownPresetOf(el, device, SHELF.whichRename, (name) => rename(el, name,
+      ownPresetOf(el, device, SHELF.whichRename, (name) => asks.rename(el, name,
         (text) => act.act('preset', text, (a) => a.renamePreset(name, text, opened))));
     } else if (what === 'preset-delete') {
-      ownPresetOf(el, device, SHELF.whichDelete, (name) => remove(el, name,
+      ownPresetOf(el, device, SHELF.whichDelete, (name) => asks.remove(el, name,
         () => act.act('preset', name, (a) => a.deletePreset(name, opened))));
     } else if (what === 'slot') {
       const slot = Number(el.dataset.slot);
@@ -74,18 +68,8 @@ export function wirePresets({
     } else if (what === 'setting') {
       act.act('setting', el.dataset.name, (a) => a.applySetting(el.dataset.name, opened)).catch(() => {});
     } else if (what === 'slot-save-list') {
-      const options = (device.device_presets?.slots ?? []).map((s) => ({
-        value: s.slot, text: s.name, on: false,
-      }));
-      pick(el, SHELF.saveList, options, (value) => {
-        const slot = options.find((o) => String(o.value) === String(value));
-        // The write is sent only from the question's `Save`.
-        ask((onClose) => askQuestion({
-          within: within(el), words: SHELF.askSlot(slot.text), yes: 'save', no: 'keep',
-          signal, opener: el, onClose,
-          go: () => act.act('slot', slot.value, (a) => a.saveSlot(slot.value, true, opened)),
-        }));
-      });
+      asks.saveSlot(el, device.device_presets?.slots,
+        (slot) => act.act('slot', slot, (a) => a.saveSlot(slot, true, opened)));
     }
   }, { signal });
 }

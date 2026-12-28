@@ -41,10 +41,6 @@ fn refused_write(why: ConfigWriteError, refuse: fn(ConfigError) -> Response) -> 
 /// What the daemon holds of the configuration from its last reload, for a write of `what`
 /// (`presets`, `hops`) that checks names against it: 409 with why not when the file cannot be
 /// written.
-#[allow(
-    clippy::result_large_err,
-    reason = "the refusal is the answer the handler returns as it is"
-)]
 pub(super) async fn config_for(web: &Web, what: &str) -> Result<Arc<Config>, Response> {
     web.fleet
         .config_for_write(what)
@@ -53,10 +49,6 @@ pub(super) async fn config_for(web: &Web, what: &str) -> Result<Arc<Config>, Res
 }
 
 /// [`config_for`], and the path of the file a write of `what` edits.
-#[allow(
-    clippy::result_large_err,
-    reason = "the refusal is the answer the handler returns as it is"
-)]
 pub(super) async fn config_file(web: &Web, what: &str) -> Result<(PathBuf, Arc<Config>), Response> {
     let Some(path) = web.fleet.config_path() else {
         return Err(refused_write(ConfigWriteError::Unknown, conflict));
@@ -71,10 +63,6 @@ pub(super) fn conflict(why: ConfigError) -> Response {
 
 /// Run `edit` on the file off the async threads, then have the daemon reload it; a writer's
 /// refusal is answered by `refuse`.
-#[allow(
-    clippy::result_large_err,
-    reason = "the refusal is the answer the handler returns as it is"
-)]
 pub(super) async fn edit_then_reload(
     web: &Web,
     refuse: fn(ConfigError) -> Response,
@@ -88,10 +76,6 @@ pub(super) async fn edit_then_reload(
 
 /// Rename the user's preset `from` to `to`: a built-in is a 409, a preset that is not there a
 /// 404, a name the core refuses a 422. Answers with the name as the file spells it.
-#[allow(
-    clippy::result_large_err,
-    reason = "the refusal is the answer the handler returns as it is"
-)]
 pub(super) async fn rename_preset(web: &Web, from: &str, to: &str) -> Result<String, Response> {
     web.fleet
         .rename_preset(from, to)
@@ -101,10 +85,6 @@ pub(super) async fn rename_preset(web: &Web, from: &str, to: &str) -> Result<Str
 
 /// Delete the user's preset `name`: a built-in is a 409, a preset that is not there a 404.
 /// Answers with the name as the file spelled it.
-#[allow(
-    clippy::result_large_err,
-    reason = "the refusal is the answer the handler returns as it is"
-)]
 pub(super) async fn delete_preset(web: &Web, name: &str) -> Result<String, Response> {
     web.fleet
         .delete_preset(name)
@@ -114,10 +94,6 @@ pub(super) async fn delete_preset(web: &Web, name: &str) -> Result<String, Respo
 
 /// Save `saved` as the user's preset `name`, over the user's preset of that name when `force`: a
 /// name the core refuses is a 422, a writer's refusal a 409. Answers with the name as the file spells it.
-#[allow(
-    clippy::result_large_err,
-    reason = "the refusal is the answer the handler returns as it is"
-)]
 pub(super) async fn save_preset(
     web: &Web,
     name: &str,

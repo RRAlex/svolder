@@ -3,7 +3,9 @@
 
 use std::sync::Arc;
 
-use crate::web::test_support::{Code, FakeDaemon, call, fake_daemon, open, post, web};
+use crate::web::test_support::{
+    Code, FakeDaemon, call, fake_daemon, open, post, read_only_page, web,
+};
 
 /// The fake's configuration file as it stands.
 fn config(dac: &FakeDaemon) -> String {
@@ -252,13 +254,7 @@ async fn a_hop_write_on_a_read_only_config_is_refused() {
 #[tokio::test]
 async fn a_read_only_page_cannot_write_hops() {
     let dac = fake_daemon("gungnir2-v2", "dac").await;
-    let read_only = web(
-        svolder_ipc::config::WebConfig {
-            writes: false,
-            ..open()
-        },
-        Arc::clone(&dac.fleet),
-    );
+    let read_only = read_only_page(Arc::clone(&dac.fleet));
     let before = config(&dac);
     for route in ["", "/edit", "/remove", "/move"] {
         let reply = call(&read_only, post(&format!("/api/v1/hops{route}"), "{}")).await;

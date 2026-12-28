@@ -121,10 +121,31 @@ Pacing. The protocol has no rate limit, and the app adds none:
   1, 2, 4, 8, then 10 s, counted from the previous attempt's start, beginning a new series after
   the fifth.
 
-Open, for svolder to try on a real device: whether a device reports a value again when a write
-leaves it unchanged (if it does, the app's mode write-back of section 4 would repeat), and how
-fast a burst of writes it takes without dropping one. The app's band sliders run 0 to 100, so it never writes a band value above 100 from them;
-its graph can.
+Open, for svolder to try on a real device: whether a device other than the Kara below reports a value
+again when a write leaves it unchanged (if it does, the app's mode write-back of section 4 would
+repeat), and how fast a burst of writes it takes without dropping one. The app's band sliders run 0
+to 100, so it never writes a band value above 100 from them; its graph can.
+
+### The Kara's pace
+
+Measured by an owner on one Kara, by its volume alone, firmware not named:
+
+- **It walks.** A volume written is not there at once: the device goes to it step by step, about
+  300 ms each, and reports every step it passes. The value written is reported when it is reached.
+  A press held for 2 seconds took it from 17 to 22, which agrees; how many steps were timed is not
+  said.
+- **It ignores what comes too soon.** A write that reaches it within about 200 ms of its last report
+  of the volume changes nothing and is not answered. Of 28 writes 100 ms after a report 6 were lost;
+  200 ms after one none was seen lost (how many were tried is not said); of 24 writes 250 ms after
+  one, none was.
+- **It says nothing to a write of the value it holds.** Such a write gets no Status at all.
+
+Not known: whether a mute or another function is ignored in the same way, by which function's report
+the time counts, and whether each step passed starts it or only the last; whether a mute repeated is
+reported; what a write in the middle of a walk does (svolder's stand-in turns towards the new value);
+which firmware versions do this; and whether a Freya, whose functions are the same, does. svolder
+waits before a raise and not before a mute or a lowering, which it repeats where they may have been
+lost ([how the volume changes](design/volume-change.md)).
 
 A device the app has flagged for a wrong passphrase (section 5) gets no messages at all except
 function `200` (identify) and, while a passphrase change is pending, `250`.

@@ -112,10 +112,52 @@ pub struct ValueObject {
     /// daemon too old to say
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub kept: bool,
+    /// where the level is on its way to, on a device that takes its time to get there: `raw` is a
+    /// level on the way. Absent once it is there, and from a daemon too old to say
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_way: Option<Box<OnWay>>,
+}
+
+/// The step a level is on its way to ([`ValueObject::on_way`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OnWay {
+    /// The raw step.
+    pub raw: i64,
+    /// "109 (-6.0 dB)"
+    pub display: String,
+    /// The converted numeric value, when the control has one, in the reading's unit.
+    pub value: Option<f64>,
+    /// Whether that is the end of a climb, which goes there in steps: nothing is stepped from it,
+    /// since a press ends the climb where the volume is. Absent when false
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub climbs: bool,
+}
+
+impl OnWay {
+    /// The step `to` of the level that reports `reading` through `profile`: `None` where that is
+    /// the step it reads, or no step of the level.
+    pub fn of(
+        profile: &svolder_profiles::Profile,
+        reading: &svolder_proto::Message,
+        to: i64,
+    ) -> Option<Box<OnWay>> {
+        if reading.value.as_i64() == Some(to) {
+            return None;
+        }
+        let key = &profile.control_by_id(reading.id)?.key;
+        let there = svolder_profiles::intent(profile, key, &to.to_string()).ok()?;
+        let there = svolder_profiles::describe(profile, &there);
+        Some(Box::new(OnWay {
+            raw: to,
+            display: there.display,
+            value: there.value,
+            climbs: false,
+        }))
+    }
 }
 
 /// One configured device's identity and live connection state (for `devices`).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct DeviceInfo {
     /// config name, or the unit id when unnamed
     pub name: String,
@@ -169,6 +211,65 @@ pub struct DeviceInfo {
     /// absent otherwise, and from a daemon that does not run without it
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unreachable: Option<String>,
+}
+
+/// The version of the daemon answering, and where its MQTT client, its MCP server and its web UI
+/// stand (for `version`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct VersionInfo {
+    /// the daemon's version, as its package declares it
+    pub version: String,
+    /// the daemon's MQTT client; absent from a daemon too old to have one
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mqtt: Option<MqttStatus>,
+    /// the daemon's MCP server; absent from a daemon too old to have one
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp: Option<McpStatus>,
+    /// the configuration file the daemon reads, as a path on the daemon's side; absent from
+    /// a daemon too old to say, and what tells a front end the daemon reads another file
+    /// than its own (a container's)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config: Option<String>,
+    /// where the daemon's log goes: a file's path on the daemon's side, or `journal`;
+    /// absent from a daemon too old to say and from one logging to a terminal
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log: Option<String>,
+    /// where the running MCP server's token comes from and its last characters, never the
+    /// token; present only while a server runs with a token, and only in this reply
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp_token: Option<TokenInfo>,
+    /// the daemon's web UI; absent from a daemon too old to have one
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web: Option<WebStatus>,
+    /// where the running web UI's token comes from and its last characters, never the
+    /// token; present only while the web UI runs with a token, and only in this reply
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_token: Option<TokenInfo>,
+    /// what the daemon supports beyond the basics, by name ([`FEATURES`]); absent from a
+    /// daemon too old to list any, which reads as supporting none
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub features: Vec<String>,
+    /// whether the configuration file's modification time differs from the one the daemon's
+    /// snapshot was read at, which is a hand edit not yet reloaded; absent when it does not,
+    /// and from a daemon too old to say, which reads as unchanged
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub config_changed: bool,
+    /// whether the configuration file the daemon read is gone (`config_changed` stands too);
+    /// absent while it is there, and from a daemon too old to say
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub config_missing: bool,
+    /// the kernel name of the Bluetooth adapter the daemon holds its devices through (`hci0`);
+    /// absent from a daemon that does not say, and when it has no adapter name to give
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adapter: Option<String>,
+    /// whether the daemon's command line (`--adapter` or `SVOLDER_ADAPTER`) names the adapter,
+    /// so the file's `adapter` does not move it; absent while it does not
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub adapter_pinned: bool,
+    /// how many clients the MCP server and the web UI have had, as counts; absent from a
+    /// daemon too old to count
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity: Option<Activity>,
 }
 
 /// The id of a device's signal-strength series, in dBm: the first of every device's key
@@ -432,63 +533,8 @@ pub enum Response {
         /// the configured name of every device now running
         devices: Vec<String>,
     },
-    /// The version of the daemon answering, and where its MQTT client, its MCP server and its web
-    /// UI stand.
-    Version {
-        /// the daemon's version, as its package declares it
-        version: String,
-        /// the daemon's MQTT client; absent from a daemon too old to have one
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        mqtt: Option<MqttStatus>,
-        /// the daemon's MCP server; absent from a daemon too old to have one
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        mcp: Option<McpStatus>,
-        /// the configuration file the daemon reads, as a path on the daemon's side; absent from
-        /// a daemon too old to say, and what tells a front end the daemon reads another file
-        /// than its own (a container's)
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        config: Option<String>,
-        /// where the daemon's log goes: a file's path on the daemon's side, or `journal`;
-        /// absent from a daemon too old to say and from one logging to a terminal
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        log: Option<String>,
-        /// where the running MCP server's token comes from and its last characters, never the
-        /// token; present only while a server runs with a token, and only in this reply
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        mcp_token: Option<TokenInfo>,
-        /// the daemon's web UI; absent from a daemon too old to have one
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        web: Option<WebStatus>,
-        /// where the running web UI's token comes from and its last characters, never the
-        /// token; present only while the web UI runs with a token, and only in this reply
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        web_token: Option<TokenInfo>,
-        /// what the daemon supports beyond the basics, by name ([`FEATURES`]); absent from a
-        /// daemon too old to list any, which reads as supporting none
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        features: Vec<String>,
-        /// whether the configuration file's modification time differs from the one the daemon's
-        /// snapshot was read at, which is a hand edit not yet reloaded; absent when it does not,
-        /// and from a daemon too old to say, which reads as unchanged
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        config_changed: bool,
-        /// whether the configuration file the daemon read is gone (`config_changed` stands too);
-        /// absent while it is there, and from a daemon too old to say
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        config_missing: bool,
-        /// the kernel name of the Bluetooth adapter the daemon holds its devices through (`hci0`);
-        /// absent from a daemon that does not say, and when it has no adapter name to give
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        adapter: Option<String>,
-        /// whether the daemon's command line (`--adapter` or `SVOLDER_ADAPTER`) names the adapter,
-        /// so the file's `adapter` does not move it; absent while it does not
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        adapter_pinned: bool,
-        /// how many clients the MCP server and the web UI have had, as counts; absent from a
-        /// daemon too old to count
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        activity: Option<Activity>,
-    },
+    /// The reply to `version`.
+    Version(VersionInfo),
     /// The reply to `stop`, sent before the daemon ends its accept loop.
     Stopping,
     /// The reply to `host`: the player and the route as they stand.
@@ -662,6 +708,22 @@ impl ValueObject {
             unit: r.unit.clone(),
             heard_at_ms: None,
             kept: false,
+            on_way: None,
+        }
+    }
+
+    /// The raw step the write that is on its way leaves a level at: the one it is on its way to, else
+    /// the one it reads, as in the middle of a climb.
+    pub fn ends_at(&self) -> Option<i64> {
+        let on_way = self.on_way.as_ref().filter(|on_way| !on_way.climbs);
+        on_way.map_or_else(|| self.raw.as_i64(), |on_way| Some(on_way.raw))
+    }
+
+    /// The reading in words, as in `98 (-9.7 dB), on its way to 109 (-6.0 dB)`.
+    pub fn words(&self) -> String {
+        match &self.on_way {
+            Some(on_way) => format!("{}, on its way to {}", self.display, on_way.display),
+            None => self.display.clone(),
         }
     }
 }

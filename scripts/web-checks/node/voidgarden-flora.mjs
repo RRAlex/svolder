@@ -536,7 +536,7 @@ ok('the crystal grove is shaded by crystalShade and glints only on hat events: n
   assert.ok(later < 1 && later > 0.5, `it decays (${later})`);
   for (let i = 0; i < 120; i++) run([]);
   assert.ok(layer.glintNow() < 0.01, 'and is gone after a second or two without a hat');
-  assert.equal(run([{ type: 'hat' }], 0), 0, 'Still and reduced motion (light 0): no glint');
+  assert.equal(run([{ type: 'hat' }], 0), 0, 'Still (light 0): no glint');
   assert.equal(run([{ type: 'hat' }], 1) > 0 && run([], 0), 0, 'and it drops at once when the light goes');
 });
 

@@ -1,33 +1,32 @@
 /* SPDX-FileCopyrightText: 2026 the svolder authors */
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-// Night drive's inline ask: the core's form for a name and question that asks once, dressed in
-// Night drive's classes and worded by its sheet. The sheet scrolls inside itself, so an ask is
-// brought into view. The page's keys reach an ask through the core's `listen`.
+// Night drive's inline ask (the core's form for a name and question that asks once) in Night drive's
+// classes and its sheet's words, and what the sheet's presets and slots ask. The sheet scrolls inside
+// itself, so an ask is brought into view.
 
-import {
-  askForm as coreForm, askQuestion as coreQuestion, closeAsk, listen,
-} from '../../core/inline-ask.js';
+import { createPresetAsks, dressAsk } from '../../core/preset-asks.js';
+import { openList } from './lists.js';
 import { SHEET } from './words.js';
 
-const CLASSES = {
-  box: 'nd-askbox', form: 'nd-form', input: 'nd-input', button: 'nd-btn nd-pill', set: 'nd-set',
-  question: 'nd-question', danger: 'danger',
-};
+export { closeAsk } from '../../core/inline-ask.js';
 
-export { closeAsk };
+const { askForm, askQuestion } = dressAsk({
+  classes: {
+    box: 'nd-askbox', form: 'nd-form', input: 'nd-input', button: 'nd-btn nd-pill', set: 'nd-set',
+    question: 'nd-question', danger: 'danger',
+  },
+  words: SHEET,
+  scroll: true,
+});
 
-/** The form for a name (the core's `askForm`) in Night drive's look and words. */
-export function askForm(options) {
-  const ask = coreForm({ ...options, classes: CLASSES, words: SHEET, scroll: true });
-  listen(ask);
-  return ask;
-}
-
-/** The question (the core's `askQuestion`, its sentence given as `words`) in Night drive's look. */
-export function askQuestion({ words, ...options }) {
-  const ask = coreQuestion({
-    ...options, text: words, classes: CLASSES, words: SHEET, scroll: true,
-  });
-  listen(ask);
-  return ask;
-}
+/** The asks of the sheet (sheet-wire.js: its element `wrap` and its holds), which open in the section
+ * their word is in, until `signal` aborts. */
+export const sheetAsks = ({ wrap, keep, release }, signal) => createPresetAsks({
+  look: { askForm, askQuestion, openList },
+  words: SHEET,
+  keep,
+  signal,
+  within: (el) => el?.closest('.nd-sec')?.querySelector('.nd-ask') ?? wrap.querySelector('.nd-ask'),
+  asked: () => keep.dropLater(),
+  listed: release,
+});

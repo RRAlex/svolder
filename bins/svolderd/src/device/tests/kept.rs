@@ -259,18 +259,46 @@ async fn the_actor_steps_from_the_knob_once_its_write_was_read_back() {
     assert_eq!(at(&transport), 61);
 }
 
-/// A write the device never reports is stepped from for five seconds, and then the reading is.
+/// A write the device never reports is stepped from until the device says where the level is.
 #[tokio::test(start_paused = true)]
-async fn the_actor_lets_go_of_a_write_never_read_back() {
+async fn the_actor_steps_from_a_write_never_read_back_until_the_device_says_more() {
     let transport = gungnir();
-    let hour = Duration::from_secs(3600);
-    let handle = lowered_unheard(&transport, volume_unawaited("40", 1), hour).await;
-    tokio::time::sleep(Duration::from_millis(4900)).await;
+    let handle = lowered_unheard(&transport, volume_unawaited("40", 1), Duration::ZERO).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    transport.lose_answers(true);
     ask(&handle, volume_unawaited("down", 1)).await;
     assert_eq!(at(&transport), 39);
-    tokio::time::sleep(Duration::from_millis(5100)).await;
+    tokio::time::sleep(Duration::from_secs(60)).await;
     ask(&handle, volume_unawaited("down", 1)).await;
-    assert_eq!(at(&transport), 109);
+    assert_eq!(at(&transport), 38);
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    turn(&transport, 60);
+    transport.push(&[Message::status(VOLUME, Value::U8(60))]);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    ask(&handle, volume_unawaited("down", 1)).await;
+    assert_eq!(at(&transport), 59);
+}
+
+/// What the device says on another link is where it stands, in the first burst or later: the actor
+/// steps from that and not from a write of the link before.
+#[tokio::test(start_paused = true)]
+async fn the_actor_steps_from_what_the_device_says_on_another_link() {
+    for late in [Duration::ZERO, Duration::from_millis(400)] {
+        let transport = gungnir();
+        let handle = lowered_unheard(&transport, volume_unawaited("40", 1), Duration::ZERO).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        transport.lose_answers(true);
+        ask(&handle, volume_unawaited("30", 1)).await;
+        transport.lose_answers(false);
+        transport.speak_late(late);
+        transport.sever();
+        turn(&transport, 60);
+        link(&handle, false).await;
+        link(&handle, true).await;
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        ask(&handle, volume_unawaited("down", 1)).await;
+        assert_eq!(at(&transport), 59, "it spoke after {late:?}");
+    }
 }
 
 /// A glide to just below the kept reading is no lowering: with nothing reported on the new link

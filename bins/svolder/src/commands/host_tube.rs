@@ -20,23 +20,24 @@ use svolder_ipc::host::{
     check_tube_knob, tube_knob, tube_knob_names, tube_knob_words, tube_preset, tube_type_index,
     tube_type_label, tube_voicing, tube_voicing_word,
 };
-use svolder_ipc::{CODE_COMPUTER_UNAVAILABLE, Config, HostEqOp, TubeChange};
+use svolder_ipc::{Config, HostEqOp, TubeChange};
 
 use std::collections::BTreeMap;
 
-use super::host_crossfeed::{Answer, Reach, reach, usage};
-use super::host_eq::{eq_op, eq_view};
+use super::host_stage::{self, Answer, Stage, config_for, on_word, reach, usage};
 use crate::backend::Globals;
 use crate::cli::HostTubeCommand;
-use crate::recovery::{Failure, Kind};
+use crate::recovery::Failure;
 
-/// Why `show` has only the saved settings when a daemon answers with no computer EQ.
-const HOST_IS_OFF: &str = "the daemon's host audio is off";
-/// Why `show` has only the saved settings when the daemon did not answer in time.
-const NO_ANSWER_UNKNOWN: &str = "the daemon did not answer, so whether it plays now is unknown";
-/// Why `show` cannot say whether the tube plays when no daemon runs: a TUI without a daemon may
-/// be playing it.
-const NO_DAEMON_UNKNOWN: &str = "no daemon is running, so whether it plays now is unknown";
+/// The tube stage's own sentences.
+const STAGE: Stage = Stage {
+    name: "tube",
+    called: "the tube stage",
+    needs: "the tube stage needs svolderd",
+    silent: "the daemon did not answer, so whether it plays now is unknown",
+    // A TUI without a daemon may be playing it.
+    no_daemon: "no daemon is running, so whether it plays now is unknown",
+};
 
 /// The rates a stage's latency is told in, to put a time beside its samples.
 const USUAL_RATES: [u32; 8] = [
@@ -44,42 +45,22 @@ const USUAL_RATES: [u32; 8] = [
 ];
 
 /// `svolder host tube [--json] [VERB]`.
-pub(crate) async fn run(g: &Globals<'_>, json: bool, command: Option<HostTubeCommand>) -> ExitCode {
+pub(crate) async fn run(
+    g: &Globals<'_>,
+    json: bool,
+    command: Option<HostTubeCommand>,
+) -> Result<ExitCode, Failure> {
     let config = Config::load().map_err(|e| e.to_string());
     let (saved, saved_on) = saved_at(&super::host_eq::state_path());
-    match answer(
-        g,
-        config.as_ref().map_err(String::as_str),
-        saved,
-        saved_on,
-        json,
-        command,
-    )
-    .await
-    {
-        Ok(answer) => {
-            answer.out.iter().for_each(|line| println!("{line}"));
-            answer
-                .err
-                .iter()
-                .for_each(|line| eprintln!("svolder: {line}"));
-            ExitCode::SUCCESS
-        }
-        Err(failure) => failure.report(),
-    }
+    let config = config.as_ref().map_err(String::as_str);
+    let said = answer(g, config, saved, saved_on, json, command).await?;
+    Ok(said.print())
 }
 
-/// The tube settings in effect at the state file `path` and its switch: the state's, else the
-/// settings kept before any state existed ([`svolder_host::eq::HostEqSettings::effective`]).
+/// The tube settings in effect at the state file `path`, and its switch.
 fn saved_at(path: &std::path::Path) -> (Option<TubeSettings>, bool) {
-    let on = svolder_host::eq::HostEqState::load(path)
-        .ok()
-        .flatten()
-        .is_some_and(|state| state.tube_on);
-    if let Some(why) = svolder_host::eq::HostEqSettings::unreadable(path) {
-        eprintln!("svolder: ignoring the kept computer EQ settings: {why}");
-    }
-    (svolder_host::eq::HostEqSettings::effective(path).tube, on)
+    let (settings, state) = host_stage::saved_at(path);
+    (settings.tube, state.is_some_and(|state| state.tube_on))
 }
 
 /// What `command` (show, with none) does and says. `saved` is the settings the state file keeps
@@ -92,78 +73,27 @@ async fn answer(
     json: bool,
     command: Option<HostTubeCommand>,
 ) -> Result<Answer, Failure> {
-    // An unreadable configuration is reported for a verb; `show` still has the saved settings to
-    // read.
-    let config = match (config, &command) {
-        (Ok(config), _) => Some(config),
-        (Err(why), Some(_)) => return Err(Failure::of(Kind::ConfigUnreadable, why)),
-        (Err(_), None) => None,
-    };
-    let (socket, eq) = match reach(g, config).await {
-        Reach::Serving(socket, eq) => (socket, eq),
-        Reach::NoComputer => {
-            return match command {
-                None => {
-                    let (view, repairs) = offline(saved, false, HOST_IS_OFF);
-                    Ok(shown(&view, json, true, &repairs))
-                }
-                Some(_) => Err(Failure {
-                    code: CODE_COMPUTER_UNAVAILABLE,
-                    what: "the daemon serves no computer EQ (host audio is off for it)".to_string(),
-                    next: "Restart it without SVOLDER_HOST=off, then try again".to_string(),
-                    reason: None,
-                    adapter_hint: None,
-                }),
-            };
-        }
-        Reach::Silent => {
-            return match command {
-                None => {
-                    let (view, repairs) = offline(saved, saved_on, NO_ANSWER_UNKNOWN);
-                    Ok(shown_unknown(&view, json, &repairs))
-                }
-                Some(_) => Err(Failure::of(
-                    Kind::DaemonError,
-                    "the daemon did not answer in time",
-                )),
-            };
-        }
-        Reach::NoDaemon => {
-            return match command {
-                None => {
-                    let (view, repairs) = offline(saved, saved_on, NO_DAEMON_UNKNOWN);
-                    Ok(shown_unknown(&view, json, &repairs))
-                }
-                Some(_) => Err(needs_a_daemon()),
-            };
+    let config = config_for(config, command.is_none())?;
+    let (socket, eq) = match (reach(g, config).await, &command) {
+        (Ok(serving), _) => serving,
+        (Err(absent), Some(_)) => return Err(STAGE.refused(absent)),
+        (Err(absent), None) => {
+            return Ok(STAGE.saved(absent, saved_on, json, |on, why| {
+                let (view, repairs) = offline(saved, on, why);
+                shown(&view, json, true, &repairs)
+            }));
         }
     };
     let before = eq.tube;
     let Some(command) = command else {
         return Ok(shown(&before, json, false, &[]));
     };
-    eq_op(&socket, request(&command, before.settings.voicing)?).await?;
-    let after = eq_view(&socket).await.map(|eq| eq.tube).ok_or_else(|| {
-        Failure::of(
-            Kind::DaemonError,
-            "the daemon did not show the tube stage after the change",
-        )
-    })?;
+    let op = request(&command, before.settings.voicing)?;
+    let after = STAGE.change(&socket, op, |eq| Some(eq.tube)).await?;
     Ok(match json {
         true => shown(&after, true, false, &[]),
         false => said(&command, &after),
     })
-}
-
-/// The refusal of a verb with no daemon serving the computer EQ.
-fn needs_a_daemon() -> Failure {
-    Failure {
-        code: Kind::NoDaemon.code(),
-        what: "the tube stage needs svolderd, and none serves the computer EQ".to_string(),
-        next: "Start it with `svolder daemon install`, then try again".to_string(),
-        reason: None,
-        adapter_hint: None,
-    }
 }
 
 /// The saved settings as a view, for a machine with no daemon: the settings repaired as the
@@ -235,7 +165,7 @@ fn request(command: &HostTubeCommand, voicing: TubeVoicing) -> Result<HostEqOp, 
                 _ => {
                     return Err(usage(
                         format!("{state:?} is not on or off"),
-                        "Say `on` or `off`".to_string(),
+                        "Say `on` or `off`",
                     ));
                 }
             },
@@ -289,22 +219,6 @@ fn shown(view: &TubeView, json: bool, unavailable: bool, repairs: &[String]) -> 
     }
 }
 
-/// `show` for a machine whose daemon cannot say whether the tube plays (none runs, or it is
-/// silent): the first line says the live state is unknown and what the state file holds; with
-/// `--json` the view carries the file's switch and the reason in `note`, then what the repair of
-/// the saved settings said.
-fn shown_unknown(view: &TubeView, json: bool, repairs: &[String]) -> Answer {
-    let mut answer = shown(view, json, true, repairs);
-    if !json {
-        let why = view.note.as_deref().unwrap_or_default();
-        answer.out[0] = format!(
-            "tube: unknown: {why} (the saved state says {})",
-            on_word(view)
-        );
-    }
-    answer
-}
-
 /// What a verb says after the daemon took it: the value it holds now. A note the daemon left
 /// follows.
 fn said(command: &HostTubeCommand, after: &TubeView) -> Answer {
@@ -315,8 +229,8 @@ fn said(command: &HostTubeCommand, after: &TubeView) -> Answer {
             .collect()
     };
     let voicing = tube_voicing_word(after.settings.voicing);
-    let mut err = match command {
-        HostTubeCommand::On | HostTubeCommand::Off => vec![format!("tube {}", on_word(after))],
+    let lines = match command {
+        HostTubeCommand::On | HostTubeCommand::Off => vec![format!("tube {}", on_word(after.on))],
         HostTubeCommand::Voicing { .. } => vec![format!("tube voicing: {voicing}")],
         HostTubeCommand::Preset { name } => vec![format!(
             "tube preset: {} ({voicing})",
@@ -335,14 +249,10 @@ fn said(command: &HostTubeCommand, after: &TubeView) -> Answer {
         }
         HostTubeCommand::DriveFollowsVolume { .. } => vec![format!(
             "tube drive follows volume: {}",
-            on_off(after.settings.drive_follows_volume)
+            on_word(after.settings.drive_follows_volume)
         )],
     };
-    err.extend(after.note.iter().map(|note| format!("note: {note}")));
-    Answer {
-        out: Vec::new(),
-        err,
-    }
+    Answer::said(lines, after.note.as_ref())
 }
 
 /// The line that says the value of the knob `name`: the tube knob as the tube it chooses, the
@@ -357,17 +267,6 @@ fn knob_line(settings: &TubeSettings, name: &str) -> String {
 /// The tube the current voicing plays, as `6N1P into 6N6P`.
 fn type_label(settings: &TubeSettings) -> String {
     tube_type_label(settings.voicing, settings.knobs().tube)
-}
-
-fn on_word(view: &TubeView) -> &'static str {
-    on_off(view.on)
-}
-
-fn on_off(on: bool) -> &'static str {
-    match on {
-        true => "on",
-        false => "off",
-    }
 }
 
 /// The value of the knob `name` as a line shows it, with its unit: the one table of words every
@@ -413,10 +312,8 @@ fn latency_text(samples: u32) -> String {
 /// The lines `show` prints for `view`.
 fn lines(view: &TubeView, unavailable: bool) -> Vec<String> {
     let s = &view.settings;
-    let mut lines = vec![match (&view.note, unavailable) {
-        (Some(why), true) => format!("tube: {}: {why}", on_word(view)),
-        _ => format!("tube: {}", on_word(view)),
-    }];
+    let why = view.note.as_ref().filter(|_| unavailable);
+    let mut lines = vec![STAGE.state_line(view.on, why)];
     lines.push(format!(
         "loaded: {}",
         if view.loaded { "yes" } else { "no" }
@@ -450,7 +347,7 @@ fn lines(view: &TubeView, unavailable: bool) -> Vec<String> {
     ));
     lines.push(format!(
         "drive follows volume: {}",
-        on_off(s.drive_follows_volume)
+        on_word(s.drive_follows_volume)
     ));
     lines.push(format!("bloom: {:.1} dB", view.bloom_db).replace('-', "\u{2212}"));
     lines.push(format!("reserve: {:.1} dB", view.reserve_db));

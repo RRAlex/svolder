@@ -2,11 +2,12 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 // The shared plots as SVG strings: the response plot (the tone curve's frame, a 0 dB line, a
 // frequency grid, a curve and its fill, shaded spans of the frequency axis) and a sparkline over
-// time. Pure data in, markup out: no DOM, no state, and only the tone curve's maps imported, so
-// node loads it as the browser does. It draws what it is given and fits nothing. Every colour and
+// time. Pure data in, markup out: no DOM, no state, and only pure modules imported, so node loads it
+// as the browser does. It draws what it is given and fits nothing. Every colour and
 // stroke is the caller's class (`cls`); a caller-supplied class is escaped. Response data is
 // `{ hz, db }` points (a curve on a grid), a span `{ from_hz, to_hz }`, a sample `{ t, v }`.
 
+import { esc } from './html.js';
 import {
   F_MAX, F_MIN, POINTS, VIEW_HEIGHT, VIEW_WIDTH, linePath, logFreqs, xOf, yOf,
 } from './tone-curve.js';
@@ -15,10 +16,6 @@ import { fixedEven, hzWords } from './words.js';
 /** The frequencies a plot's axis is written at (Hz) and how they read. */
 export const FREQ_MARKS = [[60, '60'], [250, '250'], [1000, '1k'], [4000, '4k'], [12000, '12k']];
 
-const ESCAPES = {
-  '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', '\'': '&#39;',
-};
-const esc = (text) => String(text ?? '').replace(/[&<>"']/g, (c) => ESCAPES[c]);
 /** ` class="…"` for `cls` (escaped), or nothing for no class. */
 const klass = (cls) => (cls ? ` class="${esc(cls)}"` : '');
 const one = (value) => fixedEven(value, 1);

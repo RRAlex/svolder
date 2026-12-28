@@ -5,41 +5,15 @@
 // curve with its shade, a point on each band and the frequencies under it. The points are the
 // buttons the drag grabs. Pure: the model in, markup and numbers out.
 
-import {
-  POINTS, VIEW_HEIGHT, VIEW_WIDTH, logFreqs, markerPoint, responseDb, xOf, yOf,
-} from '../../../core/tone-curve.js';
+import { heldCurve, pointsOf } from '../../../core/band-curve.js';
+import { VIEW_HEIGHT, VIEW_WIDTH } from '../../../core/tone-curve.js';
 import {
   FREQ_MARKS, curveD, fillD, fitWords, frame, freqAt, overlayNote, overlayShapes, path, zeroLine,
 } from '../../../core/plot.js';
 import { WORDS } from '../words.js';
-import { esc } from './esc.js';
+import { esc } from '../../../core/html.js';
 
-export { VIEW_HEIGHT, VIEW_WIDTH };
-const FREQS = logFreqs(POINTS);
-
-/** The points on the graph, one per band the model marks: where it stands as a fraction of the plot
- * (`x`, `y` from 0 to 1, from the top left). */
-export function pointsOf(tone) {
-  return (tone?.markers ?? []).map((m) => ({
-    band: m.band, x: xOf(m.hz) / VIEW_WIDTH, y: yOf(m.db) / VIEW_HEIGHT,
-  }));
-}
-
-/** The value of step `raw` in `rows` (`[[value, words], …]`), or nothing for one that is not a
- * number. */
-function entry(rows, raw) {
-  const row = Number.isInteger(raw) ? rows?.[raw] : null;
-  return row && typeof row[0] === 'number' && Number.isFinite(row[0]) ? row[0] : null;
-}
-
-/** Band `index` (0-based) as `{ f0, gainDb, q }` from its raw steps (`[f, g, q]`), or nothing when
- * a step is unread. */
-function bandOf(steps, index, raws) {
-  const f0 = entry(steps.bands?.[index]?.f, raws[0]);
-  const gainDb = entry(steps.gain, raws[1]);
-  const q = entry(steps.q, raws[2]);
-  return f0 !== null && gainDb !== null && q !== null && f0 > 0 ? { f0, gainDb, q } : null;
-}
+export { VIEW_HEIGHT, VIEW_WIDTH, pointsOf };
 
 /**
  * The graph while band `band` (1-based) is held at `raws` (`{ f, g, q }`): the path of the curve the
@@ -47,20 +21,8 @@ function bandOf(steps, index, raws) {
  * in full (nothing is drawn then).
  */
 export function heldGraph(tone, steps, band, raws) {
-  const bands = [];
-  for (const [i, read] of (tone?.readings?.bands ?? []).entries()) {
-    const own = i === band - 1 ? [raws.f, raws.g, raws.q] : read;
-    const parsed = bandOf(steps, i, own ?? []);
-    if (!parsed) return null;
-    bands.push(parsed);
-  }
-  const at = markerPoint('eq', bands[band - 1]);
-  const response = responseDb(bands, FREQS);
-  return {
-    d: curveD(response),
-    shade: fillD(response),
-    point: { x: at.x / VIEW_WIDTH, y: at.y / VIEW_HEIGHT },
-  };
+  const held = heldCurve(tone, steps, band, raws);
+  return held && { d: curveD(held.response), shade: fillD(held.response), point: held.point };
 }
 
 /** The graph: its zero line, the shaded curve, a point for each band (none in Loudness) and the

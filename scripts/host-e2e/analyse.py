@@ -30,7 +30,9 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)  # python -I leaves the script's directory out
+import instance  # noqa: E402
 import vu  # noqa: E402
+from instance import STATE, Fail, cleanup, dump, node, say, spawn, stop, tool, wait_until  # noqa: E402
 REPO = os.path.dirname(os.path.dirname(HERE))
 LAUNCHER = os.path.join(HERE, 'private-pipewire.sh')
 SINK = 'svolder_e2e_sink'
@@ -59,38 +61,15 @@ EXPECT = os.path.join(REPO, 'target/debug/examples/xf_expect')
 
 
 def refuse(why):
-    print('host-e2e: refusing to run: ' + why, file=sys.stderr)
-    sys.exit(2)
+    instance.refuse('host-e2e', why)
 
 
-def private_env():
-    run = os.environ.get('SVPW_RUN', '')
-    want = {
-        'XDG_RUNTIME_DIR': run, 'PIPEWIRE_RUNTIME_DIR': run, 'PIPEWIRE_REMOTE': 'svolder-e2e-0',
-        'XDG_CONFIG_HOME': run + '/config', 'XDG_STATE_HOME': run + '/state',
-        'XDG_DATA_HOME': run + '/data', 'XDG_CACHE_HOME': run + '/cache',
-        'DBUS_SESSION_BUS_ADDRESS': 'unix:path=' + run + '/no-bus',
-    }
-    if not (run.startswith('/tmp/svolder/pw.') and len(run) == len('/tmp/svolder/pw.XXXXXX')):
-        refuse('SVPW_RUN is not a private-pipewire.sh run directory (run through make host-e2e)')
-    for k, v in want.items():
-        if os.environ.get(k) != v:
-            refuse('%s is not the private instance\'s (%r)' % (k, os.environ.get(k)))
-    return run
-
-
-RUN = private_env()
-STATE = {'children': []}
-
-
-class Fail(Exception):
-    pass
+RUN = instance.private_env('host-e2e')
 
 
 # HOST_E2E_BYPASS=1 (a proof that the level checks fail on a chain that does nothing, set by run.sh
 # for that proof only) records the tone before the chain and goes on after a failed check.
 BYPASS = os.environ.get('HOST_E2E_BYPASS') == '1'
-STATE['failed'] = []
 
 
 def check(ok, what):
@@ -103,70 +82,9 @@ def check(ok, what):
     print('  ok: ' + what, flush=True)
 
 
-def say(line):
-    print(line, flush=True)
-
-
-# ---- processes -----------------------------------------------------------------------------
-
-def spawn(*argv, log=None):
-    out = open(log, 'w') if log else subprocess.DEVNULL
-    p = subprocess.Popen(list(argv), stdout=out, stderr=subprocess.STDOUT if log else subprocess.DEVNULL,
-                         stdin=subprocess.DEVNULL, start_new_session=True)
-    STATE['children'].append(p)
-    return p
-
-
-def stop(p, wait=5):
-    if p.poll() is None:
-        try:
-            os.killpg(p.pid, signal.SIGTERM)
-        except OSError:
-            pass
-        try:
-            p.wait(wait)
-        except subprocess.TimeoutExpired:
-            try:
-                os.killpg(p.pid, signal.SIGKILL)
-            except OSError:
-                pass
-            p.wait(3)
-
-
-def cleanup():
-    for p in STATE['children']:
-        stop(p)
-
-
-def tool(*argv, timeout=15):
-    return subprocess.run(list(argv), capture_output=True, text=True, timeout=timeout)
-
-
-def dump():
-    r = tool('pw-dump')
-    return json.loads(r.stdout)
-
-
-def node(name, d=None):
-    for o in d if d is not None else dump():
-        if o['type'].endswith('Node') and (o.get('info') or {}).get('props', {}).get('node.name') == name:
-            return o
-    return None
-
-
 def which(o):
     """A node's id and object.serial: PipeWire gives a freed id to a later object, never a serial."""
     return (o['id'], o['info']['props'].get('object.serial')) if o else None
-
-
-def wait_until(what, fn, deadline=15.0, every=0.1):
-    t0 = time.monotonic()
-    while time.monotonic() - t0 < deadline:
-        v = fn()
-        if v:
-            return v
-        time.sleep(every)
-    raise Fail('timed out waiting for ' + what)
 
 
 def settles(fn, deadline=4.0, every=0.1):

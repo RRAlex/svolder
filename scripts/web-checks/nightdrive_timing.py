@@ -5,7 +5,7 @@ cost, draws or floor rows a second, the budget's rate rule), so they need the ma
 in the gate's serial lane (run-all.sh), not beside the other checks. The rest of the theme's cases are in
 nightdrive_theme.py; what both share is in nightdrive_base.py.
   no_frame_while_hidden                             no draw while the page is hidden, draws again once shown
-  reduced_motion_starts_on_calm_and_full_can_be_picked   draws keep coming under Full while reduced
+  reduced_motion_changes_nothing_and_calm_can_be_picked   draws keep coming under Full while reduced
   a_paused_player_on_a_desktop_keeps_its_levels_own_pace   draws go on at their rate when the player pauses
   what_a_draw_costs_with_the_overlay                the same every-cell-lit median with an imported preset on (the target's ghost ridge and the tint under
                                                     the gap), and without, both told; the one with the overlay is held to 4.5 ms (Chromium)
@@ -79,20 +79,19 @@ def the_reduced_start(d):
         load(r, d)
         poll(lambda: r.page(DRAWS) > 3)
         time.sleep(1.0)
-        check('reduced_motion_starts_on_calm_and_full_can_be_picked: the system asks for less and the pace is Calm\'s',
-              r.page('matchMedia(\'(prefers-reduced-motion: reduce)\').matches') is True
-              and r.page(PERF)['pace'] == 100 and r.page(KEY) is None, [r.page(PERF), r.page(KEY)])
-        open_menu(r)
-        rows = r.page(MOTION_ROWS)
-        check('  Calm is the one checked', [x['id'] for x in rows if x['checked'] == 'true'] == ['calm'], rows)
-        r.press('Escape')
-        pick(r, 'full')
-        time.sleep(0.5)
         got = rate(r, 1.0)
         full = r.page(PERF)
         # a browser too slow to draw in 12 ms is held to 30 a second by the budget, never lower
-        check('  and Full can be picked: the draws keep coming', got > 25 and (full['pace'] == 0 or (full['capped'] and full['pace'] < 34)),
-              [got, r.page(PERF)])
+        check('reduced_motion_changes_nothing_and_calm_can_be_picked: the system asks for less and the draws keep Full\'s pace',
+              r.page('matchMedia(\'(prefers-reduced-motion: reduce)\').matches') is True and r.page(KEY) is None
+              and got > 25 and (full['pace'] == 0 or (full['capped'] and full['pace'] < 34)), [got, full, r.page(KEY)])
+        open_menu(r)
+        rows = r.page(MOTION_ROWS)
+        check('  Full is the one checked', [x['id'] for x in rows if x['checked'] == 'true'] == ['full'], rows)
+        r.press('Escape')
+        pick(r, 'calm')
+        time.sleep(0.5)
+        check('  and Calm can be picked', r.page(PERF)['pace'] == 100, r.page(PERF))
         check('  no page error', errors(r) == [], errors(r)[:3])
     finally:
         r.close()

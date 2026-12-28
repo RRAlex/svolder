@@ -10,10 +10,10 @@
 // hold that repeats with `done: false` and ends with `done: true`, the newest value wins, the
 // answer of a write and the stream's update in either order, a refusal in the tab's own words, a
 // 404, the guest with no way in, Escape and the keyboard. Run: node core-crossfeed.mjs
+import { cases, n } from './tally.mjs';
+import { framesAsTasks, heldTimers, popupRig } from './popup-rig.mjs';
 process.env.TZ = 'UTC';
 const { default: assert } = await import('node:assert/strict');
-const { page } = await import('./dom.mjs');
-const { createCore } = await import('../../../bins/svolderd/web/core/core.js');
 const { CROSSFEED, POPUPS, SOUND } = await import(
   '../../../bins/svolderd/web/core/popups/listed.js');
 const draw = await import('../../../bins/svolderd/web/core/popups/crossfeed/draw.js');
@@ -21,14 +21,7 @@ const { HOLD_MS, REPEAT_MS } = await import(
   '../../../bins/svolderd/web/core/popups/crossfeed/wire.js');
 const sound = await import('../../../bins/svolderd/web/core/popups/sound/draw.js');
 
-let n = 0;
-const wanted = process.env.WEB_CHECK_CASE ?? '';
-const ok = async (name, fn) => {
-  if (!name.includes(wanted)) return;
-  await fn();
-  n++;
-  console.log('ok', name);
-};
+const { okLater: ok } = cases(process.env.WEB_CHECK_CASE);
 console.warn = () => {};
 
 // ---- the views, as the host gives them ----
@@ -160,51 +153,13 @@ await ok('what_is_asked_is_laid_over_the_view_and_the_level_goes_until_it_is_ans
 
 // ---- part 2: the wire on the real core ----
 
-class FakeSource {
-  addEventListener() {}
-
-  close() {}
-}
-const BODY = '<div id="frame"><button id="fx-button">Menu</button></div>'
-  + '<div id="theme"><button id="knob">Volume</button></div><div id="toasts"></div>';
-const link = (on) => (on ? { word: 'connected', state: 'on' } : { word: 'not connected', state: 'off' });
-const seg = (name) => encodeURIComponent(name);
-const FLAT = new Array(181).fill(0);
-const deviceModel = (name) => ({
-  name, url: seg(name), link: link(true), volume: null, controls: [], meters: null,
-  tone: { response: FLAT, mode: 'eq' },
-  presets: { status: { lead: '', name: null, tail: '' }, editable: true, recall: true, note: null, rows: [] },
-});
-
 /** The real core; the daemon is the page's `fetch`, its crossfeed a little state that applies the
  * op's fields the way the host does (a preset or a number makes it Custom). `daemon.answer` may
  * give `{ status, body }` (or a promise) in place of the default for a call; `daemon.view` is the
  * crossfeed it holds. */
 function rig({ viewer = {}, view = VIEW(), computer = true, steps = {} } = {}) {
-  const p = page(BODY, { url: 'http://svolder.test/?device=A' });
-  globalThis.window = p.window;
-  globalThis.document = p.document;
-  globalThis.AbortController = p.window.AbortController;
-  Object.defineProperty(p.document, 'visibilityState', { value: 'visible' });
-  globalThis.requestAnimationFrame = (fn) => p.window.setTimeout(fn, 0);
-  p.window.EventSource = FakeSource;
-  p.window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
   const daemon = { calls: [], answer: null, view, hold: null };
-  // the stepper's hold: its timers are the cases', the rest run as they are
-  const timers = [];
-  const realSet = p.window.setTimeout.bind(p.window);
-  const realClear = p.window.clearTimeout.bind(p.window);
-  p.window.setTimeout = (fn, ms, ...rest) => {
-    if (ms !== HOLD_MS && ms !== REPEAT_MS) return realSet(fn, ms, ...rest);
-    const timer = { fn, id: 5000 + timers.length, live: true, ms };
-    timers.push(timer);
-    return timer.id;
-  };
-  p.window.clearTimeout = (id) => {
-    const timer = timers.find((one) => one.id === id);
-    if (timer) timer.live = false;
-    else realClear(id);
-  };
+  let timers;
   const computerNow = () => ({
     unavailable: null, volume: null, presets: [],
     eq: { on: true, points: [], max: 16, crossfeed: daemon.view },
@@ -227,62 +182,31 @@ function rig({ viewer = {}, view = VIEW(), computer = true, steps = {} } = {}) {
     next.amount_db = Math.round(20 * Math.log10(next.amount_pct / 100) * 10) / 10;
     daemon.view = next;
   };
-  p.window.fetch = (path, init = {}) => new Promise((resolve) => {
-    const reply = (status, body) => resolve({ status, ok: status < 400, json: async () => body });
-    const body = init.body && typeof init.body === 'string' ? JSON.parse(init.body) : undefined;
-    const call = { path, body };
-    daemon.calls.push(call);
-    const model = /^api\/v1\/devices\/([^/]+)\/model/.exec(path);
-    if (model) {
-      reply(200, { device: deviceModel(decodeURIComponent(model[1])) });
-      return;
-    }
+  const serve = (call, reply) => {
     const given = daemon.answer?.(call);
-    if (path === 'api/v1/host/crossfeed') {
+    if (call.path === 'api/v1/host/crossfeed') {
       Promise.resolve(given ?? { status: 200, body: {}, apply: true }).then((got) => {
-        if (got.apply && got.status === 200) apply(body);
+        if (got.apply && got.status === 200) apply(call.body);
         reply(got.status, got.body);
       });
       return;
     }
-    if (path.startsWith('api/v1/host')) {
+    if (call.path.startsWith('api/v1/host')) {
       Promise.resolve(daemon.hold).then(() => reply(200, { computer: computerNow() }));
       return;
     }
     reply(200, {});
-  });
-  globalThis.fetch = (...args) => p.window.fetch(...args);
-  globalThis.location = { assign: () => {} };
-  const core = createCore({
-    page: {
-      v: 1, viewer: { signed_in: true, guest: false, writes: true, read_only: null, ...viewer },
-      fleet: { devices: [{ url: 'A', name: 'A', link: link(true) }], hops: [] },
-      shown: 'A', device: deviceModel('A'), followed: {}, card: null,
-      host: computer ? { track: null, route: null, computer: computerNow() } : null, strip: null,
-    },
-    themes: [],
-    window: p.window,
-  });
-  core.stream.open();
-  const $ = (id) => p.document.getElementById(id);
-  const calm = async () => { for (let i = 0; i < 10; i++) await p.settle(); };
-  const open = async (to = CROSSFEED) => {
-    $('knob').focus();
-    core.router.open(SOUND, to);
-    await calm();
   };
-  const click = async (id) => { $(id).click(); await calm(); };
-  /** The stream tells the page the computer's model as the daemon holds it now. */
-  const stream = async () => {
-    core.model.emit('host', { ...core.model.page().host, computer: computerNow() });
-    await calm();
+  const setup = (p) => {
+    framesAsTasks(p);
+    timers = heldTimers(p, [HOLD_MS, REPEAT_MS]);
   };
-  const sent = () => daemon.calls.filter((c) => c.path === 'api/v1/host/crossfeed').map((c) => c.body);
+  const r = popupRig({
+    daemon, serve, setup, computerNow: computer ? computerNow : null, viewer, home: CROSSFEED,
+    path: 'api/v1/host/crossfeed',
+  });
   const fire = (ms) => { for (const t of timers.splice(0)) if (t.live && t.ms === ms) t.fn(); };
-  return {
-    ...p, core, daemon, $, calm, open, click, stream, sent, fire, timers, steps, apply,
-    words: (id) => ($(id)?.textContent ?? '').replace(/\s+/g, ' ').trim(),
-  };
+  return { ...r, fire, timers, steps, apply };
 }
 
 const press = (r, id, type) => r.$(id).dispatchEvent(new r.window.MouseEvent(type, {

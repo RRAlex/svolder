@@ -38,8 +38,8 @@
 // The look of a visit: the wall wears the fill's surfaces (worlds/fill/tunnel.js: rings, hex, veins, data, carved stone, metal
 // vents, geode, an LED spectrum wall, ice, a glass tube, a liquid tube), one for a run of 2 to 6 bars and the next blended
 // in along the flight (`tunnel:<surface>` forces one), in the palette's colours and a third turned from them; the lamps' colour
-// wanders with the music (a phase that steps on each beat event and drifts with the loudness; Calm halves it, Still and reduced
-// motion hold it). Set pieces and life are the fill's. A tree without the fill kit, or `fill:off`, wears one of the four first
+// wanders with the music (a phase that steps on each beat event and drifts with the loudness; Calm halves it, Still
+// holds it). Set pieces and life are the fill's. A tree without the fill kit, or `fill:off`, wears one of the four first
 // surfaces picked from the seed and the track's palette at the visit's build (the land is wired with that style's colour hook).
 //
 // The section is the ellipse scaled at each angle by a form (round, square, hex, flower), the forms morphing into one another on

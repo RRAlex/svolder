@@ -4,6 +4,7 @@
 use std::sync::Mutex;
 
 use super::*;
+use crate::test_support::globals;
 
 /// One fix, as a check hands it over.
 fn fix(command: &str, applies_itself: bool) -> Fix {
@@ -168,13 +169,7 @@ fn a_device_the_daemon_holds_passes_whatever_a_scan_heard() {
 /// neither case reaches a backend.
 #[tokio::test]
 async fn a_run_with_no_device_to_look_for_says_nothing_about_devices() {
-    let g = Globals {
-        transport: "fake",
-        adapter: None,
-        socket: None,
-        device: None,
-        verbose: false,
-    };
+    let g = globals("fake", None);
     assert_eq!(device_rows(&g, None).await, Vec::new());
     assert_eq!(device_rows(&g, Some(&Config::default())).await, Vec::new());
 }
@@ -843,25 +838,15 @@ fn fake_daemon(reply: Option<svolder_ipc::socket::protocol::Reply>) -> std::path
 /// when it answers a version, and nothing for any other answer or for silence past the wait.
 #[tokio::test]
 async fn the_daemon_answer_is_the_version_mcp_and_web_of_a_version_reply_and_nothing_else() {
-    use svolder_ipc::socket::protocol::{Reply, Response};
+    use svolder_ipc::socket::protocol::{Reply, Response, VersionInfo};
     let socket = fake_daemon(Some(Reply::Response {
         id: 1,
-        response: Response::Version {
+        response: Response::Version(VersionInfo {
             version: "9.9.9".into(),
-            mqtt: None,
             mcp: Some(McpStatus::Off),
-            log: None,
-            config: None,
-            mcp_token: None,
             web: Some(svolder_ipc::WebStatus::Off),
-            web_token: None,
-            features: Vec::new(),
-            config_changed: false,
-            config_missing: false,
-            adapter: None,
-            adapter_pinned: false,
-            activity: None,
-        },
+            ..VersionInfo::default()
+        }),
     }));
     let info = daemon_answer(&socket).await.expect("a version answer");
     assert_eq!(
@@ -897,13 +882,7 @@ async fn outcomes_over_a_scratch_home_are_the_rows_run_prints() {
     let dir = crate::test_support::temp_dir("doctor-outcomes");
     let socket = dir.as_ref().join("sv.sock");
     let socket = socket.to_str().expect("a utf-8 path");
-    let g = Globals {
-        transport: "fake",
-        adapter: None,
-        socket: Some(socket),
-        device: None,
-        verbose: false,
-    };
+    let g = globals("fake", Some(socket));
     let rows = outcomes(&g, false).await;
     let checks: Vec<&str> = rows.iter().map(|row| row.check).collect();
     assert!(checks.contains(&CONFIG_FILE), "{checks:?}");
@@ -926,13 +905,7 @@ async fn outcomes_without_connecting_leave_the_socket_alone() {
     let listener = std::os::unix::net::UnixListener::bind(&socket).expect("the socket binds");
     listener.set_nonblocking(true).expect("non-blocking");
     let socket = socket.to_str().expect("a utf-8 path");
-    let g = Globals {
-        transport: "fake",
-        adapter: None,
-        socket: Some(socket),
-        device: None,
-        verbose: false,
-    };
+    let g = globals("fake", Some(socket));
     let rows = outcomes_with(&g, false, false).await;
     assert!(rows.iter().any(|row| row.check == CONFIG_FILE));
     assert!(
@@ -960,13 +933,7 @@ async fn a_look_with_a_configured_device_does_not_connect_to_the_socket() {
     )
     .expect("the config is written");
     let socket = socket.to_str().expect("a utf-8 path");
-    let g = Globals {
-        transport: "fake",
-        adapter: None,
-        socket: Some(socket),
-        device: None,
-        verbose: false,
-    };
+    let g = globals("fake", Some(socket));
     let rows = outcomes_over(&g, false, false, &config).await;
     assert!(
         rows.iter().any(|row| row.check == DEVICES),
@@ -1052,25 +1019,15 @@ fn a_missing_daemon_config_withdraws_the_fixes_that_would_write_one() {
 /// The doctor's read of a daemon carries the changed flag and the file the daemon names.
 #[tokio::test]
 async fn the_daemon_answer_carries_the_changed_config_words() {
-    use svolder_ipc::socket::protocol::{Reply, Response};
+    use svolder_ipc::socket::protocol::{Reply, Response, VersionInfo};
     let socket = fake_daemon(Some(Reply::Response {
         id: 1,
-        response: Response::Version {
+        response: Response::Version(VersionInfo {
             version: "9.9.9".into(),
-            mqtt: None,
-            mcp: None,
-            log: None,
             config: Some("/config/config.toml".into()),
-            mcp_token: None,
-            web: None,
-            web_token: None,
-            features: Vec::new(),
             config_changed: true,
-            config_missing: false,
-            adapter: None,
-            adapter_pinned: false,
-            activity: None,
-        },
+            ..VersionInfo::default()
+        }),
     }));
     let info = daemon_answer(&socket).await.expect("a version answer");
     assert_eq!(

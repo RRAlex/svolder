@@ -12,8 +12,7 @@
 //   draw/        the DAC's first screen (volume, tone, choices), an amp's open area, the shelf below
 //                it (band table, presets, controls, the device's own presets, the facts) and the Now
 //                playing bar
-//   draw/player.js, draw/card.js   what the player's hop opens and the card of a device in trouble;
-//                card-wire.js its Try now and its seconds
+//   draw/player.js, draw/card.js   what the player's hop opens and the card of a device in trouble
 //   draw/computer.js, computer-wire.js   what the computer's hop opens: choosing it is the flip, and
 //                the DAC's screen then acts on the computer (volume, curve, points, presets, facts)
 //   draw/vu.js, vu-wire.js, draw/spectrum.js   the computer's level meters beside its curve: two dials,
@@ -31,11 +30,12 @@
 import { PHONE_MAX_PX } from '../../core/phone.js';
 import { registerTheme } from '../../core/registry.js';
 import { createAct } from '../../core/act.js';
+import { heldCard, wireCard } from '../../core/page-mood.js';
 import { deviceOld } from '../../core/old-readings.js';
 import { SETUP } from '../../core/popups/listed.js';
 import { ampScreen, viaScreen } from './draw/amp.js';
 import { declaredScreen, hopTools } from './draw/hop.js';
-import { card, heldCard, stateCard } from './draw/card.js';
+import { card, stateCard } from './draw/card.js';
 import { computerOpen, computerScreen, computerShelf } from './draw/computer.js';
 import { playerScreen } from './draw/player.js';
 import { createFlow } from './draw/line.js';
@@ -46,7 +46,6 @@ import { volumeBox } from './draw/volume.js';
 import { inertPage } from './draw/word.js';
 import { wireFacts } from './facts-wire.js';
 import { wireAmp } from './amp-wire.js';
-import { wireCard } from './card-wire.js';
 import { wireComputer } from './computer-wire.js';
 import { openDevices } from './device-list.js';
 import { wireControls } from './controls-wire.js';
@@ -113,7 +112,7 @@ openers.device = (page, hop, view) => {
   if (family === 'amp') return ampOpener(page, hop);
   if (hop.url !== page.shown || !(family in SCREENS)) return '';
   // A device in trouble (its card) or a page that waits or rests: the card first, then what was last
-  // heard dimmed and inert (P6).
+  // heard dimmed and inert.
   const held = heldCard(page) ?? stateCard(view.state);
   if (!held) return page.device ? SCREENS[family](page, hop, view) : '';
   const shown = card(held, { quiet: inertPage(page), now: view.now });
@@ -123,7 +122,7 @@ openers.device = (page, hop, view) => {
   return shown + SCREENS[family]({ ...page, device: { ...page.device, inert: true } }, hop, view, true);
 };
 
-/** What the player opens: Now playing grown, the transport and the path in words (P4). */
+/** What the player opens: Now playing grown, the transport and the path in words. */
 openers.player = (page, _hop, view) => playerScreen(page, view.now);
 
 /** The parts of the computer side (the volume and the tone control the core reads out of the page's
@@ -154,7 +153,7 @@ openers.none = (page, _hop, view) => {
   return held ? card(held, { quiet: inertPage(page), now: view.now }) : '';
 };
 
-/** What a declared hop opens: its own words and the buttons that change them (P3). */
+/** What a declared hop opens: its own words and the buttons that change them. */
 openers.declared = (page, hop) => declaredScreen(page, hop, inertPage(page));
 
 /** The shelf of the computer's hop: the points, the mode and the presets, then the route's facts. */
@@ -319,7 +318,10 @@ function mount(root, core, { signal }) {
   const keep = core.freeze.keeper(live, 'open');
   wireVolume({ root, core, live, act, view, keep, signal });
   wirePlaying({ root, core, act, signal });
-  wireCard({ root, core, act, signal });
+  wireCard({
+    box: root.querySelector('#sg-open'), core, signal, retry: 'sg-retry',
+    connect: (device) => act.act('connect', true, (actions) => actions.connect({ device })),
+  });
   // The shelf's own count of holds, for what is typed, asked or open in it.
   const shelfKeep = core.freeze.keeper(live, 'shelf');
   wireTone({ root, core, live, act, keep, shelfKeep, signal });

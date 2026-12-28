@@ -6,6 +6,11 @@
 //!
 //! `curve_fixture` (tests only) writes the numbers the page's `tone-curve.js` is held to.
 
+use std::collections::BTreeMap;
+use std::sync::{Mutex, PoisonError};
+
+use serde::Serialize;
+use serde_json::Value;
 use svolder_profiles::tone::fit::{GAP_DB, Preview};
 use svolder_profiles::tone::preset::{self, On, Preset};
 use svolder_profiles::{EqMode, EqParam, EqSpec, tone::response, units};
@@ -19,25 +24,24 @@ mod curve_fixture;
 
 /// How many points the curve has: log-spaced, 20 Hz to 20 kHz.
 pub(crate) const POINTS: usize = svolder_profiles::tone::fit::PREVIEW_POINTS;
-/// The curve's y range, ± dB.
-const RANGE_DB: f64 = 13.0;
 
 /// The tone control.
-#[derive(Debug)]
+#[derive(Debug, Clone, Serialize)]
 pub(crate) struct Tone {
     pub(crate) modes: Vec<ModeChoice>,
     /// The mode as the device reads it: `flat`, `eq` or `loudness`; `None` before a reading.
     pub(crate) mode: Option<&'static str>,
-    pub(crate) curve: Curve,
     pub(crate) note: Option<&'static str>,
     /// Whether the mode is Loudness: its button then carries the round - and +.
     pub(crate) loud: bool,
     /// The loudness strength's reading, while the mode is Loudness and it has been read.
     pub(crate) strength: Option<String>,
+    #[serde(flatten)]
+    pub(crate) curve: Curve,
 }
 
 /// One value of the mode track.
-#[derive(Debug)]
+#[derive(Debug, Clone, Serialize)]
 pub(crate) struct ModeChoice {
     /// What a write sends: `flat`, `eq`, `loudness`.
     pub(crate) name: &'static str,
@@ -46,36 +50,65 @@ pub(crate) struct ModeChoice {
     pub(crate) on: bool,
 }
 
-/// The curve: the bands' response, its peak and a marker per band.
-#[derive(Debug)]
+/// The curve: the raw readings it is made of, the bands' response, its peak and a marker per band.
+#[derive(Debug, Clone, Serialize)]
 pub(crate) struct Curve {
+    pub(crate) readings: Readings,
     /// The bands' curve in dB at the curve's 181 frequencies, while every band is read.
     pub(crate) response: Option<Vec<f64>>,
-    /// The summed peak's line: its y and its words.
-    pub(crate) peak: Option<(String, String)>,
-    /// The summed peak in dB.
-    pub(crate) peak_db: Option<f64>,
+    /// The imported preset the curve is drawn against, while one is on the device (or loaded
+    /// with changes): the TUI's rule. Left out for any other preset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) overlay: Option<Overlay>,
+    /// The summed peak, where it is worth a warning.
+    pub(crate) peak: Option<Peak>,
     /// A marker per band that has reported in full, at its own frequency and gain.
     pub(crate) markers: Vec<Marker>,
+}
+
+/// The raw readings of the tone control.
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct Readings {
     /// Each band's frequency, gain and Q as raw steps, `None` where not read.
-    pub(crate) band_readings: Vec<[Option<i64>; 3]>,
-    /// The imported preset the curve is drawn against, while one is on the device (or loaded
-    /// with changes): the TUI's rule.
-    pub(crate) overlay: Option<Overlay>,
+    pub(crate) bands: Vec<[Option<i64>; 3]>,
+    /// The mode, as [`Tone::mode`] has it.
+    pub(crate) mode: Option<&'static str>,
+}
+
+/// The summed curve's peak.
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct Peak {
+    pub(crate) db: f64,
+    /// `peak +4.2 dB`.
+    pub(crate) words: String,
 }
 
 /// An imported preset's correction drawn against the device's curve: the target, the fit and
 /// where the fit misses, on the curve's own 181 points.
-#[derive(Debug)]
+#[derive(Debug, Clone, Serialize)]
 pub(crate) struct Overlay {
     /// The preset's name.
     pub(crate) name: String,
     /// Where it came from, as the preset remembers it.
     pub(crate) origin: Option<String>,
-    /// The correction's target and the miss of the bands standing on the device.
-    pub(crate) preview: Preview,
+    /// The correction's response in dB, without its preamp.
+    pub(crate) target: Vec<f64>,
+    /// The response in dB of the bands standing on the device.
+    pub(crate) fit: Option<Vec<f64>>,
+    /// The runs where the fit misses the target by more than `gap_db`, as `[from_hz, to_hz]`.
+    pub(crate) gap: Vec<[f64; 2]>,
     /// The least the fit may miss by, in dB, before the gap between them counts.
     pub(crate) gap_db: f64,
+    /// The root-mean-square miss in dB over 20 Hz to 10 kHz.
+    pub(crate) rms_db: Option<f64>,
+    /// The largest miss in dB.
+    pub(crate) worst_db: Option<f64>,
+    /// Where the largest miss is, in Hz.
+    pub(crate) worst_hz: Option<f64>,
+    /// The correction's preamp in dB.
+    pub(crate) preamp_db: f64,
+    /// How far the fit boosts at most, in dB (the volume to lower by).
+    pub(crate) peak_db: f64,
 }
 
 /// The overlay of the imported preset standing on the device, `None` while the standing preset
@@ -100,16 +133,27 @@ fn overlay(
     };
     let source = standing.source.as_ref()?;
     let preview = Preview::of_bands(&source.correction, bands?, &response::log_freqs(POINTS));
+    let fit = preview.fit.as_ref();
     Some(Overlay {
         name: standing.name.clone(),
         origin: source.origin.clone(),
-        preview,
+        gap: fit
+            .iter()
+            .flat_map(|fit| fit.gap.iter().map(|span| [span.from_hz, span.to_hz]))
+            .collect(),
         gap_db: GAP_DB,
+        rms_db: fit.map(|fit| fit.rms_db),
+        worst_db: fit.map(|fit| fit.worst_db),
+        worst_hz: fit.map(|fit| fit.worst_hz),
+        preamp_db: preview.preamp_db,
+        peak_db: preview.peak_db,
+        target: preview.target,
+        fit: preview.fit.map(|fit| fit.response),
     })
 }
 
 /// One band's marker.
-#[derive(Debug)]
+#[derive(Debug, Clone, Serialize)]
 pub(crate) struct Marker {
     pub(crate) band: usize,
     /// Its frequency in Hz.
@@ -123,11 +167,6 @@ fn mode_of(eq: &EqSpec, raw: impl Fn(FunctionId) -> Option<i64>) -> Option<EqMod
     raw(eq.mode_id())
         .and_then(|r| u8::try_from(r).ok())
         .and_then(EqMode::from_raw)
-}
-
-/// y of `db`.
-fn y(db: f64) -> f64 {
-    10.0 * (RANGE_DB - db.clamp(-RANGE_DB, RANGE_DB))
 }
 
 /// The dB a band's marker sits at: its own gain in EQ and in Flat, 0 in Loudness and while the
@@ -155,15 +194,20 @@ fn own(eq: &EqSpec, raw: impl Fn(FunctionId) -> Option<i64>, band: usize) -> Opt
     ))
 }
 
-/// Every step of every band's frequency, gain and Q with the core's words, as JSON for the page's
-/// drag: `{"bands":[{"f":[[hz,"words"],…]},…],"gain":[[db,"words"],…],"q":[[q,"words"],…]}`, the
-/// index of an entry being its raw step. It holds no `<`, so it cannot close its `<script>`.
-pub(crate) fn steps_json(eq: &EqSpec) -> String {
-    steps(eq).to_string().replace('<', "\\u003c")
+/// Every step of every band's frequency, gain and Q with the core's words, for the page's drag:
+/// `{"bands":[{"f":[[hz,"words"],…]},…],"gain":[[db,"words"],…],"q":[[q,"words"],…]}`, the index of
+/// an entry being its raw step. It is some 27 kB and a device's page data is made up to 20 times a
+/// second, so the table of each tone control is made once and kept while the daemon runs.
+pub(crate) fn steps(eq: &EqSpec) -> &'static Value {
+    static TABLES: Mutex<BTreeMap<String, &'static Value>> = Mutex::new(BTreeMap::new());
+    let mut tables = TABLES.lock().unwrap_or_else(PoisonError::into_inner);
+    // Found by its text: a number in a hand-written profile may be NaN, which equals nothing.
+    let table = tables.entry(format!("{eq:?}"));
+    table.or_insert_with(|| Box::leak(Box::new(steps_of(eq))))
 }
 
-/// [`steps_json`]'s value.
-pub(crate) fn steps(eq: &EqSpec) -> serde_json::Value {
+/// The table [`steps`] keeps of `eq`.
+fn steps_of(eq: &EqSpec) -> Value {
     let steps = 0..=EqSpec::STEP_MAX;
     let words = |band: usize, param: EqParam, raw: u8| {
         units::band_text(eq, band, param, i64::from(raw)).map_or_else(String::new, |t| minus(&t))
@@ -189,11 +233,13 @@ pub(crate) fn steps(eq: &EqSpec) -> serde_json::Value {
             .map(|raw| serde_json::json!([value(eq, raw), words(0, param, raw)]))
             .collect()
     };
-    serde_json::json!({
+    let table = serde_json::json!({
         "bands": bands,
         "gain": by(EqSpec::gain_db, EqParam::Gain),
         "q": by(EqSpec::q, EqParam::Q),
-    })
+    });
+    // The page gets each number as it reads back from its text, which can move its last digit.
+    serde_json::from_str(&table.to_string()).unwrap_or(table)
 }
 
 /// The tone control's view.
@@ -211,8 +257,10 @@ pub(crate) fn tone(s: &Snapshot, eq: &EqSpec) -> Tone {
     let freqs = response::log_freqs(POINTS);
     let bands = response::bands_of(eq, raw);
     let response_db: Option<Vec<f64>> = bands.as_ref().map(|b| response::response_db(b, &freqs));
-    let peak_db = response::clipping_peak(eq, raw);
-    let peak = peak_db.map(|peak| (format!("{:.1}", y(peak)), peak_words(peak)));
+    let peak = response::clipping_peak(eq, raw).map(|db| Peak {
+        db,
+        words: peak_words(db),
+    });
     // A band's point: its own frequency and gain in EQ and in Flat, 0 dB in Loudness and while
     // the mode is unread. A band that has not reported in full draws none.
     let markers = (0..eq.bands.len())
@@ -226,7 +274,7 @@ pub(crate) fn tone(s: &Snapshot, eq: &EqSpec) -> Tone {
             })
         })
         .collect();
-    let band_readings: Vec<[Option<i64>; 3]> = (0..eq.bands.len())
+    let steps = (0..eq.bands.len())
         .map(|band| {
             [EqParam::Frequency, EqParam::Gain, EqParam::Q]
                 .map(|param| eq.band_id(band, param).and_then(raw))
@@ -251,22 +299,24 @@ pub(crate) fn tone(s: &Snapshot, eq: &EqSpec) -> Tone {
     Tone {
         modes,
         mode: mode.map(EqMode::name),
-        curve: Curve {
-            response: response_db,
-            peak,
-            peak_db,
-            markers,
-            band_readings,
-            overlay: overlay(s, eq, raw, bands.as_deref()),
-        },
         note,
         loud,
         strength,
+        curve: Curve {
+            readings: Readings {
+                bands: steps,
+                mode: mode.map(EqMode::name),
+            },
+            response: response_db,
+            overlay: overlay(s, eq, raw, bands.as_deref()),
+            peak,
+            markers,
+        },
     }
 }
 
 /// The presets' part.
-#[derive(Debug)]
+#[derive(Debug, Clone, Serialize)]
 pub(crate) struct Presets {
     pub(crate) status: PresetStatus,
     pub(crate) rows: Vec<PresetRow>,
@@ -279,7 +329,7 @@ pub(crate) struct Presets {
 }
 
 /// The status line: `lead`, the preset's name in bold, `tail`.
-#[derive(Debug)]
+#[derive(Debug, Clone, Serialize)]
 pub(crate) struct PresetStatus {
     pub(crate) lead: &'static str,
     pub(crate) name: Option<String>,
@@ -287,7 +337,7 @@ pub(crate) struct PresetStatus {
 }
 
 /// One preset's row.
-#[derive(Debug)]
+#[derive(Debug, Clone, Serialize)]
 pub(crate) struct PresetRow {
     pub(crate) name: String,
     pub(crate) built_in: bool,
@@ -370,7 +420,7 @@ pub(crate) fn presets(s: &Snapshot, eq: &EqSpec) -> Presets {
 }
 
 /// The band table.
-#[derive(Debug)]
+#[derive(Debug, Clone, Serialize)]
 pub(crate) struct Bands {
     pub(crate) rows: Vec<BandRow>,
     /// Whether the rows are faint: the tone control is in Flat.
@@ -378,7 +428,7 @@ pub(crate) struct Bands {
 }
 
 /// One band's row, in the one band wording with the page's minus.
-#[derive(Debug)]
+#[derive(Debug, Clone, Serialize)]
 pub(crate) struct BandRow {
     pub(crate) band: usize,
     pub(crate) f: String,

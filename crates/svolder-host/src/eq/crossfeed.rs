@@ -1085,19 +1085,21 @@ impl ModelView {
     }
 }
 
-/// Why the crossfeed turned itself off. The view keeps the reason (and its note) until the next
-/// crossfeed change or turn-on clears it; a front end that shows it once (a toast) shows it when
-/// the pair `off_reason` and `note` changes, not on every view.
+/// Why the crossfeed, or the virtual speakers, turned themselves off. The view keeps the reason
+/// (and its note) until the stage's next change or turn-on clears it; a front end that shows it
+/// once (a toast) shows it when the pair `off_reason` and `note` changes, not on every view.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OffReason {
     /// The output the computer plays into changed.
     OutputChanged,
-    /// The owner (daemon or TUI) started and found it on.
+    /// The owner (daemon or TUI) started and found the stage on.
     Restart,
     /// The filter chain restarted.
     ChainRestarted,
     /// The owner stopped.
     Stopped,
+    /// The virtual speakers' chosen set is missing or damaged.
+    SetMissing,
 }
 
 impl OffReason {
@@ -1108,6 +1110,7 @@ impl OffReason {
             OffReason::Restart => "restart",
             OffReason::ChainRestarted => "chain-restarted",
             OffReason::Stopped => "stopped",
+            OffReason::SetMissing => "set-missing",
         }
     }
 }

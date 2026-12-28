@@ -86,9 +86,8 @@ async fn over_a_dying_daemon(keys: Vec<(&'static str, char)>) -> (LoopEnd, Vec<S
         tokio::time::sleep(Duration::from_millis(100)).await;
         daemon.stop().await;
     });
-    let (recorder, frames) = Recorder::new(SIZE.0, SIZE.1);
-    let mut terminal = Terminal::new(recorder).expect("a test terminal opens");
-    let mut mouse = SpyMouse::default();
+    let rig = Rig::new(SIZE);
+    let frames = Arc::clone(&rig.frames);
     let seen_by_script = Arc::clone(&frames);
     let script = stream::unfold((keys.into_iter(), 0usize), move |(mut keys, mut seen)| {
         let frames = Arc::clone(&seen_by_script);
@@ -110,19 +109,11 @@ async fn over_a_dying_daemon(keys: Vec<(&'static str, char)>) -> (LoopEnd, Vec<S
             Some((key(c), (keys, seen)))
         }
     });
-    let end = event_loop(LoopParts {
-        opener: &opener,
-        adder: &nothing_to_add(),
-        watching,
-        terminal: &mut terminal,
-        events: Box::pin(script),
-        mouse: &mut mouse,
-        title: &mut title(),
-        look: look(),
-    })
-    .await;
+    let ran = rig
+        .run(&opener, &nothing_to_add(), watching, Box::pin(script))
+        .await;
     stopper.await.expect("the daemon stopped");
-    (end, drawn(&frames))
+    (ran.end, drawn(&frames))
 }
 
 /// A daemon that dies ends the feed; the loop waits for it, then says the device is gone and
@@ -222,9 +213,6 @@ async fn a_daemon_that_comes_back_after_the_wait_is_taken_up_without_a_key() {
         .reopen(None, None)
         .await
         .expect("the stub daemon opens");
-    let (recorder, frames) = Recorder::new(SIZE.0, SIZE.1);
-    let mut terminal = Terminal::new(recorder).expect("a test terminal opens");
-    let mut mouse = SpyMouse::default();
     let restart = async {
         tokio::time::sleep(Duration::from_millis(100)).await;
         first.stop().await;
@@ -232,18 +220,8 @@ async fn a_daemon_that_comes_back_after_the_wait_is_taken_up_without_a_key() {
         tokio::time::sleep(Duration::from_millis(900)).await;
         stub_daemon_at(socket.clone()).await
     };
-    let (adder, mut meter) = (nothing_to_add(), title());
-    let (end, second) = tokio::join!(
-        event_loop(LoopParts {
-            opener: &opener,
-            adder: &adder,
-            watching,
-            terminal: &mut terminal,
-            events: quit_after(Duration::from_secs(5)),
-            mouse: &mut mouse,
-            title: &mut meter,
-            look: look(),
-        }),
+    let ((end, frames), second) = tokio::join!(
+        looped_over(&opener, watching, quit_after(Duration::from_secs(5))),
         restart
     );
     assert_eq!(end.code, 0, "{:?}", end.why);

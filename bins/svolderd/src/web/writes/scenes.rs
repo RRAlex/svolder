@@ -23,7 +23,7 @@ use svolder_ipc::{Request, Response as Answer};
 
 use super::writer;
 use crate::web::Web;
-use crate::web::router::{error, parse};
+use crate::web::router::{Answered, ask, error, error_with, parse};
 
 /// The scenes' routes.
 pub(super) fn routes() -> Router<Web> {
@@ -36,18 +36,16 @@ pub(super) fn routes() -> Router<Web> {
 }
 
 /// The scenes as the daemon keeps them and which one is on.
-async fn list(State(web): State<Web>, headers: HeaderMap) -> Response {
-    if let Err(refused) = writer(&web, &headers) {
-        return refused;
-    }
+async fn list(State(web): State<Web>, headers: HeaderMap) -> Answered {
+    writer(&web, &headers)?;
     match web.fleet.scenes() {
-        Some(view) => axum::Json(view.borrow().clone()).into_response(),
+        Some(view) => Ok(axum::Json(view.borrow().clone()).into_response()),
         // A fleet with no scenes is a daemon that is going away.
-        None => refused(Answer::Error {
+        None => Err(refused(Answer::Error {
             code: svolder_ipc::CODE_LINK,
             message: "the daemon is stopping".to_string(),
             reason: Some(Reason::Stopping),
-        }),
+        })),
     }
 }
 
@@ -81,64 +79,44 @@ struct DeleteWrite {
 }
 
 /// Save the settings as they are now under a name.
-async fn save(State(web): State<Web>, headers: HeaderMap, body: axum::body::Bytes) -> Response {
-    if let Err(refused) = writer(&web, &headers) {
-        return refused;
-    }
-    let asked = match parse::<SaveWrite>(&body) {
-        Ok(asked) => asked,
-        Err(refused) => return *refused,
-    };
+async fn save(State(web): State<Web>, headers: HeaderMap, body: axum::body::Bytes) -> Answered {
+    writer(&web, &headers)?;
+    let asked = parse::<SaveWrite>(&body)?;
     let op = SceneOp::Save {
         name: asked.name,
         force: asked.force,
     };
-    saved(web.fleet.request(Request::Scene { op }).await)
+    Ok(saved(web.fleet.request(Request::Scene { op }).await))
 }
 
 /// Recall a scene.
-async fn recall(State(web): State<Web>, headers: HeaderMap, body: axum::body::Bytes) -> Response {
-    if let Err(refused) = writer(&web, &headers) {
-        return refused;
-    }
-    let asked = match parse::<RecallWrite>(&body) {
-        Ok(asked) => asked,
-        Err(refused) => return *refused,
-    };
+async fn recall(State(web): State<Web>, headers: HeaderMap, body: axum::body::Bytes) -> Answered {
+    writer(&web, &headers)?;
+    let asked = parse::<RecallWrite>(&body)?;
     let op = SceneOp::Recall {
         name: asked.name,
         confirm: asked.confirm,
     };
-    outcome(web.fleet.request(Request::Scene { op }).await)
+    Ok(outcome(web.fleet.request(Request::Scene { op }).await))
 }
 
 /// Rename a scene.
-async fn rename(State(web): State<Web>, headers: HeaderMap, body: axum::body::Bytes) -> Response {
-    if let Err(refused) = writer(&web, &headers) {
-        return refused;
-    }
-    let asked = match parse::<RenameWrite>(&body) {
-        Ok(asked) => asked,
-        Err(refused) => return *refused,
-    };
+async fn rename(State(web): State<Web>, headers: HeaderMap, body: axum::body::Bytes) -> Answered {
+    writer(&web, &headers)?;
+    let asked = parse::<RenameWrite>(&body)?;
     let op = SceneOp::Rename {
         from: asked.from,
         to: asked.to,
     };
-    named(web.fleet.request(Request::Scene { op }).await)
+    Ok(named(web.fleet.request(Request::Scene { op }).await))
 }
 
 /// Delete a scene.
-async fn delete(State(web): State<Web>, headers: HeaderMap, body: axum::body::Bytes) -> Response {
-    if let Err(refused) = writer(&web, &headers) {
-        return refused;
-    }
-    let asked = match parse::<DeleteWrite>(&body) {
-        Ok(asked) => asked,
-        Err(refused) => return *refused,
-    };
+async fn delete(State(web): State<Web>, headers: HeaderMap, body: axum::body::Bytes) -> Answered {
+    writer(&web, &headers)?;
+    let asked = parse::<DeleteWrite>(&body)?;
     let op = SceneOp::Delete { name: asked.name };
-    named(web.fleet.request(Request::Scene { op }).await)
+    Ok(named(web.fleet.request(Request::Scene { op }).await))
 }
 
 /// `{"name"}`, or the daemon's refusal.
@@ -163,38 +141,16 @@ fn saved(answer: Answer) -> Response {
     }
 }
 
-/// `{"name", "outcome"}`, or the daemon's refusal or question.
+/// `{"name", "outcome"}` for a recall, one entry per part, or the daemon's refusal or question.
 fn outcome(answer: Answer) -> Response {
     match answer {
-        Answer::Scene { name, outcome } => {
-            axum::Json(serde_json::json!({ "name": name, "outcome": outcome as Vec<PartOutcome> }))
-                .into_response()
-        }
         Answer::Ask {
             message,
             name,
             devices,
-        } => {
-            let body = serde_json::json!({
-                "error": message,
-                "ask": {
-                    "kind": "both_sides",
-                    "name": name,
-                    "devices": devices,
-                    "question": message,
-                },
-            });
-            with_status(StatusCode::CONFLICT, body)
-        }
-        other => refused(other),
+        } => ask(&message, &name, &devices, &message),
+        other => saved(other),
     }
-}
-
-/// `body` under `status`.
-fn with_status(status: StatusCode, body: serde_json::Value) -> Response {
-    let mut response = axum::Json(body).into_response();
-    *response.status_mut() = status;
-    response
 }
 
 /// The daemon's refusal as `{"error", "reason"}`: 422 for a name that is bad or taken, 409 for
@@ -210,11 +166,7 @@ fn refused(answer: Answer) -> Response {
         Some(Reason::BadName | Reason::Taken) => StatusCode::UNPROCESSABLE_ENTITY,
         _ => StatusCode::CONFLICT,
     };
-    let mut body = serde_json::json!({ "error": message });
-    if let Some(reason) = reason {
-        body["reason"] = serde_json::json!(reason);
-    }
-    with_status(status, body)
+    error_with(status, message, reason)
 }
 
 #[cfg(test)]

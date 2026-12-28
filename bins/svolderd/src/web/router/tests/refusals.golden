@@ -1,0 +1,225 @@
+/api/v1/devices/nope/controls/phase nope -> 404 {"error":"no configured device matches \"nope\"; the devices are: dac, Loki, Vidar"}
+/api/v1/devices/dac/controls/phase nope -> 400 {"error":"the body is not what this takes: expected ident at line 1 column 2"}
+/api/v1/devices/dac/controls/phase {} -> 422 {"error":"Phase invert takes true or false"}
+/api/v1/devices/dac/controls/phase {"value":3} -> 422 {"error":"Phase invert takes true or false"}
+/api/v1/devices/dac/controls/nope nope -> 400 {"error":"the body is not what this takes: expected ident at line 1 column 2"}
+/api/v1/devices/dac/controls/nope {"value":true} -> 404 {"error":"dac has no control named nope"}
+/api/v1/devices/dac/controls/input {"value":"Moon"} -> 422 {"error":"Input takes one of: USB 1, USB 2, Optical, Coaxial, AES"}
+/api/v1/devices/dac/controls/volume {} -> 422 {"error":"Volume takes a number"}
+/api/v1/devices/dac/controls/volume {"raw":999} -> 422 {"error":"Volume takes a step from 0 to 127"}
+/api/v1/devices/dac/controls/volume {"value":99} -> 422 {"error":"Volume takes −96.3 dB to 0.0 dB"}
+/api/v1/devices/nope/volume nope -> 404 {"error":"no configured device matches \"nope\"; the devices are: dac, Loki, Vidar"}
+/api/v1/devices/dac/volume nope -> 400 {"error":"the body is not what this takes: expected ident at line 1 column 2"}
+/api/v1/devices/dac/volume {"level":1} -> 400 {"error":"the body is not what this takes: missing field `raw` at line 1 column 11"}
+/api/v1/devices/dac/volume {"raw":999} -> 422 {"error":"Volume takes a step from 0 to 127"}
+/api/v1/devices/Vidar/volume nope -> 400 {"error":"the body is not what this takes: expected ident at line 1 column 2"}
+/api/v1/devices/Vidar/volume {"raw":1} -> 404 {"error":"Vidar has no volume"}
+/api/v1/devices/nope/volume/stop nope -> 404 {"error":"no configured device matches \"nope\"; the devices are: dac, Loki, Vidar"}
+/api/v1/devices/Vidar/volume/stop nope -> 404 {"error":"Vidar has no volume"}
+/api/v1/devices/nope/connect nope -> 404 {"error":"no configured device matches \"nope\"; the devices are: dac, Loki, Vidar"}
+/api/v1/devices/nope/identify nope -> 404 {"error":"no configured device matches \"nope\"; the devices are: dac, Loki, Vidar"}
+/api/v1/devices/nope/eq/mode nope -> 404 {"error":"no configured device matches \"nope\"; the devices are: dac, Loki, Vidar"}
+/api/v1/devices/dac/eq/mode nope -> 400 {"error":"the body is not what this takes: expected ident at line 1 column 2"}
+/api/v1/devices/dac/eq/mode {"word":"eq"} -> 400 {"error":"the body is not what this takes: missing field `mode` at line 1 column 13"}
+/api/v1/devices/dac/eq/mode {"mode":"loud"} -> 422 {"error":"\"loud\" is not a tone-control mode; use flat, eq, or loudness"}
+/api/v1/devices/Vidar/eq/mode nope -> 400 {"error":"the body is not what this takes: expected ident at line 1 column 2"}
+/api/v1/devices/Vidar/eq/mode {"mode":"loud"} -> 422 {"error":"\"loud\" is not a tone-control mode; use flat, eq, or loudness"}
+/api/v1/devices/Vidar/eq/mode {"mode":"eq"} -> 404 {"error":"Vidar has no tone control"}
+/api/v1/devices/nope/eq/bands/1 nope -> 404 {"error":"no configured device matches \"nope\"; the devices are: dac, Loki, Vidar"}
+/api/v1/devices/dac/eq/bands/1 nope -> 400 {"error":"the body is not what this takes: expected ident at line 1 column 2"}
+/api/v1/devices/dac/eq/bands/1 {"param":"g"} -> 400 {"error":"a band write takes a step, a value or a raw step"}
+/api/v1/devices/dac/eq/bands/1 {"param":"x","step":1} -> 422 {"error":"\"x\" is not a band parameter; use f, g, or q"}
+/api/v1/devices/dac/eq/bands/1 {"param":"g","step":1,"raw":1} -> 400 {"error":"a band write takes a step, a value or a raw step"}
+/api/v1/devices/dac/eq/bands/1 {"param":"g","raw":999} -> 422 {"error":"a step is 0 to 127"}
+/api/v1/devices/dac/eq/bands/1 {"param":"g","value":"loud"} -> 422 {"error":"Gain takes a number in dB"}
+/api/v1/devices/dac/eq/bands/1 {"param":"q","value":"loud"} -> 422 {"error":"Q takes a number"}
+/api/v1/devices/dac/eq/bands/99 nope -> 400 {"error":"the body is not what this takes: expected ident at line 1 column 2"}
+/api/v1/devices/dac/eq/bands/99 {"param":"x"} -> 404 {"error":"dac has bands 1 to 5"}
+/api/v1/devices/dac/eq/bands/one nope -> 400 Invalid URL: Cannot parse value at index 1 with value `one` to a `u64`
+/api/v1/devices/Vidar/eq/bands/99 nope -> 400 {"error":"the body is not what this takes: expected ident at line 1 column 2"}
+/api/v1/devices/Vidar/eq/bands/99 {"param":"x"} -> 404 {"error":"Vidar has no tone control"}
+/api/v1/devices/nope/eq/loudness nope -> 404 {"error":"no configured device matches \"nope\"; the devices are: dac, Loki, Vidar"}
+/api/v1/devices/dac/eq/loudness nope -> 400 {"error":"the body is not what this takes: expected ident at line 1 column 2"}
+/api/v1/devices/dac/eq/loudness {} -> 400 {"error":"a loudness write takes a step or a raw value"}
+/api/v1/devices/dac/eq/loudness {"raw":999} -> 422 {"error":"Loudness strength takes a step from 0 to 127"}
+/api/v1/devices/Vidar/eq/loudness nope -> 400 {"error":"the body is not what this takes: expected ident at line 1 column 2"}
+/api/v1/devices/Vidar/eq/loudness {} -> 404 {"error":"Vidar has no tone control"}
+/api/v1/devices/nope/presets/recall nope -> 404 {"error":"no configured device matches \"nope\"; the devices are: dac, Loki, Vidar"}
+/api/v1/devices/dac/presets/recall nope -> 400 {"error":"the body is not what this takes: expected ident at line 1 column 2"}
+/api/v1/devices/dac/presets/recall {} -> 400 {"error":"the body is not what this takes: missing field `name` at line 1 column 2"}
+/api/v1/devices/dac/presets/recall {"name":"Moon"} -> 409 {"error":"no preset named \"Moon\" fits dac; the presets are: Flat, Warm, Bass, Presence"}
+/api/v1/devices/Vidar/presets/recall nope -> 400 {"error":"the body is not what this takes: expected ident at line 1 column 2"}
+/api/v1/devices/Vidar/presets/recall {"name":"Moon"} -> 404 {"error":"Vidar has no tone control"}
+/api/v1/devices/nope/presets nope -> 404 {"error":"no configured device matches \"nope\"; the devices are: dac, Loki, Vidar"}
+/api/v1/devices/dac/presets nope -> 400 {"error":"the body is not what this takes: expected ident at line 1 column 2"}
+/api/v1/devices/dac/presets {} -> 400 {"error":"the body is not what this takes: missing field `name` at line 1 column 2"}
+/api/v1/devices/dac/presets {"name":"Mine","from":"moon"} -> 422 {"error":"cannot save from \"moon\"; use device or computer"}
+/api/v1/devices/dac/presets {"name":"Warm","from":"moon","force":true} -> 422 {"error":"cannot save from \"moon\"; use device or computer"}
+/api/v1/devices/dac/presets {"name":"Warm","force":true} -> 422 {"error":"Warm is built in: save the curve under a new name"}
+/api/v1/devices/dac/presets {"name":"Mine","from":"computer","force":true} -> 409 {"error":"the computer's points are saved as a new preset, not over one"}
+/api/v1/devices/dac/presets {"name":"Warm","from":"computer"} -> 422 {"error":"\"Warm\" is a built-in preset's name"}
+/api/v1/devices/dac/presets {"name":"Mine","from":"computer"} -> 409 {"error":"config: preset \"Mine\": no filter"}
+/api/v1/devices/Vidar/presets nope -> 400 {"error":"the body is not what this takes: expected ident at line 1 column 2"}
+/api/v1/devices/Vidar/presets {"name":"Mine"} -> 404 {"error":"Vidar has no tone control"}
+/api/v1/devices/nope/presets/rename nope -> 404 {"error":"no configured device matches \"nope\"; the devices are: dac, Loki, Vidar"}
+/api/v1/devices/dac/presets/rename nope -> 400 {"error":"the body is not what this takes: expected ident at line 1 column 2"}
+/api/v1/devices/dac/presets/rename {"from":"Mine"} -> 400 {"error":"the body is not what this takes: missing field `to` at line 1 column 15"}
+/api/v1/devices/dac/presets/rename {"from":"Mine","to":"Moon"} -> 404 {"error":"no preset named \"Mine\""}
+/api/v1/devices/dac/presets/rename {"from":"Warm","to":"Moon"} -> 409 {"error":"\"Warm\" is a built-in preset; it cannot be renamed"}
+/api/v1/devices/nope/presets/delete nope -> 404 {"error":"no configured device matches \"nope\"; the devices are: dac, Loki, Vidar"}
+/api/v1/devices/dac/presets/delete nope -> 400 {"error":"the body is not what this takes: expected ident at line 1 column 2"}
+/api/v1/devices/dac/presets/delete {} -> 400 {"error":"the body is not what this takes: missing field `name` at line 1 column 2"}
+/api/v1/devices/dac/presets/delete {"name":"Mine"} -> 404 {"error":"no preset named \"Mine\""}
+/api/v1/devices/dac/presets/delete {"name":"Warm"} -> 409 {"error":"\"Warm\" is a built-in preset; it cannot be deleted"}
+/api/v1/devices/nope/device-presets/recall nope -> 404 {"error":"no configured device matches \"nope\"; the devices are: dac, Loki, Vidar"}
+/api/v1/devices/dac/device-presets/recall nope -> 400 {"error":"the body is not what this takes: expected ident at line 1 column 2"}
+/api/v1/devices/dac/device-presets/recall {} -> 400 {"error":"the body is not what this takes: missing field `slot` at line 1 column 2"}
+/api/v1/devices/dac/device-presets/recall {"slot":9} -> 404 {"error":"dac has no presets of its own"}
+/api/v1/devices/Loki/device-presets/recall nope -> 400 {"error":"the body is not what this takes: expected ident at line 1 column 2"}
+/api/v1/devices/Loki/device-presets/recall {"slot":9} -> 422 {"error":"a slot is 1 to 3"}
+/api/v1/devices/nope/device-presets/save nope -> 404 {"error":"no configured device matches \"nope\"; the devices are: dac, Loki, Vidar"}
+/api/v1/devices/dac/device-presets/save nope -> 400 {"error":"the body is not what this takes: expected ident at line 1 column 2"}
+/api/v1/devices/dac/device-presets/save {"slot":9} -> 422 {"error":"a save replaces what the device holds in the slot: send \"confirm\": true to make it"}
+/api/v1/devices/dac/device-presets/save {"slot":9,"confirm":true} -> 404 {"error":"dac has no presets of its own"}
+/api/v1/devices/Loki/device-presets/save nope -> 400 {"error":"the body is not what this takes: expected ident at line 1 column 2"}
+/api/v1/devices/Loki/device-presets/save {"slot":9} -> 422 {"error":"a save replaces what the device holds in the slot: send \"confirm\": true to make it"}
+/api/v1/devices/Loki/device-presets/save {"slot":9,"confirm":true} -> 422 {"error":"a slot is 1 to 3"}
+/api/v1/devices/nope/device-presets/apply nope -> 404 {"error":"no configured device matches \"nope\"; the devices are: dac, Loki, Vidar"}
+/api/v1/devices/dac/device-presets/apply nope -> 400 {"error":"the body is not what this takes: expected ident at line 1 column 2"}
+/api/v1/devices/dac/device-presets/apply {} -> 400 {"error":"the body is not what this takes: missing field `name` at line 1 column 2"}
+/api/v1/devices/dac/device-presets/apply {"name":"Moon"} -> 404 {"error":"dac has no presets of its own"}
+/api/v1/devices/Loki/device-presets/apply nope -> 400 {"error":"the body is not what this takes: expected ident at line 1 column 2"}
+/api/v1/devices/Loki/device-presets/apply {"name":"Moon"} -> 409 {"error":"no built-in setting named Moon; the settings are: Flat, Bass Boost, Treble Boost, Smiley, Loudness"}
+/api/v1/devices nope -> 400 {"error":"the body is not what this takes: it is not JSON"}
+/api/v1/devices [] -> 400 {"error":"the body is not what this takes: it must be a JSON object"}
+/api/v1/devices {} -> 400 {"error":"the body is not what this takes: `unit` is needed, as a string"}
+/api/v1/devices {"unit":"moon","name":"x"} -> 422 {"error":"config: device x: bad udid \"moon\"","reason":"invalid"}
+/api/v1/devices/nope/edit nope -> 400 {"error":"the body is not what this takes: it is not JSON"}
+/api/v1/devices/nope/edit [] -> 400 {"error":"the body is not what this takes: it must be a JSON object"}
+/api/v1/devices/nope/edit {"name":"x"} -> 404 {"error":"config: no device named \"nope\" is configured","reason":"missing"}
+/api/v1/devices/dac/edit {"profile":3} -> 400 {"error":"the body is not what this takes: `profile` must be a string"}
+/api/v1/devices/dac/edit {"profile":"moon"} -> 422 {"error":"config: no profile is named \"moon\"","reason":"invalid"}
+/api/v1/devices/nope/remove nope -> 404 {"error":"config: no device named \"nope\" is configured","reason":"missing"}
+/api/v1/devices/nope/default nope -> 404 {"error":"config: no device named \"nope\" is configured","reason":"missing"}
+/api/v1/hops nope -> 400 {"error":"the body is not what this takes: expected ident at line 1 column 2"}
+/api/v1/hops [] -> 400 {"error":"the body is not what this takes: invalid length 0, expected struct AddWrite with 5 elements at line 1 column 2"}
+/api/v1/hops {} -> 422 {"error":"a hop takes a name and a kind, or a device"}
+/api/v1/hops {"name":"Amp","kind":"moon"} -> 422 {"error":"kind \"moon\" is not one of amp, headphones, speakers, other"}
+/api/v1/hops {"device":"moon"} -> 422 {"error":"no configured device is named \"moon\"; the configured devices are dac, Loki, Vidar"}
+/api/v1/hops/edit nope -> 400 {"error":"the body is not what this takes: expected ident at line 1 column 2"}
+/api/v1/hops/edit {} -> 400 {"error":"the body is not what this takes: missing field `id` at line 1 column 2"}
+/api/v1/hops/edit {"id":"moon","kind":"moon"} -> 404 {"error":"no hop named \"moon\""}
+/api/v1/hops/remove nope -> 400 {"error":"the body is not what this takes: expected ident at line 1 column 2"}
+/api/v1/hops/remove {} -> 400 {"error":"the body is not what this takes: missing field `id` at line 1 column 2"}
+/api/v1/hops/remove {"id":"moon"} -> 404 {"error":"no hop named \"moon\""}
+/api/v1/hops/move nope -> 400 {"error":"the body is not what this takes: expected ident at line 1 column 2"}
+/api/v1/hops/move {"id":"moon"} -> 400 {"error":"the body is not what this takes: missing field `to` at line 1 column 13"}
+/api/v1/hops/move {"id":"moon","to":0} -> 404 {"error":"no hop named \"moon\""}
+/api/v1/scenes/save nope -> 400 {"error":"the body is not what this takes: expected ident at line 1 column 2"}
+/api/v1/scenes/save {} -> 400 {"error":"the body is not what this takes: missing field `name` at line 1 column 2"}
+/api/v1/scenes/save {"name":"custom"} -> 422 {"error":"config: \"custom\" stands for no scene at all, so no scene can take it","reason":"bad_name"}
+/api/v1/scenes/recall nope -> 400 {"error":"the body is not what this takes: expected ident at line 1 column 2"}
+/api/v1/scenes/recall {} -> 400 {"error":"the body is not what this takes: missing field `name` at line 1 column 2"}
+/api/v1/scenes/recall {"name":"Moon"} -> 409 {"error":"no scene named \"Moon\"","reason":"missing"}
+/api/v1/scenes/rename nope -> 400 {"error":"the body is not what this takes: expected ident at line 1 column 2"}
+/api/v1/scenes/rename {} -> 400 {"error":"the body is not what this takes: missing field `from` at line 1 column 2"}
+/api/v1/scenes/rename {"from":"Moon","to":"Sun"} -> 409 {"error":"config: no scene named \"Moon\" is configured","reason":"missing"}
+/api/v1/scenes/delete nope -> 400 {"error":"the body is not what this takes: expected ident at line 1 column 2"}
+/api/v1/scenes/delete {} -> 400 {"error":"the body is not what this takes: missing field `name` at line 1 column 2"}
+/api/v1/scenes/delete {"name":"Moon"} -> 409 {"error":"config: no scene named \"Moon\" is configured","reason":"missing"}
+/api/v1/autoeq/search nope -> 400 {"error":"the body is not what this takes: it is not JSON"}
+/api/v1/autoeq/search [] -> 400 {"error":"the body is not what this takes: it must be a JSON object"}
+/api/v1/autoeq/search  -> 400 {"error":"the body is not what this takes: missing field `query`"}
+/api/v1/autoeq/search {"q":1} -> 400 {"error":"the body is not what this takes: missing field `query`"}
+/api/v1/autoeq/preview nope -> 400 {"error":"the body is not what this takes: it is not JSON"}
+/api/v1/autoeq/preview [] -> 400 {"error":"the body is not what this takes: it must be a JSON object"}
+/api/v1/autoeq/preview  -> 400 {"error":"the body is not what this takes: missing field `variant`"}
+/api/v1/autoeq/import nope -> 400 {"error":"the body is not what this takes: it is not JSON"}
+/api/v1/autoeq/import [] -> 400 {"error":"the body is not what this takes: it must be a JSON object"}
+/api/v1/autoeq/import  -> 400 {"error":"the body is not what this takes: missing field `variant`"}
+/api/v1/autoeq/upload nope -> 400 {"error":"the body is not what this takes: it is not JSON"}
+/api/v1/autoeq/upload [] -> 400 {"error":"the body is not what this takes: it must be a JSON object"}
+/api/v1/autoeq/upload  -> 400 {"error":"the body is not what this takes: missing field `text`"}
+/api/v1/speakers/catalogue nope -> 400 {"error":"the body is not what this takes: expected ident at line 1 column 2"}
+/api/v1/speakers/fetch nope -> 400 {"error":"the body is not what this takes: expected ident at line 1 column 2"}
+/api/v1/speakers/fetch  -> 400 {"error":"the body is not what this takes: missing field `id` at line 1 column 2"}
+/api/v1/speakers/fetch {"id":"a","more":1} -> 400 {"error":"the body is not what this takes: unknown field `more`, expected `id` at line 1 column 16"}
+/api/v1/speakers/forget nope -> 400 {"error":"the body is not what this takes: expected ident at line 1 column 2"}
+/api/v1/speakers/forget  -> 400 {"error":"the body is not what this takes: missing field `id` at line 1 column 2"}
+/api/v1/speakers/forget {"id":"a","more":1} -> 400 {"error":"the body is not what this takes: unknown field `more`, expected `id` at line 1 column 16"}
+/api/v1/walk/moon/answer nope -> 400 {"error":"the request is not what this takes: a walk's id is a whole number"}
+/api/v1/walk/7/answer nope -> 400 {"error":"the request is not what this takes: the body is not JSON"}
+/api/v1/walk/7/answer [] -> 400 {"error":"the request is not what this takes: the body must be a JSON object"}
+/api/v1/walk/7/answer {"run":"moon","text":3} -> 400 {"error":"the request is not what this takes: `run` must be a whole number"}
+/api/v1/walk/7/answer {"run":1,"text":3} -> 404 {"error":"no job 7","reason":"no_such_job"}
+/api/v1/walk/7/answer {"text":3} -> 400 {"error":"the request is not what this takes: `text` must be a string"}
+/api/v1/walk/7/answer {"choice":0} -> 404 {"error":"no job 7","reason":"no_such_job"}
+/api/v1/walk/moon/back nope -> 400 {"error":"the request is not what this takes: a walk's id is a whole number"}
+/api/v1/walk/7/back nope -> 400 {"error":"the request is not what this takes: the body is not JSON"}
+/api/v1/walk/7/back [] -> 400 {"error":"the request is not what this takes: the body must be a JSON object"}
+/api/v1/walk/7/back {"run":"moon"} -> 400 {"error":"the request is not what this takes: `run` must be a whole number"}
+/api/v1/walk/7/back {"run":1} -> 404 {"error":"no job 7","reason":"no_such_job"}
+/api/v1/walk/7/back  -> 404 {"error":"no job 7","reason":"no_such_job"}
+/api/v1/walk/moon/cancel nope -> 400 {"error":"the request is not what this takes: a walk's id is a whole number"}
+/api/v1/walk/7/cancel nope -> 400 {"error":"the request is not what this takes: the body is not JSON"}
+/api/v1/walk/7/cancel [] -> 400 {"error":"the request is not what this takes: the body must be a JSON object"}
+/api/v1/walk/7/cancel {"run":"moon"} -> 400 {"error":"the request is not what this takes: `run` must be a whole number"}
+/api/v1/walk/7/cancel {"run":1} -> 404 {"error":"no job 7","reason":"no_such_job"}
+/api/v1/walk/7/cancel  -> 404 {"error":"no job 7","reason":"no_such_job"}
+/api/v1/devices/nope/model -> 404 {"error":"no configured device matches \"nope\"; the devices are: dac, Loki, Vidar"}
+/api/v1/devices/nope/strip -> 404 {"error":"no configured device matches \"nope\"; the devices are: dac, Loki, Vidar"}
+/api/v1/devices/nope/series -> 404 {"error":"no configured device matches \"nope\"; the devices are: dac, Loki, Vidar"}
+/api/v1/events?device=nope -> 404 {"error":"no configured device matches \"nope\"; the devices are: dac, Loki, Vidar"}
+/api/v1/host/cover -> 404
+/api/v1/host/cover?v=nope -> 404
+/api/v1/host/press nope -> 400 {"error":"the body is not what this takes: expected ident at line 1 column 2"}
+/api/v1/host/press {"key":"play"} -> 400 {"error":"the body is not what this takes: missing field `button` at line 1 column 14"}
+/api/v1/host/press {"button":"stop"} -> 422 {"error":"no button \"stop\"; use previous, play, pause or next"}
+/api/v1/host/volume nope -> 400 {"error":"the body is not what this takes: expected ident at line 1 column 2"}
+/api/v1/host/volume {"raw":1} -> 400 {"error":"the body is not what this takes: missing field `pct` at line 1 column 9"}
+/api/v1/host/volume {"pct":101} -> 422 {"error":"the computer's volume goes from 0 to 100 %"}
+/api/v1/host/mute nope -> 400 {"error":"the body is not what this takes: expected ident at line 1 column 2"}
+/api/v1/host/mute {"on":true} -> 400 {"error":"the body is not what this takes: missing field `muted` at line 1 column 11"}
+/api/v1/host/eq nope -> 400 {"error":"the body is not what this takes: expected ident at line 1 column 2"}
+/api/v1/host/eq {"muted":true} -> 400 {"error":"the body is not what this takes: missing field `on` at line 1 column 14"}
+/api/v1/host/crossfeed nope -> 400 {"error":"the body is not what this takes: expected ident at line 1 column 2"}
+/api/v1/host/crossfeed {"x":1} -> 400 {"error":"the body is not what this takes: unknown field `x`, expected one of `on`, `model`, `preset`, `amount_pct`, `crossover_hz`, `delay_ms`, `done` at line 1 column 4"}
+/api/v1/host/crossfeed {} -> 409 {"error":"the crossfeed change names nothing. Name on, a model, a preset or a value"}
+/api/v1/host/crossfeed {"model":"moon"} -> 409 {"error":"no crossfeed model \"moon\"; the models are bauer, linkwitz, meier, mid-side. The view lists the models, presets and ranges the crossfeed takes"}
+/api/v1/host/tube nope -> 400 {"error":"the body is not what this takes: expected ident at line 1 column 2"}
+/api/v1/host/tube {} -> 400 {"error":"the body is not what this takes: missing field `kind` at line 1 column 2"}
+/api/v1/host/tube {"kind":"moon"} -> 400 {"error":"the body is not what this takes: unknown variant `moon`, expected one of `on`, `off`, `voicing`, `preset`, `roll`, `reset`, `knobs`, `tube_type`, `number`, `drive_follows_volume` at line 1 column 14"}
+/api/v1/host/speakers nope -> 400 {"error":"the body is not what this takes: expected ident at line 1 column 2"}
+/api/v1/host/speakers {"x":1} -> 400 {"error":"the body is not what this takes: unknown field `x`, expected one of `on`, `set`, `done` at line 1 column 4"}
+/api/v1/host/speakers {} -> 409 {"error":"the virtual speakers change names nothing. Name on, or a set to choose"}
+/api/v1/host/loudness nope -> 400 {"error":"the body is not what this takes: expected ident at line 1 column 2"}
+/api/v1/host/loudness {"x":1} -> 400 {"error":"the body is not what this takes: unknown field `x`, expected one of `on`, `strength_pct`, `reference_pct`, `reference_now`, `done` at line 1 column 4"}
+/api/v1/host/loudness {} -> 409 {"error":"the loudness change names nothing. Name on, the strength or the reference"}
+/api/v1/host/bypass nope -> 422 {"error":"the body is not what this takes: expected ident at line 1 column 2"}
+/api/v1/host/bypass {"x":1} -> 422 {"error":"the body is not what this takes: unknown field `x`, expected `on` at line 1 column 4"}
+/api/v1/host/bypass {} -> 422 {"error":"the body is not what this takes: missing field `on` at line 1 column 2"}
+/api/v1/host/eq/preset nope -> 400 {"error":"the body is not what this takes: expected ident at line 1 column 2"}
+/api/v1/host/eq/preset {} -> 400 {"error":"the body is not what this takes: missing field `name` at line 1 column 2"}
+/api/v1/host/eq/preset {"name":"Moon"} -> 409 {"error":"no preset named \"Moon\""}
+/api/v1/host/eq/points nope -> 400 {"error":"the body is not what this takes: expected ident at line 1 column 2"}
+/api/v1/host/eq/points {} -> 400 {"error":"the body is not what this takes: missing field `type` at line 1 column 2"}
+/api/v1/host/eq/points {"type":"moon","f":1,"g":3,"q":1} -> 422 {"error":"moon is not a filter type. Use PK, LSC or HSC"}
+/api/v1/host/eq/points {"type":"PK","f":1,"g":99,"q":99} -> 422 {"error":"f goes from 20 to 20000"}
+/api/v1/host/eq/points {"type":"PK","f":1000,"g":99,"q":99} -> 422 {"error":"g goes from -12 to 12"}
+/api/v1/host/eq/points {"type":"PK","f":1000,"g":3,"q":99} -> 422 {"error":"q goes from 0.1 to 10"}
+/api/v1/host/eq/points/0 nope -> 422 {"error":"points count from 1"}
+/api/v1/host/eq/points/1 nope -> 400 {"error":"the body is not what this takes: expected ident at line 1 column 2"}
+/api/v1/host/eq/points/1 {"type":"moon","slot":99} -> 422 {"error":"moon is not a filter type. Use PK, LSC or HSC"}
+/api/v1/host/eq/points/1 {"slot":99} -> 422 {"error":"slots count from 1 to 16"}
+/api/v1/host/eq/points/1 {"slot":9,"g":1} -> 409 {"error":"the point in slot 9 has moved or is gone. Read the points again"}
+/api/v1/host/eq/points/moon/remove nope -> 422 {"error":"points count from 1"}
+/api/v1/host/eq/points/1/remove nope -> 400 {"error":"the body is not what this takes: expected ident at line 1 column 2"}
+/api/v1/host/eq/points/1/remove {"slot":99} -> 422 {"error":"slots count from 1 to 16"}
+/api/v1/host/eq/points/1/remove {"slot":9} -> 409 {"error":"the point in slot 9 has moved or is gone. Read the points again"}
+/login nope -> 400 {"error":"the body is not what this takes: expected ident at line 1 column 2"}
+/login {} -> 400 {"error":"send a token or a link, one of them"}
+/login {"token":"nope"} -> 401 {"error":"That is not this svolder's token."}
+/login {"link":"nope"} -> 401 {"error":"This link has been used or has ended. Make another with `svolder web`."}
+/pair nope -> 400 {"error":"the body is not what this takes: expected ident at line 1 column 2"}
+/pair {} -> 400 {"error":"the body is not what this takes: missing field `code` at line 1 column 2"}
+/pair {"code":"nope"} -> 401 {"error":"This code has ended. Make another with `svolder web pair`."}

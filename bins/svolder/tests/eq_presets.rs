@@ -20,40 +20,25 @@ use svolder_ipc::{Client, Request, Response};
 
 mod common;
 
-use common::TempPath;
+use common::TempDir;
 
-/// A fresh, empty `XDG_CONFIG_HOME` for one test.
-fn scratch(what: &str) -> TempPath {
-    TempPath(common::short_join(&common::short_unique(&format!(
-        "eqp-{what}"
-    ))))
+/// A fresh `XDG_CONFIG_HOME` for one test, not made yet.
+fn scratch(what: &str) -> TempDir {
+    TempDir::short(&format!("eqp-{what}")).unmade()
 }
 
 /// Run the CLI over the in-process fake transport, `xdg` as its config and state home — a
 /// fresh device every call, but the same configuration file across as many calls as a test
 /// makes with the same `xdg`.
 fn svolder(args: &[&str], xdg: &std::path::Path) -> (i32, String, String) {
-    let out = Command::new(env!("CARGO_BIN_EXE_svolder"))
-        .env("SVOLDER_HOST", "off")
-        .env("SVOLDER_ADAPTER", "hci-none")
-        .env("SVOLDER_AUTOEQ_URL", "http://127.0.0.1:9/")
+    let out = common::sealed(xdg)
+        .envs(common::NOWHERE)
         .env("SVOLDER_TRANSPORT", "fake")
         .env("SVOLDER_SOCKET", xdg.join("no-daemon.sock"))
-        .env("SVOLDER_SYSTEMCTL", xdg.join("no-systemctl"))
-        .env("SVOLDER_WIREPLUMBER", xdg.join("no-wireplumber"))
-        .env("SVOLDER_UNITDIR", xdg.join("units"))
-        .env("XDG_CACHE_HOME", xdg)
-        .env("XDG_CONFIG_HOME", xdg)
-        .env("XDG_RUNTIME_DIR", xdg)
-        .env("XDG_STATE_HOME", xdg)
         .args(args)
         .output()
         .expect("the binary runs");
-    (
-        out.status.code().unwrap_or(-1),
-        String::from_utf8_lossy(&out.stdout).into_owned(),
-        String::from_utf8_lossy(&out.stderr).into_owned(),
-    )
+    common::ran_code(out)
 }
 
 // ---- Tests needing no state shared between two devices: a fresh fake each call is enough. ----
@@ -65,7 +50,7 @@ fn list_without_a_device_names_every_built_in_by_band_count() {
     // alone.
     let (code, out, err) = svolder(
         &["--transport", "ble", "--adapter", "hci-none", "eq", "list"],
-        &home.0,
+        home.path(),
     );
     assert_eq!(code, 0, "out={out} err={err}");
     // The presets are grouped under a heading for each band count, the names padded.
@@ -78,13 +63,6 @@ fn list_without_a_device_names_every_built_in_by_band_count() {
     );
 }
 
-/// Write `text` as `home`'s configuration file.
-fn write_config(home: &std::path::Path, text: &str) {
-    let dir = home.join("svolder");
-    std::fs::create_dir_all(&dir).expect("create the config directory");
-    std::fs::write(dir.join("config.toml"), text).expect("write the test config");
-}
-
 /// A configured device whose unit id no device carries, so a session opened for it would wait
 /// out every scan window before it gave up. Its profile is named, which is all `fits` needs.
 const ABSENT_DEVICE: &str = "schema = 1\n[[device]]\nname = \"gone\"\nudid = \"ffffffffffffffff\"\nprofile = \"gungnir2-v2\"\n";
@@ -94,8 +72,8 @@ const ABSENT_DEVICE: &str = "schema = 1\n[[device]]\nname = \"gone\"\nudid = \"f
 #[test]
 fn list_without_a_daemon_marks_what_fits_and_says_where_to_see_what_is_on() {
     let home = scratch("list-device");
-    write_config(&home.0, ABSENT_DEVICE);
-    let (code, out, err) = svolder(&["eq", "list"], &home.0);
+    common::write_config(home.path(), ABSENT_DEVICE);
+    let (code, out, err) = svolder(&["eq", "list"], home.path());
     assert_eq!(code, 0, "out={out} err={err}");
     // gungnir2-v2 has 5 bands: the 5-band built-ins are listed, the 3-band ones counted.
     assert_eq!(
@@ -107,7 +85,7 @@ fn list_without_a_daemon_marks_what_fits_and_says_where_to_see_what_is_on() {
     );
 
     // `--all` lists the rest under their own heading, `fits` marked on the ones that do.
-    let (code, out, err) = svolder(&["eq", "list", "--all"], &home.0);
+    let (code, out, err) = svolder(&["eq", "list", "--all"], home.path());
     assert_eq!(code, 0, "out={out} err={err}");
     assert_eq!(
         out,
@@ -124,11 +102,11 @@ fn list_without_a_daemon_marks_what_fits_and_says_where_to_see_what_is_on() {
 #[test]
 fn list_with_a_device_pads_the_names_and_keeps_json_whole() {
     let home = scratch("list-padded");
-    let (code, _out, err) = svolder(&["eq", "save", "HD650 warm"], &home.0);
+    let (code, _out, err) = svolder(&["eq", "save", "HD650 warm"], home.path());
     assert_eq!(code, 0, "{err}");
     std::fs::OpenOptions::new()
         .append(true)
-        .open(home.0.join("svolder").join("config.toml"))
+        .open(home.join("svolder").join("config.toml"))
         .and_then(|mut f| {
             use std::io::Write;
             f.write_all(
@@ -140,7 +118,7 @@ fn list_with_a_device_pads_the_names_and_keeps_json_whole() {
             )
         })
         .expect("append the device");
-    let (code, out, err) = svolder(&["eq", "list"], &home.0);
+    let (code, out, err) = svolder(&["eq", "list"], home.path());
     assert_eq!(code, 0, "out={out} err={err}");
     assert!(
         out.contains("Flat        5 bands  built-in  fits\n"),
@@ -152,7 +130,7 @@ fn list_with_a_device_pads_the_names_and_keeps_json_whole() {
         "{out}"
     );
 
-    let (code, out, err) = svolder(&["eq", "list", "--json"], &home.0);
+    let (code, out, err) = svolder(&["eq", "list", "--json"], home.path());
     assert_eq!(code, 0, "out={out} err={err}");
     assert_eq!(out.lines().count(), 9, "{out}");
     assert!(
@@ -166,16 +144,16 @@ fn list_with_a_device_pads_the_names_and_keeps_json_whole() {
 #[test]
 fn list_without_a_daemon_reads_the_profile_the_state_file_remembers() {
     let home = scratch("list-state");
-    write_config(
-        &home.0,
+    common::write_config(
+        home.path(),
         "schema = 1\n[[device]]\nname = \"gone\"\nudid = \"ffffffffffffffff\"\n",
     );
-    let (code, out, err) = svolder(&["eq", "list"], &home.0);
+    let (code, out, err) = svolder(&["eq", "list"], home.path());
     assert_eq!(code, 0, "out={out} err={err}");
     assert!(!out.contains("fits"), "nothing names a profile yet: {out}");
 
     let write_state = |profile: &str| {
-        let dir = home.0.join("svolder");
+        let dir = home.join("svolder");
         std::fs::write(
             dir.join("state.toml"),
             format!(
@@ -185,12 +163,12 @@ fn list_without_a_daemon_reads_the_profile_the_state_file_remembers() {
         .expect("write the state file");
     };
     write_state("gungnir2-v2");
-    let (code, out, err) = svolder(&["eq", "list"], &home.0);
+    let (code, out, err) = svolder(&["eq", "list"], home.path());
     assert_eq!(code, 0, "out={out} err={err}");
     assert!(out.contains("Flat      5 bands  built-in  fits"), "{out}");
 
     write_state("no-such-profile");
-    let (code, out, err) = svolder(&["eq", "list"], &home.0);
+    let (code, out, err) = svolder(&["eq", "list"], home.path());
     assert_eq!(code, 0, "out={out} err={err}");
     assert!(!out.contains("fits"), "{out}");
     assert!(
@@ -203,7 +181,7 @@ fn list_without_a_daemon_reads_the_profile_the_state_file_remembers() {
 #[test]
 fn list_under_transport_daemon_with_no_daemon_still_lists() {
     let home = scratch("list-daemon-none");
-    let (code, out, err) = svolder(&["--transport", "daemon", "eq", "list"], &home.0);
+    let (code, out, err) = svolder(&["--transport", "daemon", "eq", "list"], home.path());
     assert_eq!(code, 0, "out={out} err={err}");
     assert!(out.contains("  Flat      built-in"), "{out}");
 }
@@ -212,9 +190,9 @@ fn list_under_transport_daemon_with_no_daemon_still_lists() {
 #[test]
 fn list_returns_at_once_when_the_configured_device_is_absent() {
     let home = scratch("list-absent");
-    write_config(&home.0, ABSENT_DEVICE);
+    common::write_config(home.path(), ABSENT_DEVICE);
     let started = std::time::Instant::now();
-    let (code, out, err) = svolder(&["eq", "list"], &home.0);
+    let (code, out, err) = svolder(&["eq", "list"], home.path());
     let took = started.elapsed();
     assert_eq!(code, 0, "out={out} err={err}");
     assert!(took < Duration::from_secs(1), "took {took:?}: {out}{err}");
@@ -225,8 +203,8 @@ fn list_returns_at_once_when_the_configured_device_is_absent() {
 #[test]
 fn list_json_without_a_daemon_carries_no_note() {
     let home = scratch("list-json");
-    write_config(&home.0, ABSENT_DEVICE);
-    let (code, out, err) = svolder(&["eq", "list", "--json"], &home.0);
+    common::write_config(home.path(), ABSENT_DEVICE);
+    let (code, out, err) = svolder(&["eq", "list", "--json"], home.path());
     assert_eq!(code, 0, "out={out} err={err}");
     for line in out.lines() {
         let row: serde_json::Value = serde_json::from_str(line).expect("one JSON object per line");
@@ -241,19 +219,19 @@ fn list_json_without_a_daemon_carries_no_note() {
 #[test]
 fn a_built_in_is_refused_for_save_rename_and_delete() {
     let home = scratch("builtin-refused");
-    let (code, _out, err) = svolder(&["eq", "save", "Flat"], &home.0);
+    let (code, _out, err) = svolder(&["eq", "save", "Flat"], home.path());
     assert_eq!(code, 1, "{err}");
     assert!(err.contains("Flat") && err.contains("built-in"), "{err}");
 
-    let (code, _out, err) = svolder(&["eq", "rename", "Flat", "Not flat"], &home.0);
+    let (code, _out, err) = svolder(&["eq", "rename", "Flat", "Not flat"], home.path());
     assert_eq!(code, 1, "{err}");
     assert!(err.contains("Flat") && err.contains("built-in"), "{err}");
 
-    let (code, _out, err) = svolder(&["eq", "rename", "custom", "flat"], &home.0);
+    let (code, _out, err) = svolder(&["eq", "rename", "custom", "flat"], home.path());
     assert_eq!(code, 1, "{err}");
     assert!(err.contains("built-in"), "{err}");
 
-    let (code, _out, err) = svolder(&["eq", "delete", "presence", "--yes"], &home.0);
+    let (code, _out, err) = svolder(&["eq", "delete", "presence", "--yes"], home.path());
     assert_eq!(code, 1, "{err}");
     assert!(err.contains("built-in"), "{err}");
 }
@@ -261,11 +239,11 @@ fn a_built_in_is_refused_for_save_rename_and_delete() {
 #[test]
 fn built_ins_load_by_their_one_word_names_in_any_case() {
     let home = scratch("builtin-load-case");
-    let (code, _out, err) = svolder(&["eq", "load", "warm"], &home.0);
+    let (code, _out, err) = svolder(&["eq", "load", "warm"], home.path());
     assert_eq!(code, 0, "{err}");
     assert!(err.contains("svolder: loaded Warm (7 writes)"), "{err}");
 
-    let (code, _out, err) = svolder(&["eq", "load", "BASS"], &home.0);
+    let (code, _out, err) = svolder(&["eq", "load", "BASS"], home.path());
     assert_eq!(code, 0, "{err}");
     assert!(err.contains("svolder: loaded Bass ("), "{err}");
 }
@@ -273,13 +251,13 @@ fn built_ins_load_by_their_one_word_names_in_any_case() {
 #[test]
 fn save_then_rename_round_trips_through_the_config_file() {
     let home = scratch("rename");
-    let (code, _out, err) = svolder(&["eq", "save", "mycurve"], &home.0);
+    let (code, _out, err) = svolder(&["eq", "save", "mycurve"], home.path());
     assert_eq!(code, 0, "{err}");
 
-    let (code, _out, err) = svolder(&["eq", "rename", "mycurve", "renamed"], &home.0);
+    let (code, _out, err) = svolder(&["eq", "rename", "mycurve", "renamed"], home.path());
     assert_eq!(code, 0, "{err}");
 
-    let (code, out, err) = svolder(&["eq", "list"], &home.0);
+    let (code, out, err) = svolder(&["eq", "list"], home.path());
     assert_eq!(code, 0, "out={out} err={err}");
     assert!(!out.contains("mycurve"), "{out}");
     assert!(out.contains("renamed"), "{out}");
@@ -289,16 +267,16 @@ fn save_then_rename_round_trips_through_the_config_file() {
 fn a_name_longer_than_forty_characters_is_refused_for_save_and_rename() {
     let home = scratch("long-name");
     let long = "x".repeat(41);
-    let (code, _out, err) = svolder(&["eq", "save", &long], &home.0);
+    let (code, _out, err) = svolder(&["eq", "save", &long], home.path());
     assert_eq!(code, 1, "{err}");
     assert!(err.contains("at most 40 characters"), "{err}");
 
-    let (code, _out, err) = svolder(&["eq", "save", &"x".repeat(40)], &home.0);
+    let (code, _out, err) = svolder(&["eq", "save", &"x".repeat(40)], home.path());
     assert_eq!(code, 0, "forty characters are a name: {err}");
-    let (code, _out, err) = svolder(&["eq", "rename", &"x".repeat(40), &long], &home.0);
+    let (code, _out, err) = svolder(&["eq", "rename", &"x".repeat(40), &long], home.path());
     assert_eq!(code, 1, "{err}");
     assert!(err.contains("at most 40 characters"), "{err}");
-    let (code, out, err) = svolder(&["eq", "list"], &home.0);
+    let (code, out, err) = svolder(&["eq", "list"], home.path());
     assert_eq!(code, 0, "the file no longer loads: {err}");
     assert!(out.contains(&"x".repeat(40)), "{out}");
 }
@@ -309,39 +287,39 @@ fn a_name_longer_than_forty_characters_is_refused_for_save_and_rename() {
 #[test]
 fn a_name_is_kept_without_the_blanks_round_it_and_found_by_the_trimmed_name() {
     let home = scratch("padded-name");
-    let (code, _out, err) = svolder(&["eq", "save", " HD650 warm "], &home.0);
+    let (code, _out, err) = svolder(&["eq", "save", " HD650 warm "], home.path());
     assert_eq!(code, 0, "{err}");
     assert!(err.contains("saved HD650 warm (5 bands)"), "{err}");
-    let (code, out, err) = svolder(&["eq", "list"], &home.0);
+    let (code, out, err) = svolder(&["eq", "list"], home.path());
     assert_eq!(code, 0, "out={out} err={err}");
     assert!(out.lines().any(|l| l == "  HD650 warm"), "{out}");
 
-    let (code, _out, err) = svolder(&["eq", "save", "hd650 WARM"], &home.0);
+    let (code, _out, err) = svolder(&["eq", "save", "hd650 WARM"], home.path());
     assert_eq!(
         code, 1,
         "a second save under the trimmed name was not refused: {err}"
     );
-    let (code, _out, err) = svolder(&["eq", "save", "HD650 warm", "--force"], &home.0);
+    let (code, _out, err) = svolder(&["eq", "save", "HD650 warm", "--force"], home.path());
     assert_eq!(code, 0, "{err}");
-    let (code, _out, err) = svolder(&["eq", "load", " hd650 warm"], &home.0);
+    let (code, _out, err) = svolder(&["eq", "load", " hd650 warm"], home.path());
     assert_eq!(code, 0, "{err}");
     assert!(err.contains("loaded HD650 warm"), "{err}");
 
-    let (code, _out, err) = svolder(&["eq", "rename", "HD650 warm", " Late night "], &home.0);
+    let (code, _out, err) = svolder(&["eq", "rename", "HD650 warm", " Late night "], home.path());
     assert_eq!(code, 0, "{err}");
     assert!(
         err.contains("renamed \"HD650 warm\" to \"Late night\""),
         "{err}"
     );
-    let (code, out, err) = svolder(&["eq", "list"], &home.0);
+    let (code, out, err) = svolder(&["eq", "list"], home.path());
     assert_eq!(code, 0, "out={out} err={err}");
     assert!(out.lines().any(|l| l == "  Late night"), "{out}");
     assert!(!out.contains("HD650"), "{out}");
 
-    let (code, _out, err) = svolder(&["eq", "delete", " late NIGHT ", "--yes"], &home.0);
+    let (code, _out, err) = svolder(&["eq", "delete", " late NIGHT ", "--yes"], home.path());
     assert_eq!(code, 0, "{err}");
     assert!(err.contains("removed preset \"Late night\""), "{err}");
-    let (code, out, err) = svolder(&["eq", "list"], &home.0);
+    let (code, out, err) = svolder(&["eq", "list"], home.path());
     assert_eq!(code, 0, "out={out} err={err}");
     assert!(!out.contains("Late night"), "{out}");
 }
@@ -352,25 +330,25 @@ fn a_name_is_kept_without_the_blanks_round_it_and_found_by_the_trimmed_name() {
 fn a_blank_name_or_one_holding_a_control_character_is_refused() {
     let home = scratch("control-name");
     for name in ["new\nline", "tab\there"] {
-        let (code, _out, err) = svolder(&["eq", "save", name], &home.0);
+        let (code, _out, err) = svolder(&["eq", "save", name], home.path());
         assert_eq!(code, 1, "{name:?}: {err}");
         assert!(err.contains("control character"), "{name:?}: {err}");
     }
-    let (code, _out, err) = svolder(&["eq", "save", "   "], &home.0);
+    let (code, _out, err) = svolder(&["eq", "save", "   "], home.path());
     assert_eq!(code, 1, "{err}");
     assert!(err.contains("a preset needs a name"), "{err}");
     assert!(!err.contains("config path"), "{err}");
 
-    let (code, _out, err) = svolder(&["eq", "save", "mine"], &home.0);
+    let (code, _out, err) = svolder(&["eq", "save", "mine"], home.path());
     assert_eq!(code, 0, "{err}");
-    let (code, _out, err) = svolder(&["eq", "rename", "mine", "new\nline"], &home.0);
+    let (code, _out, err) = svolder(&["eq", "rename", "mine", "new\nline"], home.path());
     assert_eq!(code, 1, "{err}");
     assert!(err.contains("control character"), "{err}");
-    let (code, _out, err) = svolder(&["eq", "rename", "mine", " "], &home.0);
+    let (code, _out, err) = svolder(&["eq", "rename", "mine", " "], home.path());
     assert_eq!(code, 1, "{err}");
     assert!(err.contains("a preset needs a name"), "{err}");
 
-    let (code, out, err) = svolder(&["eq", "list"], &home.0);
+    let (code, out, err) = svolder(&["eq", "list"], home.path());
     assert_eq!(code, 0, "out={out} err={err}");
     assert!(out.lines().any(|l| l == "  mine"), "{out}");
     assert!(!out.contains("new") && !out.contains("tab"), "{out}");
@@ -381,7 +359,7 @@ fn a_blank_name_or_one_holding_a_control_character_is_refused() {
 #[test]
 fn eq_show_json_ends_with_the_preset_and_the_peak() {
     let home = scratch("show-json");
-    let (code, out, err) = svolder(&["eq", "show", "--json"], &home.0);
+    let (code, out, err) = svolder(&["eq", "show", "--json"], home.path());
     assert_eq!(code, 0, "out={out} err={err}");
     let lines: Vec<serde_json::Value> = out
         .lines()
@@ -405,7 +383,7 @@ fn eq_show_json_ends_with_the_preset_and_the_peak() {
 #[test]
 fn renaming_a_name_nothing_carries_is_refused() {
     let home = scratch("rename-missing");
-    let (code, _out, err) = svolder(&["eq", "rename", "nosuch", "other"], &home.0);
+    let (code, _out, err) = svolder(&["eq", "rename", "nosuch", "other"], home.path());
     assert_eq!(code, 1, "{err}");
     assert!(err.contains("nosuch"), "{err}");
 }
@@ -413,13 +391,13 @@ fn renaming_a_name_nothing_carries_is_refused() {
 #[test]
 fn delete_with_yes_removes_it() {
     let home = scratch("delete-yes");
-    let (code, _out, err) = svolder(&["eq", "save", "gone-soon"], &home.0);
+    let (code, _out, err) = svolder(&["eq", "save", "gone-soon"], home.path());
     assert_eq!(code, 0, "{err}");
 
-    let (code, _out, err) = svolder(&["eq", "delete", "gone-soon", "--yes"], &home.0);
+    let (code, _out, err) = svolder(&["eq", "delete", "gone-soon", "--yes"], home.path());
     assert_eq!(code, 0, "{err}");
 
-    let (code, out, err) = svolder(&["eq", "list"], &home.0);
+    let (code, out, err) = svolder(&["eq", "list"], home.path());
     assert_eq!(code, 0, "out={out} err={err}");
     assert!(!out.contains("gone-soon"), "{out}");
 }
@@ -429,17 +407,17 @@ fn delete_with_yes_removes_it() {
 #[test]
 fn delete_without_yes_on_a_non_tty_stdin_refuses() {
     let home = scratch("delete-no-yes");
-    let (code, _out, err) = svolder(&["eq", "save", "keepme"], &home.0);
+    let (code, _out, err) = svolder(&["eq", "save", "keepme"], home.path());
     assert_eq!(code, 0, "{err}");
 
-    let (code, _out, err) = svolder(&["eq", "delete", "keepme"], &home.0);
+    let (code, _out, err) = svolder(&["eq", "delete", "keepme"], home.path());
     assert_eq!(code, 1, "{err}");
     assert!(
         err.contains("refusing to delete a preset without confirmation"),
         "{err}"
     );
 
-    let (code, out, err) = svolder(&["eq", "list"], &home.0);
+    let (code, out, err) = svolder(&["eq", "list"], home.path());
     assert_eq!(code, 0, "out={out} err={err}");
     assert!(out.contains("keepme"), "the refusal left it alone: {out}");
 }
@@ -450,7 +428,7 @@ fn delete_without_yes_on_a_non_tty_stdin_refuses() {
 #[test]
 fn flatten_of_a_flat_curve_writes_nothing_and_leaves_the_mode() {
     let home = scratch("flatten-flat");
-    let (code, _out, err) = svolder(&["eq", "flatten"], &home.0);
+    let (code, _out, err) = svolder(&["eq", "flatten"], home.path());
     assert_eq!(code, 0, "{err}");
     assert_eq!(err, "svolder: the curve is already flat (0 writes)\n");
 }
@@ -464,7 +442,7 @@ fn flatten_of_a_flat_curve_writes_nothing_and_leaves_the_mode() {
 /// presets are a configuration-file concern the daemon takes no part in).
 struct Daemon {
     child: Child,
-    dir: TempPath,
+    dir: TempDir,
     xdg: PathBuf,
     socket: PathBuf,
 }
@@ -484,7 +462,7 @@ impl Daemon {
     /// Start the daemon on `config`, waiting for a connected device only when `connected`.
     async fn start_with(svolderd: &Path, config_text: &str, connected: bool) -> Daemon {
         let dir = scratch("daemon");
-        let xdg = dir.0.clone();
+        let xdg = dir.path().to_path_buf();
         let config_dir = xdg.join("svolder");
         std::fs::create_dir_all(&config_dir).expect("create the config directory");
         let config = config_dir.join("config.toml");
@@ -492,29 +470,10 @@ impl Daemon {
         let socket = xdg.join("svolder.sock");
 
         let mut command = Command::new(svolderd);
-        for key in [
-            "SVOLDER_FAKE_PROFILE",
-            "SVOLDER_FAKE_UNIT",
-            "SVOLDER_FAKE_FIRMWARE",
-            "SVOLDER_FAKE_PASSPHRASE",
-            "SVOLDER_FAKE_FAULTS",
-        ] {
-            command.env_remove(key);
-        }
+        common::seal(&mut command, &xdg);
         let child = command
-            .env("SVOLDER_HOST", "off")
-            .env("SVOLDER_ADAPTER", "hci-none")
-            .env("SVOLDER_AUTOEQ_URL", "http://127.0.0.1:9/")
+            .envs(common::NOWHERE)
             .env("SVOLDER_TRANSPORT", "fake")
-            .env("XDG_CACHE_HOME", &xdg)
-            .env("XDG_RUNTIME_DIR", &xdg)
-            .env("XDG_STATE_HOME", &xdg)
-            .env_remove("SVOLDER_SOCKET")
-            .env_remove("SVOLDER_WEB_ENABLED")
-            .env_remove("SVOLDER_MCP_ENABLED")
-            .env_remove("SVOLDER_WEB_LISTEN")
-            .env_remove("SVOLDER_MCP_LISTEN")
-            .env_remove("SVOLDER_WEB_URL")
             .arg("--socket")
             .arg(&socket)
             .arg("--config")
@@ -569,29 +528,16 @@ impl Daemon {
     /// [`Daemon::cli`] with `home` as the CLI's `XDG_CONFIG_HOME`: a home other than the
     /// daemon's makes the CLI write a configuration file the daemon does not read.
     fn cli_in(&self, home: &std::path::Path, args: &[&str]) -> (i32, String, String) {
-        let out = Command::new(env!("CARGO_BIN_EXE_svolder"))
-            .env("SVOLDER_HOST", "off")
-            .env("SVOLDER_ADAPTER", "hci-none")
-            .env("SVOLDER_AUTOEQ_URL", "http://127.0.0.1:9/")
+        let out = common::sealed(&self.xdg)
+            .envs(common::NOWHERE)
             .env("SVOLDER_TRANSPORT", "daemon")
-            .env("XDG_CACHE_HOME", &self.xdg)
-            .env("XDG_DATA_HOME", &self.xdg)
-            .env("XDG_RUNTIME_DIR", &self.xdg)
-            .env("SVOLDER_SYSTEMCTL", self.xdg.join("no-systemctl"))
-            .env("SVOLDER_WIREPLUMBER", self.xdg.join("no-wireplumber"))
-            .env("SVOLDER_UNITDIR", self.xdg.join("units"))
             .env("XDG_CONFIG_HOME", home)
-            .env("XDG_STATE_HOME", &self.xdg)
             .arg("--socket")
             .arg(&self.socket)
             .args(args)
             .output()
             .expect("the binary runs");
-        (
-            out.status.code().unwrap_or(-1),
-            String::from_utf8_lossy(&out.stdout).into_owned(),
-            String::from_utf8_lossy(&out.stderr).into_owned(),
-        )
+        common::ran_code(out)
     }
 }
 
@@ -861,10 +807,10 @@ async fn a_preset_verb_leaves_a_daemon_reading_another_file_alone() {
     tokio::time::timeout(Duration::from_secs(30), async {
         let daemon = Daemon::start(&svolderd).await;
         let elsewhere = scratch("elsewhere");
-        std::fs::create_dir_all(elsewhere.0.join("svolder")).expect("a config directory");
+        std::fs::create_dir_all(elsewhere.join("svolder")).expect("a config directory");
         daemon.name_another_device("second", "0000000000000002");
 
-        let (code, _out, err) = daemon.cli_in(&elsewhere.0, &["eq", "save", "elsewhere"]);
+        let (code, _out, err) = daemon.cli_in(elsewhere.path(), &["eq", "save", "elsewhere"]);
         assert_eq!(code, 0, "{err}");
         assert!(!err.contains("the daemon"), "{err}");
         tokio::time::sleep(Duration::from_millis(500)).await;
@@ -961,9 +907,9 @@ fn apo_file(home: &std::path::Path, file: &str) -> String {
 #[test]
 fn import_saves_the_file_and_prints_a_fit_line_per_tone_control() {
     let home = scratch("import");
-    write_config(&home.0, THREE_DEVICES);
-    let file = apo_file(&home.0, "Test HD ParametricEQ.txt");
-    let (code, out, err) = svolder(&["eq", "import", &file], &home.0);
+    common::write_config(home.path(), THREE_DEVICES);
+    let file = apo_file(home.path(), "Test HD ParametricEQ.txt");
+    let (code, out, err) = svolder(&["eq", "import", &file], home.path());
     assert_eq!(code, 0, "out={out} err={err}");
     assert_eq!(out, "");
     let lines: Vec<&str> = err.lines().collect();
@@ -981,7 +927,7 @@ fn import_saves_the_file_and_prints_a_fit_line_per_tone_control() {
         "{err}"
     );
 
-    let config = std::fs::read_to_string(home.0.join("svolder").join("config.toml")).unwrap();
+    let config = std::fs::read_to_string(home.join("svolder").join("config.toml")).unwrap();
     assert!(config.starts_with(THREE_DEVICES), "{config}");
     assert!(
         config.contains("[[preset]]\nname = \"Test HD\"\npreamp = -4.0\nfilter = [\n"),
@@ -998,10 +944,10 @@ fn import_saves_the_file_and_prints_a_fit_line_per_tone_control() {
 #[test]
 fn import_with_no_device_prints_no_fit_line() {
     let home = scratch("import-bare");
-    let path = home.0.join("one.txt");
-    std::fs::create_dir_all(&home.0).unwrap();
+    std::fs::create_dir_all(home.path()).expect("make the home");
+    let path = home.join("one.txt");
     std::fs::write(&path, "Filter 1: ON PK Fc 1000 Hz Gain 2 dB Q 1\n").unwrap();
-    let (code, out, err) = svolder(&["eq", "import", &path.to_string_lossy()], &home.0);
+    let (code, out, err) = svolder(&["eq", "import", &path.to_string_lossy()], home.path());
     assert_eq!(code, 0, "out={out} err={err}");
     assert_eq!(err, "svolder: imported \"one\" (1 filter, preamp 0.0 dB)\n");
 }
@@ -1010,19 +956,19 @@ fn import_with_no_device_prints_no_fit_line() {
 #[test]
 fn rename_and_delete_keep_or_remove_an_imported_presets_filters() {
     let home = scratch("import-rename-delete");
-    let file = apo_file(&home.0, "phones.txt");
-    let config_path = home.0.join("svolder").join("config.toml");
-    let (code, _out, err) = svolder(&["eq", "import", &file, "--name", "Phones"], &home.0);
+    let file = apo_file(home.path(), "phones.txt");
+    let config_path = home.join("svolder").join("config.toml");
+    let (code, _out, err) = svolder(&["eq", "import", &file, "--name", "Phones"], home.path());
     assert_eq!(code, 0, "{err}");
     let before = std::fs::read_to_string(&config_path).unwrap();
-    let (code, _out, err) = svolder(&["eq", "rename", "Phones", "Cans"], &home.0);
+    let (code, _out, err) = svolder(&["eq", "rename", "Phones", "Cans"], home.path());
     assert_eq!(code, 0, "{err}");
     let after = std::fs::read_to_string(&config_path).unwrap();
     assert_eq!(
         after,
         before.replace("name = \"Phones\"", "name = \"Cans\"")
     );
-    let (code, _out, err) = svolder(&["eq", "delete", "Cans", "--yes"], &home.0);
+    let (code, _out, err) = svolder(&["eq", "delete", "Cans", "--yes"], home.path());
     assert_eq!(code, 0, "{err}");
     let gone = std::fs::read_to_string(&config_path).unwrap();
     assert!(before.contains("type = \"LSC\""), "{before}");
@@ -1036,22 +982,25 @@ fn rename_and_delete_keep_or_remove_an_imported_presets_filters() {
 #[test]
 fn import_names_refuses_a_taken_name_and_forces_only_over_a_user_preset() {
     let home = scratch("import-names");
-    let file = apo_file(&home.0, "phones.txt");
-    let config_path = home.0.join("svolder").join("config.toml");
+    let file = apo_file(home.path(), "phones.txt");
+    let config_path = home.join("svolder").join("config.toml");
 
-    let (code, _out, err) = svolder(&["eq", "import", &file, "--name", "  My Phones "], &home.0);
+    let (code, _out, err) = svolder(
+        &["eq", "import", &file, "--name", "  My Phones "],
+        home.path(),
+    );
     assert_eq!(code, 0, "{err}");
     assert!(err.contains("imported \"My Phones\""), "{err}");
 
     let before = std::fs::read_to_string(&config_path).unwrap();
-    let (code, _out, err) = svolder(&["eq", "import", &file, "--name", "my phones"], &home.0);
+    let (code, _out, err) = svolder(&["eq", "import", &file, "--name", "my phones"], home.path());
     assert_eq!(code, 1, "{err}");
     assert!(err.contains("already exists; use --force"), "{err}");
     assert_eq!(std::fs::read_to_string(&config_path).unwrap(), before);
 
     let (code, _out, err) = svolder(
         &["eq", "import", &file, "--name", "my phones", "--force"],
-        &home.0,
+        home.path(),
     );
     assert_eq!(code, 0, "{err}");
     let after = std::fs::read_to_string(&config_path).unwrap();
@@ -1061,22 +1010,22 @@ fn import_names_refuses_a_taken_name_and_forces_only_over_a_user_preset() {
     for force in [&[][..], &["--force"][..]] {
         let mut args = vec!["eq", "import", file.as_str(), "--name", "warm"];
         args.extend(force);
-        let (code, _out, err) = svolder(&args, &home.0);
+        let (code, _out, err) = svolder(&args, home.path());
         assert_eq!(code, 1, "{err}");
         assert!(err.contains("built-in"), "{err}");
     }
     let long = "x".repeat(41);
-    let (code, _out, err) = svolder(&["eq", "import", &file, "--name", &long], &home.0);
+    let (code, _out, err) = svolder(&["eq", "import", &file, "--name", &long], home.path());
     assert_eq!(code, 1, "{err}");
     assert!(err.contains("at most 40 characters"), "{err}");
 
-    let bad = home.0.join("bad.txt");
+    let bad = home.join("bad.txt");
     std::fs::write(&bad, "Preamp: -3 dB\nGraphicEQ: 20 1\n").unwrap();
-    let (code, _out, err) = svolder(&["eq", "import", &bad.to_string_lossy()], &home.0);
+    let (code, _out, err) = svolder(&["eq", "import", &bad.to_string_lossy()], home.path());
     assert_eq!(code, 1, "{err}");
     assert!(err.contains("line 2: GraphicEQ is not read"), "{err}");
-    let missing = home.0.join("nothing.txt");
-    let (code, _out, err) = svolder(&["eq", "import", &missing.to_string_lossy()], &home.0);
+    let missing = home.join("nothing.txt");
+    let (code, _out, err) = svolder(&["eq", "import", &missing.to_string_lossy()], home.path());
     assert_eq!(code, 1, "{err}");
     assert!(err.contains("cannot read"), "{err}");
     assert_eq!(std::fs::read_to_string(&config_path).unwrap(), after);
@@ -1087,15 +1036,15 @@ fn import_names_refuses_a_taken_name_and_forces_only_over_a_user_preset() {
 #[test]
 fn list_marks_an_imported_preset_for_every_tone_control() {
     let home = scratch("import-list");
-    write_config(&home.0, THREE_DEVICES);
-    let file = apo_file(&home.0, "Test HD.txt");
-    let (code, _out, err) = svolder(&["eq", "import", &file], &home.0);
+    common::write_config(home.path(), THREE_DEVICES);
+    let file = apo_file(home.path(), "Test HD.txt");
+    let (code, _out, err) = svolder(&["eq", "import", &file], home.path());
     assert_eq!(code, 0, "{err}");
 
-    let (code, out, err) = svolder(&["eq", "list", "--device", "a"], &home.0);
+    let (code, out, err) = svolder(&["eq", "list", "--device", "a"], home.path());
     assert_eq!(code, 0, "out={out} err={err}");
     assert!(out.contains("Test HD   imported  fits\n"), "{out}");
-    let (code, out, err) = svolder(&["eq", "list", "--device", "b"], &home.0);
+    let (code, out, err) = svolder(&["eq", "list", "--device", "b"], home.path());
     assert_eq!(code, 0, "out={out} err={err}");
     assert!(out.contains("Test HD   imported  fits\n"), "{out}");
     assert!(
@@ -1103,11 +1052,11 @@ fn list_marks_an_imported_preset_for_every_tone_control() {
         "{out}"
     );
 
-    let (code, out, err) = svolder(&["eq", "list", "--all", "--device", "a"], &home.0);
+    let (code, out, err) = svolder(&["eq", "list", "--all", "--device", "a"], home.path());
     assert_eq!(code, 0, "out={out} err={err}");
     assert!(out.contains("imported\n  Test HD   fits\n"), "{out}");
 
-    let (code, out, err) = svolder(&["eq", "list", "--json", "--device", "a"], &home.0);
+    let (code, out, err) = svolder(&["eq", "list", "--json", "--device", "a"], home.path());
     assert_eq!(code, 0, "out={out} err={err}");
     let row = out.lines().last().expect("a row");
     assert_eq!(
@@ -1118,7 +1067,7 @@ fn list_marks_an_imported_preset_for_every_tone_control() {
 
     let (code, out, err) = svolder(
         &["--transport", "ble", "--adapter", "hci-none", "eq", "list"],
-        &write_bare(&home.0),
+        &write_bare(home.path()),
     );
     assert_eq!(code, 0, "out={out} err={err}");
 }
@@ -1137,15 +1086,15 @@ fn write_bare(home: &std::path::Path) -> PathBuf {
 #[test]
 fn save_over_an_imported_preset_refuses_with_or_without_force() {
     let home = scratch("import-save");
-    let file = apo_file(&home.0, "Test HD.txt");
-    let (code, _out, err) = svolder(&["eq", "import", &file], &home.0);
+    let file = apo_file(home.path(), "Test HD.txt");
+    let (code, _out, err) = svolder(&["eq", "import", &file], home.path());
     assert_eq!(code, 0, "{err}");
-    let before = std::fs::read_to_string(home.0.join("svolder").join("config.toml")).unwrap();
+    let before = std::fs::read_to_string(home.join("svolder").join("config.toml")).unwrap();
     for args in [
         &["eq", "save", "test hd"][..],
         &["eq", "save", "Test HD", "--force"][..],
     ] {
-        let (code, _out, err) = svolder(args, &home.0);
+        let (code, _out, err) = svolder(args, home.path());
         assert_eq!(code, 1, "{err}");
         assert!(
             err.contains("Test HD is imported: save the curve under a new name"),
@@ -1153,7 +1102,7 @@ fn save_over_an_imported_preset_refuses_with_or_without_force() {
         );
     }
     assert_eq!(
-        std::fs::read_to_string(home.0.join("svolder").join("config.toml")).unwrap(),
+        std::fs::read_to_string(home.join("svolder").join("config.toml")).unwrap(),
         before
     );
 }

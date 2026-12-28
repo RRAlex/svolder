@@ -8,7 +8,7 @@
 // unproven on a real amp. Pure: the model in, markup out.
 
 import { GAUGE } from '../words.js';
-import { esc } from './esc.js';
+import { esc } from '../../../core/html.js';
 
 /** The path of the arc, a half circle in a 32 by 20 box, its length set to 100 so a fill is a share. */
 const ARC = '<path class="nd-arc-bg" d="M4 18A12 12 0 0 1 28 18" pathLength="100" fill="none"/>';

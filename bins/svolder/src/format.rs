@@ -20,11 +20,12 @@ pub fn print_value(vo: &ValueObject, json: bool) {
     println!("{}", line(vo));
 }
 
-/// A full status line: `Status 10 u8 109   Volume = 109 (-6.0 dB)`. A reading no control
-/// claims has no name to print, so the line stops after its raw value.
+/// A full status line: `Status 10 u8 109   Volume = 109 (-6.0 dB)`, and `, on its way to 120 (-2.3
+/// dB)` after it for a level that takes its time to get there. A reading no control claims has no
+/// name to print, so the line stops after its raw value.
 pub(crate) fn line(vo: &ValueObject) -> String {
     let named = if vo.label != "?" {
-        format!("   {} = {}", vo.label, vo.display)
+        format!("   {} = {}", vo.label, vo.words())
     } else {
         String::new()
     };
@@ -144,6 +145,18 @@ mod tests {
         assert_eq!(
             bare_value(gungnir().control_by_key("volume").unwrap(), &vo),
             "-6.0 dB"
+        );
+    }
+
+    /// A level on its way says where it is and where it ends, on the line of a set.
+    #[test]
+    fn a_level_on_its_way_says_where_it_ends() {
+        let m = Message::status(FunctionId::one(10), Value::U8(98));
+        let mut vo = ValueObject::from_reading(&describe(&gungnir(), &m), &m);
+        vo.on_way = svolder_ipc::OnWay::of(&gungnir(), &m, 109);
+        assert_eq!(
+            line(&vo),
+            "Status 10 u8 98   Volume = 98 (-9.7 dB), on its way to 109 (-6.0 dB)"
         );
     }
 

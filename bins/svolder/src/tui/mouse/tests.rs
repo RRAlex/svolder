@@ -4,17 +4,15 @@
 use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
-use ratatui::Terminal;
-use ratatui::backend::TestBackend;
 use serde_json::json;
 use svolder_ipc::TuiConfig;
 use svolder_profiles::Registry;
 
 use super::*;
 use crate::tui::keys;
-use crate::tui::render;
 use crate::tui::test_support::{
-    app_showing, click, drawn, hear, mouse_at, plain_vo as raw_vo, profile, row_of, vo,
+    Drawn, app_showing, click, drawn, drawn_in, hear, mouse_at, plain_vo as raw_vo, profile,
+    row_of, vo,
 };
 use crate::tui::theme::{Role, Theme};
 
@@ -361,15 +359,7 @@ fn a_wheel_step_off_every_level_band_or_loudness_hit_asks_for_nothing() {
 
 /// The hit map one frame of `app` fills in a terminal `width` by `height`.
 fn frame_hits(app: &App, width: u16, height: u16) -> HitMap {
-    let mut terminal =
-        Terminal::new(TestBackend::new(width, height)).expect("a test terminal opens");
-    let mut hits = HitMap::default();
-    terminal
-        .draw(|frame| {
-            render::draw(frame, app, &Theme::new(false), &mut hits);
-        })
-        .expect("the frame draws");
-    hits
+    drawn_in(app, (width, height), &Theme::new(false)).hits
 }
 
 /// While the overlay is up the mouse reaches it and nothing else: a click closes it and
@@ -1081,14 +1071,8 @@ fn a_click_on_a_faint_word_is_the_key_all_the_same() {
     app.profile
         .controls
         .retain(|control| control.center.is_none());
-    let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("a test terminal opens");
-    let mut hits = HitMap::default();
     let theme = Theme::new(false);
-    terminal
-        .draw(|frame| {
-            render::draw(frame, &app, &theme, &mut hits);
-        })
-        .expect("the frame draws");
+    let Drawn { buffer, hits, .. } = drawn_in(&app, (80, 24), &theme);
     let centre = keys::hints_for(Screen::Device)
         .into_iter()
         .find(|hint| hint.code == KeyCode::Char('0'))
@@ -1098,7 +1082,7 @@ fn a_click_on_a_faint_word_is_the_key_all_the_same() {
         "a device with no balance has nothing to centre"
     );
     let (x, y) = word_cell(&hits, KeyCode::Char('0'));
-    let cell = terminal.backend().buffer().cell((x, y)).expect("a cell");
+    let cell = buffer.cell((x, y)).expect("a cell");
     assert_eq!(
         Some(cell.fg),
         theme.style(Role::Faint).fg,

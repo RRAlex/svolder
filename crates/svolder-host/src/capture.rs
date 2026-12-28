@@ -263,11 +263,7 @@ pub(crate) fn program_from_env() -> Option<OsString> {
     if crate::host_unreached() {
         return None;
     }
-    Some(
-        std::env::var_os(PW_RECORD_ENV)
-            .filter(|named| !named.is_empty())
-            .unwrap_or_else(|| "pw-record".into()),
-    )
+    Some(crate::sink::named_program(PW_RECORD_ENV, "pw-record"))
 }
 
 /// What a reading thread does with `pw-record`'s output: turn it into `T`s and send them on
@@ -373,28 +369,29 @@ impl<T: Send + 'static> Recorder<T> {
 
 /// Read `output` a block at a time and send each block's [`Block`] on, until the output ends
 /// or nobody reads the blocks.
-fn read_blocks(mut output: impl Read, blocks: &mpsc::Sender<Block>) {
+fn read_blocks(output: impl Read, blocks: &mpsc::Sender<Block>) {
     let mut spectrum = Spectrum::new(RATE, FRAMES);
-    let mut bytes = vec![0u8; FRAMES * CHANNELS * size_of::<f32>()];
-    let mut samples = vec![0.0f32; FRAMES * CHANNELS];
-    while output.read_exact(&mut bytes).is_ok() {
-        let (raws, _) = bytes.as_chunks::<{ size_of::<f32>() }>();
-        for (sample, raw) in samples.iter_mut().zip(raws) {
-            *sample = f32::from_ne_bytes(*raw);
-        }
-        match blocks.try_send(Block::of(&mut spectrum, &samples)) {
-            Ok(()) | Err(TrySendError::Full(_)) => {}
-            Err(TrySendError::Closed(_)) => return,
-        }
-    }
+    read_samples(output, FRAMES, |samples| {
+        hand_on(blocks, Block::of(&mut spectrum, samples))
+    });
 }
 
 /// Read `output` through an [`Analyser`] and send each [`Frame`] it completes on, stamped with
 /// [`unix_ms`], until the output ends or nobody reads the frames. It reads a frame's worth of
 /// samples at a time, so a frame is stamped within a frame of its last sample.
-fn read_frames(mut output: impl Read, frames: &mpsc::Sender<Frame>) {
+fn read_frames(output: impl Read, frames: &mpsc::Sender<Frame>) {
     let mut analyser = Analyser::new(RATE);
-    let step = (RATE / FRAME_RATE) as usize;
+    read_samples(output, (RATE / FRAME_RATE) as usize, |samples| {
+        analyser.push(samples).into_iter().all(|mut frame| {
+            frame.capture_ms = unix_ms();
+            hand_on(frames, frame)
+        })
+    });
+}
+
+/// Read `output` `step` stereo frames at a time and give `take` their interleaved samples, until
+/// the output ends or `take` says that nobody reads what it makes of them (`false`).
+fn read_samples(mut output: impl Read, step: usize, mut take: impl FnMut(&[f32]) -> bool) {
     let mut bytes = vec![0u8; step * CHANNELS * size_of::<f32>()];
     let mut samples = vec![0.0f32; step * CHANNELS];
     while output.read_exact(&mut bytes).is_ok() {
@@ -402,14 +399,15 @@ fn read_frames(mut output: impl Read, frames: &mpsc::Sender<Frame>) {
         for (sample, raw) in samples.iter_mut().zip(raws) {
             *sample = f32::from_ne_bytes(*raw);
         }
-        for mut frame in analyser.push(&samples) {
-            frame.capture_ms = unix_ms();
-            match frames.try_send(frame) {
-                Ok(()) | Err(TrySendError::Full(_)) => {}
-                Err(TrySendError::Closed(_)) => return,
-            }
+        if !take(&samples) {
+            return;
         }
     }
+}
+
+/// Send `item` on, or drop it while the queue is full. Whether anybody still reads the items.
+fn hand_on<T>(items: &mpsc::Sender<T>, item: T) -> bool {
+    !matches!(items.try_send(item), Err(TrySendError::Closed(_)))
 }
 
 #[cfg(test)]
@@ -644,5 +642,16 @@ mod tests {
         let edges = crate::analysis::band_edges();
         assert!(edges[band] <= 1_000.0 && 1_000.0 < edges[band + 1]);
         assert!(last.right.iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn reading_ends_when_nobody_takes_the_samples_any_more() {
+        let bytes = [0u8; 3 * 4 * CHANNELS * size_of::<f32>()];
+        let mut taken = 0;
+        read_samples(bytes.as_slice(), 4, |_| {
+            taken += 1;
+            false
+        });
+        assert_eq!(taken, 1, "the two blocks left are not read");
     }
 }

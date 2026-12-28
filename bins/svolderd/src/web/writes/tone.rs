@@ -16,7 +16,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use hyper::{HeaderMap, StatusCode};
 use serde::Deserialize;
-use svolder_ipc::Response as Answer;
+use svolder_ipc::{Response as Answer, ValueObject};
 use svolder_profiles::tone::preset::Preset;
 use svolder_profiles::{EqMode, EqParam, EqSpec, Profile, units};
 use svolder_proto::{FunctionId, ValueType};
@@ -26,7 +26,7 @@ use crate::device::{Command, Feed};
 use crate::web::Web;
 use crate::web::api::{self, Loaded};
 use crate::web::model::Part;
-use crate::web::router::{error, parse};
+use crate::web::router::{Answered, error, parse};
 use crate::web::view::minus;
 use crate::writer::{Mode, Options, Outcome};
 
@@ -49,17 +49,8 @@ pub(super) fn routes() -> Router<Web> {
 }
 
 /// The profile and tone control of `device`: 409 before it is found, 404 when it has none.
-#[allow(
-    clippy::result_large_err,
-    reason = "the refusal is the answer the handler returns as it is"
-)]
 pub(super) fn eq_of(device: &Loaded) -> Result<(Arc<Profile>, EqSpec), Response> {
-    let Some(profile) = device.feed.profile.clone() else {
-        return Err(error(
-            StatusCode::CONFLICT,
-            svolder_ipc::not_found_yet(&device.info.name),
-        ));
-    };
+    let profile = Arc::clone(device.profile()?);
     let Some(eq) = profile.eq.clone() else {
         return Err(error(
             StatusCode::NOT_FOUND,
@@ -67,6 +58,14 @@ pub(super) fn eq_of(device: &Loaded) -> Result<(Arc<Profile>, EqSpec), Response>
         ));
     };
     Ok((profile, eq))
+}
+
+/// The 409 of a tone control that has not been read.
+pub(super) fn not_read() -> Response {
+    error(
+        StatusCode::CONFLICT,
+        "the tone control has not been read yet",
+    )
 }
 
 /// What `eq/mode` takes.
@@ -81,22 +80,14 @@ async fn mode(
     headers: HeaderMap,
     Path(name): Path<String>,
     body: axum::body::Bytes,
-) -> Response {
-    let device = match writable(&web, &headers, &name) {
-        Ok(device) => device,
-        Err(refused) => return refused,
-    };
-    let asked = match parse::<ModeWrite>(&body) {
-        Ok(asked) => asked,
-        Err(refused) => return *refused,
-    };
-    let mode = match asked.mode.parse::<EqMode>() {
-        Ok(mode) => mode,
-        Err(why) => return error(StatusCode::UNPROCESSABLE_ENTITY, why.to_string()),
-    };
-    if let Err(refused) = eq_of(&device) {
-        return refused;
-    }
+) -> Answered {
+    let device = writable(&web, &headers, &name)?;
+    let asked = parse::<ModeWrite>(&body)?;
+    let mode = asked
+        .mode
+        .parse::<EqMode>()
+        .map_err(|why| error(StatusCode::UNPROCESSABLE_ENTITY, why.to_string()))?;
+    eq_of(&device)?;
     let command = Command::EqMode {
         mode: mode.name().to_string(),
         no_wait: false,
@@ -105,14 +96,8 @@ async fn mode(
         .fleet
         .submit(&device.info, command, Options::from(Mode::Latest))
         .await;
-    outcome(
-        &web,
-        &name,
-        ended,
-        &[Part::Tone],
-        |_| serde_json::json!({ "mode": mode.name() }),
-    )
-    .await
+    let json = |_: &ValueObject| serde_json::json!({ "mode": mode.name() });
+    Ok(outcome(&web, &name, ended, &[Part::Tone], json).await)
 }
 
 /// What `eq/bands/{band}` takes: one step either way, a value typed in the parameter's unit, or
@@ -131,65 +116,44 @@ async fn band(
     headers: HeaderMap,
     Path((name, band)): Path<(String, usize)>,
     body: axum::body::Bytes,
-) -> Response {
-    let device = match writable(&web, &headers, &name) {
-        Ok(device) => device,
-        Err(refused) => return refused,
-    };
-    let asked = match parse::<BandWrite>(&body) {
-        Ok(asked) => asked,
-        Err(refused) => return *refused,
-    };
-    let (_, eq) = match eq_of(&device) {
-        Ok(found) => found,
-        Err(refused) => return refused,
-    };
+) -> Answered {
+    let device = writable(&web, &headers, &name)?;
+    let asked = parse::<BandWrite>(&body)?;
+    let (_, eq) = eq_of(&device)?;
     let Some(index) = band.checked_sub(1).filter(|index| *index < eq.bands.len()) else {
-        return error(
+        return Err(error(
             StatusCode::NOT_FOUND,
             format!("{} has bands 1 to {}", device.info.name, eq.bands.len()),
-        );
+        ));
     };
-    let param = match asked.param.parse::<EqParam>() {
-        Ok(param) => param,
-        Err(why) => return error(StatusCode::UNPROCESSABLE_ENTITY, why.to_string()),
-    };
+    let param = asked
+        .param
+        .parse::<EqParam>()
+        .map_err(|why| error(StatusCode::UNPROCESSABLE_ENTITY, why.to_string()))?;
     let Some(id) = eq.band_id(index, param) else {
-        return error(
+        return Err(error(
             StatusCode::NOT_FOUND,
             format!("{} has no band {band}", device.info.name),
-        );
+        ));
     };
     let value = match (asked.step, &asked.value, asked.raw) {
         (Some(step), None, None) => {
             let Some(now) = device.feed.current(id) else {
-                return error(
-                    StatusCode::CONFLICT,
-                    "the tone control has not been read yet",
-                );
+                return Err(not_read());
             };
             let next = (now + step.signum()).clamp(0, i64::from(EqSpec::STEP_MAX));
             if next == now {
-                return axum::Json(band_json(&eq, index, param, now, false)).into_response();
+                return Ok(axum::Json(band_json(&eq, index, param, now, false)).into_response());
             }
-            match value_at(&eq, index, param, next) {
-                Some(value) => value,
-                None => return error(StatusCode::CONFLICT, "that step has no value"),
-            }
+            raw_value(&eq, index, param, next)?
         }
-        (None, Some(typed), None) => match typed_value(param, typed) {
-            Ok(value) => value,
-            Err(refused) => return refused,
-        },
-        (None, None, Some(raw)) => match raw_value(&eq, index, param, raw) {
-            Ok(value) => value,
-            Err(refused) => return refused,
-        },
+        (None, Some(typed), None) => typed_value(param, typed)?,
+        (None, None, Some(raw)) => raw_value(&eq, index, param, raw)?,
         _ => {
-            return error(
+            return Err(error(
                 StatusCode::BAD_REQUEST,
                 "a band write takes a step, a value or a raw step",
-            );
+            ));
         }
     };
     let flat = device.feed.current(eq.mode_id()) == Some(EqMode::Flat as i64);
@@ -209,11 +173,11 @@ async fn band(
     if switched {
         mode_reads_eq(&web, &device, eq.mode_id()).await;
     }
-    outcome(&web, &name, ended, &[Part::Tone], |echo| {
+    let json = |echo: &ValueObject| {
         let raw = echo.raw.as_i64().unwrap_or_default();
         band_json(&eq, index, param, raw, switched)
-    })
-    .await
+    };
+    Ok(outcome(&web, &name, ended, &[Part::Tone], json).await)
 }
 
 /// Wait, for a moment, until the mode reads EQ on `device`: the switch is written after the band
@@ -237,10 +201,6 @@ async fn mode_reads_eq(web: &Web, device: &Loaded, mode_id: FunctionId) {
 
 /// The value a raw band write asks for: 422 for a step outside 0 to [`EqSpec::STEP_MAX`], 409
 /// for an in-range step the band has no value for (as a step from a reading does).
-#[allow(
-    clippy::result_large_err,
-    reason = "the refusal is the answer the handler returns as it is"
-)]
 fn raw_value(eq: &EqSpec, index: usize, param: EqParam, raw: i64) -> Result<f64, Response> {
     if !(0..=i64::from(EqSpec::STEP_MAX)).contains(&raw) {
         return Err(error(
@@ -265,10 +225,6 @@ fn value_at(eq: &EqSpec, index: usize, param: EqParam, raw: i64) -> Option<f64> 
 /// A typed value for `param`: a number, or text in the parameter's unit read by the core
 /// ([`units::number_in`]), the page's minus read as a hyphen. A frequency must be above zero.
 /// Out of the band's steps it is clamped, as every write converts it.
-#[allow(
-    clippy::result_large_err,
-    reason = "the refusal is the answer the handler returns as it is"
-)]
 fn typed_value(param: EqParam, typed: &serde_json::Value) -> Result<f64, Response> {
     let (label, unit) = match param {
         EqParam::Frequency => ("Frequency", Some("Hz")),
@@ -320,18 +276,11 @@ struct LoudnessWrite {
 
 /// The strength a loudness write asks for: a step from the reading `read` (409 while it has not
 /// been read), or the raw value itself, held to 0 to [`LOUDNESS_MAX`].
-#[allow(
-    clippy::result_large_err,
-    reason = "the refusal is the answer the handler returns as it is"
-)]
 fn loudness_target(read: Option<i64>, asked: &LoudnessWrite) -> Result<i64, Response> {
     match (asked.step, asked.raw) {
         (Some(step), None) => match read {
             Some(now) => Ok((now + step.signum()).clamp(0, LOUDNESS_MAX)),
-            None => Err(error(
-                StatusCode::CONFLICT,
-                "the tone control has not been read yet",
-            )),
+            None => Err(not_read()),
         },
         (None, Some(raw)) if (0..=LOUDNESS_MAX).contains(&raw) => Ok(raw),
         (None, Some(_)) => Err(error(
@@ -352,24 +301,12 @@ async fn loudness(
     headers: HeaderMap,
     Path(name): Path<String>,
     body: axum::body::Bytes,
-) -> Response {
-    let device = match writable(&web, &headers, &name) {
-        Ok(device) => device,
-        Err(refused) => return refused,
-    };
-    let asked = match parse::<LoudnessWrite>(&body) {
-        Ok(asked) => asked,
-        Err(refused) => return *refused,
-    };
-    let (profile, eq) = match eq_of(&device) {
-        Ok(found) => found,
-        Err(refused) => return refused,
-    };
+) -> Answered {
+    let device = writable(&web, &headers, &name)?;
+    let asked = parse::<LoudnessWrite>(&body)?;
+    let (profile, eq) = eq_of(&device)?;
     let id = eq.loudness_id();
-    let target = match loudness_target(device.feed.current(id), &asked) {
-        Ok(target) => target,
-        Err(refused) => return refused,
-    };
+    let target = loudness_target(device.feed.current(id), &asked)?;
     let command = match profile.control_by_id(id) {
         Some(control) => Command::Set {
             key: control.key.clone(),
@@ -388,11 +325,11 @@ async fn loudness(
         .fleet
         .submit(&device.info, command, Options::from(Mode::Latest))
         .await;
-    outcome(&web, &name, ended, &[Part::Tone], |echo| {
+    let json = |echo: &ValueObject| {
         let raw = echo.raw.as_i64();
         serde_json::json!({ "raw": raw, "text": raw.map_or_else(String::new, |r| r.to_string()) })
-    })
-    .await
+    };
+    Ok(outcome(&web, &name, ended, &[Part::Tone], json).await)
 }
 
 /// What `presets/recall` takes.
@@ -408,37 +345,22 @@ async fn recall(
     headers: HeaderMap,
     Path(name): Path<String>,
     body: axum::body::Bytes,
-) -> Response {
-    if let Err(refused) = writer(&web, &headers) {
-        return refused;
-    }
-    let device = match api::load_off_thread(&web, &name).await {
-        Ok(device) => device,
-        Err(refused) => return refused,
-    };
-    let asked = match parse::<RecallWrite>(&body) {
-        Ok(asked) => asked,
-        Err(refused) => return *refused,
-    };
-    if let Err(refused) = eq_of(&device) {
-        return refused;
-    }
+) -> Answered {
+    writer(&web, &headers)?;
+    let device = api::load_off_thread(&web, &name).await?;
+    let asked = parse::<RecallWrite>(&body)?;
+    eq_of(&device)?;
     let fitting: Vec<Preset> = device
         .presets
         .iter()
         .map(|(preset, _)| preset.clone())
         .collect();
     match web.fleet.recall(&device.info, &asked.name, fitting).await {
-        Err(why) => error(StatusCode::CONFLICT, why),
-        Ok((_, Answer::Error { message, .. })) => error(StatusCode::CONFLICT, message),
+        Err(why) => Err(error(StatusCode::CONFLICT, why)),
+        Ok((_, Answer::Error { message, .. })) => Err(error(StatusCode::CONFLICT, message)),
         Ok((recalled, _)) => {
-            with_parts(
-                &web,
-                &name,
-                serde_json::json!({ "name": recalled.preset.name }),
-                &[Part::Tone, Part::Presets],
-            )
-            .await
+            let json = serde_json::json!({ "name": recalled.preset.name });
+            Ok(with_parts(&web, &name, json, &[Part::Tone, Part::Presets]).await)
         }
     }
 }

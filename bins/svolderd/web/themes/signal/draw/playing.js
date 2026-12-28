@@ -6,10 +6,11 @@
 // shows the player's time; `moveProgress` puts the moving parts in place once a second. Pure: the
 // model in, markup out.
 
-import { daemonNow, elapsedUs, fraction, timeWords } from '../../../core/clock.js';
+import { fraction } from '../../../core/clock.js';
+import { progressOf, progressWords } from '../../../core/track.js';
 import { WORDS } from '../words.js';
 import { placeOpen } from '../place.js';
-import { esc } from './esc.js';
+import { esc } from '../../../core/html.js';
 import { button, inertPage } from './word.js';
 
 /** The transport's icons, drawn as shapes so no font can swap them for a picture: the paths of a
@@ -50,26 +51,6 @@ export function transport(status, inert) {
     'sg-btn sg-small', true)).join('')}</span>`;
 }
 
-/** The track's progress at the browser's `localMs`:
- * `{ elapsed, length }` in microseconds, `null` for a part with no progress. The daemon's clock now
- * is what its part said then plus the time since. */
-export function progressOf(p, track, localMs) {
-  const prog = track.progress;
-  if (!prog || !Number.isFinite(p.now_ms)) return null;
-  const now = daemonNow(p.now_ms, localMs);
-  const elapsed = elapsedUs({
-    status: track.status,
-    position: prog.position_us,
-    rate: prog.rate_milli,
-    readAt: prog.read_at_ms,
-    length: track.length_us,
-  }, now);
-  return { elapsed, length: track.length_us };
-}
-
-/** `1:42 / 5:29`, or the elapsed time alone for a track of no known length. */
-export const timeWordsOf = (prog) => `${timeWords(prog.elapsed)}${prog.length ? ` / ${timeWords(prog.length)}` : ''}`;
-
 /** The Now playing bar for `page` at the browser's `localMs`; nothing when the model has no player
  * to speak of. */
 export function drawPlaying(page, localMs = Date.now()) {
@@ -80,7 +61,7 @@ export function drawPlaying(page, localMs = Date.now()) {
   const inert = inertPage(page) || Boolean(page.device?.inert);
   const prog = progressOf(p, track, localMs);
   const at = prog ? fraction(prog.elapsed, prog.length) : 0;
-  const time = prog ? timeWordsOf(prog) : '';
+  const time = prog ? progressWords(prog) : '';
   const artist = track.artist ? ` · ${esc(track.artist)}` : '';
   return `<div class="sg-np" id="sg-np">${coverMarkup(track)}${p.buttons ? transport(track.status, inert) : ''}`
     + `<span class="sg-track"><b>${esc(track.headline)}</b>${artist}</span>`
@@ -95,6 +76,6 @@ export function moveProgress(bar, page, localMs) {
   const prog = track ? progressOf(p, track, localMs) : null;
   if (!prog || track.status !== 'playing') return;
   bar.querySelector('.sg-fill').dataset.at = fraction(prog.elapsed, prog.length).toFixed(5);
-  bar.querySelector('.sg-time').textContent = timeWordsOf(prog);
+  bar.querySelector('.sg-time').textContent = progressWords(prog);
   placeOpen(bar);
 }

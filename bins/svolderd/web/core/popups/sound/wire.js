@@ -2,10 +2,10 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 // The Sound popup's wire: a strip of five tabs, EQ library, Loudness, Crossfeed, Virtual speakers
 // and Tube (the order of the filter chain), over the five parts that already draw into a popup's
-// frame. The EQ library part (popups/eq-library) is today's popup, drawn into a view of the frame
-// that adds the tab strip, the pill bar of its three pages and one line naming what its page is
-// about; the other four parts (popups/loudness, popups/crossfeed, popups/speakers, popups/tube)
-// draw into views of their own. A view only draws while its tab is the one shown, so the part of a
+// frame. The EQ library part (popups/eq-library) draws into a view of the frame that adds the tab
+// strip, the pill bar of its three pages and one line naming what its page is about; the other four
+// parts (popups/loudness, popups/crossfeed, popups/speakers, popups/tube) draw into views of their
+// own and share tab.js and parts.js. A view only draws while its tab is the one shown, so the part of a
 // tab that is not shown cannot paint over the other: the EQ library part is not closed when the
 // person goes to another tab (its search, its preview and what is typed stay and are drawn again on
 // the way back), the other four are.
@@ -32,7 +32,7 @@ import {
 export function wire({ core, frame }) {
   const doc = frame.el.ownerDocument;
   const store = core.model;
-  /** The tab shown (`eq`, `xf` or `sp`), the router's page and the EQ library page the EQ tab
+  /** The tab shown (`tabOf`'s word), the router's page and the EQ library page the EQ tab
    * opens at. */
   let current = null;
   let page = null;
@@ -40,24 +40,14 @@ export function wire({ core, frame }) {
   let open = false;
   let offs = [];
 
-  const loudnessOn = () => {
-    const ld = store.page().host?.computer?.eq?.loudness;
-    return ld ? ld.on === true : null;
-  };
-  const crossfeedOn = () => {
-    const cf = store.page().host?.computer?.eq?.crossfeed;
-    return cf ? cf.on === true : null;
-  };
-  const speakersOn = () => {
-    const sp = store.page().host?.computer?.eq?.speakers;
-    return sp ? sp.on === true : null;
-  };
-  const tubeOn = () => {
-    const tb = store.page().host?.computer?.eq?.tube;
-    return tb ? tb.on === true : null;
+  /** Whether the stage `name` of the computer's EQ is on; `null` when the host offers none. */
+  const stageOn = (name) => {
+    const stage = store.page().host?.computer?.eq?.[name];
+    return stage ? stage.on === true : null;
   };
   const bar = () => barHtml({
-    page, eqAt, loudnessOn: loudnessOn(), on: crossfeedOn(), speakersOn: speakersOn(), tubeOn: tubeOn(),
+    page, eqAt, loudnessOn: stageOn('loudness'), on: stageOn('crossfeed'),
+    speakersOn: stageOn('speakers'), tubeOn: stageOn('tube'),
   });
 
   /** A view of the frame for the part of `tab`: what it draws gets the strip and the title of the
@@ -121,18 +111,14 @@ export function wire({ core, frame }) {
         open = true;
         offs = [store.on('host', putBar), store.on('model', putBar), core.computer.on(putBar)];
       }
-      for (const other of ['ld', 'xf', 'sp', 'tb']) if (current === other && tab !== other) parts[other].hide();
+      if (current !== tab && current !== 'eq') parts[current]?.hide();
       current = tab;
       parts[tab].show(to);
       reveal();
     },
     hide() {
       if (!open) return;
-      parts.eq.hide();
-      parts.ld.hide();
-      parts.xf.hide();
-      parts.sp.hide();
-      parts.tb.hide();
+      for (const part of Object.values(parts)) part.hide();
       open = false;
       current = null;
       for (const off of offs) off();
@@ -142,8 +128,8 @@ export function wire({ core, frame }) {
       if (parts[current]?.onKey(event)) return true;
       const onTab = doc.activeElement?.closest?.('.fp-tabs');
       if (!onTab || (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight')) return false;
-      const order = [eqAt, ...(loudnessOn() === null && current !== 'ld' ? [] : [LOUDNESS]),
-        CROSSFEED, SPEAKERS, ...(tubeOn() === null && current !== 'tb' ? [] : [TUBE])];
+      const order = [eqAt, ...(stageOn('loudness') === null && current !== 'ld' ? [] : [LOUDNESS]),
+        CROSSFEED, SPEAKERS, ...(stageOn('tube') === null && current !== 'tb' ? [] : [TUBE])];
       const at = order.findIndex((one) => tabOf(one) === current);
       const to = order[(at + (event.key === 'ArrowRight' ? 1 : -1) + order.length) % order.length];
       event.preventDefault();

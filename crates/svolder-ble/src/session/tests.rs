@@ -6,9 +6,9 @@
 use super::*;
 use crate::fake::FakeTransport;
 use crate::tap::{FrameDirection, FrameTap, TappedTransport};
+use crate::test_support::{builtin, fake_of};
 use std::sync::Mutex;
 use svolder_profiles::Registry;
-use svolder_proto::UnitId;
 
 /// A link that stamps every write with the time it went out.
 type Stamps = Arc<Mutex<Vec<Instant>>>;
@@ -20,7 +20,7 @@ struct StampedLink {
 }
 
 struct StampedTransport {
-    inner: FakeTransport,
+    inner: Arc<FakeTransport>,
     writes: Arc<Mutex<Vec<Instant>>>,
     disconnects: Arc<Mutex<Vec<Instant>>>,
 }
@@ -60,18 +60,9 @@ impl Link for StampedLink {
 
 /// A connected session whose writes are stamped, with the connect's own writes cleared.
 async fn stamped_session(config: SessionConfig) -> (Session, Arc<Mutex<Vec<Instant>>>) {
-    let profile = Registry::builtin()
-        .unwrap()
-        .get("gungnir2-v2")
-        .unwrap()
-        .clone();
-    let unit = "0102030405060708".parse::<UnitId>().unwrap();
-    let transport = FakeTransport::from_profile(&profile, unit, 3, Passphrase::NONE);
-    let advert = Advertisement {
-        manufacturer: transport.device().lock().unwrap().manufacturer_data(),
-        rssi: Some(-50),
-        record: None,
-    };
+    let profile = builtin("gungnir2-v2");
+    let transport = fake_of(&profile, Passphrase::NONE);
+    let advert = transport.advertisement();
     let writes = Arc::new(Mutex::new(Vec::new()));
     let stamped = StampedTransport {
         inner: transport,
@@ -250,18 +241,19 @@ impl Link for SlowLink {
 /// A connected session over a `SlowLink`, with the connect's own writes cleared and its spacing
 /// passed.
 async fn slow_session(spacing: Duration, latency: Duration) -> (Session, Stamps, Stamps) {
-    let profile = Registry::builtin()
-        .unwrap()
-        .get("gungnir2-v2")
-        .unwrap()
-        .clone();
-    let unit = "0102030405060708".parse::<UnitId>().unwrap();
-    let transport = FakeTransport::from_profile(&profile, unit, 3, Passphrase::NONE);
-    let advert = Advertisement {
-        manufacturer: transport.device().lock().unwrap().manufacturer_data(),
-        rssi: Some(-50),
-        record: None,
-    };
+    let profile = builtin("gungnir2-v2");
+    let transport = fake_of(&profile, Passphrase::NONE);
+    slow_session_on(transport, profile, spacing, latency).await
+}
+
+/// [`slow_session`] with the device of `transport`.
+async fn slow_session_on(
+    transport: Arc<FakeTransport>,
+    profile: Profile,
+    spacing: Duration,
+    latency: Duration,
+) -> (Session, Stamps, Stamps) {
+    let advert = transport.advertisement();
     let writes = Arc::new(Mutex::new(Vec::new()));
     let disconnects = Arc::new(Mutex::new(Vec::new()));
     let slow = SlowTransport(
@@ -299,6 +291,57 @@ async fn a_write_dropped_inside_the_link_still_spaces_the_next() {
         times[1] - times[0] >= spacing,
         "two writes {:?} apart",
         times[1] - times[0]
+    );
+}
+
+/// The ask for where a walk that went silent stands is made again at once where its call was dropped
+/// inside the link's write. Where the link has it, the next one comes about a second later while still
+/// nothing is heard, and none after 10 seconds.
+#[tokio::test(start_paused = true)]
+async fn an_ask_after_a_silent_walk_that_was_dropped_is_made_again() {
+    let profile = builtin("kara");
+    let unit = "0102030405060708".parse().unwrap();
+    let device = svolder_fake::FakeDevice::from_profile(&profile, unit, 3, Passphrase::NONE);
+    let device = device.walk(Duration::from_millis(300));
+    let transport = Arc::new(FakeTransport::from_device(device, unit));
+    let level = roles::volume(&profile).expect("a volume").id;
+    let (spacing, latency) = (Duration::from_millis(20), Duration::from_millis(10));
+    let device = Arc::clone(&transport);
+    let (mut s, writes, _) = slow_session_on(device, profile, spacing, latency).await;
+    let raise = Message::command(level, Value::U8(90));
+    s.set_no_wait(raise).await.unwrap();
+    let _ = tokio::time::timeout(Duration::from_millis(1000), async {
+        while s.recv().await.is_some() {}
+    })
+    .await;
+    transport.lose_answers(true);
+    writes.lock().unwrap().clear();
+    let mut calls = 0;
+    while writes.lock().unwrap().len() < 3 {
+        calls += 1;
+        assert!(calls < 400, "it is not made again");
+        let _ = tokio::time::timeout(Duration::from_millis(5), s.recv()).await;
+    }
+    let silent = tokio::time::Instant::now();
+    let _ = tokio::time::timeout(Duration::from_secs(30), async {
+        while s.recv().await.is_some() {}
+    })
+    .await;
+    assert!(
+        silent.elapsed() >= Duration::from_secs(30),
+        "the link holds"
+    );
+    let times = writes.lock().unwrap()[3..].to_vec();
+    assert!(times.len() > 5, "it is asked while nothing is heard");
+    let soonest = times.windows(2).map(|pair| pair[1] - pair[0]).min();
+    assert!(
+        soonest >= Some(Duration::from_millis(600)),
+        "the link had it: {soonest:?}"
+    );
+    let last = times.last().map(|at| *at - silent);
+    assert!(
+        last <= Some(Duration::from_secs(10)),
+        "it is given up: {last:?}"
     );
 }
 
@@ -354,11 +397,7 @@ async fn a_new_profile_changes_what_the_next_refresh_burst_ends_on() {
 /// A connected session over a tapped fake link, the device holding `device_code` and the
 /// session sending `session_code`. The tap has the connect's own frames in it.
 async fn tapped_session(device_code: Passphrase, session_code: Passphrase) -> (Session, FrameTap) {
-    let profile = Registry::builtin()
-        .unwrap()
-        .get("gungnir2-v2")
-        .unwrap()
-        .clone();
+    let profile = builtin("gungnir2-v2");
     tapped_session_of(profile, device_code, session_code).await
 }
 
@@ -368,15 +407,10 @@ async fn tapped_session_of(
     device_code: Passphrase,
     session_code: Passphrase,
 ) -> (Session, FrameTap) {
-    let unit = "0102030405060708".parse::<UnitId>().unwrap();
-    let transport = FakeTransport::from_profile(&profile, unit, 3, device_code);
-    let advert = Advertisement {
-        manufacturer: transport.device().lock().unwrap().manufacturer_data(),
-        rssi: Some(-50),
-        record: None,
-    };
+    let transport = fake_of(&profile, device_code);
+    let advert = transport.advertisement();
     let tap = FrameTap::new();
-    let tapped = TappedTransport::new(Arc::new(transport), tap.clone());
+    let tapped = TappedTransport::new(transport, tap.clone());
     let mut s = Session::new(Arc::new(tapped), advert, profile, session_code);
     s.connect().await.unwrap();
     (s, tap)
@@ -463,23 +497,9 @@ async fn reporting_session() -> (Session, FrameTap, Arc<Mutex<Report>>) {
 /// own.
 async fn reporting_session_over_fake() -> (Session, FrameTap, Arc<Mutex<Report>>, Arc<FakeTransport>)
 {
-    let profile = Registry::builtin()
-        .unwrap()
-        .get("gungnir2-v2")
-        .unwrap()
-        .clone();
-    let unit = "0102030405060708".parse::<UnitId>().unwrap();
-    let fake = Arc::new(FakeTransport::from_profile(
-        &profile,
-        unit,
-        3,
-        Passphrase::NONE,
-    ));
-    let advert = Advertisement {
-        manufacturer: fake.device().lock().unwrap().manufacturer_data(),
-        rssi: Some(-50),
-        record: None,
-    };
+    let profile = builtin("gungnir2-v2");
+    let fake = fake_of(&profile, Passphrase::NONE);
+    let advert = fake.advertisement();
     let report = Arc::new(Mutex::new(Report::Now));
     let reporting = ReportingTransport {
         inner: Arc::clone(&fake),
@@ -809,11 +829,7 @@ async fn reads_dropped_during_the_chain_lose_and_double_no_ask() {
 
 #[tokio::test(start_paused = true)]
 async fn a_profile_without_subsystems_asks_nothing() {
-    let mut profile = Registry::builtin()
-        .unwrap()
-        .get("gungnir2-v2")
-        .unwrap()
-        .clone();
+    let mut profile = builtin("gungnir2-v2");
     profile.firmware_subsystems.clear();
     let (_s, tap) = tapped_session_of(profile, Passphrase::NONE, Passphrase::NONE).await;
     assert_eq!(sent_ids(&tap), [vec![FunctionId::one(1)]]);
@@ -936,23 +952,9 @@ async fn a_set_is_not_held_up_by_the_chain() {
 /// the ask still goes out on time.
 #[tokio::test(start_paused = true)]
 async fn a_reading_is_not_held_up_by_the_wait_for_an_ask() {
-    let profile = Registry::builtin()
-        .unwrap()
-        .get("gungnir2-v2")
-        .unwrap()
-        .clone();
-    let unit = "0102030405060708".parse::<UnitId>().unwrap();
-    let transport = Arc::new(FakeTransport::from_profile(
-        &profile,
-        unit,
-        3,
-        Passphrase::NONE,
-    ));
-    let advert = Advertisement {
-        manufacturer: transport.device().lock().unwrap().manufacturer_data(),
-        rssi: Some(-50),
-        record: None,
-    };
+    let profile = builtin("gungnir2-v2");
+    let transport = fake_of(&profile, Passphrase::NONE);
+    let advert = transport.advertisement();
     let tap = FrameTap::new();
     let tapped = TappedTransport::new(Arc::clone(&transport) as Arc<dyn Transport>, tap.clone());
     let mut s = Session::new(Arc::new(tapped), advert, profile, Passphrase::NONE);
@@ -1059,24 +1061,15 @@ async fn a_corrected_code_asks_once_it_is_proven_and_a_wrong_correction_spends_n
 async fn a_corrected_code_proven_by_a_sets_echo_then_asks_for_the_firmware_once() {
     let device = Passphrase::from_digits([1, 2, 3, 4]).unwrap();
     let refused = Passphrase::from_digits([9, 9, 9, 9]).unwrap();
-    let full = Registry::builtin()
-        .unwrap()
-        .get("gungnir2-v2")
-        .unwrap()
-        .clone();
+    let full = builtin("gungnir2-v2");
     // The device has every function; the session's profile names none of them.
     let mut bare = full.clone();
     bare.controls.clear();
     bare.eq = None;
-    let unit = "0102030405060708".parse::<UnitId>().unwrap();
-    let transport = FakeTransport::from_profile(&full, unit, 3, device);
-    let advert = Advertisement {
-        manufacturer: transport.device().lock().unwrap().manufacturer_data(),
-        rssi: Some(-50),
-        record: None,
-    };
+    let transport = fake_of(&full, device);
+    let advert = transport.advertisement();
     let tap = FrameTap::new();
-    let tapped = TappedTransport::new(Arc::new(transport), tap.clone());
+    let tapped = TappedTransport::new(transport, tap.clone());
     let mut s = Session::new(Arc::new(tapped), advert, bare, refused);
     s.connect().await.unwrap();
     assert!(s.refused());
@@ -1111,6 +1104,15 @@ async fn a_corrected_code_proven_by_a_sets_echo_then_asks_for_the_firmware_once(
     );
 }
 
+/// A fake device without a passphrase, set by the fake's own `knobs`.
+fn fake_with(knobs: &[(&str, &str)]) -> Arc<FakeTransport> {
+    let knob = |name: &str| match name {
+        "SVOLDER_FAKE_PASSPHRASE" => Some("none".into()),
+        _ => (knobs.iter().find(|(k, _)| *k == name)).map(|(_, value)| (*value).into()),
+    };
+    Arc::new(FakeTransport::from_knobs(&Registry::builtin().unwrap(), knob).unwrap())
+}
+
 /// A connected session over a tapped fake Loki Max. Its bands are reported on the short
 /// two-id form when `short`, and a recall reports nothing when `silent`; `firmware` gives the
 /// profile two firmware subsystems to ask for. The tap has the connect's own frames in it.
@@ -1120,26 +1122,19 @@ async fn loki_session(
     firmware: bool,
     config: SessionConfig,
 ) -> (Session, FrameTap, Arc<FakeTransport>) {
-    let registry = Registry::builtin().unwrap();
-    let fake = Arc::new(
-        FakeTransport::from_knobs(&registry, |name| match name {
-            "SVOLDER_FAKE_PROFILE" => Some("lokimax".into()),
-            "SVOLDER_FAKE_PASSPHRASE" => Some("none".into()),
-            "SVOLDER_FAKE_LOKI_REPORTS" => short.then(|| "short".into()),
-            "SVOLDER_FAKE_SILENT_RECALL" => silent.then(|| "1".into()),
-            _ => None,
-        })
-        .unwrap(),
-    );
-    let mut profile = registry.get("lokimax").unwrap().clone();
+    let mut knobs = vec![("SVOLDER_FAKE_PROFILE", "lokimax")];
+    if short {
+        knobs.push(("SVOLDER_FAKE_LOKI_REPORTS", "short"));
+    }
+    if silent {
+        knobs.push(("SVOLDER_FAKE_SILENT_RECALL", "1"));
+    }
+    let fake = fake_with(&knobs);
+    let mut profile = builtin("lokimax");
     if firmware {
         profile.firmware_subsystems = vec![1, 2];
     }
-    let advert = Advertisement {
-        manufacturer: fake.device().lock().unwrap().manufacturer_data(),
-        rssi: Some(-50),
-        record: None,
-    };
+    let advert = fake.advertisement();
     let tap = FrameTap::new();
     let tapped = TappedTransport::new(Arc::clone(&fake) as Arc<dyn Transport>, tap.clone());
     let mut s = Session::with_config(Arc::new(tapped), advert, profile, Passphrase::NONE, config);
@@ -1469,22 +1464,12 @@ impl Link for DeafLink {
 #[tokio::test(start_paused = true)]
 async fn a_report_in_the_burst_of_a_guards_refresh_is_not_taken_for_the_echo() {
     let band = FunctionId::three(6, 1, 3);
-    let registry = Registry::builtin().unwrap();
-    let profile = registry.get("lokimax").unwrap().clone();
-    let fake = Arc::new(
-        FakeTransport::from_knobs(&registry, |name| match name {
-            "SVOLDER_FAKE_PROFILE" => Some("lokimax".into()),
-            "SVOLDER_FAKE_PASSPHRASE" => Some("none".into()),
-            "SVOLDER_FAKE_SILENT_RECALL" => Some("1".into()),
-            _ => None,
-        })
-        .unwrap(),
-    );
-    let advert = Advertisement {
-        manufacturer: fake.device().lock().unwrap().manufacturer_data(),
-        rssi: Some(-50),
-        record: None,
-    };
+    let profile = builtin("lokimax");
+    let fake = fake_with(&[
+        ("SVOLDER_FAKE_PROFILE", "lokimax"),
+        ("SVOLDER_FAKE_SILENT_RECALL", "1"),
+    ]);
+    let advert = fake.advertisement();
     let deaf = DeafTransport {
         inner: Arc::clone(&fake),
         deaf_to: band,
@@ -1547,21 +1532,9 @@ async fn a_recall_sent_while_a_refresh_is_owed_settles_the_burst_first() {
 
 /// A session against a fake that reports changes only (`SVOLDER_FAKE_QUIET_SAME=1`), no code.
 async fn quiet_session() -> Session {
-    let registry = Registry::builtin().unwrap();
-    let fake = Arc::new(
-        FakeTransport::from_knobs(&registry, |name| match name {
-            "SVOLDER_FAKE_PASSPHRASE" => Some("none".into()),
-            "SVOLDER_FAKE_QUIET_SAME" => Some("1".into()),
-            _ => None,
-        })
-        .unwrap(),
-    );
-    let profile = registry.get("gungnir2-v2").unwrap().clone();
-    let advert = Advertisement {
-        manufacturer: fake.device().lock().unwrap().manufacturer_data(),
-        rssi: Some(-50),
-        record: None,
-    };
+    let fake = fake_with(&[("SVOLDER_FAKE_QUIET_SAME", "1")]);
+    let profile = builtin("gungnir2-v2");
+    let advert = fake.advertisement();
     let mut s = Session::with_config(
         fake,
         advert,
@@ -1641,20 +1614,9 @@ impl Link for StaleLink {
 /// A session on the fake gungnir2-v2 whose link delivers `stale` ahead of the device's echo of
 /// any write of `stale.id`.
 async fn stale_session(stale: Message) -> Session {
-    let registry = Registry::builtin().unwrap();
-    let fake = Arc::new(
-        FakeTransport::from_knobs(&registry, |name| match name {
-            "SVOLDER_FAKE_PASSPHRASE" => Some("none".into()),
-            _ => None,
-        })
-        .unwrap(),
-    );
-    let profile = registry.get("gungnir2-v2").unwrap().clone();
-    let advert = Advertisement {
-        manufacturer: fake.device().lock().unwrap().manufacturer_data(),
-        rssi: Some(-50),
-        record: None,
-    };
+    let fake = fake_with(&[]);
+    let profile = builtin("gungnir2-v2");
+    let advert = fake.advertisement();
     let transport = StaleTransport { inner: fake, stale };
     let mut s = Session::new(Arc::new(transport), advert, profile, Passphrase::NONE);
     s.connect().await.unwrap();
@@ -1682,20 +1644,9 @@ async fn a_stale_report_delivered_after_the_write_is_not_taken_for_the_echo() {
 /// A session on a fake the device of which never hears a write of volume, with the fake to push
 /// the device's own reports through.
 async fn deaf_volume_session() -> (Session, Arc<FakeTransport>) {
-    let registry = Registry::builtin().unwrap();
-    let fake = Arc::new(
-        FakeTransport::from_knobs(&registry, |name| match name {
-            "SVOLDER_FAKE_PASSPHRASE" => Some("none".into()),
-            _ => None,
-        })
-        .unwrap(),
-    );
-    let profile = registry.get("gungnir2-v2").unwrap().clone();
-    let advert = Advertisement {
-        manufacturer: fake.device().lock().unwrap().manufacturer_data(),
-        rssi: Some(-50),
-        record: None,
-    };
+    let fake = fake_with(&[]);
+    let profile = builtin("gungnir2-v2");
+    let advert = fake.advertisement();
     let deaf = DeafTransport {
         inner: Arc::clone(&fake),
         deaf_to: FunctionId::one(10),
@@ -1811,13 +1762,7 @@ async fn a_missing_echo_is_sent_not_confirmed_even_for_the_held_value() {
 /// the echo either: the echo that follows is.
 #[tokio::test(start_paused = true)]
 async fn a_stale_tone_report_delivered_after_the_write_is_not_taken_for_the_echo() {
-    let eq = Registry::builtin()
-        .unwrap()
-        .get("gungnir2-v2")
-        .unwrap()
-        .eq
-        .clone()
-        .expect("a tone control");
+    let eq = builtin("gungnir2-v2").eq.expect("a tone control");
     let gain = eq.band_id(0, svolder_profiles::EqParam::Gain).unwrap();
     for (id, old, new) in [(eq.mode_id(), 1, 2), (gain, 20, 70)] {
         let mut s = stale_session(Message::status(id, Value::U8(old))).await;
@@ -1918,17 +1863,11 @@ async fn a_volume_still_unheard_a_second_after_the_ask_is_asked_for_once_more() 
 /// A session over a fake Gungnir 2 whose code is `1234`, connected under `code`, on a link that
 /// stays silent for `late` after it comes up.
 async fn late_session(code: &str, late: Duration) -> (Session, Arc<FakeTransport>) {
-    let registry = Registry::builtin().unwrap();
-    let profile = registry.get("gungnir2-v2").unwrap().clone();
-    let unit = "0102030405060708".parse::<UnitId>().unwrap();
+    let profile = builtin("gungnir2-v2");
     let device_code = Passphrase::from_digits([1, 2, 3, 4]).unwrap();
-    let fake = Arc::new(FakeTransport::from_profile(&profile, unit, 3, device_code));
+    let fake = fake_of(&profile, device_code);
     fake.speak_late(late);
-    let advert = Advertisement {
-        manufacturer: fake.device().lock().unwrap().manufacturer_data(),
-        rssi: Some(-50),
-        record: None,
-    };
+    let advert = fake.advertisement();
     let shared = Arc::clone(&fake) as Arc<dyn Transport>;
     let mut s = Session::new(
         shared,
@@ -1988,19 +1927,9 @@ async fn a_verdict_on_a_code_already_judged_takes_no_time() {
 
 /// A connected session on a fake of the built-in `profile`, quiet since a second, and the fake.
 async fn fake_session(profile: &str) -> (Session, Arc<FakeTransport>) {
-    let profile = Registry::builtin().unwrap().get(profile).unwrap().clone();
-    let unit = "0102030405060708".parse::<UnitId>().unwrap();
-    let fake = Arc::new(FakeTransport::from_profile(
-        &profile,
-        unit,
-        3,
-        Passphrase::NONE,
-    ));
-    let advert = Advertisement {
-        manufacturer: fake.device().lock().unwrap().manufacturer_data(),
-        rssi: Some(-50),
-        record: None,
-    };
+    let profile = builtin(profile);
+    let fake = fake_of(&profile, Passphrase::NONE);
+    let advert = fake.advertisement();
     let transport = Arc::clone(&fake) as Arc<dyn Transport>;
     let mut s = Session::new(transport, advert, profile, Passphrase::NONE);
     s.connect().await.unwrap();

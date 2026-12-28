@@ -16,8 +16,8 @@ use super::{
 };
 use crate::host::SetupSummary;
 use crate::host::{
-    DacFacts, DacStage, HostView, IoLines, PathLine, PathRow, RowHop, Tone, khz, path_line,
-    path_row, setup_check, sink_is_dac,
+    DacFacts, HostView, IoLines, PathLine, PathRow, RowHop, Tone, khz, path_line, path_row,
+    setup_check, sink_is_dac,
 };
 use crate::socket::protocol::{ScenesView, ValueObject};
 use crate::socket::signal::Signal;
@@ -98,14 +98,9 @@ fn raw_of(readings: &[ValueObject], id: svolder_proto::FunctionId) -> Option<i64
     raw.as_i64().or_else(|| raw.as_bool().map(i64::from))
 }
 
-/// What the device reports of its end of the path; with the link down, the readings held are
-/// from before the drop and the device's own stage is not claimed from them.
+/// What the device reports of its end of the path.
 fn dac_facts(input: &PanelInput<'_>, info: &PanelLink, profile: &Profile) -> DacFacts {
-    let mut facts = DacFacts::read(profile, |id| raw_of(input.readings, id));
-    if !info.connected {
-        facts.stage = DacStage::default();
-    }
-    facts
+    DacFacts::of(profile, info.connected, |id| raw_of(input.readings, id))
 }
 
 fn panel_device(input: &PanelInput<'_>, info: &PanelLink, profile: &Profile) -> PanelDevice {

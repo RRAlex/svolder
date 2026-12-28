@@ -7,7 +7,8 @@
 
 import { WORDS } from '../words.js';
 import { SCALE_BOX, control, ticksOf } from './controls.js';
-import { esc } from './esc.js';
+import { esc } from '../../../core/html.js';
+import { metersInPlace as inPlace } from '../../../core/place.js';
 import { word } from './word.js';
 
 /** The power section: the line with its word, then the amp's switches; nothing for a device
@@ -45,23 +46,7 @@ export function meters(_page, device, _view) {
     + `<p class="p-mstate">${m.state ? `<i>${esc(m.state)}</i>` : ''}</p>`;
 }
 
-/** Put a reading of the meters in place without drawing the section again: the needles, their
- * words and the state line. Says whether it could (the same meters as were drawn). */
-export function metersInPlace(box, _page, device, _view) {
-  const list = device?.meters?.meters ?? [];
-  const marks = [...(box.querySelectorAll?.('.p-scale.meter') ?? [])];
-  if (marks.length === 0 || marks.length !== list.length
-    || marks.some((s, i) => s.dataset.key !== list[i].key)) return false;
-  list.forEach((x, i) => {
-    const mark = marks[i].querySelector('.p-mark');
-    if (typeof x.fraction === 'number') mark.dataset.at = x.fraction.toFixed(5);
-    else delete mark.dataset.at;
-    mark.classList.toggle('off', typeof x.fraction !== 'number');
-    if (typeof x.fraction === 'number') mark.style.left = `${(x.fraction * 100).toFixed(2)}%`;
-    const text = box.querySelector(`[data-meter="${CSS.escape(x.key)}"]`);
-    if (text && text.textContent !== x.text) text.textContent = x.text;
-  });
-  const state = box.querySelector('.p-mstate');
-  if (state) state.innerHTML = device.meters.state ? `<i>${esc(device.meters.state)}</i>` : '';
-  return true;
-}
+/** Put a reading of the meters in place without drawing the section again, if it can be. */
+export const metersInPlace = (box, _page, device, _view) => inPlace(box, device, {
+  scale: '.p-scale.meter', mark: '.p-mark', state: '.p-mstate',
+});

@@ -11,7 +11,7 @@
 // With the effects on (`ctx.atmo.wfx`) a post hook of its own (tsl/atmo/blacklight.js `blacklightHook`, one more pass in the chain's world-hook
 // seam, existing only while the blacklight shows) takes the picture down into the dark, keeps the coloured parts glowing and
 // outlines each thing in its own colour. The pulse rolls on the beat events (`frame.events`), never on a free clock: nothing
-// pulses in silence, and nothing at Motion Still or in reduced motion (the frame's level is 0), half as much in Calm. A
+// pulses in silence, and nothing at Motion Still (the frame's level is 0), half as much in Calm. A
 // blacklight that rolls into a visit at a section change has the body only (a hook changed mid-visit would compile at once).
 //
 //   createBlacklight()   the module `{ name, build(ctx, seed), update(ctx, frame, k), dispose(ctx), warm(ctx, on), extras }`

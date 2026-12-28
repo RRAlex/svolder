@@ -6,8 +6,8 @@
 use std::path::{Path, PathBuf};
 
 use super::{
-    DAEMON, DAEMON_INSTALL, EnvFacts, Fix, OTHER_DAEMONS, Outcome, RUNTIME, State, SystemdFacts,
-    UnitFacts, pass,
+    DAEMON, DAEMON_INSTALL, EnvFacts, OTHER_DAEMONS, Outcome, RUNTIME, SystemdFacts, UnitFacts,
+    fail, note, pass, warn,
 };
 use crate::checks::processes::RunningDaemon;
 
@@ -28,26 +28,22 @@ pub(super) fn runtime(env: &EnvFacts, socket: &Path) -> Outcome {
                 fallback.display()
             )
         };
-        return Outcome {
-            check: RUNTIME,
-            state: State::Warn,
-            reason: format!(
+        return warn(
+            RUNTIME,
+            format!(
                 "{} is not writable; point SVOLDER_SOCKET at {elsewhere}",
                 socket_dir.display()
             ),
-            fix: None,
-        };
+        );
     }
     if env.runtime_dir.is_none() && socket_dir == fallback {
-        return Outcome {
-            check: RUNTIME,
-            state: State::Warn,
-            reason: format!(
+        return warn(
+            RUNTIME,
+            format!(
                 "$XDG_RUNTIME_DIR is unset; the socket falls back to {}",
                 socket.display()
             ),
-            fix: None,
-        };
+        );
     }
     let runtime_dir = match env.runtime_dir.as_deref() {
         Some(dir) if socket_dir == dir => format!("$XDG_RUNTIME_DIR is {}", dir.display()),
@@ -66,39 +62,25 @@ pub(super) fn runtime(env: &EnvFacts, socket: &Path) -> Outcome {
 /// Whether systemd starts the daemon, and on the socket everything else resolves to.
 pub(super) fn daemon(systemd: &SystemdFacts, socket: &Path) -> Outcome {
     if let Some(why) = systemd.unreadable.as_deref() {
-        return Outcome {
-            check: DAEMON,
-            state: State::Note,
-            reason: format!("the units could not be read: {why}"),
-            fix: None,
-        };
+        return note(DAEMON, format!("the units could not be read: {why}"));
     }
     if !systemd.present {
-        return Outcome {
-            check: DAEMON,
-            state: State::Note,
-            reason: "no systemd user session; autospawn or a direct session will serve".into(),
-            fix: None,
-        };
+        return note(
+            DAEMON,
+            "no systemd user session; autospawn or a direct session will serve",
+        );
     }
-    let install = || {
-        Some(Fix {
-            command: DAEMON_INSTALL.into(),
-            applies_itself: true,
-        })
-    };
     let if_installed = |unit: &Option<UnitFacts>| unit.filter(|u| u.installed);
     let (socket_unit, service_unit) = (
         if_installed(&systemd.socket_unit),
         if_installed(&systemd.service_unit),
     );
     if socket_unit.is_none() && service_unit.is_none() {
-        return Outcome {
-            check: DAEMON,
-            state: State::Fail,
-            reason: "systemd is here and no svolderd units are installed".into(),
-            fix: install(),
-        };
+        return fail(
+            DAEMON,
+            "systemd is here and no svolderd units are installed",
+        )
+        .fix_to_run(DAEMON_INSTALL);
     }
 
     let mut problems = Vec::new();
@@ -121,12 +103,7 @@ pub(super) fn daemon(systemd: &SystemdFacts, socket: &Path) -> Outcome {
         ));
     }
     if !problems.is_empty() {
-        return Outcome {
-            check: DAEMON,
-            state: State::Warn,
-            reason: problems.join("; "),
-            fix: install(),
-        };
+        return warn(DAEMON, problems.join("; ")).fix_to_run(DAEMON_INSTALL);
     }
 
     let mut installed = Vec::new();
@@ -168,19 +145,17 @@ pub(super) fn other_daemons(
         .iter()
         .filter_map(|daemon| {
             let told = daemon.elsewhere_than(socket, listen)?;
-            Some(Outcome {
-                check: OTHER_DAEMONS,
-                state: State::Warn,
-                reason: format!(
-                    "another svolderd (pid {}) is listening on {}",
-                    daemon.pid,
-                    told.display()
-                ),
-                fix: Some(Fix {
-                    command: format!("svolder --socket {} daemon stop", told.display()),
-                    applies_itself: false,
-                }),
-            })
+            Some(
+                warn(
+                    OTHER_DAEMONS,
+                    format!(
+                        "another svolderd (pid {}) is listening on {}",
+                        daemon.pid,
+                        told.display()
+                    ),
+                )
+                .fix_to_type(format!("svolder --socket {} daemon stop", told.display())),
+            )
         })
         .collect()
 }

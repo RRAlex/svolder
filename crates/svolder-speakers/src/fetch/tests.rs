@@ -4,6 +4,7 @@
 use std::io::Write;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use svolder_autoeq::http::tls_provider;
 use svolder_autoeq::test_server::{Reply, Server};
 
 use super::*;

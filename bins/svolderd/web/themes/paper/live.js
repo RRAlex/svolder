@@ -15,6 +15,7 @@
 // Every draw ends by putting the marks in their places
 // (place.js) and telling the frame to follow the button to its slot.
 
+import { createHolds } from '../../core/holds.js';
 import { QUICK, SECTIONS } from './draw/sheet.js';
 import { clearMoved, placeNotes } from './marks.js';
 import { place } from './place.js';
@@ -63,14 +64,12 @@ function renumbered(id, from, to) {
  */
 export function createLive({ core, root, signal, view }) {
   const store = core.model;
-  const holding = new Set();
-  const stale = new Set();
-  const off = [];
-  const switchers = [];
+  const holds = createHolds({ store, signal, device: () => store.shown(), draw });
+  const {
+    frozen, leave, onSwitch, onReading, stop,
+  } = holds;
   /** The sections held by a gesture, not only by an open list or form. */
   const gesturing = new Set();
-  /** The device the sheet showed when it last looked: a change of it is a switch. */
-  let seen = store.shown();
   /** What the tone section's element was last drawn with, by element: a host reading that changes
    * nothing the section draws (a climb's tick moves the levels, not the words) draws nothing. */
   const toneDrawn = new WeakMap();
@@ -78,13 +77,8 @@ export function createLive({ core, root, signal, view }) {
   /** Draw the section `name` from the model as it is; nothing while it is held (it is drawn when
    * the hold ends). Says whether it was drawn. */
   function paint(name) {
-    if (holding.has(name)) {
-      stale.add(name);
-      return false;
-    }
     const box = root.querySelector(`#p-${name}`);
-    if (!box) return false;
-    stale.delete(name);
+    if (!holds.may(name) || !box) return false;
     // A reading that changes what moves (the needle, its words) is put in place, so what has the
     // focus keeps it; anything else is drawn again, the focus put back where it was.
     if (QUICK[name]?.(box, store.page(), store.device(), view)) return true;
@@ -141,31 +135,26 @@ export function createLive({ core, root, signal, view }) {
     if (any) settle();
   }
 
-  const listen = (event, fn) => {
-    off.push(store.on(event, fn));
-  };
-
   /** Another device is shown than the one the sections were drawn for: whatever was open on the
    * old one (a list, a form, a question, a scale in hand) is closed first, so nothing held keeps
    * the old device's words on the sheet and no click is read against the new one's. */
   function switched() {
-    if (store.shown() === seen) return;
-    seen = store.shown();
+    if (!holds.moved()) return;
     view.changes?.baseline(store.device());
-    for (const fn of switchers) fn();
+    leave();
   }
 
-  listen('model', () => {
+  onReading('model', () => {
     switched();
     view.changes?.baseline(store.device());
     drawAll();
   });
-  listen('device', ({ device }) => {
+  onReading('device', ({ device }) => {
     if (device !== store.shown()) return;
     switched();
     drawAll();
   });
-  listen('part', ({ device, name }) => {
+  onReading('part', ({ device, name }) => {
     if (device !== store.shown()) return;
     for (const [section, parts] of Object.entries(PARTS_OF)) {
       if (parts === '*' || parts.includes(name)) draw(section);
@@ -177,7 +166,7 @@ export function createLive({ core, root, signal, view }) {
    * (or usable again) takes the side with it. */
   let side = core.computer.side();
   for (const event of ['host', 'fleet']) {
-    listen(event, () => {
+    onReading(event, () => {
       const now = core.computer.side();
       if (now === 'computer' || now !== side) FLIPPED.forEach(draw);
       side = now;
@@ -192,10 +181,10 @@ export function createLive({ core, root, signal, view }) {
   // An edit that ended moved a point in the table's frequency order: the focus on its mark follows
   // it (the core moves the point in hand).
   let refocus = null;
-  off.push(core.computer.on(({ type, from, to }) => {
+  holds.until(core.computer.on(({ type, from, to }) => {
     if (type === 'flip') {
       side = core.computer.side();
-      for (const fn of switchers) fn();
+      leave();
       drawAll();
     } else if (type === 'moved') {
       refocus = renumbered(globalThis.document?.activeElement?.id, from, to);
@@ -207,26 +196,21 @@ export function createLive({ core, root, signal, view }) {
     }
   }));
   // A reading of the meters moves their needles in place.
-  listen('meters', (data) => {
+  onReading('meters', (data) => {
     if ((data?.device ?? store.shown()) === store.shown()) draw('meters');
   });
   // A reading of the volume (a glide's steps, a write's echo) moves the needle in place.
-  listen('volume', (data) => {
+  onReading('volume', (data) => {
     if ((data?.device ?? store.shown()) !== store.shown()) return;
     draw('volume');
     draw('notes');
   });
-  listen('state', (state) => {
+  onReading('state', (state) => {
     view.state = state;
     stillness();
     draw('title');
   });
 
-  function stop() {
-    for (const fn of off.splice(0)) fn();
-    switchers.length = 0;
-  }
-  signal.addEventListener('abort', stop, { once: true });
   if (signal.aborted) stop();
 
   return {
@@ -236,36 +220,17 @@ export function createLive({ core, root, signal, view }) {
     /** Hold the section `name` (`on`) or let it go: what came while it was held is drawn now.
      * `gesture` says a gesture is part of the hold (not only an open list or form). */
     freeze(name, on, gesture = true) {
-      if (on) {
-        // What the hand does to the section's elements is not what was drawn.
-        if (name === 'tone') toneDrawn.delete(root.querySelector('#p-tone'));
-        holding.add(name);
-        if (gesture) gesturing.add(name);
-        else gesturing.delete(name);
-        stillness();
-        return;
-      }
-      holding.delete(name);
-      gesturing.delete(name);
+      // What the hand does to the section's elements is not what was drawn.
+      if (on && name === 'tone') toneDrawn.delete(root.querySelector('#p-tone'));
+      if (on && gesture) gesturing.add(name);
+      else gesturing.delete(name);
       stillness();
-      if (stale.has(name)) draw(name);
+      holds.freeze(name, on);
     },
 
-    frozen: (name) => holding.has(name),
-
-    /** Hear the shown device being replaced by another, until the sheet goes. */
-    onSwitch(fn) {
-      switchers.push(fn);
-    },
-
-    /** Hear a reading of the store (`volume`, `level`, `meters`, `strip`) until the sheet goes;
-     * returns the way to stop hearing it. */
-    onReading(event, fn) {
-      const stopHearing = store.on(event, fn);
-      off.push(stopHearing);
-      return stopHearing;
-    },
-
+    frozen,
+    onSwitch,
+    onReading,
     stop,
   };
 }

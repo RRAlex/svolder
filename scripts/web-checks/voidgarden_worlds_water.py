@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 the svolder authors
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The underwater and mirror worlds in a browser (0.43.0 task 2.6). A cell is one engine at one tier (`webgl2`: the
+"""The underwater and mirror worlds in a browser. A cell is one engine at one tier (`webgl2`: the
 stock browser; `webgpu`: the engine's WebGPU switches); every cell is the software renderer.
   the_underwater_world_is_the_sea   `world:underwater`: the driver says the world and that it hides the sky, the river
                                and the flora; the teal sea with no look over it (any other visit wears its own
@@ -139,7 +139,7 @@ def the_post_is_off_on_its_rung(b, d, cell):
     check(f'[{cell}] wfx shed: the world\'s post hook is the identity and the picture is the plain composite',
           shed['identity'] and shed['hook'] < 1.0, shed)
     # the underwater world has six colour moods by design (teal, violet, amber, midnight, kelp, red; seed 7 picks violet) and
-    # the six were kept as they are (user 12-17), so no colour bound: with the rung given up the picture is still the underwater
+    # the six were kept as they are, so no colour bound: with the rung given up the picture is still the underwater
     # world (the driver's world kind and its hidden parts, as the first case reads them), not the ground's
     world = b.page(f'{DRIVER}.perf().world')
     check(f'[{cell}] with the rung given up the world is still the sea: the underwater world hiding the sky, the river and the flora',
@@ -158,7 +158,7 @@ def the_mirror_draws_the_land_twice(b, d, cell):
     # after the reflection, so it is not mirrored; the case reads the world's symmetry alone
     check(f'[{cell}] world:ground: the scene is on the {cell} tier and drew', start(b, d, 'world:ground,atmo:none', cell, SHED))
     ground = b.page(SYMMETRY)
-    check(f'[{cell}] world:mirror: the scene is on the {cell} tier and drew', start(b, d, 'world:mirror,mirror:horizon,atmo:none', cell, SHED))  # 0.44.0 4.9 hook
+    check(f'[{cell}] world:mirror: the scene is on the {cell} tier and drew', start(b, d, 'world:mirror,mirror:horizon,atmo:none', cell, SHED))
     world = b.page(f'{DRIVER}.perf().world')
     check(f'[{cell}] world:mirror shows the mirror world and hides nothing', bool(world) and world['kind'] == 'mirror' and world['off'] == [], world)
     plain = b.page(SYMMETRY)
@@ -167,7 +167,7 @@ def the_mirror_draws_the_land_twice(b, d, cell):
     ok = ground['asym'] is not None and plain['asym'] is not None and plain['rows'] > 5
     check(f'[{cell}] the picture is far more symmetrical about the horizon than the ground\'s (rows {ground["rows"] if ok else None})',
           ok and plain['corr'] > ground['corr'] + 0.2 and plain['asym'] < 0.6 * ground['asym'], [ground, plain])
-    check(f'[{cell}] wfx on: the scene is on the {cell} tier and drew', start(b, d, 'world:mirror,mirror:horizon,atmo:none', cell, 0))  # 0.44.0 4.9 hook
+    check(f'[{cell}] wfx on: the scene is on the {cell} tier and drew', start(b, d, 'world:mirror,mirror:horizon,atmo:none', cell, 0))
     rich = b.page(SYMMETRY)
     with open(f'{OUT}/mirror-rich-{vb.engine}-{cell}.png', 'wb') as f:
         f.write(b.shot())

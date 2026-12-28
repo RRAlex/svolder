@@ -12,17 +12,11 @@ import {
 import { createAccents } from '../../../bins/svolderd/web/themes/voidgarden/layers/post.js';
 import { SHAPES, shapeSdf } from '../../../bins/svolderd/web/themes/voidgarden/layers/lens.js';
 import { TUNING as CADENCE, createCadence } from '../../../bins/svolderd/web/themes/voidgarden/vj/cadence.js';
+import { cases, n } from './tally.mjs';
 
-let n = 0;
-const only = process.argv[2];
-const ok = async (name, fn) => {
-  if (only && !name.includes(only)) return;
-  await fn();
-  n++;
-  console.log('ok', name);
-};
+const { okLater: ok } = cases(process.argv[2]);
 
-const SHOWN_AT_128 = 0.4514956667598687; // the base's number, measured on 0.46.0 wave 3's base
+const SHOWN_AT_128 = 0.4514956667598687; // a recorded number the share is held to
 const seeds = Array.from({ length: 200 }, (_, i) => ((i + 1) * PHI) % 1); // the accents' seeds
 const out = new Float32Array(8);
 

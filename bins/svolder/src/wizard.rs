@@ -72,41 +72,28 @@ fn exempt<'a>(g: &Globals<'a>) -> Globals<'a> {
 /// On a terminal it walks the wizard; off one it prints the summary, because a run whose output
 /// is being read has no one to ask. Both need stdin as well as stdout: a run whose answers
 /// would come from a file is one that would answer every question with the end of that file.
-pub async fn setup(g: &Globals<'_>, note: Option<String>) -> ExitCode {
+pub async fn setup(g: &Globals<'_>, note: Option<String>) -> Result<ExitCode, Failure> {
     let g = &exempt(g);
     if !on_a_terminal() {
-        let effects = match live::LiveEffects::live(g, &Config::path()).await {
-            Ok(effects) => effects,
-            Err(failure) => return failure.report(),
-        };
-        return summary(&effects).await;
+        let effects = live::LiveEffects::live(g, &Config::path()).await?;
+        return Ok(summary(&effects).await);
     }
-    let effects = match live::LiveEffects::live(&quietly(g), &Config::path()).await {
-        Ok(effects) => effects,
-        Err(failure) => return failure.report(),
-    };
+    let effects = live::LiveEffects::live(&quietly(g), &Config::path()).await?;
     let socket = effects.socket().to_path_buf();
     let mut wizard = Wizard::new(effects).noting(note);
-    if let Err(failure) = wizard.attach(&socket).await {
-        return failure.report();
-    }
-    walked(g, wizard).await
+    wizard.attach(&socket).await?;
+    Ok(walked(g, wizard).await)
 }
 
 /// The wizard from its scan on, for the callers that have already shown what the host looks
 /// like: `svolder add` with no unit id, and the `svolder setup` fix `doctor` offers.
-pub async fn adding(g: &Globals<'_>, given: Given) -> ExitCode {
+pub async fn adding(g: &Globals<'_>, given: Given) -> Result<ExitCode, Failure> {
     let g = &exempt(g);
-    let effects = match live::LiveEffects::live(&quietly(g), &Config::path()).await {
-        Ok(effects) => effects,
-        Err(failure) => return failure.report(),
-    };
+    let effects = live::LiveEffects::live(&quietly(g), &Config::path()).await?;
     let socket = effects.socket().to_path_buf();
     let mut wizard = Wizard::starting_at(effects, Step::Scan, given);
-    if let Err(failure) = wizard.attach(&socket).await {
-        return failure.report();
-    }
-    walked(g, wizard).await
+    wizard.attach(&socket).await?;
+    Ok(walked(g, wizard).await)
 }
 
 /// Walk `wizard` where the user can see it: the TUI wizard on a terminal, and the plain prompts

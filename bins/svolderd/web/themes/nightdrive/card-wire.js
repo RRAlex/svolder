@@ -8,17 +8,9 @@
 // (a viewer who may not write taps it and the core says why nothing happens); the seconds to the next
 // try count down once a second while the page is on show.
 
-import { drawCard } from './draw/card.js';
-import { inertOf } from './inert.js';
-import { heldCard, moodOf, quietOf } from './states.js';
-import { STATES } from './words.js';
-
-/** How often the seconds are counted down (ms). */
-const TICK_MS = 1000;
-
-/** The card's markup with its moving parts (the seconds, and the clock they were drawn against) left out: what a
- * redraw compares. */
-const sigOf = (html) => html.replace(/ data-secs="[^"]*" data-drawn="[^"]*">[^<]*</, '><');
+import {
+  drawCard, heldCard, inertOf, moodOf, quietOf, wireCard as wireHeld,
+} from '../../core/page-mood.js';
 
 /**
  * Wire the states in `root` (`#nd-cardbox`, `.nd-quiet`, `#nd-dash`, `#nd-sheet-wrap`) to `core`, `view` (its `state`
@@ -33,34 +25,17 @@ export function wireCard({
   const dash = root.querySelector('#nd-dash');
   const wrap = root.querySelector('#nd-sheet-wrap');
   const scene = root.querySelector('.nd-scene');
-  let sig = '';
-
-  /** Put the seconds left where the card says them, against the clock now. */
-  function count() {
-    for (const el of box.querySelectorAll('.nd-retry[data-secs]')) {
-      const left = Math.max(0, Math.ceil(Number(el.dataset.secs) - (Date.now() - Number(el.dataset.drawn)) / 1000));
-      const text = STATES.retryIn(left);
-      if (el.textContent !== text) el.textContent = text;
-    }
-  }
+  const card = wireHeld({
+    box, core, signal, retry: 'nd-retry',
+    connect: (device) => act.act('connect', true, (actions) => actions.connect({ device })),
+  });
 
   function draw(model) {
     const mood = moodOf(model, view.state, view.capture);
     page.dataset.mood = mood;
     const held = mood === 'unreachable' ? heldCard(model) : null;
-    const html = held ? drawCard(held, { quiet: inertOf(model), now: Date.now() }) : '';
-    if (sigOf(html) !== sig) {
-      sig = sigOf(html);
-      box.innerHTML = html;
-    } else if (held && typeof held.retry_in === 'number') {
-      // the same card: only the seconds the daemon counts to are said again, in place
-      const el = box.querySelector('.nd-retry');
-      if (el) {
-        el.dataset.secs = String(held.retry_in);
-        el.dataset.drawn = String(Date.now());
-        count();
-      }
-    }
+    const html = drawCard('nd', 'nd-card', held, { quiet: inertOf(model), now: Date.now() });
+    card.put(held, html);
     box.hidden = html === '';
     const said = quietOf(mood, view.state, view.capture);
     if (line.textContent !== said) line.textContent = said;
@@ -75,18 +50,6 @@ export function wireCard({
     scene.inert = lost || page.dataset.sheet === 'open';
     box.inert = lost;
   }
-
-  box.addEventListener('click', (event) => {
-    if (!event.target.closest?.('[data-act="try"]')) return;
-    const device = core.model.shown();
-    act.act('connect', true, (actions) => actions.connect({ device })).catch(() => {});
-  }, { signal });
-
-  const timer = setInterval(() => {
-    if (globalThis.document?.hidden) return;
-    count();
-  }, TICK_MS);
-  signal.addEventListener('abort', () => clearInterval(timer), { once: true });
 
   return { draw };
 }

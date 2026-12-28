@@ -72,6 +72,7 @@ fn raw_vo(id: &str, value_type: &str, raw: i64) -> ValueObject {
     ValueObject {
         heard_at_ms: None,
         kept: false,
+        on_way: None,
         id: id.into(),
         key: None,
         label: "?".into(),
@@ -170,29 +171,15 @@ fn app_on(name: &str) -> App {
 /// One `Meter` control, with a linear range or without one, on its own channel.
 fn meter_control(id: FunctionId, channel: &str, range: Option<(i64, i64)>) -> Control {
     Control {
-        id,
-        key: format!("meter_{channel}"),
-        label: format!("Meter {channel}"),
-        kind: ControlKind::Meter,
-        value_type: ValueType::U16,
-        values: Vec::new(),
         range,
-        center: None,
-        unit: None,
-        convert: None,
         channel: Some(channel.to_string()),
-        floor: None,
-        tick: None,
-        log_scale: None,
-        advice: None,
-        only_while: None,
-        auto_off: false,
-        output_gain: false,
-        mutes_output: false,
-        powers_output: false,
-        asks_on_change: false,
-        key_reading: false,
-        reads: Vec::new(),
+        ..Control::new(
+            id,
+            format!("meter_{channel}"),
+            format!("Meter {channel}"),
+            ControlKind::Meter,
+            ValueType::U16,
+        )
     }
 }
 
@@ -215,6 +202,7 @@ fn profile_with_a_scaled_and_an_unscaled_meter() -> Profile {
         identify: true,
         actions: Vec::new(),
         builtin_settings: None,
+        pace: svolder_profiles::Pace::default(),
     }
 }
 

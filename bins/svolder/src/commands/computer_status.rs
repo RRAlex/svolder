@@ -19,6 +19,7 @@ use svolder_ipc::{Client, Config, DeviceInfo, Event, Request, Response};
 
 use super::host_check::{own_route, path_json, unreadable};
 use crate::backend::{ASK_WAIT, Globals, asks_a_daemon, daemon_note, launch, print_warnings};
+use crate::reach::ask_once;
 use crate::recovery::Failure;
 
 #[cfg(test)]
@@ -45,7 +46,7 @@ pub(crate) fn applies(g: &Globals<'_>, config: &Config, listed: Option<&[DeviceI
 
 /// The exit code of the computer's report when it stands in for `status`; `None` leaves `status`
 /// to the device verb, which also reports a configuration that cannot be read.
-pub(crate) async fn instead(g: &Globals<'_>, json: bool) -> Option<ExitCode> {
+pub(crate) async fn instead(g: &Globals<'_>, json: bool) -> Option<Result<ExitCode, Failure>> {
     let config = Config::load().ok()?;
     // Looked at first, so a verb with a device to reach connects to nothing on the way.
     if !applies(g, &config, Some(&[])) {
@@ -64,44 +65,28 @@ pub(crate) async fn instead(g: &Globals<'_>, json: bool) -> Option<ExitCode> {
 }
 
 /// Print the computer's state, as text or as one JSON object.
-pub(crate) async fn run(g: &Globals<'_>, json: bool) -> ExitCode {
+async fn run(g: &Globals<'_>, json: bool) -> Result<ExitCode, Failure> {
     let config = Config::load().unwrap_or_default();
     let (dump, asound) = (PwDump::from_env(), Asound::from_env());
-    match answer(g, &config, json, dump, &asound, LISTEN).await {
-        Ok(lines) => {
-            lines.iter().for_each(|line| println!("{line}"));
-            ExitCode::SUCCESS
-        }
-        Err(failure) => failure.report(),
-    }
+    let lines = answer(g, &config, json, dump, &asound, LISTEN).await?;
+    lines.iter().for_each(|line| println!("{line}"));
+    Ok(ExitCode::SUCCESS)
 }
 
 /// The devices the daemon on `socket` lists; `None` when it does not say in time.
 async fn devices_on(socket: &Path) -> Option<Vec<DeviceInfo>> {
-    tokio::time::timeout(ASK_WAIT, async {
-        let mut client = Client::connect(socket).await.ok()?;
-        match client.request(Request::Devices).await.ok()? {
-            Response::Devices { devices } => Some(devices),
-            _ => None,
-        }
-    })
-    .await
-    .ok()
-    .flatten()
+    match ask_once(socket, Request::Devices, ASK_WAIT).await? {
+        Response::Devices { devices } => Some(devices),
+        _ => None,
+    }
 }
 
 /// The host view of the daemon on `socket`; `None` when it serves none or does not answer in time.
 async fn view_on(socket: &Path) -> Option<HostView> {
-    tokio::time::timeout(ASK_WAIT, async {
-        let mut client = Client::connect(socket).await.ok()?;
-        match client.request(Request::Host).await.ok()? {
-            Response::Host(view) => Some(view),
-            _ => None,
-        }
-    })
-    .await
-    .ok()
-    .flatten()
+    match ask_once(socket, Request::Host, ASK_WAIT).await? {
+        Response::Host(view) => Some(view),
+        _ => None,
+    }
 }
 
 /// The view in which the daemon on `socket` names what sounds, watched for `within` at most, with

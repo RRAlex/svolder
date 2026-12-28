@@ -10,9 +10,10 @@
 // The pieces are one file each: write.js (the turn-away and the finish every write shares),
 // device-actions.js (the thin device writes), walk-actions.js (`actions.walk`: the device walk's
 // calls), autoeq-actions.js (the EQ library's calls), volume-actions.js (the volume's one-at-a-time
-// climb), computer-actions.js (`actions.computer`: the computer's lanes and points, the routes under
-// `api/v1/host/`), host-actions.js (the player's buttons and the hops) and navigation.js (showing a
-// device, signing out). This file joins them and names the default target.
+// climb), computer-actions.js (`actions.computer`, the routes under `api/v1/host/`, with the points of
+// computer-points.js and the tube stage of computer-tube.js), speakers-actions.js (the virtual
+// speakers), host-actions.js (the player's buttons and the hops) and navigation.js (showing a device,
+// signing out). This file joins them and names the default target.
 
 import { createAutoEqActions } from './autoeq-actions.js';
 import { createSpeakersActions } from './speakers-actions.js';
@@ -49,7 +50,7 @@ export function createActions({
     ...createDeviceConfigActions({ store, post, writes }),
     ...createAutoEqActions({ store, post, writes }),
   };
-  const speakersActions = createSpeakersActions({ store, post, writes, held, toast });
+  const speakersActions = createSpeakersActions({ post, writes, held, toast });
   const { press, hops } = createHostActions({ store, post, writes });
   const { signOut, signInPrompt, showDevice } = createNavigation({
     store, post, toast, history, location, needs,

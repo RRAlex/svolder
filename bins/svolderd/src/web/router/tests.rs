@@ -3,12 +3,16 @@
 
 use std::sync::Arc;
 
-use svolder_ipc::config::{WebAuth, WebConfig, WebGuest};
+use svolder_ipc::config::{WebAuth, WebConfig};
 
 use super::page_for;
 use crate::fleet::Unavailable;
-use crate::web::test_support::{Code, call, data_block, get, open, page_model, web};
+use crate::web::test_support::{
+    Code, call, closed_page, data_block, get, guest_page, open, page_model, read_only_page, web,
+};
 use crate::web::{Viewer, Web};
+
+mod refusals;
 
 /// The CSP every HTML answer carries, word for word.
 const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; \
@@ -1150,15 +1154,7 @@ fn render_page(page: crate::web::pages::Page) -> String {
 /// script reads the fragment.
 #[tokio::test]
 async fn a_guests_page_carries_the_script_that_spends_a_link() {
-    let web = web_with(
-        WebConfig {
-            enabled: true,
-            guest: WebGuest::Read,
-            ..WebConfig::default()
-        },
-        Arc::new(Unavailable),
-        Some("a-test-token-0123456789abcdefghijklmn"),
-    );
+    let web = guest_page(Arc::new(Unavailable));
     let page = call(&web, get("/")).await;
     assert_eq!(page.status, Code::OK);
     assert!(page.body.contains("class=\"guest\""), "{}", page.body);
@@ -1180,15 +1176,7 @@ async fn a_guests_page_carries_the_script_that_spends_a_link() {
 /// served without a sign-in, as a browser fetches it without one.
 #[tokio::test]
 async fn the_manifest_names_the_app_and_its_icons() {
-    let token = "a-test-token-0123456789abcdefghijklmn";
-    let web = web_with(
-        WebConfig {
-            enabled: true,
-            ..WebConfig::default()
-        },
-        Arc::new(Unavailable),
-        Some(token),
-    );
+    let web = closed_page(Arc::new(Unavailable));
     let reply = call(&web, get("/manifest.webmanifest")).await;
     assert_eq!(reply.status, Code::OK);
     assert_eq!(
@@ -1219,15 +1207,7 @@ async fn the_manifest_names_the_app_and_its_icons() {
 /// Both pages link the manifest, the icon and the theme colour.
 #[tokio::test]
 async fn the_pages_link_the_manifest_and_the_icon() {
-    let token = "a-test-token-0123456789abcdefghijklmn";
-    let signed_out = web_with(
-        WebConfig {
-            enabled: true,
-            ..WebConfig::default()
-        },
-        Arc::new(Unavailable),
-        Some(token),
-    );
+    let signed_out = closed_page(Arc::new(Unavailable));
     let open_page = web(open(), Arc::new(Unavailable));
     for web in [&signed_out, &open_page] {
         let page = call(web, get("/")).await;
@@ -1273,13 +1253,7 @@ async fn the_body_class_follows_what_the_viewer_may_do() {
         page.body
     );
     assert_eq!(page_model(&page.body)["viewer"]["writes"], true);
-    let read_only = web(
-        WebConfig {
-            writes: false,
-            ..open()
-        },
-        Arc::new(Unavailable),
-    );
+    let read_only = read_only_page(Arc::new(Unavailable));
     let page = call(&read_only, get("/")).await;
     assert!(page.body.contains("<body>"), "{}", page.body);
     let viewer = &page_model(&page.body)["viewer"];
@@ -1379,22 +1353,8 @@ async fn the_page_carries_now_playing_when_the_host_is_there() {
 #[tokio::test]
 async fn a_guest_and_a_read_only_page_see_now_playing_without_buttons() {
     let dac = crate::web::test_support::fake_daemon_playing("gungnir2-v2", "dac").await;
-    let guests = web_with(
-        WebConfig {
-            enabled: true,
-            guest: WebGuest::Read,
-            ..WebConfig::default()
-        },
-        Arc::clone(&dac.fleet),
-        Some("a-test-token-0123456789abcdefghijklmn"),
-    );
-    let read_only = web(
-        WebConfig {
-            writes: false,
-            ..open()
-        },
-        Arc::clone(&dac.fleet),
-    );
+    let guests = guest_page(Arc::clone(&dac.fleet));
+    let read_only = read_only_page(Arc::clone(&dac.fleet));
     for page in [
         call(&guests, get("/")).await.body,
         call(&read_only, get("/")).await.body,

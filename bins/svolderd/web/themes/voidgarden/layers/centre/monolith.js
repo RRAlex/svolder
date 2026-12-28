@@ -11,7 +11,7 @@
 //
 // The music: the bars rise fast and fall slowly (smoothed here from the spectrum's bins), the whole form leans back with
 // the bass, a hat flashes glints at some bars' tips, a drop bursts the bars into particles that settle back over two
-// bars. Calm, Still and reduced motion: bars with less swing, no lean, no glints, no burst. On water a dim mirrored copy
+// bars. Calm and Still: bars with less swing, no lean, no glints, no burst. On water a dim mirrored copy
 // hangs under the foot.
 //
 // The glass reads as glass in both tiers: the bars show through the body (frosted blurs them and scatters their light up

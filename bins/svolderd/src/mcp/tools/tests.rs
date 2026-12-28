@@ -241,14 +241,8 @@ impl Fleet for Scripted {
             firmware: 3,
             profile: self.profile.name.clone(),
             connected: true,
-            stale: false,
-            retry_in_secs: None,
-            passphrase_note: None,
-            refused: false,
             recalled: self.recalled.lock().unwrap().clone(),
-            key_readings: Vec::new(),
-            adapter_hint: None,
-            unreachable: None,
+            ..DeviceInfo::default()
         })
     }
 
@@ -580,6 +574,7 @@ fn reading(key: &str, raw: i64) -> ValueObject {
     ValueObject {
         heard_at_ms: None,
         kept: false,
+        on_way: None,
         id: "10".to_string(),
         key: Some(key.to_string()),
         label: key.to_string(),

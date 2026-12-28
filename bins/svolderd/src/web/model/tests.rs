@@ -376,6 +376,42 @@ async fn the_passphrase_never_reaches_the_model() {
     }
 }
 
+/// Whatever the device, its model tells a guest neither its unit id, nor its passphrase (the echo's
+/// code, the configured one's note), nor the path of a file: each is planted in every built-in
+/// profile's device, and a signed-in viewer reads all but the code.
+#[test]
+fn a_guests_model_of_any_device_has_no_unit_passphrase_or_path() {
+    let encoded: u32 = 0x00c0_ffee;
+    let row = DeviceInfo {
+        passphrase_note: Some(svolder_ipc::PassphraseNote::Differs),
+        ..info("Living room")
+    };
+    let echo = Message::status(svolder_proto::function::PASSPHRASE, Value::U32(encoded));
+    let why = Err(format!("{PLANTED}: Permission denied"));
+    let registry = svolder_profiles::Registry::builtin().expect("the built-in profiles load");
+    for name in registry.names() {
+        let p = profile_named(name);
+        let sent = |access| {
+            embed(&device_model(&screen(&view::Snapshot {
+                access,
+                writable: &why,
+                ..shot(&row, &p, std::slice::from_ref(&echo))
+            })))
+        };
+        let (signed, guest) = (sent(OPEN), sent(GUEST));
+        let saves_presets = !signed.contains("\"presets\":null");
+        for (what, planted, read) in [
+            ("the unit id", row.unit.as_str(), true),
+            ("the passphrase's code", &encoded.to_string(), false),
+            ("the passphrase's note", "Passphrase ", true),
+            ("a path", PLANTED, saves_presets),
+        ] {
+            assert!(!guest.contains(planted), "{name}: {what} in {guest}");
+            assert_eq!(signed.contains(planted), read, "{name}: {what} in {signed}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_read_only_page_says_why() {
     let p = profile_named("gungnir2-v2");
@@ -469,6 +505,38 @@ fn the_volume_carries_its_marks_risk_and_cap() {
     assert_eq!(volume["db"].as_array().unwrap().len() as i64, hi - lo + 1);
     assert_eq!(volume["db"][0], Json::Null, "silence has no dB");
     assert!(volume["risk"].is_i64(), "a warm EQ peaks above 0 dB");
+}
+
+/// The volume of a device that walks to the level written says how long it takes for a step; any
+/// other's has no such field.
+#[test]
+fn the_volume_says_how_long_the_device_takes_for_a_step() {
+    for (profile, expected) in [("kara", Some(300)), ("freya", None), ("bifrost3", None)] {
+        let p = profile_named(profile);
+        let row = info("DAC");
+        let readings = [read(&p, "volume", "40")];
+        let volume = json_of(&device_model(&screen(&shot(&row, &p, &readings))).volume);
+        assert_eq!(volume["raw"], 40, "{profile}");
+        let took = volume.get("walk_step_ms").map(|ms| ms.as_u64().unwrap());
+        assert_eq!(took, expected, "{profile}");
+    }
+}
+
+impl Part {
+    /// Every part, in the order the model lists them.
+    const ALL: [Part; 11] = [
+        Part::Link,
+        Part::Card,
+        Part::Volume,
+        Part::Controls,
+        Part::Meters,
+        Part::Power,
+        Part::Tone,
+        Part::Presets,
+        Part::DevicePresets,
+        Part::Facts,
+        Part::Playing,
+    ];
 }
 
 #[test]
@@ -685,30 +753,15 @@ fn bifrost_route(host_eq: bool) -> svolder_host::RouteFacts {
 
 /// A computer EQ state for `target`, on, from AutoEq when `origin` is given.
 fn eq_state(target: &str, on: bool, origin: Option<&str>) -> svolder_host::eq::HostEqState {
-    use svolder_host::eq::{HostEqState, Manager, Route};
+    use svolder_host::eq::{HostEqState, Manager};
     HostEqState {
         on,
         name: "HD 650".to_string(),
         origin: origin.map(str::to_string),
         target: target.to_string(),
-        route: Route::Smart,
         manager: Manager::Systemd,
-        previous_default: None,
         preamp_db: -3.0,
-        filters: Vec::new(),
-        slots: Vec::new(),
-        crossfeed: None,
-        crossfeed_on: false,
-        flat: false,
-        speakers: None,
-        speakers_on: false,
-        speakers_loaded: None,
-        crossfeed_loaded: None,
-        tube: None,
-        tube_on: false,
-        tube_loaded: false,
-        loudness: None,
-        bypass: None,
+        ..HostEqState::blank()
     }
 }
 

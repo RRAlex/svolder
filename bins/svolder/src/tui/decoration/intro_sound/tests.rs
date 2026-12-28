@@ -103,6 +103,7 @@ fn the_rate_is_read_by_key_from_the_readings() {
         let value = ValueObject {
             heard_at_ms: None,
             kept: false,
+            on_way: None,
             id: id.into(),
             key: key.map(Into::into),
             label: "x".into(),

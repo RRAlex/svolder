@@ -98,7 +98,7 @@ with its head rising over the first 4 % and its tail falling over the last 12 %,
 screen: up to 1.4 times from 0.5 to 4 screen heights a second, so a near drop is the longer streak (`tsl/atmo/edge.js`).
 
 A bolt falls on a `peak` the director marked as a flash, or a kick of 0.75 or more, while the music is loud (0.3), a
-second or more after the last bolt and with the roll-in past half; none at Motion Still or in reduced motion (the
+second or more after the last bolt and with the roll-in past half; none at Motion Still (the
 frame's level is 0), half as bright in Calm. A still carries no events, so it shows the clouds and the rain.
 The hits are read from the director's events (`peak`, `kick`) and the frame's `u.loud`, not from the scope feed: still
 pure, since a still carries no events and never shows a bolt.
@@ -247,7 +247,7 @@ composite reads with four taps a texel apart. They come on a seeded 6 visits in 
 worlds with a sky, the tunnel's far end, and over the top edge elsewhere. The streaks fade to nothing where the depth tap says
 geometry is near (under 8 % of the pick's reach, whole at 40 %): no shaft through a wall. What stands before the light stops them
 (the next section). The drift follows the frame's Motion level (Calm half,
-Still and reduced motion none, a still keeps the seeded phase). The pass exists only while shown: made at the first frame the scene's depth exists,
+Still none, a still keeps the seeded phase). The pass exists only while shown: made at the first frame the scene's depth exists,
 compiled in the background as its own draw (`air.compile`, the chain's compile line: the pipeline the draw uses, its vertex program and its target's depth, so a take and a `wfx` regain make none), kept from one visit to the next while wanted,
 made ahead for the next visit (the layer wraps `ctx.atmo.prepare`, which the world runtime calls with the next kind and seed), freed when neither visit wants it.
 The budget's `wfx` given up sheds the pass (never made ahead) and keeps the haze.
@@ -299,7 +299,7 @@ only: a `kick` opens a spot that blooms in 0.22 s and lives 3 to 4 beats (0.8 to
 a sparkle (0.12 of the height, a bright glint at its middle) for 0.3 s (not at Calm); the bass (`frame.u.bass`) widens the open kick spots
 by up to 0.55; a `section` event for a drop lifts the fog for a bar of the tempo (not in the moment's first beat). 14 slots (a full set
 gives a new kick the oldest kick's slot and drops a hat); places come from the moment's seed (`placeOf`, `hatPlaceOf`, y down). Silence, a
-pause or a mute start none and the open ones fade; Still and reduced motion see the plain scene (the conductor starts no moment there);
+pause or a mute start none and the open ones fade; Still sees the plain scene (the conductor starts no moment there);
 Calm gets the kicks only, at 0.7 of the radius. A spot has a soft edge and a faint halo. The fragment stage has no uniform buffer to
 spare, so the spots are rasterised on the CPU into one 160x90 RGBA texture (`rasterize`: red the opening, green the halo, blue the
 glint) that the hit stage's colour step samples. The beacons' own light shows only as the blurred copy shows it. `PULLED` in

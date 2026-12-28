@@ -8,8 +8,6 @@
 //! it is made only when the body says `"confirm": true`, which the page's own form does and
 //! nothing else does by accident.
 
-use std::sync::Arc;
-
 use axum::Router;
 use axum::extract::{Path, State};
 use axum::response::Response;
@@ -25,7 +23,7 @@ use crate::device::Command;
 use crate::web::Web;
 use crate::web::api::Loaded;
 use crate::web::model::Part;
-use crate::web::router::{bare, error, parse};
+use crate::web::router::{Answered, bare, error, parse};
 use crate::writer::{Mode, Options, Outcome};
 
 /// The device presets' routes.
@@ -40,18 +38,9 @@ pub(super) fn routes() -> Router<Web> {
 }
 
 /// The profile of `device`: 409 before it is found, 404 when it has no presets of its own.
-#[allow(
-    clippy::result_large_err,
-    reason = "the refusal is the answer the handler returns as it is"
-)]
-fn profile_of(device: &Loaded) -> Result<Arc<Profile>, Response> {
-    let Some(profile) = device.feed.profile.clone() else {
-        return Err(error(
-            StatusCode::CONFLICT,
-            svolder_ipc::not_found_yet(&device.info.name),
-        ));
-    };
-    if !device_presets::offered(&profile) {
+fn profile_of(device: &Loaded) -> Result<&Profile, Response> {
+    let profile = device.profile()?;
+    if !device_presets::offered(profile) {
         return Err(error(
             StatusCode::NOT_FOUND,
             format!("{} has no presets of its own", device.info.name),
@@ -60,12 +49,17 @@ fn profile_of(device: &Loaded) -> Result<Arc<Profile>, Response> {
     Ok(profile)
 }
 
-/// The command `action` is, for slot `slot` of `asked`: 422 for a slot the device lacks.
-#[allow(
-    clippy::result_large_err,
-    reason = "the refusal is the answer the handler returns as it is"
-)]
-fn command_of(action: &Action, asked: i64) -> Result<(Command, u8), Response> {
+/// Send `action` for the slot `asked` of the device `name` (422 for a slot it lacks) and answer how
+/// it ended: `{"slot","name"}` with a toast, `did` and the slot's name, and the device presets part;
+/// 204 for a write a newer one replaced; 409 with the words of a refusal.
+async fn slot_write(
+    web: &Web,
+    name: &str,
+    device: &Loaded,
+    action: &Action,
+    asked: i64,
+    did: &str,
+) -> Answered {
     let slot = device_presets::parse_slot(&asked.to_string(), action.slots).ok_or_else(|| {
         error(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -78,25 +72,18 @@ fn command_of(action: &Action, asked: i64) -> Result<(Command, u8), Response> {
         step: 1,
         no_wait: false,
     };
-    Ok((command, slot))
-}
-
-/// How a slot's write ended, as the page is answered: `{"slot","name"}` with a toast saying what
-/// was sent and the device presets part; 204 for a write a newer one replaced; 409 with the
-/// words of a refusal.
-async fn slot_answer(web: &Web, device: &str, ended: Outcome, slot: u8, toast: &str) -> Response {
+    let ended = web
+        .fleet
+        .submit(&device.info, command, Options::from(Mode::Ordered))
+        .await;
     match ended {
-        Outcome::Superseded => bare(StatusCode::NO_CONTENT),
-        Outcome::Cancelled(why) => error(StatusCode::CONFLICT, why),
-        Outcome::Done(answer @ Answer::Error { .. }) => refused(answer),
+        Outcome::Superseded => Ok(bare(StatusCode::NO_CONTENT)),
+        Outcome::Cancelled(why) => Err(error(StatusCode::CONFLICT, why)),
+        Outcome::Done(answer @ Answer::Error { .. }) => Err(refused(answer)),
         Outcome::Done(_) => {
-            sent(
-                web,
-                device,
-                toast,
-                serde_json::json!({ "slot": slot, "name": device_presets::slot_name(slot) }),
-            )
-            .await
+            let held = device_presets::slot_name(slot);
+            let json = serde_json::json!({ "slot": slot, "name": held });
+            Ok(sent(web, name, &format!("{did} {held}"), json).await)
         }
     }
 }
@@ -119,35 +106,17 @@ async fn recall(
     headers: HeaderMap,
     Path(name): Path<String>,
     body: axum::body::Bytes,
-) -> Response {
-    let device = match writable(&web, &headers, &name) {
-        Ok(device) => device,
-        Err(refused) => return refused,
-    };
-    let asked = match parse::<SlotWrite>(&body) {
-        Ok(asked) => asked,
-        Err(refused) => return *refused,
-    };
-    let profile = match profile_of(&device) {
-        Ok(profile) => profile,
-        Err(refused) => return refused,
-    };
-    let Some(action) = roles::recall_action(&profile) else {
-        return error(
+) -> Answered {
+    let device = writable(&web, &headers, &name)?;
+    let asked = parse::<SlotWrite>(&body)?;
+    let profile = profile_of(&device)?;
+    let Some(action) = roles::recall_action(profile) else {
+        return Err(error(
             StatusCode::NOT_FOUND,
             format!("{} has no slots to recall", device.info.name),
-        );
+        ));
     };
-    let (command, slot) = match command_of(action, asked.slot) {
-        Ok(found) => found,
-        Err(refused) => return refused,
-    };
-    let ended = web
-        .fleet
-        .submit(&device.info, command, Options::from(Mode::Ordered))
-        .await;
-    let toast = format!("Recalled {}", device_presets::slot_name(slot));
-    slot_answer(&web, &name, ended, slot, &toast).await
+    slot_write(&web, &name, &device, action, asked.slot, "Recalled").await
 }
 
 /// What `device-presets/save` takes: the slot and the page's confirmation, which is `true` and
@@ -164,41 +133,23 @@ async fn save(
     headers: HeaderMap,
     Path(name): Path<String>,
     body: axum::body::Bytes,
-) -> Response {
-    let device = match writable(&web, &headers, &name) {
-        Ok(device) => device,
-        Err(refused) => return refused,
-    };
-    let asked = match parse::<SaveWrite>(&body) {
-        Ok(asked) => asked,
-        Err(refused) => return *refused,
-    };
+) -> Answered {
+    let device = writable(&web, &headers, &name)?;
+    let asked = parse::<SaveWrite>(&body)?;
     if asked.confirm != Some(serde_json::Value::Bool(true)) {
-        return error(
+        return Err(error(
             StatusCode::UNPROCESSABLE_ENTITY,
             "a save replaces what the device holds in the slot: send \"confirm\": true to make it",
-        );
+        ));
     }
-    let profile = match profile_of(&device) {
-        Ok(profile) => profile,
-        Err(refused) => return refused,
-    };
-    let Some(action) = roles::save_action(&profile) else {
-        return error(
+    let profile = profile_of(&device)?;
+    let Some(action) = roles::save_action(profile) else {
+        return Err(error(
             StatusCode::NOT_FOUND,
             format!("{} has no slots to save to", device.info.name),
-        );
+        ));
     };
-    let (command, slot) = match command_of(action, asked.slot) {
-        Ok(found) => found,
-        Err(refused) => return refused,
-    };
-    let ended = web
-        .fleet
-        .submit(&device.info, command, Options::from(Mode::Ordered))
-        .await;
-    let toast = format!("Saved to {}", device_presets::slot_name(slot));
-    slot_answer(&web, &name, ended, slot, &toast).await
+    slot_write(&web, &name, &device, action, asked.slot, "Saved to").await
 }
 
 /// What `device-presets/apply` takes.
@@ -214,28 +165,20 @@ async fn apply(
     headers: HeaderMap,
     Path(name): Path<String>,
     body: axum::body::Bytes,
-) -> Response {
-    let device = match writable(&web, &headers, &name) {
-        Ok(device) => device,
-        Err(refused) => return refused,
-    };
-    let asked = match parse::<SettingWrite>(&body) {
-        Ok(asked) => asked,
-        Err(refused) => return *refused,
-    };
-    if let Err(refused) = profile_of(&device) {
-        return refused;
-    }
+) -> Answered {
+    let device = writable(&web, &headers, &name)?;
+    let asked = parse::<SettingWrite>(&body)?;
+    profile_of(&device)?;
     match web.fleet.apply(&device.info, &asked.name).await {
-        Err(why) => error(StatusCode::CONFLICT, why),
-        Ok((_, answer @ Answer::Error { .. })) => refused(answer),
+        Err(why) => Err(error(StatusCode::CONFLICT, why)),
+        Ok((_, answer @ Answer::Error { .. })) => Err(refused(answer)),
         Ok((applied, _)) => {
             let toast = match applied.writes.is_empty() {
                 true => format!("{} is already on", applied.name),
                 false => format!("{} on", applied.name),
             };
             let json = serde_json::json!({ "name": applied.name, "writes": applied.writes.len() });
-            sent(&web, &name, &toast, json).await
+            Ok(sent(&web, &name, &toast, json).await)
         }
     }
 }

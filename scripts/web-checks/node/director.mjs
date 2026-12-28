@@ -1,7 +1,8 @@
 /* SPDX-FileCopyrightText: 2026 the svolder authors */
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 // Node harness for smoke-director.js: the smoke's rules without a GPU, a DOM or a clock. A fake
-// clock and a seeded random drive the director; the plans it answers are what is checked.
+// clock and a seeded random drive the director; the plans it answers are what is checked: every rule of
+// the model working together, the page away and lost, bad input.
 // Run: node director.mjs
 import assert from 'node:assert/strict';
 import { Director } from '../../../bins/svolderd/web/themes/ember/smoke-director.js';

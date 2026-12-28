@@ -15,47 +15,18 @@
 //   linkWords() -> string | null        the words drawn beside the shown device's name that tell its link
 //                                       state (null when none are drawn)
 
+import {
+  controlIn, createHands, flip, insist, inView, key, one, q, settle, stateOf, tap,
+} from '../../core/driver-hands.js';
+
 /** The core Paper was given, `null` until Paper is mounted (paper.js fills it). */
 export const bound = { core: null };
-
-/** The attribute-selector form of `text`. */
-const q = (text) => CSS.escape(String(text));
-
-/** The next frame, and a moment for the handlers a tap starts to run. */
-const settle = () => new Promise((resolve) => {
-  requestAnimationFrame(() => setTimeout(resolve, 30));
-});
 
 /** The device the sheet shows. */
 const device = () => bound.core.model.device();
 
-/** The first element matching `selector`, or nothing. */
-const one = (selector) => document.querySelector(selector);
-
-/** Whether `element` takes room on the page. */
-function taken(element) {
-  if (!element?.isConnected) return false;
-  if (typeof element.checkVisibility === 'function' && !element.checkVisibility()) return false;
-  const box = element.getBoundingClientRect();
-  return box.width > 0 && box.height > 0;
-}
-
-/** Whether `element` is on the screen now (at least a part of it is in the window). */
-function onScreen(element) {
-  const box = element.getBoundingClientRect();
-  return box.bottom > 0 && box.right > 0 && box.top < innerHeight && box.left < innerWidth;
-}
-
 /** What a control key stands for in the shown device's model. */
-function controlOf(key) {
-  const dev = device();
-  if (dev?.volume && key === dev.volume.key) return { kind: 'volume' };
-  if (dev?.volume && key === dev.volume.mute) return { kind: 'mute' };
-  if (dev?.power && key === dev.power.key) return { kind: 'power' };
-  const found = [...(dev?.controls ?? []), ...(dev?.power?.toggles ?? []),
-    ...(dev?.power?.readouts ?? [])].find((control) => control.key === key);
-  return found ? { kind: found.kind, control: found } : null;
-}
+const controlOf = (name) => controlIn(device(), name);
 
 /** The element a target of the computer's side is, as the sheet draws it, or nothing. */
 function findComputer(target) {
@@ -120,56 +91,13 @@ function noteWords(note, control) {
   return text.startsWith(label) ? text.slice(label.length) : text;
 }
 
-/** A tap on `element`. */
-const tap = (element) => element.click();
-
-/** A key press on `element`, which a person has focused first. */
-function key(element, name) {
-  element.focus({ preventScroll: true });
-  element.dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true }));
-}
-
-/** Open the paper list under `opener` and choose the option whose value is `value`. A viewer who
- * may not write gets no list: the tap is all there is, and the core says why. */
-async function pick(opener, value) {
-  tap(opener);
-  await settle();
-  const option = one(`.plist .p-opt[data-value="${q(value)}"]`);
-  if (option) tap(option);
-  else if (!device().inert) throw new Error(`no option ${value}`);
-}
-
-/** Move a level to `raw` by arrow presses on its needle or scale until it stands there, each press
- * waiting for the sheet to show the one before. */
-async function toward(target, raw) {
-  const read = () => {
-    const element = find(target);
-    if (!element) throw new Error(`nothing to move for ${JSON.stringify(target)}`);
-    return Number(element.getAttribute('aria-valuenow'));
-  };
-  for (let n = 0; n < 60; n++) {
-    const at = read();
-    if (at === raw || Number.isNaN(at)) return;
-    key(find(target), raw > at ? 'ArrowRight' : 'ArrowLeft');
-    for (let wait = 0; wait < 40 && read() === at; wait++) {
-      await new Promise((resolve) => setTimeout(resolve, 25));
-    }
-    // A press that cannot move it (the cap) is a quiet stop: the check judges by what was sent.
-    if (read() === at) return;
-  }
-}
-
-/** Whether a switch is in the state `on` says. */
-const stands = (element, on) => element.getAttribute('aria-pressed') === String(on);
-
-/** Scroll to `target` and say whether it is drawn and in view; looked for again after the
- * scroll, which a section drawn again may have replaced. */
-async function seen(target) {
-  find(target)?.scrollIntoView({ block: 'center' });
-  await settle();
-  const element = find(target);
-  return Boolean(element) && taken(element) && onScreen(element);
-}
+const hands = createHands({
+  core: () => bound.core,
+  find,
+  deviceOf: device,
+  option: '.plist .p-opt',
+  ask: '.p-askbox',
+});
 
 /** Operate a target of the computer's side as a hand does. A cell is typed into (`value`) or
  * stepped (`step`); the type is chosen from its list; the volume is moved by the keys on its
@@ -185,18 +113,18 @@ async function operateComputer(target, change) {
   const element = find(target);
   if (!element) throw new Error(`nothing to operate for ${JSON.stringify(target)}`);
   if (target.computer === 'volume') {
-    if ('raw' in change) await toward(target, change.raw);
+    if ('raw' in change) await hands.toward(target, change.raw);
     else tap(one(change.step < 0 ? '#p-cdown' : '#p-cup'));
   } else if (target.computer === 'mute') {
     const muted = Boolean(core.computer.volumeOf(core.model.page())?.muted);
     if (!('on' in change) || muted !== change.on) tap(element);
   } else if (target.computer === 'bypass') {
-    if (!('on' in change) || element.getAttribute('aria-pressed') !== String(change.on)) tap(element);
+    flip(element, change);
   } else if (target.computer === 'mode') {
     const mode = change.mode ?? (change.on === false ? 'off' : 'eq');
     tap(one(`[data-act="c-mode"][data-mode="${q(mode)}"]`));
   } else if (target.computer === 'point' && target.param === 'type') {
-    await pick(element, change.value);
+    await hands.pick(element, change.value);
   } else if (target.computer === 'point') {
     element.focus({ preventScroll: true });
     if ('value' in change) {
@@ -213,60 +141,10 @@ async function operateComputer(target, change) {
 }
 
 export const driver = {
-  async reach(target) {
-    for (let attempt = 0; attempt < 4; attempt++) {
-      if (await seen(target)) return true;
-    }
-    return false;
-  },
+  reach: (target) => insist(() => inView(() => find(target))),
 
-  async operate(target, change = {}) {
-    if ('computer' in target) {
-      await operateComputer(target, change);
-      return;
-    }
-    const element = find(target);
-    if (!element) throw new Error(`nothing to operate for ${JSON.stringify(target)}`);
-    if ('control' in target) {
-      const kind = controlOf(target.control)?.kind;
-      if (kind === 'volume') {
-        if ('raw' in change) await toward(target, change.raw);
-        else tap(one(`[data-act="volume-${change.step < 0 ? 'down' : 'up'}"]`));
-      } else if (kind === 'mute') {
-        if (!('on' in change) || Boolean(device().volume.muted) !== change.on) tap(element);
-      } else if (kind === 'power') {
-        if (!('on' in change) || !stands(element, change.on)) tap(element);
-      } else if (kind === 'toggle') {
-        if (!('on' in change) || !stands(element, change.on)) tap(element);
-      } else if (kind === 'choice') {
-        if (element.dataset.act === 'choice-list') await pick(element, change.value);
-        else {
-          tap(one(`[data-act="choice"][data-key="${q(target.control)}"]`
-            + `[data-value="${q(change.value)}"]`) ?? element);
-        }
-      } else if (kind === 'slider') {
-        if ('raw' in change) await toward(target, change.raw);
-        else key(element, change.step < 0 ? 'ArrowLeft' : 'ArrowRight');
-      }
-    } else if ('band' in target) {
-      const step = change.step < 0 ? -1 : 1;
-      tap(one(`[data-act="band"][data-band="${q(target.band)}"][data-param="${q(target.param)}"]`
-        + `[data-step="${step}"]`));
-    } else if ('mode' in target) {
-      await pick(element, target.mode);
-    } else if ('loudness' in target) {
-      tap(one(`[data-act="loudness"][data-step="${change.step < 0 ? -1 : 1}"]`));
-    } else if ('slot' in target && change.save) {
-      const opener = one('[data-act="slot-save-list"]');
-      if (!opener) throw new Error('no word to save the bands');
-      await pick(opener, target.slot);
-      await settle();
-      tap(one('.p-askbox [data-answer="save"]'));
-    } else {
-      tap(element);
-    }
-    await settle();
-  },
+  operate: (target, change = {}) => ('computer' in target
+    ? operateComputer(target, change) : hands.operate(target, change)),
 
   shown(target) {
     const element = find(target);
@@ -304,14 +182,5 @@ export const driver = {
     return one('#p-title .p-sub')?.textContent.trim() || null;
   },
 
-  state() {
-    const core = bound.core;
-    return {
-      lost: Boolean(document.querySelector('#p-card .p-card')) || core.model.state() === 'lost',
-      waiting: core.model.state() === 'waiting',
-      resting: core.model.state() === 'resting',
-      toasts: [...document.querySelectorAll('#toasts .toast')]
-        .filter((box) => !box.dataset.leaving).map((box) => box.dataset.text),
-    };
-  },
+  state: () => stateOf(bound.core, Boolean(one('#p-card .p-card'))),
 };

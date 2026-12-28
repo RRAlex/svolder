@@ -46,6 +46,28 @@ await ok('a_change_starts_from_the_ask_while_it_is_shown_else_from_the_reading',
   assert.equal(baseOf(v(50, 70), view(null), -1), 50);
 });
 
+await ok('a_level_on_its_way_down_keeps_the_ask_and_is_the_step_a_change_starts_from', () => {
+  const mine = { raw: 60, at: 0, before: [80], acked: true, since: 5, until: 5 + LATE_MS };
+  const view = { asked: mine, now: ASK_MS * 3 };
+  // the reports of the way there, as the device says them, long after the answer
+  for (const raw of [79, 70, 61]) {
+    noteReading(view, raw, 60);
+    assert.equal(shownRaw(v(raw, 60), view), 60, `on the way at ${raw}`);
+    assert.equal(baseOf(v(raw, 60), view, 1), 60);
+    assert.equal(baseOf(v(raw, 60), view, -1), 60);
+  }
+  noteReading(view, 60, null);
+  assert.equal(shownRaw(v(60), view), 60);
+  // another hand takes it over: its level is the one shown, and gone on from
+  const taken = { asked: { ...mine, before: [80] }, now: 100 };
+  noteReading(taken, 70, 30);
+  assert.equal(shownRaw(v(70, 30), taken), 70);
+  assert.equal(baseOf(v(70, 30), taken, 1), 30, 'a raise goes from where it ends');
+  // a page that asked nothing shows the level it hears, and raises from where that ends
+  assert.equal(shownRaw(v(70, 30), { asked: null, now: 0 }), 70);
+  assert.equal(baseOf(v(70, 30), { asked: null, now: 0 }, 1), 30);
+});
+
 await ok('a_raise_never_starts_above_the_device_once_it_was_at_the_step_asked_or_answered_it', () => {
   const at = (a) => ({ asked: { at: 0, ...a }, now: 10 });
   // the device has read the 43 asked and is elsewhere since, before the write's answer
@@ -484,6 +506,9 @@ await ok('asker_a_climb_may_be_stopped_by_asking_its_level_and_another_hands_ste
   const r = askerRig(reading(50, { target: 70 }));
   r.asker.ask(50);
   assert.equal(r.sent.length, 1, 'the level during a glide is an ask');
+  const down = askerRig(reading(50, { target: 30 }));
+  down.asker.ask(50);
+  assert.equal(down.sent.length, 1, 'so is the level on its way down');
   const q = askerRig(reading(50));
   q.asker.ask(60);
   q.view.asked.acked = true;

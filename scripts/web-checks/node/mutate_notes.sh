@@ -1,35 +1,11 @@
 #!/usr/bin/env bash
 # SPDX-FileCopyrightText: 2026 the svolder authors
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Mutates copies of smoke-model.js and smoke-notes.js; notes.mjs (pointed at the copies) must fail
-# each time. Each list line: file|from|to; a line that ends in a backslash goes on at column 0.
-# Run by hand, slow: bash scripts/web-checks/node/mutate_notes.sh
-H=$(dirname "$(readlink -f "$0")")
-ROOT=$(dirname "$(dirname "$(dirname "$H")")")
-W=$ROOT/bins/svolderd/web/themes/ember
-mkdir -p "$ROOT/target/web-checks"
-D=$(mktemp -d "$ROOT/target/web-checks/mn-XXXX")
-cp "$H/look-values.mjs" "$D/"  # the harness imports it from beside itself
-web=../../../bins/svolderd/web/themes/ember
-sed -e "s|$web/smoke-model.js|$D/smoke-model.js|" \
-    -e "s|$web/smoke-notes.js|$D/smoke-notes.js|" "$H/notes.mjs" > "$D/notes.mjs"
-i=0; killed=0
-while IFS='|' read file from to; do
-  i=$((i+1))
-  cp "$W/smoke-model.js" "$D/smoke-model.js"; cp "$W/smoke-notes.js" "$D/smoke-notes.js"
-  python3 - "$D/$file" "$from" "$to" <<'PY'
-import sys
-s = open(sys.argv[1]).read()
-assert sys.argv[2] in s, sys.argv[2]
-open(sys.argv[1], 'w').write(s.replace(sys.argv[2], sys.argv[3], 1))
-PY
-  if node "$D/notes.mjs" >/dev/null 2>&1; then
-    echo "SURVIVED: $file: $from -> $to"
-  else
-    killed=$((killed+1))
-    echo "killed:   $file: $from -> $to"
-  fi
-done <<'LIST'
+# Mutates smoke-model.js and smoke-notes.js; notes.mjs must fail each time. Run by hand, slow:
+# bash scripts/web-checks/node/mutate_notes.sh
+# A line is `file|from|to`; a line that ends in a backslash goes on at column 0 (mutate_run.py says
+# the rules).
+exec python3 "$(dirname "$(readlink -f "$0")")/mutate_run.py" --label note --dir themes/ember --form filed --run notes <<'LIST'
 smoke-model.js|Math.exp(-(now - this.at) / TUNING.agitDecaySecs)|Math.exp(-(now - this.at) / 5)
 smoke-model.js|Math.exp(-(now - this.at) / TUNING.agitDecaySecs)|\
 Math.exp((now - this.at) / TUNING.agitDecaySecs)
@@ -39,7 +15,7 @@ smoke-model.js|amount >= this.best.amount|amount <= this.best.amount
 smoke-model.js|this.sum += amount;|this.sum = amount;
 smoke-model.js|if (!(amount > 0 && Number.isFinite(amount) && Number.isFinite(x)|\
 if (!(Number.isFinite(amount) && Number.isFinite(x)
-smoke-model.js|&& Number.isFinite(now))) return;|)) return;
+smoke-model.js|      && Number.isFinite(now))) return;|      )) return;
 smoke-model.js|if (last !== undefined && now - last < this.cooldown) return false;|\
 if (last !== undefined && now - last <= this.cooldown) return false;
 smoke-model.js|if (last !== undefined && now - last < this.cooldown) return false;|
@@ -160,5 +136,3 @@ smoke-model.js|settleSecs: 0.8,|settleSecs: 0,
 smoke-model.js|settleBelow: 0.25,|settleBelow: 50,
 smoke-model.js|agitStepMin: 1.5,|agitStepMin: 0.1,
 LIST
-echo "$killed of $i note mutations killed"
-rm -rf "$D"

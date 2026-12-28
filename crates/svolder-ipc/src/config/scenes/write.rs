@@ -10,15 +10,17 @@ use svolder_profiles::scene::DevicePart;
 use svolder_profiles::tone::preset::{CUSTOM, NameRefusal, Preset, checked_name, same_name};
 use toml_edit::{ArrayOfTables, DocumentMut, InlineTable, Item, Table, Value};
 
-use super::super::edit::{
-    blocks_mut, detached, edit_file, hand_on, prefix_of, push_block, set_key,
-};
-use super::super::presets::{band_array, filter_array};
-use super::super::{Config, ConfigError, missing, vanished};
+use super::super::edit::{Blocks, edit_file, rows, set_block_key};
+use super::super::presets::{band_array, filter_array, trimmed_name};
+use super::super::{Config, ConfigError};
 use super::Scene;
 
-/// The key the `[[scene]]` blocks sit under.
-const SCENE: &str = "scene";
+/// The `[[scene]]` blocks, found as [`Config::scene`] finds a scene.
+pub(super) const SCENES: Blocks = Blocks {
+    kind: "scene",
+    name_of: trimmed_name,
+    same: same_name,
+};
 
 impl Config {
     /// The scene named `name`, matching case and the blanks round it aside, or `None`.
@@ -40,7 +42,7 @@ impl Config {
             checked_new(doc, &scene.name, None)?;
             let mut table = Table::new();
             write_scene(&mut table, scene);
-            push_block(doc, SCENE, table)
+            SCENES.push(doc, table)
         })
     }
 
@@ -53,12 +55,9 @@ impl Config {
     pub fn update_scene(path: &Path, name: &str, scene: &Scene) -> Result<(), ConfigError> {
         let scene = &named_as_written(scene)?;
         edit_file(path, |doc| {
-            let (at, own) = named_scene(doc, name).ok_or_else(|| missing("scene", name))?;
+            let (at, own) = SCENES.named(doc, name)?;
             checked_new(doc, &scene.name, Some(&own))?;
-            let table = scenes_mut(doc)?
-                .get_mut(at)
-                .ok_or_else(|| vanished("scene", name))?;
-            write_scene(table, scene);
+            write_scene(SCENES.at_mut(doc, at, name)?, scene);
             Ok(())
         })
     }
@@ -68,13 +67,9 @@ impl Config {
     pub fn rename_scene(path: &Path, old: &str, new: &str) -> Result<(), ConfigError> {
         let new = written_name(new)?;
         edit_file(path, |doc| {
-            let (at, own) = named_scene(doc, old).ok_or_else(|| missing("scene", old))?;
+            let (at, own) = SCENES.named(doc, old)?;
             checked_new(doc, new, Some(&own))?;
-            let table = scenes_mut(doc)?
-                .get_mut(at)
-                .ok_or_else(|| vanished("scene", old))?;
-            let mut nothing = String::new();
-            set_key(table, &mut nothing, "name", Value::from(new));
+            set_block_key(SCENES.at_mut(doc, at, old)?, "name", new);
             Ok(())
         })
     }
@@ -84,52 +79,8 @@ impl Config {
     /// The comments written right above the block go with it, as a preset's do; comments a
     /// blank line sets apart from it are the file's. A name no block carries is refused.
     pub fn remove_scene(path: &Path, name: &str) -> Result<(), ConfigError> {
-        edit_file(path, |doc| {
-            let (at, _) = named_scene(doc, name).ok_or_else(|| missing("scene", name))?;
-            let taken = scenes_mut(doc)?.remove(at);
-            let carried = detached(prefix_of(&taken));
-            if !carried.is_empty() {
-                hand_on(doc, SCENE, at, carried)?;
-            }
-            Ok(())
-        })
+        edit_file(path, |doc| SCENES.remove(doc, name))
     }
-}
-
-/// What a scene writer refuses a name another scene already carries with.
-pub(super) fn scene_taken(name: &str) -> ConfigError {
-    ConfigError::Taken {
-        kind: "scene",
-        name: name.to_string(),
-    }
-}
-
-/// The `[[scene]]` block of `doc` that carries `name`: where it sits and its name as the file
-/// spells it, without the blanks round it.
-fn named_scene(doc: &DocumentMut, name: &str) -> Option<(usize, String)> {
-    doc.as_table()
-        .get(SCENE)?
-        .as_array_of_tables()?
-        .iter()
-        .enumerate()
-        .find_map(|(at, table)| {
-            let carried = table.get("name")?.as_str()?;
-            same_name(carried, name).then(|| (at, carried.trim().to_string()))
-        })
-}
-
-/// The names of the `[[scene]]` blocks of `doc`, without the blanks round them.
-fn scene_names(doc: &DocumentMut) -> Vec<String> {
-    doc.as_table()
-        .get(SCENE)
-        .and_then(Item::as_array_of_tables)
-        .map(|blocks| {
-            blocks
-                .iter()
-                .filter_map(|block| Some(block.get("name")?.as_str()?.trim().to_string()))
-                .collect()
-        })
-        .unwrap_or_default()
 }
 
 /// Refuse `name` for a `[[scene]]` block of `doc`, in a scene's words: a name that is blank, too
@@ -144,11 +95,12 @@ fn checked_new(doc: &DocumentMut, name: &str, renaming: Option<&str>) -> Result<
             name.to_string(),
         )));
     }
-    let taken = scene_names(doc)
+    let taken = SCENES
+        .names(doc)
         .into_iter()
         .find(|other| same_name(other, name) && !renaming.is_some_and(|old| same_name(other, old)));
     match taken {
-        Some(other) => Err(scene_taken(&other)),
+        Some(other) => Err(SCENES.taken(&other)),
         None => Ok(()),
     }
 }
@@ -166,21 +118,10 @@ fn named_as_written(scene: &Scene) -> Result<Scene, ConfigError> {
     })
 }
 
-/// The `[[scene]]` array of `doc`, for a writer that has already found a block in it.
-fn scenes_mut(doc: &mut DocumentMut) -> Result<&mut ArrayOfTables, ConfigError> {
-    blocks_mut(doc, SCENE)
-}
-
 /// Write the keys of a scene into `table`: `name` where it sits, then the computer's table and
 /// the device blocks, written again whole.
 fn write_scene(table: &mut Table, scene: &Scene) {
-    let mut nothing = String::new();
-    set_key(
-        table,
-        &mut nothing,
-        "name",
-        Value::from(scene.name.as_str()),
-    );
+    set_block_key(table, "name", scene.name.as_str());
     table.remove("computer");
     table.remove("device");
     if let Some(part) = &scene.computer {
@@ -320,16 +261,10 @@ fn tone_table(tone: &Preset) -> Table {
 
 /// Settings as an array of `{ key, step }` entries, one per line, in the given order.
 fn settings_array(settings: &[(String, i64)]) -> Value {
-    let mut array = toml_edit::Array::new();
-    for (key, step) in settings {
-        let mut inline = InlineTable::new();
-        inline.insert("key", Value::from(key.as_str()));
-        inline.insert("step", Value::from(*step));
-        let mut value = Value::InlineTable(inline);
-        value.decor_mut().set_prefix("\n  ");
-        array.push_formatted(value);
-    }
-    array.set_trailing_comma(true);
-    array.set_trailing("\n");
-    Value::Array(array)
+    rows(settings.iter().map(|(key, step)| {
+        InlineTable::from_iter([
+            ("key", Value::from(key.as_str())),
+            ("step", Value::from(*step)),
+        ])
+    }))
 }

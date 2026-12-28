@@ -37,57 +37,17 @@
 //   forceStepDown() -> bool             step the budget down as slow draws would (the wet road goes first)
 //   curveAt(x) -> y                     the y of the curve drawn now at an x in CSS px, null while none
 
+import {
+  choose, controlIn, createHands, flip, insist, inView, one, q, settle, stateOf, stepTo, tap, typeIn,
+} from '../../core/driver-hands.js';
+
 /** The core, the mounted scene and the page's `view`, `null` until Night drive is mounted
  * (nightdrive.js and scene-wire.js fill them). They are the driver's and the checks' alone: Night
  * drive's own code reads the mount's scope. */
 export const bound = { core: null, scene: null, view: null };
 
-/** The attribute-selector form of `text`. */
-const q = (text) => CSS.escape(String(text));
-
-/** The next frame, and a moment for the handlers a tap starts to run. */
-const settle = () => new Promise((resolve) => {
-  requestAnimationFrame(() => setTimeout(resolve, 30));
-});
-
-/** The first element matching `selector`, or nothing. */
-const one = (selector) => document.querySelector(selector);
-
-/** Whether `element` takes room on the page. */
-function taken(element) {
-  if (!element?.isConnected) return false;
-  if (typeof element.checkVisibility === 'function' && !element.checkVisibility()) return false;
-  const box = element.getBoundingClientRect();
-  return box.width > 0 && box.height > 0;
-}
-
-/** Whether `element` is inside the box of the scrolling table it is in (a row under the header or past the edge is
- * not seen), or is in none. */
-function unclipped(element) {
-  const box = element.closest('.nd-pscroll');
-  if (!box) return true;
-  const inside = element.getBoundingClientRect();
-  const frame = box.getBoundingClientRect();
-  const head = box.querySelector('thead')?.getBoundingClientRect().height ?? 0;
-  return inside.top >= frame.top + head - 1 && inside.bottom <= frame.bottom + 1;
-}
-
-/** Whether `element` is on the screen now (at least a part of it is in the window). */
-function onScreen(element) {
-  const box = element.getBoundingClientRect();
-  return box.bottom > 0 && box.right > 0 && box.top < innerHeight && box.left < innerWidth;
-}
-
 /** What a control key stands for in the shown device's model. */
-function controlOf(key) {
-  const dev = bound.core.model.device();
-  if (dev?.volume && key === dev.volume.key) return { kind: 'volume' };
-  if (dev?.volume && key === dev.volume.mute) return { kind: 'mute' };
-  if (dev?.power && key === dev.power.key) return { kind: 'power' };
-  const found = [...(dev?.controls ?? []), ...(dev?.power?.toggles ?? []),
-    ...(dev?.power?.readouts ?? [])].find((control) => control.key === key);
-  return found ? { kind: found.kind, control: found, power: dev.power?.toggles?.includes(found) } : null;
-}
+const controlOf = (name) => controlIn(bound.core.model.device(), name);
 
 /** Whether `target` is drawn on the dash (the sheet shut) rather than on the sheet. */
 function onDash(target) {
@@ -158,24 +118,18 @@ function find(target) {
   return null;
 }
 
-/** A tap on `element`. */
-const tap = (element) => element.click();
+/** A tap on the dash's `+` or `−`, which is the volume of the side shown. */
+const louder = (up) => tap(one(`#nd-dash [data-act="volume-${up ? 'up' : 'down'}"]`));
 
-/** A key press on `element`, which a person has focused first. */
-function key(element, name) {
-  element.focus({ preventScroll: true });
-  element.dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true }));
-}
-
-/** Open the list under `opener` and choose the option whose value is `value`. A viewer who may not
- * write gets no list: the tap is all there is, and the core says why. */
-async function pick(opener, value) {
-  tap(opener);
-  await settle();
-  const option = one(`.nd-list .nd-opt[data-value="${q(value)}"]`);
-  if (option) tap(option);
-  else if (!bound.core.model.device().inert) throw new Error(`no option ${value}`);
-}
+const hands = createHands({
+  core: () => bound.core,
+  find,
+  deviceOf: () => bound.core.model.device(),
+  option: '.nd-list .nd-opt',
+  ask: '.nd-askbox',
+  louder,
+  volumeTo: (raw) => stepTo(() => bound.core.model.device()?.volume?.raw, raw, louder),
+});
 
 /** Whether the sheet stands open. */
 const sheetOpen = () => Boolean(one('#nd-dialog'));
@@ -188,46 +142,6 @@ async function sheetFor(target) {
   await settle();
   await settle();
 }
-
-/** Put the sheet right for `target`, scroll to it and say whether it is drawn and in view; looked for
- * again after the scroll, which a section drawn again may have replaced. */
-async function seen(target) {
-  await sheetFor(target);
-  find(target)?.scrollIntoView({ block: 'center' });
-  await settle();
-  const element = find(target);
-  return Boolean(element) && taken(element) && onScreen(element) && unclipped(element);
-}
-
-/** Step the volume to `raw` by taps on its keys, each waiting for the model to show the one before. */
-async function volumeTo(raw) {
-  const read = () => bound.core.model.device()?.volume?.raw;
-  for (let n = 0; n < 80; n++) {
-    const at = read();
-    if (at === raw || typeof at !== 'number') return;
-    tap(one(`#nd-dash [data-act="volume-${raw > at ? 'up' : 'down'}"]`));
-    for (let wait = 0; wait < 40 && read() === at; wait++) {
-      await new Promise((resolve) => setTimeout(resolve, 25));
-    }
-    // a step that cannot move it (the cap) is a quiet stop: the check judges by what was sent
-    if (read() === at) return;
-  }
-}
-
-/** Move a scale to `raw` by arrow presses until it stands there, each waiting for the page to show the one before. */
-async function scaleTo(target, raw) {
-  const read = () => Number(find(target)?.getAttribute('aria-valuenow'));
-  for (let n = 0; n < 60; n++) {
-    const at = read();
-    if (at === raw || Number.isNaN(at)) return;
-    key(find(target), raw > at ? 'ArrowRight' : 'ArrowLeft');
-    await settle();
-    if (read() === at) return;
-  }
-}
-
-/** Whether a switch is in the state `on` says. */
-const stands = (element, on) => element.getAttribute('aria-pressed') === String(on);
 
 /** The volume's words as the daemon writes them, from the figures' reading (`minus 23.5 dB`). */
 const volumeWords = (aria) => aria.replace(/^minus /, '−');
@@ -247,27 +161,17 @@ async function operateComputer(target, change) {
   const element = find(target);
   if (!element) throw new Error(`nothing to operate for ${JSON.stringify(target)}`);
   if (computer === 'volume') {
-    if ('raw' in change) {
-      for (let n = 0; n < 120 && computerPct() !== null && computerPct() !== change.raw; n++) {
-        const before = computerPct();
-        tap(one(`#nd-dash [data-act="volume-${change.raw > before ? 'up' : 'down'}"]`));
-        for (let wait = 0; wait < 40 && computerPct() === before; wait++) {
-          await new Promise((resolve) => setTimeout(resolve, 50));
-        }
-      }
-    } else tap(one(`#nd-dash [data-act="volume-${change.step < 0 ? 'down' : 'up'}"]`));
+    if ('raw' in change) await stepTo(computerPct, change.raw, louder);
+    else louder(!(change.step < 0));
   } else if (computer === 'mute' || computer === 'bypass') {
-    if (!('on' in change) || !stands(element, change.on)) tap(element);
+    flip(element, change);
   } else if (computer === 'mode') {
     tap(one(`#nd-mode [data-mode="${'on' in change && !change.on ? 'off' : 'eq'}"]`));
   } else if (computer === 'point' && element.matches('select')) {
-    element.value = change.value;
-    element.dispatchEvent(new Event('change', { bubbles: true }));
+    choose(element, change.value);
   } else if (computer === 'point') {
     if (!('value' in change)) throw new Error('a point is changed by typing a value');
-    element.focus({ preventScroll: true });
-    element.value = change.value;
-    element.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    typeIn(element, change.value);
   } else tap(element);
   await settle();
 }
@@ -291,58 +195,13 @@ function shownComputer(target, element) {
 
 /** The test driver. */
 export const driver = {
-  async reach(target) {
-    for (let attempt = 0; attempt < 5; attempt++) {
-      if (await seen(target)) return true;
-    }
-    return false;
-  },
+  reach: (target) => insist(async () => {
+    await sheetFor(target);
+    return inView(() => find(target), '.nd-pscroll');
+  }),
 
-  async operate(target, change = {}) {
-    if (typeof target === 'object' && 'computer' in target) {
-      await operateComputer(target, change);
-      return;
-    }
-    const element = find(target);
-    if (!element) throw new Error(`nothing to operate for ${JSON.stringify(target)}`);
-    if (typeof target === 'object' && 'control' in target) {
-      const dev = bound.core.model.device();
-      const kind = controlOf(target.control)?.kind;
-      if (kind === 'volume') {
-        if ('raw' in change) await volumeTo(change.raw);
-        else tap(one(`#nd-dash [data-act="volume-${change.step < 0 ? 'down' : 'up'}"]`));
-      } else if (kind === 'mute') {
-        if (!('on' in change) || Boolean(dev.volume.muted) !== change.on) tap(element);
-      } else if (kind === 'power' || kind === 'toggle') {
-        if (!('on' in change) || !stands(element, change.on)) tap(element);
-      } else if (kind === 'choice') {
-        if (element.dataset.list || element.dataset.act === 'choice-list') await pick(element, change.value);
-        else {
-          const chips = `[data-act="${element.dataset.act}"]`
-            + (element.dataset.act === 'choice' ? `[data-key="${q(target.control)}"]` : '');
-          tap(one(`${chips}[data-value="${q(change.value)}"]`) ?? element);
-        }
-      } else if (kind === 'slider') {
-        if ('raw' in change) await scaleTo(target, change.raw);
-        else key(element, change.step < 0 ? 'ArrowLeft' : 'ArrowRight');
-      }
-    } else if (typeof target === 'object' && 'band' in target) {
-      const step = change.step < 0 ? -1 : 1;
-      tap(one(`[data-act="band"][data-band="${q(target.band)}"][data-param="${q(target.param)}"]`
-        + `[data-step="${step}"]`));
-    } else if (typeof target === 'object' && 'loudness' in target) {
-      tap(one(`[data-act="loudness"][data-step="${change.step < 0 ? -1 : 1}"]`));
-    } else if (typeof target === 'object' && 'slot' in target && change.save) {
-      const opener = one('[data-act="slot-save-list"]');
-      if (!opener) throw new Error('no word to save the bands');
-      await pick(opener, target.slot);
-      await settle();
-      tap(one('.nd-askbox [data-answer="save"]'));
-    } else {
-      tap(element);
-    }
-    await settle();
-  },
+  operate: (target, change = {}) => (typeof target === 'object' && 'computer' in target
+    ? operateComputer(target, change) : hands.operate(target, change)),
 
   shown(target) {
     const element = find(target);
@@ -377,16 +236,7 @@ export const driver = {
     return one('.nd-left')?.textContent.trim() || null;
   },
 
-  state() {
-    const core = bound.core;
-    return {
-      lost: Boolean(one('#nd-card')) || one('#nightdrive')?.dataset.mood === 'lost' || core.model.state() === 'lost',
-      waiting: core.model.state() === 'waiting',
-      resting: core.model.state() === 'resting',
-      toasts: [...document.querySelectorAll('#toasts .toast')]
-        .filter((box) => !box.dataset.leaving).map((box) => box.dataset.text),
-    };
-  },
+  state: () => stateOf(bound.core, Boolean(one('#nd-card')) || one('#nightdrive')?.dataset.mood === 'lost'),
 
   perf() {
     const scene = bound.scene;

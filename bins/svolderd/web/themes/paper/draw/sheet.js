@@ -11,7 +11,7 @@ import { meters, metersInPlace, power } from './amp.js';
 import { controls } from './controls.js';
 import { computerPresets, computerTone, showing } from './computer.js';
 import { card, device } from './device.js';
-import { esc } from './esc.js';
+import { esc } from '../../../core/html.js';
 import { notes } from './notes.js';
 import { playing } from './playing.js';
 import { onComputer } from './side.js';

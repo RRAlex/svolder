@@ -6,18 +6,7 @@
 
 use super::devices::off_loop;
 use super::*;
-use crate::commands::adapters::{self as survey, Survey};
-
-/// Wait for the survey on `rx`, while one is in flight; the `select!` arm reading this is
-/// guarded to never poll it with none.
-pub(super) async fn recv(
-    rx: &mut Option<tokio::sync::oneshot::Receiver<Result<Survey, String>>>,
-) -> Option<Result<Survey, String>> {
-    match rx {
-        Some(receiver) => receiver.await.ok(),
-        None => std::future::pending().await,
-    }
-}
+use crate::commands::adapters as survey;
 
 /// Start the scan the open list waits for: every adapter listens at once for
 /// [`survey::WINDOW`], in a task of its own, so the loop goes on drawing and reading keys. The

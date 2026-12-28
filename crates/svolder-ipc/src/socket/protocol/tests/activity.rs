@@ -17,7 +17,9 @@ fn server(open: u32, hour: u32, day: u32, counted_secs: u64, capped: bool) -> Se
 #[test]
 fn a_version_reply_without_activity_decodes_to_none_and_one_with_it_round_trips() {
     let old = r#"{"result":"version","version":"0.37.1"}"#;
-    let Response::Version { activity, .. } = serde_json::from_str(old).expect("decodes") else {
+    let Response::Version(VersionInfo { activity, .. }) =
+        serde_json::from_str(old).expect("decodes")
+    else {
         panic!("a version answer");
     };
     assert_eq!(activity, None);
@@ -26,44 +28,23 @@ fn a_version_reply_without_activity_decodes_to_none_and_one_with_it_round_trips(
         mcp: Some(server(2, 3, 5, 86_400, false)),
         web: None,
     };
-    let line = serde_json::to_string(&Response::Version {
+    let line = serde_json::to_string(&Response::Version(VersionInfo {
         version: "0.37.2".into(),
-        mqtt: None,
-        mcp: None,
-        config: None,
-        log: None,
-        mcp_token: None,
-        web: None,
-        web_token: None,
-        features: Vec::new(),
-        config_changed: false,
-        config_missing: false,
-        adapter: None,
-        adapter_pinned: false,
         activity: Some(sent),
-    })
+        ..VersionInfo::default()
+    }))
     .unwrap();
-    let Response::Version { activity, .. } = serde_json::from_str(&line).expect("decodes") else {
+    let Response::Version(VersionInfo { activity, .. }) =
+        serde_json::from_str(&line).expect("decodes")
+    else {
         panic!("a version answer");
     };
     assert_eq!(activity, Some(sent));
 
-    let none = serde_json::to_string(&Response::Version {
+    let none = serde_json::to_string(&Response::Version(VersionInfo {
         version: "0.37.2".into(),
-        mqtt: None,
-        mcp: None,
-        config: None,
-        log: None,
-        mcp_token: None,
-        web: None,
-        web_token: None,
-        features: Vec::new(),
-        config_changed: false,
-        config_missing: false,
-        adapter: None,
-        adapter_pinned: false,
-        activity: None,
-    })
+        ..VersionInfo::default()
+    }))
     .unwrap();
     assert!(!none.contains("activity"), "{none}");
 }

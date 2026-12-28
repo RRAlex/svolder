@@ -34,6 +34,9 @@ $(DEV_TARGETS): export COMPILER_PATH := $(LLD_CP)
 endif
 NEXTEST_ON := $(if $(CI),,$(if $(filter 1,$(NEXTEST)),$(shell $(CARGO) nextest --version \
   >/dev/null 2>&1 && echo yes)))
+# The web and MCP settings of the caller's environment, which a test run must not see.
+UNSET_SERVERS = -u SVOLDER_MCP_TOKEN -u SVOLDER_WEB_TOKEN -u SVOLDER_WEB_ENABLED \
+  -u SVOLDER_MCP_ENABLED -u SVOLDER_WEB_LISTEN -u SVOLDER_MCP_LISTEN -u SVOLDER_WEB_URL
 TEST_RUN = $(if $(NEXTEST_ON),$(CARGO) nextest run,$(CARGO) test)
 NEXTEST_MISSING = $(if $(and $(filter 1,$(NEXTEST)),$(if $(NEXTEST_ON),,x)),echo 'make test: \
   NEXTEST=1 but cargo-nextest is not available (or CI is set); running cargo test';)
@@ -143,8 +146,7 @@ tui-harness: deps-build ## The real TUI in a pty: start-up, keys, mouse, resize,
 	@$(CARGO) build --workspace
 	@. scripts/tmp-base.sh; scratch=$$(svtmp_dir svh) || exit 1; \
 	trap 'rm -rf "$$scratch"' EXIT; \
-	env -u SVOLDER_MCP_TOKEN -u SVOLDER_WEB_TOKEN -u SVOLDER_WEB_ENABLED -u SVOLDER_MCP_ENABLED \
-	  -u SVOLDER_WEB_LISTEN -u SVOLDER_MCP_LISTEN -u SVOLDER_WEB_URL -u SVOLDER_MQTT_ENABLED \
+	env $(UNSET_SERVERS) -u SVOLDER_MQTT_ENABLED \
 	  -u SVOLDER_MQTT_HOST -u SVOLDER_MQTT_PORT -u SVOLDER_MQTT_USERNAME -u SVOLDER_MQTT_PASSWORD \
 	  TMPDIR="$$scratch" \
 	  SVOLDER_AUTOEQ_URL=http://127.0.0.1:9/ SVOLDER_SPEAKERS_URL=http://127.0.0.1:9/ SVOLDER_TEST_PREBUILT=1 \
@@ -317,9 +319,11 @@ release-tree:
 	$(IN_BUILD) $(BUILD_IMAGE) packaging/third-party-licenses.sh
 
 # Its own target directory keeps the musl build apart from the host's and each architecture's apart.
+# CARGO_PROFILE_RELEASE_TRIM_PATHS keeps the container's source, registry and build folders out of
+# the binaries. It is set here and not in Cargo.toml, which Cargo 1.93, the minimum, would reject.
 #: ARCH=x86_64|aarch64   the architecture (default x86_64); aarch64 goes into target/dist/aarch64
 static: build-image ## Static svolder, svolderd, svolder-sim into target/dist
-	$(IN_BUILD) $(STATIC_ENV) $(BUILD_IMAGE) cargo auditable build --release --locked --target $(STATIC_TARGET) --target-dir $(STATIC_DIR) \
+	$(IN_BUILD) $(STATIC_ENV) -e CARGO_PROFILE_RELEASE_TRIM_PATHS=object $(BUILD_IMAGE) cargo auditable build --release --locked --target $(STATIC_TARGET) --target-dir $(STATIC_DIR) \
 	  -p svolder -p svolderd -p svolder-sim -p svolder-tube-so # each arch's plugin .so is built, for tube-plugin-check
 	mkdir -p $(STATIC_OUT)
 	install -m755 $(addprefix $(STATIC_DIR)/$(STATIC_TARGET)/release/,svolder svolderd svolder-sim) $(STATIC_OUT)/
@@ -485,8 +489,7 @@ test: deps-build ## Run all tests
 	trap 'rm -rf "$$scratch"' EXIT; \
 	mkdir "$$scratch/t" || exit 1; \
 	$(NEXTEST_MISSING) \
-	env -u SVOLDER_MCP_TOKEN -u SVOLDER_WEB_TOKEN -u SVOLDER_WEB_ENABLED -u SVOLDER_MCP_ENABLED \
-	  -u SVOLDER_WEB_LISTEN -u SVOLDER_MCP_LISTEN -u SVOLDER_WEB_URL TMPDIR="$$scratch/t" \
+	env $(UNSET_SERVERS) TMPDIR="$$scratch/t" \
 	  XDG_CONFIG_HOME="$$scratch/config" \
 	  XDG_STATE_HOME="$$scratch/state" \
 	  XDG_DATA_HOME="$$scratch/data" XDG_CACHE_HOME="$$scratch/cache" SVOLDER_WIREPLUMBER="$$scratch/no-wireplumber" \

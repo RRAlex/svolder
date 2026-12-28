@@ -3,12 +3,13 @@
 
 use std::sync::Arc;
 
-use svolder_ipc::config::{WebConfig, WebGuest};
+use svolder_ipc::config::WebConfig;
 
 use crate::fleet::Unavailable;
+use crate::web::test_support::relay::Relay;
 use crate::web::test_support::{
-    Code, call, events_until, fake_daemon, fake_daemon_fleet, fake_daemon_playing, get, open,
-    page_model, web, web_with,
+    Code, call, closed_page, events_until, fake_daemon, fake_daemon_fleet, fake_daemon_playing,
+    get, guest_page, open, page_model, read_only_page, signed_in, web,
 };
 use tower::ServiceExt;
 
@@ -104,26 +105,11 @@ async fn an_unknown_device_is_not_found() {
 #[tokio::test]
 async fn the_api_needs_a_sign_in_or_a_guest() {
     let device = fake_daemon("gungnir2-v2", "dac").await;
-    let closed = web_with(
-        WebConfig {
-            enabled: true,
-            ..WebConfig::default()
-        },
-        Arc::clone(&device.fleet),
-        Some("a-test-token-0123456789abcdefghijklmn"),
-    );
+    let closed = closed_page(Arc::clone(&device.fleet));
     let refused = call(&closed, get("/api/v1/devices/dac/model")).await;
     assert_eq!(refused.status, Code::UNAUTHORIZED);
     assert_eq!(refused.body, "");
-    let guests = web_with(
-        WebConfig {
-            enabled: true,
-            guest: WebGuest::Read,
-            ..WebConfig::default()
-        },
-        Arc::clone(&device.fleet),
-        Some("a-test-token-0123456789abcdefghijklmn"),
-    );
+    let guests = guest_page(Arc::clone(&device.fleet));
     let read = call(&guests, get("/api/v1/devices/dac/model")).await;
     assert_eq!(read.status, Code::OK);
     let said: serde_json::Value = serde_json::from_str(&read.body).unwrap();
@@ -187,25 +173,13 @@ async fn only_a_signed_in_viewer_with_writes_on_sees_live_controls() {
     )
     .await;
     assert_eq!(inert(live), false);
-    let read_only = WebConfig {
-        writes: false,
-        ..open()
-    };
     let shut = call(
-        &web(read_only, Arc::clone(&device.fleet)),
+        &read_only_page(Arc::clone(&device.fleet)),
         get("/api/v1/devices/dac/model"),
     )
     .await;
     assert_eq!(inert(shut), true);
-    let guests = web_with(
-        WebConfig {
-            enabled: true,
-            guest: WebGuest::Read,
-            ..WebConfig::default()
-        },
-        Arc::clone(&device.fleet),
-        Some("a-test-token-0123456789abcdefghijklmn"),
-    );
+    let guests = guest_page(Arc::clone(&device.fleet));
     let page = call(&guests, get("/")).await;
     let model = page_model(&page.body);
     assert_eq!(model["device"]["inert"], true, "{model}");
@@ -334,25 +308,13 @@ async fn the_tone_controls_are_inert_for_a_viewer_who_may_not_write() {
     )
     .await;
     assert_eq!(tone(&live.body), ([3, 4, 5], false.into()));
-    let read_only = WebConfig {
-        writes: false,
-        ..open()
-    };
     let inert = call(
-        &web(read_only, Arc::clone(&dac.fleet)),
+        &read_only_page(Arc::clone(&dac.fleet)),
         get("/api/v1/devices/dac/model"),
     )
     .await;
     assert_eq!(tone(&inert.body), ([3, 4, 5], true.into()));
-    let guests = web_with(
-        WebConfig {
-            enabled: true,
-            guest: WebGuest::Read,
-            ..WebConfig::default()
-        },
-        Arc::clone(&dac.fleet),
-        Some("a-test-token-0123456789abcdefghijklmn"),
-    );
+    let guests = guest_page(Arc::clone(&dac.fleet));
     let guest = call(&guests, get("/api/v1/devices/dac/model")).await;
     assert_eq!(tone(&guest.body), ([3, 4, 5], true.into()));
     dac.stop().await;
@@ -364,22 +326,8 @@ async fn the_tone_controls_are_inert_for_a_viewer_who_may_not_write() {
 #[tokio::test]
 async fn a_reader_reads_what_the_read_only_devices_popup_needs() {
     let dac = fake_daemon("gungnir2-v2", "dac").await;
-    let guests = web_with(
-        WebConfig {
-            enabled: true,
-            guest: WebGuest::Read,
-            ..WebConfig::default()
-        },
-        Arc::clone(&dac.fleet),
-        Some("a-test-token-0123456789abcdefghijklmn"),
-    );
-    let writes_off = web(
-        WebConfig {
-            writes: false,
-            ..open()
-        },
-        Arc::clone(&dac.fleet),
-    );
+    let guests = guest_page(Arc::clone(&dac.fleet));
+    let writes_off = read_only_page(Arc::clone(&dac.fleet));
     for (who, web, unit_shown) in [("guest", &guests, false), ("writes off", &writes_off, true)] {
         let fleet = call(web, get("/api/v1/fleet")).await;
         assert_eq!(fleet.status, Code::OK, "{who}: {}", fleet.body);
@@ -515,24 +463,8 @@ async fn the_series_route_serves_the_ids_it_knows_and_names_the_rest() {
 #[tokio::test]
 async fn the_series_route_is_open_to_a_reader() {
     let dac = fake_daemon("gungnir2-v2", "dac").await;
-    let token = "a-test-token-0123456789abcdefghijklmn";
-    let guests = web_with(
-        WebConfig {
-            enabled: true,
-            guest: WebGuest::Read,
-            ..WebConfig::default()
-        },
-        Arc::clone(&dac.fleet),
-        Some(token),
-    );
-    let closed = web_with(
-        WebConfig {
-            enabled: true,
-            ..WebConfig::default()
-        },
-        Arc::clone(&dac.fleet),
-        Some(token),
-    );
+    let guests = guest_page(Arc::clone(&dac.fleet));
+    let closed = closed_page(Arc::clone(&dac.fleet));
     for path in [
         "/api/v1/devices/dac/series?ids=signal",
         "/api/v1/devices/dac/strip",
@@ -594,67 +526,16 @@ async fn the_series_route_answers_each_id_once_and_caps_their_number() {
     dac.stop().await;
 }
 
-/// A fleet over a daemon whose devices are all removed just before it answers a `readings`
-/// request: what a route meets when a device goes between its own look-up and the daemon's.
-struct Vanishing {
-    inner: Arc<dyn crate::fleet::Fleet>,
-    daemon: Arc<crate::handler::Daemon>,
-}
-
-#[async_trait::async_trait]
-impl crate::fleet::Fleet for Vanishing {
-    fn resolve(&self, selector: Option<&str>) -> Result<svolder_ipc::DeviceInfo, String> {
-        self.inner.resolve(selector)
-    }
-
-    async fn request(&self, request: svolder_ipc::Request) -> svolder_ipc::Response {
-        if matches!(request, svolder_ipc::Request::Readings { .. }) {
-            self.daemon.reconcile(&svolder_ipc::Config::default()).await;
-        }
-        self.inner.request(request).await
-    }
-
-    async fn recall(
-        &self,
-        device: &svolder_ipc::DeviceInfo,
-        name: &str,
-        fitting: Vec<svolder_profiles::tone::preset::Preset>,
-    ) -> Result<(crate::recall::Recalled, svolder_ipc::Response), String> {
-        self.inner.recall(device, name, fitting).await
-    }
-
-    async fn glide(
-        &self,
-        device: &svolder_ipc::DeviceInfo,
-        key: &str,
-        raw: i64,
-    ) -> crate::writer::Glided {
-        self.inner.glide(device, key, raw).await
-    }
-
-    fn profile(&self, device: &svolder_ipc::DeviceInfo) -> Option<svolder_profiles::Profile> {
-        self.inner.profile(device)
-    }
-
-    fn watch(&self, device: &svolder_ipc::DeviceInfo) -> Option<crate::fleet::Watched> {
-        self.inner.watch(device)
-    }
-
-    fn config(&self) -> Result<Arc<svolder_ipc::Config>, String> {
-        self.inner.config()
-    }
-}
-
 /// A device removed between the route's look-up and the daemon's answer is a 404 in the
 /// daemon's words, as a device that was never there is: not a failure of the server.
 #[tokio::test]
 async fn a_device_removed_mid_request_is_a_404_on_the_series_route() {
     let dac = fake_daemon("gungnir2-v2", "dac").await;
-    let fleet = Arc::new(Vanishing {
-        inner: Arc::clone(&dac.fleet),
-        daemon: Arc::clone(&dac.daemon),
-    });
-    let web = web(open(), fleet);
+    let fleet = Relay {
+        vanishing: Some(Arc::clone(&dac.daemon)),
+        ..Relay::over(&dac)
+    };
+    let web = web(open(), Arc::new(fleet));
     let reply = call(&web, get("/api/v1/devices/dac/series?ids=signal")).await;
     assert_eq!(reply.status, Code::NOT_FOUND, "{}", reply.body);
     let said: serde_json::Value = serde_json::from_str(&reply.body).unwrap();
@@ -667,33 +548,13 @@ async fn a_device_removed_mid_request_is_a_404_on_the_series_route() {
 /// signed-in viewer may still name one by the id.
 #[tokio::test]
 async fn a_guest_cannot_find_a_devices_unit_id() {
-    const TOKEN: &str = "a-test-token-0123456789abcdefghijklmn";
     let device = fake_daemon_fleet(&[
         ("gungnir2-v2", "dac", "0102030405060708"),
         ("vidar2", "amp", "f1f2f3f4f5f6f7f8"),
     ])
     .await;
-    let web = web_with(
-        WebConfig {
-            enabled: true,
-            guest: WebGuest::Read,
-            ..WebConfig::default()
-        },
-        Arc::clone(&device.fleet),
-        Some(TOKEN),
-    );
-    let cookie = format!(
-        "{}={}",
-        crate::web::auth::cookie_name(8738),
-        crate::web::auth::mint(TOKEN, crate::web::auth::now_secs())
-    );
-    let signed = |path: &str| {
-        let mut request = get(path);
-        request
-            .headers_mut()
-            .insert("cookie", cookie.parse().unwrap());
-        request
-    };
+    let web = guest_page(Arc::clone(&device.fleet));
+    let signed = |path: &str| signed_in(get(path));
     for path in [
         "/api/v1/devices/{}/model",
         "/api/v1/devices/{}/strip",
@@ -749,29 +610,13 @@ async fn a_guest_cannot_find_a_devices_unit_id() {
 /// nothing for a guest, in the presets listed or elsewhere.
 #[tokio::test]
 async fn a_guest_cannot_find_a_unit_id_through_the_computers_presets() {
-    const TOKEN: &str = "a-test-token-0123456789abcdefghijklmn";
     let device = fake_daemon_playing("gungnir2-v2", "amp").await;
-    let web = web_with(
-        WebConfig {
-            enabled: true,
-            guest: WebGuest::Read,
-            ..WebConfig::default()
-        },
-        Arc::clone(&device.fleet),
-        Some(TOKEN),
-    );
-    let cookie = format!(
-        "{}={}",
-        crate::web::auth::cookie_name(8738),
-        crate::web::auth::mint(TOKEN, crate::web::auth::now_secs())
-    );
+    let web = guest_page(Arc::clone(&device.fleet));
     let presets = async |path: &str, signed: bool| {
-        let mut request = get(path);
-        if signed {
-            request
-                .headers_mut()
-                .insert("cookie", cookie.parse().unwrap());
-        }
+        let request = match signed {
+            true => signed_in(get(path)),
+            false => get(path),
+        };
         let reply = call(&web, request).await;
         assert_eq!(reply.status, Code::OK, "{path}: {}", reply.body);
         serde_json::from_str::<serde_json::Value>(&reply.body).unwrap()["computer"]["presets"]

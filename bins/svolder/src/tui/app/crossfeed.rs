@@ -17,7 +17,7 @@ use crossterm::event::KeyCode;
 use svolder_host::eq::crossfeed::{CrossfeedView, ModelView, Range};
 use svolder_ipc::HostEqOp;
 
-use super::{App, Intent, Ld, Screen, Space, ToneRow};
+use super::{App, Intent, Ld, Screen, Space, ToneRow, cycled_from};
 
 /// The most characters the edit line takes.
 const LINE_MAX: usize = 10;
@@ -106,7 +106,7 @@ pub struct XfLine {
 }
 
 /// A number's text: the comma a keypad sends is a decimal point.
-fn number(text: &str) -> Option<f64> {
+pub(crate) fn number(text: &str) -> Option<f64> {
     text.trim()
         .replace(',', ".")
         .parse::<f64>()
@@ -163,15 +163,7 @@ impl App {
         if !self.crossfeed_shown() {
             return;
         }
-        let from = self.cursor_id();
-        if self.screen == Screen::Device {
-            self.frame_flags.pane_changed |= self.pane != super::Pane::Tone;
-            self.pane = super::Pane::Tone;
-        }
-        self.tone.xf_line = None;
-        self.tone.plays = None;
-        self.tone.row = ToneRow::Crossfeed(row);
-        self.cursor_moved(from);
+        self.focus_stage_row(ToneRow::Crossfeed(row));
     }
 
     /// A click on `row` of the section (`step` 0: it is focused, and a double-click on a value
@@ -257,17 +249,11 @@ impl App {
         let (Some(view), Some(model)) = (self.crossfeed(), self.xf_model()) else {
             return Vec::new();
         };
-        let count = model.presets.len();
         let at = view
             .preset
             .as_ref()
             .and_then(|name| model.presets.iter().position(|p| &p.name == name));
-        let next = match (at, dir > 0) {
-            (Some(at), true) => (at + 1) % count.max(1),
-            (Some(at), false) => (at + count.max(1) - 1) % count.max(1),
-            (None, true) => 0,
-            (None, false) => count.wrapping_sub(1),
-        };
+        let next = cycled_from(at, dir, model.presets.len());
         if at == Some(next) {
             return Vec::new();
         }
@@ -283,14 +269,10 @@ impl App {
         let Some(view) = self.crossfeed() else {
             return Vec::new();
         };
-        let count = view.models.len();
         let Some(at) = view.models.iter().position(|m| m.word == view.model) else {
             return Vec::new();
         };
-        let next = match dir > 0 {
-            true => (at + 1) % count,
-            false => (at + count - 1) % count,
-        };
+        let next = cycled_from(Some(at), dir, view.models.len());
         if next == at {
             return Vec::new();
         }

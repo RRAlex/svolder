@@ -9,7 +9,7 @@
 // loops for the infinity. The digits are placed by Russo One's advance widths, so the paths sit
 // among them as glyphs would.
 
-import { esc } from './esc.js';
+import { esc } from '../../../core/html.js';
 
 const SIZE = 118;
 const BASELINE = 112;

@@ -4,7 +4,7 @@
 //! The Path row's config tag, `k` and the box it opens: the judge's words laid
 //! out at 80x24 and 120x40, the keys, the click and the tooltip.
 
-use crossterm::event::{KeyEvent, MouseButton, MouseEvent, MouseEventKind};
+use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use svolder_host::{
     AlsaFacts, ClockFacts, Dither, HwParams, HwState, KernelOffer, Layout, PlayerMatch, Rates,
     RouteFacts, SetupFacts, SinkOffer,
@@ -83,21 +83,10 @@ fn two_fail(setup: &mut SetupFacts) {
     setup.sink_filter = Some(true);
 }
 
-fn press(app: &mut App, code: KeyCode) -> Vec<crate::tui::app::Intent> {
-    app.key(KeyEvent::from(code))
-}
-
 /// One frame of `app` at `width` by `height`: its rows, its hits and where the modal box is.
 fn drawn(app: &App, width: u16, height: u16) -> (Vec<String>, HitMap, Option<Rect>) {
-    let mut terminal =
-        Terminal::new(TestBackend::new(width, height)).expect("a test terminal opens");
-    let mut hits = HitMap::default();
-    let mut modal = None;
-    let theme = Theme::new(false);
-    terminal
-        .draw(|f| modal = render::draw(f, app, &theme, &mut hits).modal)
-        .expect("the frame draws");
-    (text(terminal.backend().buffer()), hits, modal)
+    let shown = drawn_in(app, (width, height), &Theme::new(false));
+    (text(&shown.buffer), shown.hits, shown.areas.modal)
 }
 
 /// The text inside the box `modal` drew, one string per row, its border dropped.
@@ -335,14 +324,8 @@ fn the_box_names_the_dac_in_the_rows_yellow() {
         ]
     );
     // The words are in the Path row's yellow, the joins are dim.
-    let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
     let theme = Theme::new(false);
-    terminal
-        .draw(|f| {
-            render::draw(f, &app, &theme, &mut HitMap::default());
-        })
-        .unwrap();
-    let buffer = terminal.backend().buffer();
+    let buffer = drawn_in(&app, (120, 40), &theme).buffer;
     let at = rows
         .iter()
         .position(|row| row.contains("tone control · NOS filter"))

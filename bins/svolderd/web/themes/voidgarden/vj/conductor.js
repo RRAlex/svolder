@@ -14,7 +14,7 @@
 // `force` (the address's words, debug.js `vj`): `{ part, moment, hit, warp, journey, title }`, each a name or
 // null: a forced moment, hit, warp or journey fires on the next downbeat and again 2 bars after it ends, and
 // obeys the level (Still: nothing; Calm: no jerky kind); `part` keeps a part; `title` asks for the
-// title once (never at Still or reduced motion). A forced word skips the budget's `afford` (a forced
+// title once (never at Still). A forced word skips the budget's `afford` (a forced
 // `warp:streaks` runs at `vjfx` 0), as debugging wants; the concurrency rules still hold. A forced journey from a
 // world that is not its `from` chains through the worlds between (ground, sky, space for `climb-further`).
 // `input`: `{ director, values, events, level, afford: { drift, vjfx }, wallMs, jump(index, cover, kind) }`:
@@ -40,7 +40,7 @@
 //                changes on a phrase boundary); a scene change spends no token
 //   a downbeat   once the next crazy moment is due (a seeded wait, about a minute on average, `momentGap`): a moment
 //   a track       `titleChance` of the tracks (one draw from the seed) get one `vj-title`, on the first
-//                 downbeat in a break or groove 30 s in; never at Still or reduced motion
+//                 downbeat in a break or groove 30 s in; never at Still
 //   a new track  while its fade is out, a jump to the freshest of the track's first 4 worlds
 //   a downbeat   the world the next change goes to is chosen and announced: `vj-prepare { kind, seed }` (`kind` null: let it go),
 //                a journey announces its world at its start, a cut (warp or drift) waits until its world was announced a bar before

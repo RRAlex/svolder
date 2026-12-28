@@ -20,15 +20,11 @@ import sys
 import time
 
 import common
+from tally import BOOT, check, done, poller
 
 browser = sys.argv[1] if len(sys.argv) > 1 else 'chromium'
-fails = []
-passed = 0
-t0 = time.time()
 SIZES = [('1280x800', (1280, 800)), ('768x1024', (768, 1024)), ('412x915', (412, 915)), ('360x780', (360, 780))]
 WANT = {'size': 44, 'right': 8, 'top': 8}
-BOOT = """import(new URL('assets/core/boot.js', document.baseURI)).then(async (m) => {
-  await m.mounted; window.__core = m.core; return m.core.theme.id; })"""
 BOX = """(() => { const r = document.querySelector('#frame .fxbtn').getBoundingClientRect();
   const w = document.documentElement.clientWidth;
   return { fromRight: Math.round((w - r.right) * 10) / 10, top: Math.round(r.top * 10) / 10,
@@ -53,16 +49,6 @@ UNDER = """(() => { const btn = document.querySelector('#frame .fxbtn').getBound
 LISTED = "__core.registry.list().map((t) => t.id)"
 
 
-def check(name, cond, detail=''):
-    global passed
-    if cond:
-        passed += 1
-        print('ok  ', name)
-    else:
-        fails.append(name)
-        print('FAIL', name, detail)
-
-
 def make(size):
     # no 3D APIs in Chromium: Void Garden stands as its still (a live scene on software rendering blocks the page for
     # seconds at every draw); the frame's button is not drawn by a scene
@@ -70,15 +56,7 @@ def make(size):
             else common.Firefox(size=size))
 
 
-def poll(read, secs=5.0):
-    got = read()
-    end = time.time() + secs
-    while not got and time.time() < end:
-        time.sleep(0.1)
-        got = read()
-    return got
-
-
+poll = poller(5.0)
 
 
 SCROLL = """(() => { const room = document.documentElement.scrollHeight - innerHeight;
@@ -230,5 +208,4 @@ finally:
     d.stop()
     g.stop()
     long.stop()
-print(f'frame_button.py {browser}: {passed} passed, {len(fails)} failed in {time.time() - t0:.0f} s')
-sys.exit(1 if fails else 0)
+done(f'frame_button.py {browser}')

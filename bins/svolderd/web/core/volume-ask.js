@@ -25,12 +25,16 @@ export const ASK_MS = 3000;
 /** How long after a write's answer the stream may still say a level from before that write (ms). */
 export const LATE_MS = 500;
 
+/** How many steps the ask of a held raise may be ahead of where a device that walks its volume stands. */
+export const HELD_AHEAD = 2;
+
 /** Whether the device is climbing to a step above where it is (a glide). */
 export const gliding = (volume) => volume.target !== null && volume.target !== undefined
   && volume.target > (volume.raw ?? 0);
 
-/** The step a reading heads for: the target of a climb, else the level. */
-const heading = ({ raw, target }) => (target > raw ? target : raw);
+/** The step a reading heads for: the target of a climb, or the step a device that takes its time is on
+ * its way to, up or down; else the level. */
+const heading = ({ raw, target }) => target ?? raw;
 
 /**
  * Whether a raise to `raw` may be a climb the page has not read yet: the daemon paces one above three
@@ -38,8 +42,8 @@ const heading = ({ raw, target }) => (target > raw ? target : raw);
  */
 export const mayClimb = ({ lo, hi }, raw) => !(raw <= lo + 0.75 * (hi - lo));
 
-/** Whether the device is climbing to the step `raw`. */
-const climbsTo = (volume, raw) => gliding(volume) && volume.target === raw;
+/** Whether the device is on its way to the step `raw`. */
+const climbsTo = (volume, raw) => volume.target === raw && volume.raw !== raw;
 
 /** Whether the last reading still says a level from before the ask though none is on its way any more. */
 const outlasted = (asked, now) => Boolean(asked.late && !asked.answered && now >= asked.until);
@@ -58,7 +62,7 @@ export function shownRaw(volume, view) {
   if (!asked || volume.raw === null || volume.raw === undefined) return volume.raw ?? null;
   if (volume.raw === asked.raw) return volume.raw;
   if (view.now - asked.at >= ASK_MS && !climbsTo(volume, asked.raw)) return volume.raw;
-  if (over(asked, view.now) && !gliding(volume)) return volume.raw;
+  if (over(asked, view.now) && !gliding(volume) && !climbsTo(volume, asked.raw)) return volume.raw;
   return asked.raw;
 }
 
@@ -156,8 +160,8 @@ export function askExpiry({ view, now, redraw, signal }) {
 }
 
 /**
- * The volume ask every theme shares. `volume()` is the reading `{ raw, target, hi, lo, cap }` or
- * `null` (nothing is asked then); `inert()` says the viewer may not write: `refuse(step, device)`
+ * The volume ask every theme shares. `volume()` is the reading `{ raw, target, hi, lo, cap,
+ * walk_step_ms? }` or `null` (nothing is asked then); `inert()` says the viewer may not write: `refuse(step, device)`
  * then makes the core say so and nothing is shown or sent. `write(step, device, from)` posts the
  * step and resolves with the core's answer; `show()` draws the ask (optional); `expiry` is an
  * `askExpiry` (optional); `shown()` names the device an ask goes to when the call names none
@@ -165,7 +169,7 @@ export function askExpiry({ view, now, redraw, signal }) {
  * is false where the write does not take `from`: nothing then holds a press to itself from where the
  * volume is, so no reading is taken for a late one of the page's own. The asker never writes into
  * `view` but `view.asked`.
- * Returns `{ ask(raw, device, from), nudge(delta, device), base(v, delta) }`.
+ * Returns `{ ask(raw, device, from), nudge(delta, device, held), base(v, delta) }`.
  *
  * `from` is the step a change by steps was counted from (`baseOf`: the step asked, a climb's target or
  * the reading), so `step - from` is the press and no more. The daemon goes that far at most from where
@@ -232,7 +236,7 @@ export function createVolumeAsker({
     const at = now();
     const last = view.asked;
     // Skipped only when it cannot change where the device ends up: nothing is in flight unanswered
-    // and the step is the level (a glide is no level), or the step is the ask in flight while that
+    // and the step is the level (a level on its way is none), or the step is the ask in flight while that
     // is fresh. Anything else is sent, so a press behind a stale raise still lands, and so is a step
     // below what the device reads once anything was heard since the ask: that reading may be another
     // hand's, and a lowering sent twice does no harm. So may a level read right after an answer be
@@ -241,7 +245,7 @@ export function createVolumeAsker({
     const heard = last && (last.acked || last.read !== undefined);
     const fresh = last && last.raw === step && at - last.at < ASK_MS
       && (!(over(last, at) || last.seen) || v.raw === step) && !(heard && step < v.raw);
-    if (fresh || (!flying && step === v.raw && !gliding(v))) return step;
+    if (fresh || (!flying && step === v.raw && heading(v) === v.raw)) return step;
     // what a late reading may still say: the steps before this one, or where the reading is
     let before = counted ? [heading(v)] : [];
     if (counted && last && at - last.at < ASK_MS && !over(last, at)) {
@@ -269,11 +273,18 @@ export function createVolumeAsker({
     return baseOf(v, { asked: view.asked, now: now() }, delta);
   }
 
-  /** Ask for the step `delta` from the base, which it names. */
-  function nudge(delta, device = shown()) {
+  /** Ask for the step `delta` from the base, which it names. `held` is true for a press that a button or
+   * a key kept down repeats. Where the device walks to a level step by step (`walk_step_ms`), a held
+   * raise asks nothing while what was asked is `HELD_AHEAD` steps or more above where the device stands,
+   * so the volume stops soon after the hand lets go; what was asked stands. What was asked is the base
+   * (`baseOf`): the page's own ask while it is the step shown, `ASK_MS` from the press or for as long as
+   * the device is on its way to it; after that the step the last reading says the device is on its way to,
+   * whoever asked for it, or the reading itself. */
+  function nudge(delta, device = shown(), held = false) {
     const v = volume();
     if (!v || v.raw === null || v.raw === undefined) return;
     const from = base(v, delta);
+    if (held && v.walk_step_ms > 0 && delta > 0 && from - v.raw >= HELD_AHEAD) return;
     ask(from + delta, device, from);
   }
 

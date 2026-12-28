@@ -28,24 +28,9 @@ pub(super) fn draw_web_box(
     let (width, lines, link_lines) = web_box_lines(app, web, area, theme);
     let height = u16::try_from(lines.len() + 2).unwrap_or(u16::MAX);
     let box_area = boxed(area, width, height);
-    let block = widgets::surfaces::modal_block(Block::bordered(), " Web UI ", app, theme);
-    let inner = block.inner(box_area);
-    for (at, cells) in link_lines {
-        let text = Rect {
-            x: inner.x + 1,
-            y: inner
-                .y
-                .saturating_add(u16::try_from(at).unwrap_or(u16::MAX)),
-            width: cells,
-            height: 1,
-        };
-        let seen = text.intersection(inner);
-        if !seen.is_empty() {
-            live_hits.push(seen, Hit::WebLink);
-        }
-    }
-    widgets::surfaces::modal_ground(frame, box_area, theme);
-    frame.render_widget(Paragraph::new(lines).block(block), box_area);
+    let block = modal_block(" Web UI ", app, theme);
+    let inner = surfaces::draw_modal(frame, box_area, block, lines, theme);
+    push_wrapped_hit(live_hits, inner, link_lines, Hit::WebLink);
     box_area
 }
 

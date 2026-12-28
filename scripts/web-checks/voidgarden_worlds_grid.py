@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 the svolder authors
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The theme Void Garden's grid and data worlds in a browser (0.43.0 task 2.8). A cell is one engine at one tier
+"""The theme Void Garden's grid and data worlds in a browser. A cell is one engine at one tier
 (`webgl2`: the stock browser; `webgpu`: the engine's WebGPU switches); every cell is the software renderer.
   the_grid_world_draws_its_lines
                                `?vg-debug=world:grid,grid:<style>` for the four styles: the driver says the grid
@@ -45,7 +45,7 @@ HEIGHTS = f"""(() => {{ const t = {DRIVER}.layerCtx().terrain; let top = 0, high
   for (let z = -300; z < 0; z += 6) for (let x = -90; x <= 90; x += 9) {{ const h = Math.max(0, t.height(x, z, 5));
     top = Math.max(top, h); if (h > 3) high++; }}
   return {{ top, high }}; }})()"""
-# 0.44.0 4.5 hook: the fill's root is not counted among the world's objects
+# the fill's root is not counted among the world's objects
 SCENE = f"""(() => {{ const c = {DRIVER}.layerCtx(); return {{ objects: c.scene.children.filter((o) => o.name !== 'fill').length, atlas: !!c.atlas,
   columns: c.scene.children.filter((o) => o.isMesh && o.count !== undefined && !o.isInstancedMesh && o.geometry
     && o.geometry.type === 'PlaneGeometry').map((o) => o.count) }}; }})()"""

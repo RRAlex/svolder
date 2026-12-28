@@ -11,61 +11,38 @@
 use std::process::ExitCode;
 
 use svolder_host::eq::{LoudnessSettings, LoudnessView};
-use svolder_ipc::{CODE_COMPUTER_UNAVAILABLE, Config, HostEqOp};
+use svolder_ipc::{Config, HostEqOp};
 
-use super::host_crossfeed::{Answer, Reach, reach, usage};
-use super::host_eq::{eq_op, eq_view, state_path};
+use super::host_stage::{self, Answer, Stage, config_for, number, on_word, reach, usage};
 use crate::backend::Globals;
 use crate::cli::HostLoudnessCommand;
-use crate::recovery::{Failure, Kind};
+use crate::recovery::Failure;
 
-/// The start of the refusal of a verb with no daemon.
-const NEEDS_A_DAEMON: &str = "loudness needs svolderd";
-/// Why `show` has only the saved settings when a daemon answers with no computer EQ.
-const HOST_IS_OFF: &str = "the daemon's host audio is off";
-/// Why `show` has only the saved settings when the daemon did not answer in time.
-const NO_ANSWER_UNKNOWN: &str = "the daemon did not answer, so whether it plays now is unknown";
-/// Why `show` has only the saved settings when no daemon runs: nothing follows the volume then,
-/// unless a TUI does.
-const NO_DAEMON_UNKNOWN: &str =
-    "no daemon is running, so nothing follows the volume unless a TUI does";
+/// The loudness's own sentences.
+const STAGE: Stage = Stage {
+    name: "loudness",
+    called: "the loudness",
+    needs: "loudness needs svolderd",
+    silent: "the daemon did not answer, so whether it plays now is unknown",
+    no_daemon: "no daemon is running, so nothing follows the volume unless a TUI does",
+};
 
 /// `svolder host loudness [--json] [VERB]`.
 pub(crate) async fn run(
     g: &Globals<'_>,
     json: bool,
     command: Option<HostLoudnessCommand>,
-) -> ExitCode {
+) -> Result<ExitCode, Failure> {
     let config = Config::load().map_err(|e| e.to_string());
-    let saved = saved_at(&state_path());
-    match answer(
-        g,
-        config.as_ref().map_err(String::as_str),
-        saved,
-        json,
-        command,
-    )
-    .await
-    {
-        Ok(answer) => {
-            answer.out.iter().for_each(|line| println!("{line}"));
-            answer
-                .err
-                .iter()
-                .for_each(|line| eprintln!("svolder: {line}"));
-            ExitCode::SUCCESS
-        }
-        Err(failure) => failure.report(),
-    }
+    let saved = saved_at(&super::host_eq::state_path());
+    let config = config.as_ref().map_err(String::as_str);
+    let said = answer(g, config, saved, json, command).await?;
+    Ok(said.print())
 }
 
-/// The loudness settings in effect at the state file `path`: the state's, else the settings kept
-/// before any state existed ([`svolder_host::eq::HostEqSettings::effective`]).
+/// The loudness settings in effect at the state file `path`.
 fn saved_at(path: &std::path::Path) -> Option<LoudnessSettings> {
-    if let Some(why) = svolder_host::eq::HostEqSettings::unreadable(path) {
-        eprintln!("svolder: ignoring the kept computer EQ settings: {why}");
-    }
-    svolder_host::eq::HostEqSettings::effective(path).loudness
+    host_stage::saved_at(path).0.loudness
 }
 
 /// What `command` (show, with none) does and says. `saved` is the settings the state file keeps,
@@ -79,89 +56,28 @@ async fn answer(
 ) -> Result<Answer, Failure> {
     // `show` spelled out is the same as no verb.
     let command = command.filter(|command| !matches!(command, HostLoudnessCommand::Show));
-    let config = match (config, &command) {
-        (Ok(config), _) => Some(config),
-        (Err(why), Some(_)) => return Err(Failure::of(Kind::ConfigUnreadable, why)),
-        (Err(_), None) => None,
-    };
-    let (socket, eq) = match reach(g, config).await {
-        Reach::Serving(socket, eq) => (socket, eq),
-        Reach::NoComputer => {
-            return match command {
-                None => Ok(shown(&offline(saved.as_ref(), false, HOST_IS_OFF), json)),
-                Some(_) => Err(Failure {
-                    code: CODE_COMPUTER_UNAVAILABLE,
-                    what: "the daemon serves no computer EQ (host audio is off for it)".to_string(),
-                    next: "Restart it without SVOLDER_HOST=off, then try again".to_string(),
-                    reason: None,
-                    adapter_hint: None,
-                }),
-            };
-        }
-        Reach::Silent => {
-            return match command {
-                None => Ok(shown_unknown(
-                    &offline(
-                        saved.as_ref(),
-                        saved.is_some_and(|s| s.on),
-                        NO_ANSWER_UNKNOWN,
-                    ),
-                    json,
-                )),
-                Some(_) => Err(Failure::of(
-                    Kind::DaemonError,
-                    "the daemon did not answer in time",
-                )),
-            };
-        }
-        Reach::NoDaemon => {
-            return match command {
-                None => Ok(shown_unknown(
-                    &offline(
-                        saved.as_ref(),
-                        saved.is_some_and(|s| s.on),
-                        NO_DAEMON_UNKNOWN,
-                    ),
-                    json,
-                )),
-                Some(_) => Err(needs_a_daemon_for_loudness()),
-            };
+    let config = config_for(config, command.is_none())?;
+    let (socket, eq) = match (reach(g, config).await, &command) {
+        (Ok(serving), _) => serving,
+        (Err(absent), Some(_)) => return Err(STAGE.refused(absent)),
+        (Err(absent), None) => {
+            let saved_on = saved.is_some_and(|saved| saved.on);
+            return Ok(STAGE.saved(absent, saved_on, json, |on, why| {
+                shown(&offline(saved.as_ref(), on, why), json)
+            }));
         }
     };
-    let Some(before) = eq.loudness else {
-        return Err(Failure::of(
-            Kind::DaemonTooOld,
-            "the daemon does not serve the loudness",
-        ));
-    };
+    let before = eq.loudness.ok_or_else(|| STAGE.too_old())?;
     let Some(command) = command else {
         return Ok(shown(&before, json));
     };
-    eq_op(&socket, request(&command)?).await?;
-    let after = eq_view(&socket)
-        .await
-        .and_then(|eq| eq.loudness)
-        .ok_or_else(|| {
-            Failure::of(
-                Kind::DaemonError,
-                "the daemon did not show the loudness after the change",
-            )
-        })?;
+    let after = STAGE
+        .change(&socket, request(&command)?, |eq| eq.loudness)
+        .await?;
     Ok(match json {
         true => shown(&after, true),
         false => said(&command, &after),
     })
-}
-
-/// The refusal of a verb with no daemon serving the computer EQ, in the loudness's words.
-fn needs_a_daemon_for_loudness() -> Failure {
-    Failure {
-        code: Kind::NoDaemon.code(),
-        what: format!("{NEEDS_A_DAEMON}, and none serves the computer EQ"),
-        next: "Start it with `svolder daemon install`, then try again".to_string(),
-        reason: None,
-        adapter_hint: None,
-    }
 }
 
 /// The saved settings as a view, for a machine with no daemon: nothing is read of the volume, so
@@ -180,19 +96,19 @@ fn request(command: &HostLoudnessCommand) -> Result<HostEqOp, Failure> {
     match command {
         HostLoudnessCommand::Show => {
             return Err(usage(
-                "show sends nothing".to_string(),
-                "Give a verb that changes something".to_string(),
+                "show sends nothing",
+                "Give a verb that changes something",
             ));
         }
         HostLoudnessCommand::On => on = Some(true),
         HostLoudnessCommand::Off => on = Some(false),
         HostLoudnessCommand::Strength { percent } => {
-            strength_pct = Some(number(percent, "a strength")?)
+            strength_pct = Some(percent_of(percent, "a strength")?)
         }
         HostLoudnessCommand::Reference { value } => {
             match value.trim().eq_ignore_ascii_case("now") {
                 true => reference_now = Some(true),
-                false => reference_pct = Some(number(value, "a reference")?),
+                false => reference_pct = Some(percent_of(value, "a reference")?),
             }
         }
     }
@@ -205,45 +121,14 @@ fn request(command: &HostLoudnessCommand) -> Result<HostEqOp, Failure> {
     })
 }
 
-/// The percent in `value`, which may end in `%` (`35%`), when it is a finite number that is not
-/// negative; else the refusal in svolder's words. The daemon snaps and holds it to its range.
-fn number(value: &str, what: &str) -> Result<f64, Failure> {
-    let trimmed = value.trim();
-    let digits = trimmed.strip_suffix('%').unwrap_or(trimmed);
-    match digits.trim().parse::<f64>() {
-        Ok(number) if number.is_finite() && number >= 0.0 => Ok(number),
-        _ => Err(usage(
-            format!("{value} is not {what}"),
-            "Give a percent, such as 35".to_string(),
-        )),
-    }
+/// The percent in `value`. The daemon snaps and holds it to its range.
+fn percent_of(value: &str, what: &str) -> Result<f64, Failure> {
+    number(value, "%", what, "a percent, such as 35")
 }
 
 /// `view` for `show`: its lines, or with `--json` the view as the daemon sends it.
 fn shown(view: &LoudnessView, json: bool) -> Answer {
-    let out = match json {
-        true => vec![serde_json::to_string(view).unwrap_or_default()],
-        false => lines(view),
-    };
-    Answer {
-        out,
-        err: Vec::new(),
-    }
-}
-
-/// `show` for a machine whose daemon cannot say whether the loudness plays: the first line says
-/// the live state is unknown and what the state file holds; with `--json` the view carries the
-/// reason in `unavailable`.
-fn shown_unknown(view: &LoudnessView, json: bool) -> Answer {
-    let mut answer = shown(view, json);
-    if !json {
-        let why = view.unavailable.as_deref().unwrap_or_default();
-        answer.out[0] = format!(
-            "loudness: unknown: {why} (the saved state says {})",
-            on_word(view)
-        );
-    }
-    answer
+    Answer::shown(view, json, lines)
 }
 
 /// What a verb says after the daemon took it: the value it holds now, which may differ from the
@@ -251,7 +136,7 @@ fn shown_unknown(view: &LoudnessView, json: bool) -> Answer {
 fn said(command: &HostLoudnessCommand, after: &LoudnessView) -> Answer {
     let line = match command {
         HostLoudnessCommand::Show | HostLoudnessCommand::On | HostLoudnessCommand::Off => {
-            format!("loudness {}", on_word(after))
+            format!("loudness {}", on_word(after.on))
         }
         HostLoudnessCommand::Strength { .. } => {
             format!("loudness strength: {:.0} %", after.strength_pct)
@@ -266,19 +151,7 @@ fn said(command: &HostLoudnessCommand, after: &LoudnessView) -> Answer {
             }
         }
     };
-    let mut err = vec![line];
-    err.extend(after.note.iter().map(|note| format!("note: {note}")));
-    Answer {
-        out: Vec::new(),
-        err,
-    }
-}
-
-fn on_word(view: &LoudnessView) -> &'static str {
-    match view.on {
-        true => "on",
-        false => "off",
-    }
+    Answer::said(vec![line], after.note.as_ref())
 }
 
 /// A dB with its sign, to one decimal, with the real minus sign: `+7.3 dB`, `−7.3 dB`, `0.0 dB`.
@@ -293,10 +166,7 @@ fn signed_db(db: f64) -> String {
 /// The lines `show` prints for `view`. The readout (volume, depth and the shelf gains) is the
 /// view's, printed once the volume has been read.
 fn lines(view: &LoudnessView) -> Vec<String> {
-    let mut lines = vec![match &view.unavailable {
-        Some(why) => format!("loudness: {}: {why}", on_word(view)),
-        None => format!("loudness: {}", on_word(view)),
-    }];
+    let mut lines = vec![STAGE.state_line(view.on, view.unavailable.as_ref())];
     lines.push(format!("strength: {:.0} %", view.strength_pct));
     lines.push(format!("reference: {:.0} %", view.reference_pct));
     if let Some(volume) = view.volume_pct {

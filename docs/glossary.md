@@ -49,9 +49,9 @@ where each lives. The bytes behind the protocol terms are in [protocol.md](proto
 - **Readout**: a control the device reports and nobody sets; it appears in the TUI, the web page
   and Home Assistant with no Rust written for it.
 - **Key**: a profile control's name (`volume`). Not a keyboard key, and not a TOML key.
-- **Reserved key**: one of the eight keys the MQTT client's own entities take (`link`, `signal`,
-  `firmware`, `dsp_firmware`, `identify`, `eq_mode`, `eq_preset`, `eq_loudness`); a profile
-  control keyed like one fails to load.
+- **Reserved key**: one of the ten keys the MQTT client's own entities take (`link`, `signal`,
+  `firmware`, `dsp_firmware`, `identify`, `volume_up`, `volume_down`, `eq_mode`, `eq_preset`,
+  `eq_loudness`); a profile control keyed like one fails to load.
 - **Firmware subsystem**: a part of a device that has a firmware build of its own (1 the main
   controller, 2 the DSP). A profile lists its `firmware_subsystems`, and the session asks them
   one at a time after a connect (`210.2.<n>`, each 300 ms after the one before's answer, as the

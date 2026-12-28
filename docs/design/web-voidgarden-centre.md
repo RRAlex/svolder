@@ -235,7 +235,7 @@ there is no ground (a tube).
 **Music:** the bars' levels are smoothed here from the spectrum's bins (rise 28 per second, fall 3.2: a smooth fall); a `hat`
 event flashes glints at the tips of some bars (new bars each hat); the bass leans the form back (0.1 rad at most); a drop
 (`section` event of `drop`, or a `vj-part` of `drop`) bursts the bars into 96 particles (one instanced mesh, count 0 when
-idle) that fly out and are back at their bars within 2 bars (`burstStep`; one burst at a time). Calm, Still and reduced motion
+idle) that fly out and are back at their bars within 2 bars (`burstStep`; one burst at a time). Calm and Still
 (`u.calm`, `light` under 1, or a still frame): the bars swing less, with no lean, glint or burst.
 
 **With `wfx`** the glass bends the frame behind it: the material reads three's viewport texture (a copy of the framebuffer

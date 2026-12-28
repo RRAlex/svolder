@@ -280,15 +280,7 @@ fn the_curve_is_narrower_beside_the_side_pane() {
     let area = Rect::new(0, 0, 126, 40);
     let plain = flat_app();
     let with = fitted_app();
-    let paint = |app: &App| {
-        let mut terminal = Terminal::new(TestBackend::new(126, 40)).expect("a terminal");
-        let mut hits = HitMap::default();
-        let mut areas = render::FrameAreas::default();
-        terminal
-            .draw(|f| areas = render::draw(f, app, &Theme::new(false), &mut hits))
-            .expect("the frame draws");
-        areas
-    };
+    let paint = |app: &App| drawn_in(app, (126, 40), &Theme::new(false)).areas;
     let (a, b) = (paint(&plain), paint(&with));
     let (a, b) = (a.curve.expect("a curve"), b.curve.expect("a curve"));
     assert_eq!(a, tone::curve_area(area, 5));

@@ -10,7 +10,7 @@ use svolder_profiles::tone::preset;
 
 use super::tests::{amp_entry, daemon, daemon_over};
 use super::*;
-use crate::fleet::Fleet;
+use crate::fleet::{DaemonFleet, Fleet};
 
 /// Let every task that can run, run, and give the blocking pool (where covers are read) real
 /// time to answer; the paused clock does not move meanwhile.
@@ -826,9 +826,9 @@ async fn a_page_that_shows_the_path_is_told_who_sounds() {
     let daemon = daemon().shared();
     daemon
         .host()
-        .run_with(crate::host::Parts::fake(crate::host::FakeKnobs {
+        .run_with(crate::host::Parts::fake(crate::host::fake::FakeKnobs {
             sounding: Some("Fire x High Life - mpv".to_string()),
-            ..crate::host::FakeKnobs::default()
+            ..crate::host::fake::FakeKnobs::default()
         }));
     let fleet = DaemonFleet::new(Arc::downgrade(&daemon), Origin::Web, Mode::Latest);
     let title = || fleet.host_view().playing.map(|playing| playing.title);
@@ -850,9 +850,9 @@ async fn a_press_never_reaches_a_player_that_is_not_shown() {
     let daemon = daemon();
     daemon
         .host()
-        .run_with(crate::host::Parts::fake(crate::host::FakeKnobs {
+        .run_with(crate::host::Parts::fake(crate::host::fake::FakeKnobs {
             sounding: Some("Fire x High Life - mpv".to_string()),
-            ..crate::host::FakeKnobs::default()
+            ..crate::host::fake::FakeKnobs::default()
         }));
     // A subscription that asks for no titles has nobody listen; one that does is told who sounds.
     let _plain = daemon.subscribe_with_host(None, false).await;

@@ -10,6 +10,7 @@ use svolder_ble::{AbsentTransport, SwitchableTransport};
 
 use super::super::tests::{Behind, DEVICE_BLOCK, daemon, next_link};
 use super::super::*;
+use crate::locks::locked;
 use crate::transport::IfOff;
 
 /// The Bluetooth of a test: which adapters there are, and which were asked for.

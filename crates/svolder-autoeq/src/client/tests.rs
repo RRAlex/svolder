@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use super::*;
 
 const WEEK: Duration = Duration::from_secs(7 * 24 * 3600);
+use crate::http::{is_loopback, tls_provider};
 use crate::test_server::{Reply, Server};
 
 const INDEX: &str = "This is a list.\n\n\

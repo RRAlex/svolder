@@ -28,14 +28,14 @@
 use std::path::Path;
 use std::process::ExitCode;
 
-use svolder_ipc::socket::daemon_version::{VERSION_WAIT, version_on};
 use svolder_ipc::{
-    Client, Config, FEATURE_GUEST_SWITCH, FEATURE_SERVER_SWITCH, McpStatus, Request, Response,
-    Server, WebAuth, WebGuest, WebStatus, socket,
+    Config, FEATURE_GUEST_SWITCH, FEATURE_SERVER_SWITCH, McpStatus, Request, Response, Server,
+    WebAuth, WebGuest, WebStatus, socket,
 };
 
 use crate::backend::Globals;
-use crate::recovery::{Failure, Kind};
+use crate::reach::{daemon_with, is_too_old, too_old_words};
+use crate::recovery::Failure;
 
 /// What a switch came to: the line for stdout and the notes for stderr, in order.
 #[derive(Debug, PartialEq, Eq)]
@@ -67,6 +67,15 @@ impl From<String> for Failed {
     }
 }
 
+impl From<Failed> for Failure {
+    fn from(failed: Failed) -> Failure {
+        match failed {
+            Failed::Words(words) => words.into(),
+            Failed::TooOld(failure) => failure,
+        }
+    }
+}
+
 impl std::fmt::Display for Failed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -81,13 +90,13 @@ pub(crate) async fn run(
     g: &Globals<'_>,
     server: Server,
     enabled: bool,
-) -> Result<ExitCode, String> {
+) -> Result<ExitCode, Failure> {
     let (socket, own) = places(g)?;
     finish(switch(&socket, &own, server, enabled).await)
 }
 
 /// Carry out `web guest on|off`.
-pub(crate) async fn run_guest(g: &Globals<'_>, read: bool) -> Result<ExitCode, String> {
+pub(crate) async fn run_guest(g: &Globals<'_>, read: bool) -> Result<ExitCode, Failure> {
     let (socket, own) = places(g)?;
     finish(guest_switch(&socket, &own, read).await)
 }
@@ -101,17 +110,9 @@ pub(crate) fn places(g: &Globals<'_>) -> Result<(std::path::PathBuf, std::path::
     ))
 }
 
-/// Print what a switch came to: the line on stdout, the notes on stderr, or the failure with the
-/// exit code it has.
-pub(crate) fn finish(done: Result<Done, Failed>) -> Result<ExitCode, String> {
-    let done = match done {
-        Ok(done) => done,
-        Err(Failed::TooOld(failure)) => {
-            eprintln!("svolder: {failure}");
-            return Ok(ExitCode::from(failure.code));
-        }
-        Err(Failed::Words(words)) => return Err(words),
-    };
+/// Print what a switch came to: the line on stdout, the notes on stderr.
+pub(crate) fn finish(done: Result<Done, Failed>) -> Result<ExitCode, Failure> {
+    let done = done?;
     println!("{}", done.line);
     for note in done.notes {
         eprintln!("svolder: {note}");
@@ -160,35 +161,13 @@ pub(crate) async fn ask_daemon(
     what: &str,
     request: Request,
 ) -> Result<Option<Response>, Failed> {
-    let mut client = match Client::connect_if_any(socket).await {
+    let too_old = |version: &str| too_old_words(Some(version), what);
+    let mut client = match daemon_with(socket, feature, too_old).await {
         Ok(Some(client)) => client,
         Ok(None) => return Ok(None),
-        // A daemon may run behind a socket that cannot be tried: writing the file here would
-        // answer success while that daemon never acts.
-        Err(why) => {
-            return Err(format!(
-                "cannot reach the daemon's socket {}: {why}",
-                socket.display()
-            )
-            .into());
-        }
+        Err(failure) if is_too_old(&failure) => return Err(Failed::TooOld(failure)),
+        Err(failure) => return Err(failure.what.into()),
     };
-    let info = match tokio::time::timeout(VERSION_WAIT, version_on(&mut client)).await {
-        Ok(Ok(reply)) => reply.info,
-        Ok(Err(_)) | Err(_) => {
-            return Err(format!(
-                "the daemon on {} did not say what it is: svolder daemon status",
-                socket.display()
-            )
-            .into());
-        }
-    };
-    if !info.supports(feature) {
-        return Err(Failed::TooOld(Failure::of(
-            Kind::DaemonTooOld,
-            crate::reach::too_old_words(Some(&info.version), what),
-        )));
-    }
     match client.request(request).await {
         Ok(Response::Error { message, .. }) => Err(message.into()),
         Ok(answer) => Ok(Some(answer)),

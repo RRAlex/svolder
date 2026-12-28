@@ -38,3 +38,22 @@ fn a_window_marks_the_sides_it_hides_rows_on() {
         "the middle of a long list"
     );
 }
+
+/// A window hides rows of its list alone: an empty one hides none, wherever its row stands.
+#[test]
+fn a_list_window_says_which_rows_it_hides() {
+    for (total, room, row, hidden) in [
+        (0, 5, 0, (false, false)),
+        (5, 5, 4, (false, false)),
+        (6, 5, 0, (false, true)),
+        (6, 5, 5, (true, false)),
+        (9, 5, 6, (true, true)),
+    ] {
+        let window = ListWindow::of(total, room, row);
+        assert_eq!(
+            window.hidden(),
+            hidden,
+            "{total} rows, room for {room}, row {row}"
+        );
+    }
+}

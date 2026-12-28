@@ -52,8 +52,9 @@ async fn ctrl_c_during_the_reprint_ends_the_loop_at_once() {
     };
     let looping = watch_loop(&mut backend, &interrupt, slow_reprint, |_| {});
 
-    let (code, ()) = tokio::join!(looping, presser);
+    let (ended, ()) = tokio::join!(looping, presser);
 
+    let code = ended.map_or_else(Failure::report, |()| ExitCode::SUCCESS);
     assert_eq!(text(code), text(ExitCode::SUCCESS));
     assert!(
         start.elapsed() < Duration::from_secs(5),

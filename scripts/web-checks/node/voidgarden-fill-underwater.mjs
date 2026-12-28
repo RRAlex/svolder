@@ -8,6 +8,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { allocations, stepBodies, helperBody } from './fixtures/alloc-scan.mjs';
+import { cases, n } from './tally.mjs';
 
 const WEB = '../../../bins/svolderd/web/themes/voidgarden/';
 const url = (f) => new URL(WEB + f, import.meta.url).href;
@@ -32,20 +33,7 @@ const {
 const { ARCH, MANTAS, PILLAR, VENT } = UF;
 const { ABYSS, ICE, SURFACES, WATERLINE } = UT;
 
-let n = 0;
-const only = process.argv[2];
-const ok = (name, fn) => {
-  if (only && !name.includes(only)) return;
-  fn();
-  n++;
-  console.log('ok', name);
-};
-const okLater = async (name, fn) => {
-  if (only && !name.includes(only)) return;
-  await fn();
-  n++;
-  console.log('ok', name);
-};
+const { ok, okLater } = cases(process.argv[2]);
 const src = (f) => readFileSync(new URL(WEB + f, import.meta.url), 'utf8');
 const settle = () => new Promise((resolve) => { setImmediate(resolve); });
 

@@ -25,10 +25,10 @@
 // swallows what the other tabs draw), and holds nothing the page does not: it follows the model
 // and the core's events while open.
 
-import { openList } from '../../list.js';
+import { heldSlider, soundTab } from '../sound/tab.js';
 import {
-  IDS, WORDS, bloomWords, curveD, knobId, loadWords, markLeft, options, pageHtml, readNumber,
-  shownView, switchHtml, valueAt, valueId, valueWords,
+  IDS, WORDS, bloomWords, curveD, loadWords, markLeft, options, pageHtml, readNumber, shownView,
+  switchHtml, valueAt, valueId, valueWords,
 } from './draw.js';
 
 /** The id of the slot the page is put in. */
@@ -44,15 +44,10 @@ function placeMarks(root) {
 
 /** The Tube part: `{ show(), hide(), onKey(event) }` over `core`, drawn into
  * `frame` (the tab's view of the popup's frame: `draw`, `put`, `el`, `name`). */
-export function wire({ core, frame, view: window = frame.el.ownerDocument.defaultView }) {
+export function wire({ core, frame }) {
   const doc = frame.el.ownerDocument;
-  const store = core.model;
+  const window = doc.defaultView;
   const actions = core.actions.computer;
-  let open = false;
-  let refusal = null;
-  let pick = null;
-  let stopping = new AbortController();
-  let offs = [];
   const folds = { load: false, imperf: false };
   /** The knob values a drag has not sent yet, and the frame that will send them. */
   let waiting = {};
@@ -64,26 +59,44 @@ export function wire({ core, frame, view: window = frame.el.ownerDocument.defaul
    * slider), and whether a redraw waits for it. */
   let held = false;
   let stale = false;
-  /** Whether a slider is in the hand. */
-  let pressing = false;
-  let dragging = false;
 
-  const computerNow = () => store.page().host?.computer ?? null;
-  const tbNow = () => computerNow()?.eq?.tube ?? null;
-  const shown = () => shownView(tbNow(), actions.tubeAsked());
-  const inner = () => pageHtml({
-    tb: shown(), refusal, computer: computerNow() !== null, folds,
+  const tab = soundTab({
+    core,
+    frame,
+    stage: 'tube',
+    slot: SLOT,
+    shownView,
+    asked: actions.tubeAsked,
+    onRefusal: actions.onTubeRefusal,
+    html: (tb, said) => pageHtml({ tb, ...said, folds }),
+    head: switchHtml,
+    drawn: () => placeMarks(doc),
+    ready() {
+      // a press on a control is under way: drawing now would replace the control before its click
+      if (held) stale = true;
+      else readFolds();
+      return !held;
+    },
+    put(tb) {
+      if (slider.dragging && tb) putNumbers(tb);
+      else putPage();
+    },
+    press(button) {
+      const tb = tab.view();
+      switch (button.dataset.act) {
+        case 'on': if (tb) send({ kind: tb.on ? 'off' : 'on' }); break;
+        case 'roll': send({ kind: 'roll' }); break;
+        case 'reset': send({ kind: 'reset' }); break;
+        case 'follow': if (tb) send({ kind: 'drive_follows_volume', on: !tb.drive_follows_volume }); break;
+        case 'voicing':
+        case 'preset':
+        case 'tube':
+        case 'load-preset': menu(button, button.dataset.act); break;
+        default: break;
+      }
+    },
   });
-  const slot = () => `<div id="${SLOT}">${inner()}</div>`;
-  /** Whether the header has its switch: it does with a tube stage in view. */
-  let headed = false;
-
-  function draw() {
-    const tb = shown();
-    headed = Boolean(tb);
-    frame.draw({ page: 'tube', body: slot(), head: switchHtml(tb) });
-    placeMarks(doc);
-  }
+  const slider = heldSlider({ tab, frame });
 
   /** The folds' open state as the page has it (a fold's `toggle` comes after its click, a task
    * later, and a redraw may come first). */
@@ -94,92 +107,71 @@ export function wire({ core, frame, view: window = frame.el.ownerDocument.defaul
     if (imperf) folds.imperf = imperf.open;
   }
 
-  /** Draw what changed, in its places: the page keeps its controls (and the focus) when it can. */
-  function refresh() {
-    if (!open) return;
-    if (held) {
-      // a press on a control is under way: drawing now would replace the control before its click
-      stale = true;
-      return;
+  /** What follows a slider that stays in the hand: the numbers beside the sliders, the bloom and the
+   * load's curve. */
+  function putNumbers(tb) {
+    for (const name of Object.keys(tb.values)) {
+      const text = doc.getElementById(valueId(name));
+      if (text) text.textContent = valueWords(tb, name, tb.values[name]);
     }
-    readFolds();
-    const tb = shown();
-    if (Boolean(tb) !== headed) {
-      draw();
-      return;
+    const bloom = doc.getElementById(IDS.bloom);
+    if (bloom) bloom.textContent = bloomWords(tb);
+    const sum = doc.getElementById(`${IDS.bloom}-sum`);
+    if (sum) sum.textContent = loadWords(tb);
+    const line = doc.getElementById(IDS.curveLine);
+    const curve = curveD(tb);
+    if (line && curve) line.setAttribute('d', curve);
+  }
+
+  /** The page in its slot. What is typed in the tube number's field (a text that differs from what
+   * its markup says) stays through the redraw; a field with nothing typed shows the host's number. */
+  function putPage() {
+    const field = doc.getElementById(IDS.number);
+    const typing = field && field.value !== field.defaultValue
+      ? { text: field.value, from: field.selectionStart, to: field.selectionEnd,
+        focused: doc.activeElement === field } : null;
+    redrawing = true;
+    tab.putPage();
+    redrawing = false;
+    placeMarks(doc);
+    const back = typing && doc.getElementById(IDS.number);
+    if (back && back !== field) {
+      back.value = typing.text;
+      if (typing.focused) back.setSelectionRange(typing.from, typing.to);
     }
-    if (dragging && tb) {
-      // the slider stays in the hand: the numbers beside the sliders and the bloom follow
-      for (const name of Object.keys(tb.values)) {
-        const text = doc.getElementById(valueId(name));
-        if (text) text.textContent = valueWords(tb, name, tb.values[name]);
-      }
-      const bloom = doc.getElementById(IDS.bloom);
-      if (bloom) bloom.textContent = bloomWords(tb);
-      const sum = doc.getElementById(`${IDS.bloom}-sum`);
-      if (sum) sum.textContent = loadWords(tb);
-      const line = doc.getElementById(IDS.curveLine);
-      const curve = curveD(tb);
-      if (line && curve) line.setAttribute('d', curve);
-    } else {
-      // what is typed in the tube number's field (a text that differs from what its markup says)
-      // stays through the redraw; a field with nothing typed shows the host's number
-      const field = doc.getElementById(IDS.number);
-      const typing = field && field.value !== field.defaultValue
-        ? { text: field.value, from: field.selectionStart, to: field.selectionEnd,
-          focused: doc.activeElement === field } : null;
-      redrawing = true;
-      frame.put(SLOT, inner());
-      redrawing = false;
-      placeMarks(doc);
-      const back = typing && doc.getElementById(IDS.number);
-      if (back && back !== field) {
-        back.value = typing.text;
-        if (typing.focused) back.setSelectionRange(typing.from, typing.to);
-      }
-    }
-    frame.put(`popup-${frame.name}-head`, switchHtml(tb));
   }
 
   /** The shown tube number in its field, in place of what was typed. */
   function putNumberBack() {
     const field = doc.getElementById(IDS.number);
-    const tb = shown();
+    const tb = tab.view();
     if (field && tb) field.value = String(tb.values.number);
   }
 
   /** The typed tube number: asked for when it is a number the stage takes and not the one shown,
    * refused in words otherwise (the shown number comes back). */
   function commitNumber(field) {
-    const tb = shown();
+    const tb = tab.view();
     if (!tb) return;
     const text = field.value.trim();
     if (text === String(tb.values.number)) return;
     const read = readNumber(tb, text);
     if (read.why) {
       // drawn without the words first, so the same words again are announced again
-      refusal = null;
+      tab.refusal = null;
       putNumberBack();
-      refresh();
-      refusal = read.why;
-      refresh();
+      tab.refresh();
+      tab.refusal = read.why;
+      tab.refresh();
       return;
     }
     send({ kind: 'number', n: read.n });
   }
 
-  /** Ask for `change`; the page shows it at once, a refusal shows its words. */
-  function send(change) {
-    refusal = null;
-    const sent = actions.setTube(change);
-    sent.then((answer) => {
-      if (!open) return;
-      if (answer?.ok) refusal = null;
-      else if (change.kind === 'number') putNumberBack();
-      refresh();
-    });
-    return sent;
-  }
+  /** Ask for `change`; a tube number that was refused goes back to the one shown. */
+  const send = (change) => tab.send(() => actions.setTube(change), () => {
+    if (change.kind === 'number') putNumberBack();
+  });
 
   /** Send the knobs moved since the last frame, as one request. */
   function flush() {
@@ -197,8 +189,8 @@ export function wire({ core, frame, view: window = frame.el.ownerDocument.defaul
   }
 
   function menu(opener, kind) {
-    const tb = shown();
-    if (!tb || pick) return;
+    const tb = tab.view();
+    if (!tb) return;
     const lists = {
       voicing: [WORDS.voicingLabel, tb.voicings, (word) => ({ kind: 'voicing', word })],
       preset: [WORDS.presetLabel, tb.presets, (word) => ({ kind: 'preset', word })],
@@ -206,27 +198,19 @@ export function wire({ core, frame, view: window = frame.el.ownerDocument.defaul
       'load-preset': [WORDS.loadPresetLabel, tb.load_presets, (word) => ({ kind: 'preset', word })],
     };
     const [label, list, change] = lists[kind];
-    pick = openList({
-      opener,
-      label,
-      signal: stopping.signal,
-      options: options(list),
-      choose: (value) => {
-        send(change(value));
-        doc.getElementById(opener.id)?.focus({ preventScroll: true });
-      },
-      onClose: () => { pick = null; },
+    tab.list({
+      opener, label, options: options(list), choose: (value) => send(change(value)),
     });
   }
 
   /** The value a slider stands at, for the knob it moves. */
-  const valueOf = (slider) => valueAt(shown(), slider.dataset.knob, Number(slider.value));
+  const valueOf = (knob) => valueAt(tab.view(), knob.dataset.knob, Number(knob.value));
 
-  const isKnob = (target) => open && target?.dataset?.knob !== undefined && target.type === 'range';
+  const isKnob = (target) => tab.isOpen() && target?.dataset?.knob !== undefined && target.type === 'range';
 
   frame.el.addEventListener('pointerdown', (event) => {
-    if (isKnob(event.target)) pressing = true;
-    else if (open && event.button === 0 && event.target.closest?.('button, summary, input')) {
+    if (isKnob(event.target)) slider.pressing = true;
+    else if (tab.isOpen() && event.button === 0 && event.target.closest?.('button, summary, input')) {
       held = true;
     }
   });
@@ -236,7 +220,7 @@ export function wire({ core, frame, view: window = frame.el.ownerDocument.defaul
     held = false;
     if (!stale) return;
     stale = false;
-    refresh();
+    tab.refresh();
   };
   // the release of a mouse is followed by its click in the same task, a tap's click may come later:
   // the release, a cancel and the click (before its handlers) each end the hold a task later, so a
@@ -252,29 +236,27 @@ export function wire({ core, frame, view: window = frame.el.ownerDocument.defaul
     if (doc.hidden) letGo();
   });
 
-  frame.el.addEventListener('input', (event) => {
-    const slider = event.target;
-    if (!isKnob(slider)) return;
-    const name = slider.dataset.knob;
-    const value = valueOf(slider);
+  frame.el.addEventListener('input', ({ target }) => {
+    if (!isKnob(target)) return;
+    const name = target.dataset.knob;
+    const value = valueOf(target);
     const text = doc.getElementById(valueId(name));
-    if (text) text.textContent = valueWords(shown(), name, value);
-    slider.setAttribute('aria-valuetext', valueWords(shown(), name, value));
-    if (pressing) {
-      dragging = true;
+    if (text) text.textContent = valueWords(tab.view(), name, value);
+    target.setAttribute('aria-valuetext', valueWords(tab.view(), name, value));
+    if (slider.pressing) {
+      slider.dragging = true;
       moved(name, value);
     }
   });
 
-  frame.el.addEventListener('change', (event) => {
-    const slider = event.target;
-    if (!isKnob(slider)) return;
-    dragging = false;
-    moved(slider.dataset.knob, valueOf(slider));
+  frame.el.addEventListener('change', ({ target }) => {
+    if (!isKnob(target)) return;
+    slider.dragging = false;
+    moved(target.dataset.knob, valueOf(target));
     flush();
   });
 
-  const isNumber = (target) => open && target?.id === IDS.number;
+  const isNumber = (target) => tab.isOpen() && target?.id === IDS.number;
 
   frame.el.addEventListener('change', (event) => {
     if (isNumber(event.target)) commitNumber(event.target);
@@ -292,71 +274,16 @@ export function wire({ core, frame, view: window = frame.el.ownerDocument.defaul
     else if (event.target.id === IDS.imperfFold) folds.imperf = event.target.open;
   }, true);
 
-  frame.el.addEventListener('click', (event) => {
-    if (!open) return;
-    const button = event.target.closest?.('button');
-    if (!button || !frame.el.contains(button)) return;
-    const tb = shown();
-    switch (button.dataset.act) {
-      case 'on': if (tb) send({ kind: tb.on ? 'off' : 'on' }); break;
-      case 'roll': send({ kind: 'roll' }); break;
-      case 'reset': send({ kind: 'reset' }); break;
-      case 'follow': if (tb) send({ kind: 'drive_follows_volume', on: !tb.drive_follows_volume }); break;
-      case 'voicing':
-      case 'preset':
-      case 'tube':
-      case 'load-preset': menu(button, button.dataset.act); break;
-      default: break;
-    }
-  });
-
-  // a slider let go anywhere ends its drag, whether or not a `change` follows (a cancelled one)
-  const stopDrag = () => {
-    pressing = false;
-    if (!dragging) return;
-    window.setTimeout(() => {
-      dragging = false;
-      refresh();
-    }, 0);
-  };
-
   return {
-    show() {
-      if (!open) {
-        open = true;
-        stopping = new AbortController();
-        offs = [
-          store.on('model', refresh), store.on('host', refresh), core.computer.on(() => refresh()),
-          actions.onTubeRefusal((why) => {
-            refusal = why;
-            refresh();
-          }),
-        ];
-        for (const type of ['pointerup', 'pointercancel']) {
-          window.addEventListener(type, stopDrag, true);
-        }
-      }
-      refusal = null;
-      draw();
-    },
+    show: tab.show,
     hide() {
-      if (!open) return;
-      open = false;
-      stopping.abort();
-      for (const stop of offs) stop();
-      offs = [];
-      for (const type of ['pointerup', 'pointercancel']) {
-        window.removeEventListener(type, stopDrag, true);
-      }
+      tab.hide();
       if (frameId !== null) window.cancelAnimationFrame(frameId);
       frameId = null;
       waiting = {};
-      pressing = false;
-      dragging = false;
+      slider.drop();
       held = false;
       stale = false;
-      pick = null;
-      refusal = null;
     },
     onKey(event) {
       // the tube number's own keys (the stack hands every key here, none reaches a listener)
@@ -372,7 +299,7 @@ export function wire({ core, frame, view: window = frame.el.ownerDocument.defaul
           return true;
         }
       }
-      return Boolean(pick?.key(event));
+      return tab.listKey(event);
     },
   };
 }

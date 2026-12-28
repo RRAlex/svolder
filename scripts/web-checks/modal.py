@@ -50,10 +50,9 @@ import time
 
 import common
 from voidgarden_base import STILL
+from tally import BOOT, check, done, poller
 
 browser = sys.argv[1] if len(sys.argv) > 1 else 'chromium'
-fails = []
-passed = 0
 THEMES = [t for t in ('ember', 'paper', 'signal', 'nightdrive', 'voidgarden')
           if t in os.environ.get('WEB_CHECK_THEMES', 'ember,paper,signal,nightdrive,voidgarden').split(',')]
 
@@ -69,24 +68,12 @@ def browser_for(which, size, theme):
     return (common.Chromium if which == 'chromium' else common.Firefox)(size=size)
 
 
-def check(name, cond, detail=''):
-    global passed
-    if cond:
-        passed += 1
-        print('ok  ', name)
-    else:
-        fails.append(name)
-        print('FAIL', name, detail)
-
-
 # every POST the page makes is noted
 HOOK = ("window.__posts = []; const f = window.fetch; window.fetch = (...a) => {"
         " if (a[1] && a[1].method === 'POST') window.__posts.push([String(a[0]), String(a[1].body)]);"
         " return f(...a); };"
         # Void Garden draws once a second (its Still level), so no pass is spent on software rendering
         + STILL)
-BOOT = """import(new URL('assets/core/boot.js', document.baseURI)).then(async (m) => {
-  await m.mounted; window.__core = m.core; return m.core.theme.id; })"""
 POSTS = 'window.__posts'
 BODY = "(document.activeElement && document.activeElement.blur(), document.body.focus(), 1)"
 AT = "(document.activeElement && (document.activeElement.id || document.activeElement.className || document.activeElement.tagName))"
@@ -124,13 +111,7 @@ PRESSED = ('ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'm', '?', 'a', 'v'
 SENT = ('0', 'f', 'p', 'A')
 
 
-def poll(read, secs=6.0):
-    got = read()
-    end = time.time() + secs
-    while not got and time.time() < end:
-        time.sleep(0.1)
-        got = read()
-    return got
+poll = poller(6.0)
 
 
 def keys(b, also=()):
@@ -432,8 +413,7 @@ def main():
     finally:
         d.stop()
 
-    print(f'modal.py: {passed} passed, {len(fails)} failed')
-    sys.exit(1 if fails else 0)
+    done('modal.py', timed=False)
 
 
 # popups.py imports this file for its helpers (check, poll, load, the page expressions): the

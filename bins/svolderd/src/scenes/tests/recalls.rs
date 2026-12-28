@@ -571,31 +571,16 @@ async fn a_softer_computer_part_over_a_stream_holds_nothing_and_says_nothing() {
 /// computer's outcome carries the controller's held-level words; the part still counts as set.
 #[tokio::test]
 async fn the_computer_outcome_passes_the_held_level_words_of_an_adopted_chain() {
-    use svolder_host::eq::{HostEqState, Manager, Route};
+    use svolder_host::eq::HostEqState;
     let rig = Rig::new(Vec::new(), true, "").await;
     let state = HostEqState {
         on: true,
         name: "Hot".into(),
-        origin: None,
         target: "fake_sink".into(),
-        route: Route::Smart,
-        manager: Manager::Child,
-        previous_default: None,
         preamp_db: -10.0,
         filters: vec![pk(100.0, 10.0, 1.0)],
         slots: vec![1],
-        crossfeed: None,
-        crossfeed_on: false,
-        flat: false,
-        speakers: None,
-        speakers_on: false,
-        speakers_loaded: None,
-        crossfeed_loaded: None,
-        tube: None,
-        tube_on: false,
-        tube_loaded: false,
-        loudness: None,
-        bypass: None,
+        ..HostEqState::blank()
     };
     let chain = FakeChain::with_state(state);
     rig.daemon

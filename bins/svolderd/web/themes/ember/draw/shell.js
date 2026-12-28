@@ -8,7 +8,7 @@
 // and the `<head>`. Pure, with no DOM.
 
 import { switchPill } from './computer.js';
-import { attr, esc } from './html.js';
+import { attr, esc } from '../../../core/html.js';
 
 /** The place the frame draws its menu button over, at the header's right: empty, of the button's
  * size (style.css). */

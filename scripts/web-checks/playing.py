@@ -14,7 +14,9 @@ under the buttons, and a cut title looping slowly (30 px a second, a copy of the
 behind it so the lap wraps with no jump, 2 s of rest at the start of each lap) for as long as the
 line is folded and the page shows, whatever the system's motion setting, under a fade. Numbers
 from the page, no pictures; in every theme a program that sounds while the player is paused shows by
-its title and name with no cover, no time and no buttons. Usage: python3 playing.py chromium|firefox"""
+its title and name with no cover, no time and no buttons. The cover and the player go when the check writes SVOLDER_FAKE_COVER_GONE_FILE (once the card shows the
+cover) and SVOLDER_FAKE_PLAYER_GONE_FILE.
+Usage: python3 playing.py chromium|firefox"""
 import json
 import os
 import sys
@@ -22,20 +24,9 @@ import time
 
 import common
 import modal
+from tally import check, done
 
 browser = sys.argv[1] if len(sys.argv) > 1 else 'chromium'
-fails = []
-passed = 0
-
-
-def check(name, cond, detail=''):
-    global passed
-    if cond:
-        passed += 1
-        print('ok  ', name)
-    else:
-        fails.append(name)
-        print('FAIL', name, detail)
 
 
 # every fetch is noted, so a press and a guest's silence can be read off the page
@@ -509,8 +500,8 @@ try:
           '(under 3 px between two frames)', jump < 3, [jump, len(near)])
     check('  the gap between the text and its copy stands in every frame (40 px +- 1)',
           all(abs(f['cx'] - f['x'] - f['w'] - 40) < 1 for f in frames), frames[:2])
-    b.ev(SEEK + f'({total - 1})')
-    g = loop(b)
+    # set and read in one call: a frame between two would be in the next lap
+    g = b.ev(f'({SEEK}({total - 1}), {LOOP})')
     check('  at the lap\'s end the copy stands where the text started (+- 1 px)',
           abs(g['cx']) < 1 and g['x'] < -(g['w'] + 38), g)
     b.ev(SEEK + f'({2 * total + 300})')
@@ -1172,5 +1163,4 @@ try:
 finally:
     b.close()
     off.stop()
-print(f'playing.py: {passed} passed, {len(fails)} failed')
-sys.exit(1 if fails else 0)
+done('playing.py', timed=False)

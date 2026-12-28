@@ -10,7 +10,7 @@ use svolder_ipc::host::{HostView, SetupSummary, Verdict};
 
 use super::*;
 use crate::test_support::stub_daemon::stub_daemon;
-use crate::test_support::{install_script, temp_dir};
+use crate::test_support::{globals, install_script, temp_dir};
 
 /// A route fixture of `svolder-host`, as `pw-dump` printed it (or as a file derived from one).
 fn fixture(name: &str) -> String {
@@ -29,16 +29,6 @@ fn route_of(name: &str) -> RouteFacts {
         facts.player_match = PlayerMatch::Assumed;
     }
     facts
-}
-
-fn globals<'a>(transport: &'a str, socket: Option<&'a str>) -> Globals<'a> {
-    Globals {
-        transport,
-        adapter: None,
-        socket,
-        device: None,
-        verbose: false,
-    }
 }
 
 /// A `pw-dump` that prints the fixture `name` (when given) and exits `code`, in `dir`.
@@ -543,6 +533,7 @@ fn daemon_with_dac(route: RouteFacts, input: &str) -> std::path::PathBuf {
         unit: None,
         heard_at_ms: None,
         kept: false,
+        on_way: None,
     };
     let device = svolder_ipc::DeviceInfo {
         name: "dac".into(),
@@ -552,15 +543,7 @@ fn daemon_with_dac(route: RouteFacts, input: &str) -> std::path::PathBuf {
         firmware: 3,
         profile: "gungnir2-v2".into(),
         connected: true,
-        stale: false,
-        retry_in_secs: None,
-        passphrase_note: None,
-        refused: false,
-        recalled: None,
-        signal: None,
-        key_readings: Vec::new(),
-        adapter_hint: None,
-        unreachable: None,
+        ..svolder_ipc::DeviceInfo::default()
     };
     let socket = crate::test_support::short_socket("svolder-check-fake");
     let _ = std::fs::remove_file(&socket);

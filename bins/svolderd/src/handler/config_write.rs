@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2026 the svolder authors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The daemon's writes to its configuration file, and the one snapshot of it a request reads.
+//! The daemon's writes to its configuration file, and the one snapshot of it a request reads
+//! (docs/design/daemon.md, "Reload").
 //!
 //! The socket, the web server and the MCP server reach config writes through this module and
 //! never edit the file themselves: [`Daemon::edit_then_reload`] runs a writer of the core on the
@@ -9,23 +10,14 @@
 //! the file; [`Daemon::save_preset`] is the one way a preset is saved.
 //!
 //! A request reads the configuration the daemon holds ([`Daemon::config_snapshot`]) and never
-//! loads the file. The snapshot is the file as of the last reload, or as of the last write the
-//! daemon made, whichever read it later: a hand edit of `config.toml` takes effect at the next
-//! reload, in the socket, the web page and the MCP tools alike. A reload happens on SIGHUP, on a
-//! `reload` request (which the `svolder` verbs that change the file send, and `svolder daemon
-//! reload`) and after each write made here; nothing watches the file. Only a write reads the
-//! file again, under the writer's lock, inside the blocking edit, and the reload that follows
-//! reads it once more to act on it.
+//! loads the file, so a hand edit takes effect at the next reload (SIGHUP, a `reload` request, or
+//! the one after a write made here), in the socket, the web page and the MCP tools alike. Nothing
+//! watches the file: [`Daemon::config_state`] looks its modification time up when asked and says
+//! whether it differs from the one the snapshot was read at.
 //!
 //! Every read of the file takes a ticket from a counter before it reads, and a snapshot is held
 //! only if its ticket is not older than the held one's: a read that started later saw the file at
 //! least as new, so a slow writer or reload can never put an older list over a newer one.
-//!
-//! The snapshot is held with the file's modification time as it was just before the read that
-//! made it, on the same ticket rule. [`Daemon::config_state`] looks the file's time up when
-//! asked and says whether it differs from that stamp, so a hand edit is told and the daemon's
-//! own write, whose read-back takes the stamp, is not. A timestamp is all it compares, and
-//! nothing applies the edit.
 
 use std::path::Path;
 use std::sync::Arc;

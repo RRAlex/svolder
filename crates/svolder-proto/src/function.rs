@@ -162,34 +162,43 @@ impl FromStr for FunctionId {
     }
 }
 
-/// A function id travels as its dotted text, `"210.2.1"`.
+/// `$type` travels as its text: written by its `Display`, read by its `FromStr`; `$expecting`
+/// names it in the error for a value that is no text.
 #[cfg(feature = "serde")]
-impl serde::Serialize for FunctionId {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_str(self)
-    }
-}
-
-#[cfg(feature = "serde")]
-impl<'de> serde::Deserialize<'de> for FunctionId {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct Visitor;
-
-        impl serde::de::Visitor<'_> for Visitor {
-            type Value = FunctionId;
-
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("a dotted function id such as \"210.2.1\"")
-            }
-
-            fn visit_str<E: serde::de::Error>(self, text: &str) -> Result<FunctionId, E> {
-                text.parse().map_err(E::custom)
+macro_rules! serde_as_text {
+    ($type:ident, $expecting:literal) => {
+        impl serde::Serialize for $type {
+            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                serializer.collect_str(self)
             }
         }
 
-        deserializer.deserialize_str(Visitor)
-    }
+        impl<'de> serde::Deserialize<'de> for $type {
+            fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                struct Visitor;
+
+                impl serde::de::Visitor<'_> for Visitor {
+                    type Value = $type;
+
+                    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                        f.write_str($expecting)
+                    }
+
+                    fn visit_str<E: serde::de::Error>(self, text: &str) -> Result<$type, E> {
+                        text.parse().map_err(E::custom)
+                    }
+                }
+
+                deserializer.deserialize_str(Visitor)
+            }
+        }
+    };
 }
+#[cfg(feature = "serde")]
+pub(crate) use serde_as_text;
+
+#[cfg(feature = "serde")]
+serde_as_text!(FunctionId, "a dotted function id such as \"210.2.1\"");
 
 #[cfg(test)]
 mod tests {

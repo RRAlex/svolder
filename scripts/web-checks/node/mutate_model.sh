@@ -1,32 +1,11 @@
 #!/usr/bin/env bash
 # SPDX-FileCopyrightText: 2026 the svolder authors
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Mutates a copy of smoke-model.js; model.mjs (pointed at the copy) must fail each time.
-# Run by hand, slow: bash scripts/web-checks/node/mutate_model.sh
-H=$(dirname "$(readlink -f "$0")")
-ROOT=$(dirname "$(dirname "$(dirname "$H")")")
-SRC=$ROOT/bins/svolderd/web/themes/ember/smoke-model.js
-mkdir -p "$ROOT/target/web-checks"
-D=$(mktemp -d "$ROOT/target/web-checks/mm-XXXX")
-cp "$H/look-values.mjs" "$D/"  # the harness imports it from beside itself
-sed "s|../../../bins/svolderd/web/themes/ember/smoke-model.js|$D/smoke-model.js|" "$H/model.mjs" > "$D/model.mjs"
-i=0; killed=0
-while IFS='|' read from to; do
-  i=$((i+1))
-  python3 - "$SRC" "$D/smoke-model.js" "$from" "$to" <<'PY'
-import sys
-s = open(sys.argv[1]).read()
-assert sys.argv[3] in s, sys.argv[3]
-open(sys.argv[2], 'w').write(s.replace(sys.argv[3], sys.argv[4], 1))
-PY
-  [ $? -eq 0 ] || { echo "ANCHOR MISSING: $from"; rm -rf "$D"; exit 2; }
-  if node "$D/model.mjs" >/dev/null 2>&1; then
-    echo "SURVIVED: $from -> $to"
-  else
-    killed=$((killed+1))
-    echo "killed:   $from -> $to"
-  fi
-done <<'LIST'
+# Mutates smoke-model.js; model.mjs must fail each time. Run by hand, slow:
+# bash scripts/web-checks/node/mutate_model.sh
+# A line is `from|to` (mutate_run.py says the rules).
+exec python3 "$(dirname "$(readlink -f "$0")")/mutate_run.py" --label model --dir themes/ember --file smoke-model.js \
+    --form pairs --run model <<'LIST'
 0.22 + 0.78 * unit(level)|0.2 + 0.8 * unit(level)
 Math.exp((-4 * dt) / secs)|Math.exp((-2 * dt) / secs)
 if (hidden) return 'stop';|
@@ -87,5 +66,3 @@ const s = between(TUNING.shadeSatLo, TUNING.shadeSatHi);|const s = between(TUNIN
 return shade.sides[random() < 0.5 ? 0 : 1];|return shade.sides[random() < 0.3 ? 0 : 1];
 return shade.sides[random() < 0.5 ? 0 : 1];|return shade.sides[0];
 LIST
-echo "$killed of $i model mutations killed"
-rm -rf "$D"

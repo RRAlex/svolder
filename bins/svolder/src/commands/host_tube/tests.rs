@@ -8,11 +8,12 @@ use std::collections::BTreeMap;
 use svolder_host::eq::EqView;
 
 use svolder_host::eq::tube::{TubeVoicing, VOICINGS};
-use svolder_ipc::host::HostView;
 use svolder_ipc::{Config, HostEqOp, TubeChange};
 
 use super::*;
-use crate::test_support::stub_daemon::{StubServer, stub_daemon};
+use crate::commands::host_stage::test_support::sent;
+use crate::test_support::globals;
+use crate::test_support::stub_daemon::StubServer;
 
 /// A reserve of the test's own, so no test depends on the stage's constant.
 const RESERVE_DB_EXAMPLE: f32 = 4.5;
@@ -30,26 +31,11 @@ fn view() -> TubeView {
 
 /// A daemon that serves the computer EQ with `tube` in it.
 async fn serving(tube: TubeView) -> StubServer {
-    let daemon = stub_daemon().await;
-    daemon.hosts(HostView {
-        available: true,
-        eq: Some(EqView {
-            tube,
-            ..EqView::default()
-        }),
-        ..HostView::default()
-    });
-    daemon
-}
-
-fn globals(socket: &str) -> Globals<'_> {
-    Globals {
-        transport: "daemon",
-        adapter: None,
-        socket: Some(socket),
-        device: None,
-        verbose: false,
-    }
+    host_stage::test_support::serving(Some(EqView {
+        tube,
+        ..EqView::default()
+    }))
+    .await
 }
 
 /// Run `command` against `daemon`.
@@ -60,7 +46,7 @@ async fn verb(
 ) -> Result<Answer, Failure> {
     let socket = daemon.socket.display().to_string();
     answer(
-        &globals(&socket),
+        &globals("daemon", Some(&socket)),
         Ok(&Config::default()),
         None,
         false,
@@ -68,13 +54,6 @@ async fn verb(
         command,
     )
     .await
-}
-
-/// The one request a verb sent.
-fn sent(daemon: &StubServer) -> HostEqOp {
-    let mut ops = daemon.host_eq_ops();
-    assert_eq!(ops.len(), 1, "{ops:?}");
-    ops.remove(0)
 }
 
 fn pairs(list: &[&str]) -> HostTubeCommand {
@@ -529,10 +508,7 @@ async fn the_daemons_refusal_comes_back_in_its_words() {
 /// says the live state is unknown and what the state file holds.
 #[tokio::test]
 async fn no_daemon_refuses_every_verb_and_show_says_unknown() {
-    let direct = Globals {
-        transport: "fake",
-        ..globals("/nonexistent")
-    };
+    let direct = globals("fake", Some("/nonexistent"));
     let failure = answer(
         &direct,
         Ok(&Config::default()),
@@ -572,12 +548,7 @@ async fn no_daemon_refuses_every_verb_and_show_says_unknown() {
 /// unavailable computer.
 #[tokio::test]
 async fn a_daemon_with_its_host_off_gets_its_own_word_and_exit_6() {
-    let daemon = stub_daemon().await;
-    daemon.hosts(HostView {
-        available: false,
-        eq: None,
-        ..HostView::default()
-    });
+    let daemon = host_stage::test_support::serving(None).await;
     let failure = verb(&daemon, false, Some(HostTubeCommand::On))
         .await
         .unwrap_err();
@@ -598,10 +569,7 @@ async fn the_saved_settings_are_shown_repaired_with_the_warnings() {
     assert_eq!(shown.settings.voicing, TubeVoicing::Otl);
     assert_eq!(repairs.len(), 1, "{repairs:?}");
     assert!(repairs[0].contains("amount 99 is not in"), "{repairs:?}");
-    let direct = Globals {
-        transport: "fake",
-        ..globals("/nonexistent")
-    };
+    let direct = globals("fake", Some("/nonexistent"));
     let said = answer(
         &direct,
         Ok(&Config::default()),
@@ -630,15 +598,10 @@ async fn the_saved_settings_are_shown_repaired_with_the_warnings() {
     assert!(note.contains("no daemon is running"), "{note}");
     assert!(note.contains("not usable"), "{note}");
     // A host that is off says it too.
-    let daemon = stub_daemon().await;
-    daemon.hosts(HostView {
-        available: false,
-        eq: None,
-        ..HostView::default()
-    });
+    let daemon = host_stage::test_support::serving(None).await;
     let socket = daemon.socket.display().to_string();
     let said = answer(
-        &globals(&socket),
+        &globals("daemon", Some(&socket)),
         Ok(&Config::default()),
         Some(bad),
         false,

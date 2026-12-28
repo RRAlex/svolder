@@ -22,7 +22,7 @@ POINTER = "    if (dead || lost || !engine.ready || event.pointerType === 'touch
 RULE = "    if (this.isLost || this.isAway || !usable(size)) return false;\n"
 RULE_NO_AWAY = "    if (this.isLost || !usable(size)) return false;\n"
 # "pointer: y not flipped" and "puff: not at the dot" run in node (node/mutate_director.sh), since
-# sources.py no longer reads the velocity's sign or the puff's place on a handle of its own.
+# sources.py does not read the velocity's sign, and it reads the puff only as dye round the dot.
 MUTATIONS = {
     'pointer: no listener': [
         (S, LISTEN, ''),

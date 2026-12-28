@@ -6,45 +6,14 @@
 
 mod common;
 
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
-
-use common::{FLOOR_DB, coherent_len, rms_db, sine};
+use common::{CountingAlloc, FLOOR_DB, coherent_len, rms_db, sine};
 use realfft::RealFftPlanner;
 use svolder_tube::curve::Table;
 use svolder_tube::dc::DcBlocker;
 use svolder_tube::oversample::{Oversampler, factor_for, latency, supported_factor};
 
-// This binary's own counting allocator (per thread): `common`'s self tests count allocations
-// themselves and must not see this one.
-struct Counting;
-
-thread_local! {
-    static ALLOCS: Cell<usize> = const { Cell::new(0) };
-}
-
-fn allocs() -> usize {
-    ALLOCS.with(Cell::get)
-}
-
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let _ = ALLOCS.try_with(|c| c.set(c.get() + 1));
-        unsafe { System.alloc(layout) }
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        unsafe { System.dealloc(ptr, layout) }
-    }
-
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        let _ = ALLOCS.try_with(|c| c.set(c.get() + 1));
-        unsafe { System.realloc(ptr, layout, new_size) }
-    }
-}
-
 #[global_allocator]
-static ALLOC: Counting = Counting;
+static ALLOC: CountingAlloc = CountingAlloc::new();
 
 const WARMUP: usize = 4000;
 const RATES: [u32; 7] = [44_100, 48_000, 88_200, 96_000, 176_400, 192_000, 384_000];
@@ -489,7 +458,7 @@ fn up_down_and_adaa_allocate_nothing() {
     let mut os8 = Oversampler::new(8, 48_000);
     let mut dc = DcBlocker::new(48_000, 5.0);
     let mut buf = [0.0f32; 8];
-    let before = allocs();
+    let before = ALLOC.count();
     let mut acc = 0.0f32;
     for i in 0..4096 {
         let x = (i as f32 * 0.01).sin();
@@ -503,6 +472,6 @@ fn up_down_and_adaa_allocate_nothing() {
         acc += t.eval(x);
         acc += dc.process(x);
     }
-    assert_eq!(allocs(), before);
+    assert_eq!(ALLOC.count(), before);
     assert!(acc.is_finite());
 }

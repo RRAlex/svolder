@@ -38,7 +38,6 @@ With WEB_CHECK_SHOTS=<folder> `<theme>.png` (the desktop, the imported preset on
 Usage: python3 tone_overlay.py chromium|firefox"""
 import json
 import os
-import sys
 import time
 
 import common
@@ -46,6 +45,7 @@ import modal
 from modal import check, load, poll
 from eq_library import api
 from popups import DESK, PHONE
+from tally import done
 
 browser = modal.browser
 DEVICE = 'Gungnir 2'
@@ -313,8 +313,7 @@ def main():
                 b.close()
     finally:
         d.stop()
-    print(f'tone_overlay.py: {modal.passed} passed, {len(modal.fails)} failed')
-    sys.exit(1 if modal.fails else 0)
+    done('tone_overlay.py', timed=False)
 
 
 if __name__ == '__main__':

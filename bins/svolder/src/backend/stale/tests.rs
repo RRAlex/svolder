@@ -7,7 +7,8 @@ use std::time::Duration;
 use super::*;
 use crate::backend::Backend;
 use crate::test_support::stub_daemon::{SocketFile, StubServer, fresh_socket, stub_daemon};
-use svolder_ipc::Config;
+use crate::test_support::{Served, globals, serve_answers};
+use svolder_ipc::{Config, VersionInfo};
 
 /// A configuration naming `names`, written into a directory of the case's own.
 fn config_naming(names: &[&str]) -> (crate::test_support::TempDir, PathBuf, Config) {
@@ -42,16 +43,6 @@ fn socket_of(daemon: &StubServer) -> String {
     daemon.socket.display().to_string()
 }
 
-fn globals(socket: &str) -> Globals<'_> {
-    Globals {
-        transport: "auto",
-        adapter: None,
-        socket: Some(socket),
-        device: None,
-        verbose: false,
-    }
-}
-
 /// A daemon reading this file and holding other names than the file's is told once, and the
 /// note says which file it re-read.
 #[tokio::test]
@@ -59,7 +50,7 @@ async fn a_daemon_on_this_file_with_other_names_is_told_to_reload_once() {
     let (_dir, path, config) = config_naming(&["fake"]);
     let daemon = daemon_reading(&path).await;
     let socket = socket_of(&daemon);
-    let note = reload_if_stale(&globals(&socket), &config, &path).await;
+    let note = reload_if_stale(&globals("auto", Some(&socket)), &config, &path).await;
     assert_eq!(note, Some(format!("svolderd re-read {}", path.display())));
     assert_eq!(daemon.reloads(), 1);
 }
@@ -70,7 +61,7 @@ async fn the_same_path_gives_no_warning() {
     let (_dir, path, config) = config_naming(&["OTHER", "Fake"]);
     let daemon = daemon_reading(&path).await;
     let socket = socket_of(&daemon);
-    let note = reload_if_stale(&globals(&socket), &config, &path).await;
+    let note = reload_if_stale(&globals("auto", Some(&socket)), &config, &path).await;
     assert_eq!(note, None);
 }
 
@@ -81,7 +72,7 @@ async fn the_same_names_get_no_reload() {
     let daemon = daemon_reading(&path).await;
     let socket = socket_of(&daemon);
     assert_eq!(
-        reload_if_stale(&globals(&socket), &config, &path).await,
+        reload_if_stale(&globals("auto", Some(&socket)), &config, &path).await,
         None
     );
     assert_eq!(daemon.reloads(), 0);
@@ -97,7 +88,7 @@ async fn another_path_gets_a_warning_and_no_reload() {
     let daemon = daemon_reading(&other).await;
     let socket = socket_of(&daemon);
     assert_eq!(
-        reload_if_stale(&globals(&socket), &config, &path).await,
+        reload_if_stale(&globals("auto", Some(&socket)), &config, &path).await,
         Some(format!(
             "svolderd reads {}, not {}",
             tilde_of(&other),
@@ -106,7 +97,7 @@ async fn another_path_gets_a_warning_and_no_reload() {
     );
     daemon.says(None, None);
     assert_eq!(
-        reload_if_stale(&globals(&socket), &config, &path).await,
+        reload_if_stale(&globals("auto", Some(&socket)), &config, &path).await,
         None
     );
     assert_eq!(daemon.reloads(), 0);
@@ -119,7 +110,7 @@ async fn a_path_that_does_not_exist_here_gives_no_warning() {
     let daemon = daemon_reading(Path::new("/config/svolder/config.toml")).await;
     let socket = socket_of(&daemon);
     assert_eq!(
-        reload_if_stale(&globals(&socket), &config, &path).await,
+        reload_if_stale(&globals("auto", Some(&socket)), &config, &path).await,
         None
     );
     assert_eq!(daemon.reloads(), 0);
@@ -159,7 +150,7 @@ async fn a_symlinked_path_is_the_same_file() {
     let daemon = daemon_reading(&link).await;
     let socket = socket_of(&daemon);
     assert!(
-        reload_if_stale(&globals(&socket), &config, &path)
+        reload_if_stale(&globals("auto", Some(&socket)), &config, &path)
             .await
             .is_some()
     );
@@ -174,7 +165,7 @@ async fn no_daemon_means_no_reload_and_no_start() {
     let socket = dir.0.join("none.sock");
     let socket_arg = socket.display().to_string();
     assert_eq!(
-        reload_if_stale(&globals(&socket_arg), &config, &path).await,
+        reload_if_stale(&globals("auto", Some(&socket_arg)), &config, &path).await,
         None
     );
     assert!(!socket.exists());
@@ -186,10 +177,7 @@ async fn a_direct_transport_asks_no_daemon() {
     let (_dir, path, config) = config_naming(&["fake"]);
     let daemon = daemon_reading(&path).await;
     let socket = socket_of(&daemon);
-    let g = Globals {
-        transport: "fake",
-        ..globals(&socket)
-    };
+    let g = globals("fake", Some(&socket));
     assert_eq!(reload_if_stale(&g, &config, &path).await, None);
     assert_eq!(daemon.reloads(), 0);
 }
@@ -202,138 +190,58 @@ async fn a_daemon_holding_devices_the_empty_file_does_not_name_is_told() {
     let daemon = daemon_reading(&path).await;
     let socket = socket_of(&daemon);
     assert!(
-        reload_if_stale(&globals(&socket), &config, &path)
+        reload_if_stale(&globals("auto", Some(&socket)), &config, &path)
             .await
             .is_some()
     );
     assert_eq!(daemon.reloads(), 1);
 }
 
+/// A daemon reading `path` that answers `version`, and `devices` when `devices_answered`, and
+/// never anything else.
+async fn stalling_daemon(path: &Path, devices_answered: bool) -> (SocketFile, Served) {
+    let socket = SocketFile(fresh_socket());
+    let config = path.display().to_string();
+    let served = serve_answers(&socket, move |request| {
+        let config = config.clone();
+        async move {
+            match request {
+                Request::Version => version_reading(config),
+                Request::Devices if devices_answered => Response::Devices {
+                    devices: Vec::new(),
+                },
+                _ => std::future::pending().await,
+            }
+        }
+    })
+    .await;
+    (socket, served)
+}
+
+/// The `version` answer of a daemon reading `config`.
+fn version_reading(config: String) -> Response {
+    Response::Version(VersionInfo {
+        version: "9.9.9".into(),
+        config: Some(config),
+        ..VersionInfo::default()
+    })
+}
+
 /// A daemon that answers `version` and then never answers anything else is given up on
 /// quietly, for the devices ask and for the reload alike.
-struct Stalls {
-    config: String,
-    devices_answered: bool,
-}
-
-#[async_trait::async_trait]
-impl svolder_ipc::Handler for Stalls {
-    async fn handle(&self, request: Request) -> Response {
-        match request {
-            Request::Version => Response::Version {
-                version: "9.9.9".into(),
-                mqtt: None,
-                mcp: None,
-                config: Some(self.config.clone()),
-                log: None,
-                mcp_token: None,
-                web: None,
-                web_token: None,
-                features: Vec::new(),
-                config_changed: false,
-                config_missing: false,
-                adapter: None,
-                adapter_pinned: false,
-                activity: None,
-            },
-            Request::Devices if self.devices_answered => Response::Devices {
-                devices: Vec::new(),
-            },
-            _ => std::future::pending().await,
-        }
-    }
-
-    async fn subscribe(
-        &self,
-        _device: Option<String>,
-    ) -> futures::stream::BoxStream<'static, svolder_ipc::Event> {
-        Box::pin(futures::stream::pending())
-    }
-}
-
-async fn stalling_daemon(
-    path: &Path,
-    devices_answered: bool,
-) -> (SocketFile, tokio::sync::oneshot::Sender<()>) {
-    let socket = SocketFile(fresh_socket());
-    let (stop, rx) = tokio::sync::oneshot::channel::<()>();
-    let served = std::sync::Arc::new(Stalls {
-        config: path.display().to_string(),
-        devices_answered,
-    });
-    let at = socket.to_path_buf();
-    tokio::spawn(async move {
-        let _ = svolder_ipc::serve(&at, served, async {
-            let _ = rx.await;
-        })
-        .await;
-    });
-    for _ in 0..500 {
-        if Client::connect(&socket).await.is_ok() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    (socket, stop)
-}
-
 #[tokio::test]
 async fn a_daemon_that_stalls_after_version_is_given_up_on_without_a_note() {
     for devices_answered in [false, true] {
         let (_dir, path, config) = config_naming(&["fake"]);
-        let (socket, _stop) = stalling_daemon(&path, devices_answered).await;
+        let (socket, _served) = stalling_daemon(&path, devices_answered).await;
         let socket = socket.display().to_string();
         let noted = tokio::time::timeout(
             Duration::from_secs(10),
-            reload_if_stale(&globals(&socket), &config, &path),
+            reload_if_stale(&globals("auto", Some(&socket)), &config, &path),
         )
         .await
         .expect("the check ended on its own timeouts");
         assert_eq!(noted, None, "devices answered: {devices_answered}");
-    }
-}
-
-/// A daemon that answers every request, each after `pause`.
-struct Slow {
-    config: String,
-    pause: Duration,
-}
-
-#[async_trait::async_trait]
-impl svolder_ipc::Handler for Slow {
-    async fn handle(&self, request: Request) -> Response {
-        tokio::time::sleep(self.pause).await;
-        match request {
-            Request::Version => Response::Version {
-                version: "9.9.9".into(),
-                mqtt: None,
-                mcp: None,
-                config: Some(self.config.clone()),
-                log: None,
-                mcp_token: None,
-                web: None,
-                web_token: None,
-                features: Vec::new(),
-                config_changed: false,
-                config_missing: false,
-                adapter: None,
-                adapter_pinned: false,
-                activity: None,
-            },
-            Request::Devices => Response::Devices {
-                devices: Vec::new(),
-            },
-            _ => Response::Reloaded {
-                devices: Vec::new(),
-            },
-        }
-    }
-
-    async fn subscribe(
-        &self,
-        _device: Option<String>,
-    ) -> futures::stream::BoxStream<'static, svolder_ipc::Event> {
-        Box::pin(futures::stream::pending())
     }
 }
 
@@ -343,34 +251,32 @@ impl svolder_ipc::Handler for Slow {
 async fn the_whole_check_shares_one_deadline() {
     let (_dir, path, config) = config_naming(&["fake"]);
     let socket = SocketFile(fresh_socket());
-    let (stop, rx) = tokio::sync::oneshot::channel::<()>();
-    let served = std::sync::Arc::new(Slow {
-        config: path.display().to_string(),
-        pause: ASK_WAIT * 2 / 5,
-    });
-    let at = socket.to_path_buf();
-    tokio::spawn(async move {
-        let _ = svolder_ipc::serve(&at, served, async {
-            let _ = rx.await;
-        })
-        .await;
-    });
-    for _ in 0..500 {
-        if Client::connect(&socket).await.is_ok() {
-            break;
+    let reads = path.display().to_string();
+    let _served = serve_answers(&socket, move |request| {
+        let reads = reads.clone();
+        async move {
+            tokio::time::sleep(ASK_WAIT * 2 / 5).await;
+            match request {
+                Request::Version => version_reading(reads),
+                Request::Devices => Response::Devices {
+                    devices: Vec::new(),
+                },
+                _ => Response::Reloaded {
+                    devices: Vec::new(),
+                },
+            }
         }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    })
+    .await;
     let shown = socket.display().to_string();
     let start = std::time::Instant::now();
-    let noted = reload_if_stale(&globals(&shown), &config, &path).await;
+    let noted = reload_if_stale(&globals("auto", Some(&shown)), &config, &path).await;
     assert_eq!(noted, None, "three asks of {:?} each", ASK_WAIT * 2 / 5);
     assert!(
         start.elapsed() < ASK_WAIT * 3 / 2,
         "the check took {:?}",
         start.elapsed()
     );
-    let _ = stop.send(());
 }
 
 /// Holding a daemon for a landing gives up on a device list that never comes, within
@@ -378,14 +284,8 @@ async fn the_whole_check_shares_one_deadline() {
 #[tokio::test]
 async fn holding_a_daemon_that_stalls_on_the_device_list_gives_up() {
     let (_dir, path, _config) = config_naming(&["fake"]);
-    let (socket, _stop) = stalling_daemon(&path, false).await;
-    let g = Globals {
-        transport: "auto",
-        adapter: None,
-        socket: None,
-        device: None,
-        verbose: false,
-    };
+    let (socket, _served) = stalling_daemon(&path, false).await;
+    let g = globals("auto", None);
     let held = tokio::time::timeout(
         Duration::from_secs(5),
         Backend::hold(&g, Some(&socket), Some("fake"), &Config::path()),

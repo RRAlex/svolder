@@ -100,3 +100,27 @@ fn a_tone_step_does_not_go_from_a_reading_kept_from_before_the_link() {
     assert_eq!(app.nudge_band(0, 1).len(), 1);
     assert_eq!(app.step_loudness(1).len(), 1);
 }
+
+/// A level on its way names its end in its row, and a step goes from there; the end of a climb is named
+/// too, and a step goes from the level. Once the link is lost it is on no way any more.
+#[test]
+fn a_level_is_on_its_way_until_the_link_is_lost() {
+    let mut app = App::new(
+        profile_named("kara"),
+        "pre".into(),
+        &TuiConfig::default(),
+        vec![DeviceRow::for_test("pre")],
+    );
+    let volume = app.volume().expect("a volume").clone();
+    for (climbs, from) in [(false, 60), (true, 45)] {
+        hear_one(&mut app, &volume.id.to_string(), 45);
+        let reading = app.readings.values.get_mut(&volume.id).expect("a reading");
+        let status = svolder_proto::Message::status(volume.id, svolder_proto::Value::U8(45));
+        let on = svolder_ipc::OnWay::of(&app.profile, &status, 60).expect("a way");
+        reading.value.on_way = Some(Box::new(svolder_ipc::OnWay { climbs, ..*on }));
+        assert_eq!(app.heads_to(volume.id), Some(60));
+        assert_eq!(app.ends_raw(volume.id), Some(from));
+        relinked(&mut app);
+        assert_eq!(app.heads_to(volume.id), None);
+    }
+}

@@ -50,15 +50,17 @@ async fn the_tube_is_announced_and_its_states_follow_the_view() {
         );
     }
     assert_eq!(
-        published.tube_state,
+        published.tube_state(),
         Some(("ON", "SET".to_string(), "6".to_string()))
     );
 
-    tx.send_replace(tube_computer_view(false, TubeVoicing::PushPull, -2.0));
-    task.changed("computer_reframe");
-    task.publish_computer();
+    show(
+        &mut task,
+        &tx,
+        tube_computer_view(false, TubeVoicing::PushPull, -2.0),
+    );
     assert_eq!(
-        task.computer.as_ref().unwrap().tube_state,
+        task.computer.as_ref().unwrap().tube_state(),
         Some(("OFF", "Push-pull".to_string(), "-2".to_string()))
     );
 }
@@ -68,12 +70,10 @@ async fn host_audio_off_clears_the_tube_with_the_computer() {
     let (mut task, tx, _switch) =
         with_computer(tube_computer_view(true, TubeVoicing::Otl, 0.0), Ok(())).await;
     task.publish_computer();
-    assert!(task.computer.as_ref().unwrap().tube_state.is_some());
-    tx.send_replace(svolder_ipc::host::HostView::default());
-    task.changed("computer_reframe");
-    task.publish_computer();
+    assert!(task.computer.as_ref().unwrap().tube_state().is_some());
+    show(&mut task, &tx, svolder_ipc::host::HostView::default());
     let published = task.computer.as_ref().unwrap();
-    assert!(published.configs.is_empty() && published.tube_state.is_none());
+    assert!(published.configs.is_empty() && published.tube_state().is_none());
 }
 
 #[tokio::test]
@@ -135,24 +135,12 @@ async fn unknown_tube_commands_change_nothing() {
     let (mut task, _tx, switch) =
         with_computer(tube_computer_view(true, TubeVoicing::Otl, 0.0), Ok(())).await;
     for body in [&b"warm"[..], b"push_pull", b"", &[0xff]] {
-        task.message(
-            "svolder/computer_reframe/computer_tube_voicing/set",
-            body,
-            false,
-        );
+        ask(&mut task, "computer_tube_voicing", body);
     }
     for body in [&b"loud"[..], b"NaN", b"", &[0xff]] {
-        task.message(
-            "svolder/computer_reframe/computer_tube_amount/set",
-            body,
-            false,
-        );
+        ask(&mut task, "computer_tube_amount", body);
     }
-    task.message(
-        "svolder/computer_reframe/computer_tube/set",
-        b"toggle",
-        false,
-    );
+    ask(&mut task, "computer_tube", b"toggle");
     settle(&mut task).await;
     assert!(tube_calls(&switch).is_empty());
 }
@@ -165,13 +153,13 @@ async fn a_refused_tube_command_is_followed_by_the_views_state() {
     )
     .await;
     task.publish_computer();
-    task.message("svolder/computer_reframe/computer_tube/set", b"ON", false);
+    ask(&mut task, "computer_tube", b"ON");
     settle(&mut task).await;
     assert_eq!(tube_calls(&switch), [TubeChange::On]);
     assert!(task.computer.as_ref().unwrap().dirty);
     task.publish_computer();
     assert_eq!(
-        task.computer.as_ref().unwrap().tube_state,
+        task.computer.as_ref().unwrap().tube_state(),
         Some(("OFF", "Hybrid".to_string(), "3".to_string()))
     );
 }
@@ -221,11 +209,7 @@ async fn a_later_value_from_elsewhere_is_not_followed_by_an_older_one() {
     chain.hold_applies(true);
     let on = ask_elsewhere(eq(tube(TubeChange::On))).await;
     for body in [&b"3"[..], b"4", b"6"] {
-        task.message(
-            "svolder/computer_reframe/computer_tube_amount/set",
-            body,
-            false,
-        );
+        ask(&mut task, "computer_tube_amount", body);
     }
     for body in [&b"60"[..], b"70", b"80"] {
         let key = "svolder/computer_reframe/computer_loudness_strength/set";

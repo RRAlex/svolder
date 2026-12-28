@@ -583,7 +583,7 @@ ok('a still after a live world of another kind (the page\'s real order) places t
   }
 });
 
-// ------------------------------------------------------------------ the crystals and the chimneys (0.46.0 4.3)
+// ------------------------------------------------------------------ the crystals and the chimneys
 const placed = (seed, kind, extra = {}) => placeBeacons({
   seed, cells: cellsAt(-300), terrain: hills, kinds: [kind], near: { z: -300, kind }, ...extra,
 });

@@ -43,22 +43,19 @@ pub(crate) mod reload;
 pub(crate) mod status;
 
 /// Carry out one of the `daemon` sub-commands.
-pub(crate) async fn run(g: &Globals<'_>, command: DaemonCommand) -> ExitCode {
+pub(crate) async fn run(g: &Globals<'_>, command: DaemonCommand) -> Result<ExitCode, Failure> {
     match command {
-        DaemonCommand::Status => crate::done(status::status(g).await),
-        DaemonCommand::Logs { follow } => crate::done(logs::logs(g, follow).await),
-        DaemonCommand::Restart { if_running } => {
-            crate::done(lifecycle::restart(g, if_running).await)
-        }
-        DaemonCommand::Reload => crate::done(reload::reload(g).await),
-        DaemonCommand::Stop => crate::done(lifecycle::stop(g).await),
-        DaemonCommand::Install { on_demand } => {
-            // A machine that writes no unit files — one that generates them, or a container —
-            // is not a machine this verb failed on: it said so and changed nothing.
-            crate::done(install::install(on_demand).await.map(|_| ()))
-        }
-        DaemonCommand::Uninstall => crate::done(install::uninstall()),
-    }
+        DaemonCommand::Status => status::status(g).await,
+        DaemonCommand::Logs { follow } => logs::logs(g, follow).await,
+        DaemonCommand::Restart { if_running } => lifecycle::restart(g, if_running).await,
+        DaemonCommand::Reload => reload::reload(g).await,
+        DaemonCommand::Stop => lifecycle::stop(g).await,
+        // A machine that writes no unit files — one that generates them, or a container — is not
+        // a machine this verb failed on: it said so and changed nothing.
+        DaemonCommand::Install { on_demand } => install::install(on_demand).await.map(|_| ()),
+        DaemonCommand::Uninstall => install::uninstall(),
+    }?;
+    Ok(ExitCode::SUCCESS)
 }
 
 /// The units this project installs, named once for every verb that talks about them.
@@ -313,13 +310,7 @@ fn resolved_socket(g: &Globals<'_>) -> Result<PathBuf, Failure> {
 
 /// Something this verb could not do, in its own words and with the step that follows.
 fn trouble(what: String, next: &str) -> Failure {
-    Failure {
-        code: 1,
-        what,
-        next: next.to_string(),
-        reason: None,
-        adapter_hint: None,
-    }
+    Failure::new(1, what, next)
 }
 
 #[cfg(test)]

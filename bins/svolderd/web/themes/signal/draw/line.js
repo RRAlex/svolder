@@ -7,7 +7,7 @@
 // are moved by `createFlow`, which only sets `stroke-dashoffset`.
 
 import { CONTROLS_BELOW, LABEL_LIMIT, NOT_WATCHED } from '../words.js';
-import { esc } from './esc.js';
+import { esc } from '../../../core/html.js';
 
 /** The band's height and the wire's height in it (px). */
 export const BAND_PX = 140;

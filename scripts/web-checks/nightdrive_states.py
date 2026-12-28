@@ -109,7 +109,10 @@ def the_card(d, b):
           'out of reach' in words.lower() and 'Try now' in words and poll(lambda: __import__('re').search(r'next try in \d+ s', b.page("document.getElementById('nd-card').innerText")), 3.0),
           words)
     secs = b.page("document.querySelector('.nd-retry').textContent")
+    b.page("(() => { window.__try = document.getElementById('nd-try'); __try.focus(); })()")
     time.sleep(2.5)
+    check('  Try now keeps the focus while the daemon counts the seconds',
+          b.page("[document.activeElement === __try, __try.isConnected]") == [True, True], b.page('document.activeElement.outerHTML'))
     check('  the seconds count down on the page', b.page("document.querySelector('.nd-retry').textContent") != secs or secs == 'trying again now',
           [secs, b.page("document.querySelector('.nd-retry').textContent")])
     check('  the road has stopped: no row born in 2.5 s', rows_in(b, 2.5) == 0, b.page(ROWS))

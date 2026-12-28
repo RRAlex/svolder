@@ -166,8 +166,8 @@ every part follows the key rule above: it attaches no key listener, and one that
 - `core/gestures.js`, `core/place.js`, `core/volume-ask.js`: the hands every theme shares: the track
   drag and slider keys; a mark's place as a fraction of its box (set through the style object); the
   volume ask (`ASK_MS`, and `createVolumeAsker`: clamp, "same ask" rule, send, landed fold, a drag's
-  `grip`; a theme keeps its gesture, drawing, `write` and `hold`; the asker writes only `asked`).
-  Signal and Paper import all three; Night drive places its sheet itself; Ember's knob has the ask.
+  `grip`; a theme keeps gesture, drawing, `write`, `hold`; the asker writes only `asked`). Signal,
+  Paper, Night drive share `core/control-hands.js` (scales, choices), `core/band-hand.js` (bands).
 - `core/clock.js`: the daemon's clock on the page. `daemonNow(now_ms, localMs)` is keyed by the
   daemon's `now_ms` value at this page's **first local sight** of it, never by the time of a draw:
   a redraw with no new player reading counts the track on from the same start in every theme, and
@@ -187,9 +187,9 @@ every part follows the key rule above: it attaches no key listener, and one that
   `createRelease(doc, keep, signal)` gives a freeze back once the press that closed the list is
   over; `createLive({ core, signal, view, sections, device })` draws sections from the store's
   events and keeps the frozen ones as they are. It follows the device its caller names: `device()`
-  is asked at every event, a page passes the device it shows (`() => core.model.shown()`) and a
-  popup the device it was opened for, so a popup about one device is not redrawn by, and does not
-  let go for, the device on show. It never chooses the device itself. It listens to no key.
+  is asked at every event, a page passes the device it shows and a popup the one it was opened for,
+  so a popup is not redrawn by, and does not let go for, the device on show. It listens to no key.
+  Paper and Signal draw their sections in their own way, on `core/holds.js`, as `createLive` is.
 - `editCell` (`core.eq.table.editCell`) follows the rule too: `flow.key(event)` takes Enter (write
   the cell) and Escape (put the old text back); `flow.listen()` listens on the field for a page.
 

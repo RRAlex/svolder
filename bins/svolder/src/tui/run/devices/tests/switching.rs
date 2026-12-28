@@ -153,21 +153,15 @@ async fn the_add_device_walk_stops_the_capture_while_it_runs() {
         capture: capture.clone(),
         seen: Arc::default(),
     };
-    let (recorder, _frames) = Recorder::new(SIZE.0, SIZE.1);
-    let mut terminal = Terminal::new(recorder).expect("a test terminal opens");
-    let mut mouse = SpyMouse::default();
 
-    let end = event_loop(LoopParts {
-        opener: &opener,
-        adder: &noting,
-        watching,
-        terminal: &mut terminal,
-        events: pressed(vec![key('d'), key('n'), key('q'), key('q'), key('q')]),
-        mouse: &mut mouse,
-        title: &mut title(),
-        look: look(),
-    })
-    .await;
+    let Ran { end, .. } = Rig::new(SIZE)
+        .run(
+            &opener,
+            &noting,
+            watching,
+            pressed(vec![key('d'), key('n'), key('q'), key('q'), key('q')]),
+        )
+        .await;
 
     assert_eq!(end.code, 0, "{:?}", end.why);
     assert_eq!(
@@ -236,13 +230,13 @@ async fn a_reload_owed_by_a_settings_write_survives_a_switch_of_device() {
     let flow = take_intent(
         Intent::SwitchDevice("bifrost".into()),
         &opener,
-        watching,
+        &mut watching,
         &mut mouse,
         &mut look(),
         &mut (),
     )
     .await;
-    let watching = carried_on(flow);
+    let watching = carried_on((flow, watching));
 
     assert_eq!(opens(&log), vec![(Some("bifrost".to_string()), true)]);
     let owed = watching
@@ -292,7 +286,7 @@ async fn removing_the_last_device_with_no_selector_sends_the_loop_to_the_wizard(
 
     let flow = taken(Intent::RemoveDevice("gungnir".into()), &opener, watching).await;
 
-    let Flow::Adding(watching) = flow else {
+    let (Flow::Adding, watching) = flow else {
         panic!("the last device going did not send the loop to the wizard");
     };
     assert!(named(&path).is_empty());
@@ -406,7 +400,7 @@ async fn removing_the_last_device_sends_the_loop_to_the_wizard() {
 
     let flow = taken(Intent::RemoveDevice("gungnir".into()), &opener, watching).await;
 
-    let Flow::Adding(watching) = flow else {
+    let (Flow::Adding, watching) = flow else {
         panic!("the last device going did not send the loop to the wizard");
     };
     assert!(named(&path).is_empty(), "the file still names a device");
@@ -464,21 +458,17 @@ async fn n_on_the_device_list_walks_the_wizard_and_comes_back() {
     let mut watching = watching(backend, app, Some("gungnir"));
     let _ = relisted(&path, &mut watching.app);
     watching.app.show(Screen::Devices);
-    let (recorder, frames) = Recorder::new(SIZE.0, SIZE.1);
-    let mut terminal = Terminal::new(recorder).expect("a test terminal opens");
-    let mut mouse = SpyMouse::default();
 
-    let end = event_loop(LoopParts {
-        opener: &opener,
-        adder: &adds(path.clone()),
-        watching,
-        terminal: &mut terminal,
-        events: pressed(vec![key('n'), key('q'), key('q'), key('q')]),
-        mouse: &mut mouse,
-        title: &mut title(),
-        look: look(),
-    })
-    .await;
+    let rig = Rig::new(SIZE);
+    let frames = Arc::clone(&rig.frames);
+    let Ran { end, .. } = rig
+        .run(
+            &opener,
+            &adds(path.clone()),
+            watching,
+            pressed(vec![key('n'), key('q'), key('q'), key('q')]),
+        )
+        .await;
 
     assert_eq!(end.code, 0, "{:?}", end.why);
     let frames = drawn(&frames);
@@ -575,28 +565,24 @@ async fn esc_on_the_scan_comes_back_to_the_device_list() {
     let mut watching = watching(backend, app, None);
     watching.app.devices.rows.clear();
     watching.app.show(Screen::Devices);
-    let (recorder, frames) = Recorder::new(SIZE.0, SIZE.1);
-    let mut terminal = Terminal::new(recorder).expect("a test terminal opens");
-    let mut mouse = SpyMouse::default();
 
-    let end = event_loop(LoopParts {
-        opener: &opener,
-        adder: &adds(path.clone()),
-        watching,
-        terminal: &mut terminal,
-        events: pressed(vec![
-            key('n'),
-            Ok(Event::Key(crossterm::event::KeyEvent::from(
-                crossterm::event::KeyCode::Esc,
-            ))),
-            key('q'),
-            key('q'),
-        ]),
-        mouse: &mut mouse,
-        title: &mut title(),
-        look: look(),
-    })
-    .await;
+    let rig = Rig::new(SIZE);
+    let frames = Arc::clone(&rig.frames);
+    let Ran { end, .. } = rig
+        .run(
+            &opener,
+            &adds(path.clone()),
+            watching,
+            pressed(vec![
+                key('n'),
+                Ok(Event::Key(crossterm::event::KeyEvent::from(
+                    crossterm::event::KeyCode::Esc,
+                ))),
+                key('q'),
+                key('q'),
+            ]),
+        )
+        .await;
 
     assert_eq!(end.code, 0, "{:?}", end.why);
     let frames = drawn(&frames);

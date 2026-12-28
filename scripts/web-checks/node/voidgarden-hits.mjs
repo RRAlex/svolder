@@ -1,6 +1,6 @@
 /* SPDX-FileCopyrightText: 2026 the svolder authors */
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-// Node harness for Void Garden's full-page hits (0.43.0 task 1.4, themes/voidgarden/tsl/hits.js): the
+// Node harness for Void Garden's full-page hits (themes/voidgarden/tsl/hits.js): the
 // pure half of the stage. Every envelope starts and ends at zero, the freeze burst is irregular, seeded
 // and never holds over 100 ms or 4 draws at 30, 60 and 144 a second (with the scene's guard), Calm
 // softens and shows no jerky kind, Still stops everything, the plug ends on the downbeat, and a neutral

@@ -690,26 +690,13 @@ fn the_z_hint_is_hidden_until_scenes_are_offered() {
 /// `reading…` while the view is not settled and `none` once it is settled with no scene on.
 #[test]
 fn the_scene_line_tells_unsettled_from_none() {
-    use crate::tui::test_support::text;
+    use crate::tui::test_support::{frame_with_theme, text, true_colour};
     let line = |known: bool, on: Option<&str>| {
         let mut view = mockup_scenes();
         view.known = known;
         view.on = on.map(str::to_string);
         let app = offering_scenes(app_showing(Screen::Device), view);
-        let mut terminal =
-            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).expect("terminal");
-        let mut hits = crate::tui::mouse::HitMap::default();
-        terminal
-            .draw(|f| {
-                crate::tui::render::draw(
-                    f,
-                    &app,
-                    &crate::tui::test_support::true_colour(),
-                    &mut hits,
-                );
-            })
-            .expect("draws");
-        text(terminal.backend().buffer()).join("\n")
+        text(&frame_with_theme(&app, 80, 24, &true_colour())).join("\n")
     };
     assert!(line(false, None).contains("Scene  reading…"));
     assert!(line(true, None).contains("Scene  none"));

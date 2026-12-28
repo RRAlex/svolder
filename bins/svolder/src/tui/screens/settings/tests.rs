@@ -2,8 +2,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::Terminal;
-use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use svolder_ipc::config::TOOLTIPS;
@@ -14,9 +12,9 @@ use svolder_profiles::Family;
 
 use crate::tui::app::{App, EffectSwitch, Intent, Screen, SettingsBox, TuiChange};
 use crate::tui::mouse::{self, HitMap, MouseAction};
-use crate::tui::render::{self, FrameAreas};
+use crate::tui::render::FrameAreas;
 use crate::tui::test_support::{
-    click, frame, frame_with_theme, press, profile, text, theme_for, type_text,
+    Drawn, click, drawn_in, frame, frame_with_theme, press, profile, text, theme_for, type_text,
 };
 use crate::tui::theme::Theme;
 
@@ -79,13 +77,13 @@ fn every_setting() -> Vec<Setting> {
 /// One frame of `app` at `width` by `height`, with where it painted the box and the hits it
 /// recorded.
 fn drawn(app: &App, width: u16, height: u16) -> (Buffer, FrameAreas, HitMap) {
-    let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("a test terminal");
-    let mut hits = HitMap::default();
-    let mut areas = FrameAreas::default();
-    terminal
-        .draw(|f| areas = render::draw(f, app, &Theme::new(false), &mut hits))
-        .expect("the frame draws");
-    (terminal.backend().buffer().clone(), areas, hits)
+    let Drawn {
+        buffer,
+        hits,
+        areas,
+        ..
+    } = drawn_in(app, (width, height), &Theme::new(false));
+    (buffer, areas, hits)
 }
 
 /// The 22 rows of the box at 80×24, from its top border to its bottom one.
@@ -168,18 +166,8 @@ fn connect_app() -> App {
 fn daemon_with_config(config: Option<&str>) -> DaemonInfo {
     DaemonInfo {
         version: "0.0.0".into(),
-        mqtt: None,
-        mcp: None,
         config: config.map(str::to_string),
-        mcp_token: None,
-        web: None,
-        web_token: None,
-        features: Vec::new(),
-        config_changed: false,
-        config_missing: false,
-        adapter: None,
-        adapter_pinned: false,
-        activity: None,
+        ..DaemonInfo::default()
     }
 }
 

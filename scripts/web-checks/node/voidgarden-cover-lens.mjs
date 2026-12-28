@@ -121,7 +121,7 @@ await ok('a track change does not reset the 120 s gap', async () => {
 await ok('no offer without a cover, at Calm or at Still', async () => {
   assert.equal(offers(play({ cover: false })).length, 0, 'no cover');
   assert.equal(offers(play({ level: 0.5 })).length, 0, 'Calm');
-  assert.equal(offers(play({ level: 0 })).length, 0, 'Still and reduced motion');
+  assert.equal(offers(play({ level: 0 })).length, 0, 'Still');
 });
 
 await ok('offering the cover lens moves no other pick of the VJ, and the same seed offers the same', async () => {

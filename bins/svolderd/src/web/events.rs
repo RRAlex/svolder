@@ -2,31 +2,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The page's live updates as JSON: one stream of server-sent events per page, `GET
-//! api/v1/events?device=<url>&needs=<meters,host>&follow=<url,url>`. `device` is the URL segment
-//! of the device the page shows (`model.device.url`), `follow` the segments of the others it
-//! keeps live, separated by commas, `needs` what else it draws from. A segment goes into the
+//! api/v1/events?device=<url>&needs=<meters,host,walk>&follow=<url,url>`. `device` is the URL
+//! segment of the device the page shows (`model.device.url`), `follow` the segments of the others
+//! it keeps live, separated by commas, `needs` what else it draws from. A segment goes into the
 //! query as it is, already percent-encoded.
 //!
-//! It opens with `retry: 2000` and the page's model (`model`), then the shown device's `volume`,
-//! each slider's `level`, its `meters` (with `needs=meters`) and its `strip` of the last five
-//! minutes, and the same components of each followed device. Then it sends what changes:
-//!
-//! - `model`: the shown device's shape changed, so the whole model again;
-//! - `device`: a followed device's shape changed: `{device, data}`;
-//! - `part`: a part's JSON changed: `{device, name, data}`. The parts gather over 100 ms; the
-//!   facts go out when what they say changes, at most once a second, the Now playing card when
-//!   what it says changes (not when the clock does: the page counts the track's time itself).
-//!   The link and the card go out on the second's turn too, since a device's row changes
-//!   without its feed;
-//! - `volume`, `level`, `meters`: what a component reads, with the `device` it is of, at most 20
-//!   a second;
-//! - `strip`: the shown device's bars of each second not sent yet, with the `device`;
-//! - `fleet`: the devices' links or families, the list, or the hops changed;
-//! - `host` (with `needs=host`): the computer's player changed, with or without a device;
-//! - `walk` (with `needs=walk`, for a viewer who may write): a state of the device walk,
-//!   `{job, state}`, each whole: the walk's last state when the stream opens, then each change.
-//!
-//! A keep-alive comment goes out every 15 s. While the stream lives, with `needs=host`, it holds the host's reads on
+//! It opens with `retry: 2000` and what the page draws from, then sends what changes, so a page
+//! that reconnects catches up. docs/design/web-ui.md ("Live updates") lists the events and how
+//! often each may go out; `needs=walk`, for a viewer who may write, adds the device walk's states
+//! as `walk` events. While the stream lives, with `needs=host`, it holds the host's reads on
 //! (the route, and the computer's volume). A rotated token ends the stream.
 //!
 //! - `device`: the task that follows one device.
@@ -53,7 +37,7 @@ use tokio_stream::wrappers::ReceiverStream;
 
 use super::api::{self, access, reader};
 use super::model::{self, DeviceModel};
-use super::router::{devices, error};
+use super::router::{Answered, devices, error};
 use super::view::{self, Access};
 use super::{Viewer, Web};
 use crate::fleet::{HostWatch, Watched};
@@ -163,20 +147,14 @@ pub(super) struct Context {
 }
 
 /// The stream of a page for a viewer who may read it.
-async fn events(State(web): State<Web>, headers: HeaderMap, RawQuery(query): RawQuery) -> Response {
+async fn events(State(web): State<Web>, headers: HeaderMap, RawQuery(query): RawQuery) -> Answered {
     // Subscribed before the cookie is looked at: a token rotated between the two ends the
     // stream, instead of slipping past a check that read the old one.
     let signed_out = web.signed_out.subscribe();
-    let viewer = match reader(&web, &headers) {
-        Ok(viewer) => viewer,
-        Err(refused) => return refused,
-    };
+    let viewer = reader(&web, &headers)?;
     let asked = Asked::parse(query.as_deref());
     let shown = match asked.device.as_deref() {
-        Some(name) => match track(&web, viewer, name) {
-            Ok(tracked) => Some(tracked),
-            Err(refused) => return refused,
-        },
+        Some(name) => Some(track(&web, viewer, name)?),
         None => None,
     };
     let mut followed: Vec<Tracked> = Vec::new();
@@ -207,16 +185,12 @@ async fn events(State(web): State<Web>, headers: HeaderMap, RawQuery(query): Raw
     let (tx, rx) = mpsc::channel(64);
     tokio::spawn(run(cx, shown, followed, route, signed_out, tx));
     let stream = ReceiverStream::new(rx).map(Ok::<_, Infallible>);
-    Sse::new(stream)
+    Ok(Sse::new(stream)
         .keep_alive(KeepAlive::new().interval(KEEP_ALIVE).text(""))
-        .into_response()
+        .into_response())
 }
 
 /// The device `name` names for `viewer` and its live state; a 404 saying so when there is none.
-#[allow(
-    clippy::result_large_err,
-    reason = "the refusal is the answer the handler returns as it is"
-)]
 fn track(web: &Web, viewer: Viewer, name: &str) -> Result<Tracked, Response> {
     let info = api::named(web, viewer, name).map_err(|why| error(StatusCode::NOT_FOUND, why))?;
     let watched = web

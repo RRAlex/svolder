@@ -19,6 +19,7 @@ use svolder_profiles::tone::preset::{self, Preset};
 use crate::backend::{ASK_WAIT, Backend, Globals, asks_a_daemon, launch};
 use crate::recovery::{Failure, Kind};
 
+use super::Stopped;
 use super::eq::{current_raw, do_flatten};
 
 /// A device of a running daemon that has a preset on.
@@ -100,20 +101,16 @@ pub(crate) async fn holders(g: &Globals<'_>, config: &Config, preset: &Preset) -
     found
 }
 
-/// Flatten every device in `holders`. The first failure ends it, with the exit code it earned.
-pub(crate) async fn flatten(holders: &[Holder]) -> Result<(), ExitCode> {
+/// Flatten every device in `holders`. The first failure ends it.
+pub(crate) async fn flatten(holders: &[Holder]) -> Result<(), Failure> {
     for holder in holders {
-        let mut backend = match Backend::open_on(&holder.socket, Some(&holder.device)).await {
-            Ok((backend, _)) => backend,
-            Err(failure) => return Err(failure.report()),
-        };
+        let (mut backend, _) = Backend::open_on(&holder.socket, Some(&holder.device)).await?;
         let outcome = do_flatten(&mut backend).await;
         backend.close().await;
-        match outcome {
-            Ok(code) if code == ExitCode::SUCCESS => {}
-            Ok(code) => return Err(code),
-            Err(message) => return Err(Failure::of(Kind::Usage, message).report()),
-        }
+        let _ = outcome.map_err(|stopped| match stopped {
+            Stopped::Before(failure) => failure,
+            Stopped::After(failure) => Failure::of(Kind::Usage, failure.what),
+        })?;
     }
     Ok(())
 }

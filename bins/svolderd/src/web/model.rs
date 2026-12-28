@@ -1,13 +1,11 @@
 // SPDX-FileCopyrightText: 2026 the svolder authors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The page's JSON model: what a theme draws from. Built from the same view models as the
-//! templates (so a guest gets no unit id and no passphrase, and inert controls), as values,
-//! words, ranges and states and no geometry. The page carries the first snapshot; the model
-//! routes and the event stream send fresh ones.
+//! The page's JSON model: what a theme draws from. Made of the view models (so a guest gets no unit
+//! id and no passphrase, and inert controls), as values, words, ranges and states and no geometry.
+//! The page carries the first snapshot; the model routes and the event stream send fresh ones.
 //!
-//! - `device`: a device's parts: the volume, the controls, the meters, the tone control, the
-//!   presets, the facts and the Now playing card.
+//! - `device`: the parts of a device the view has in another form: the volume and the tone control.
 //! - `computer`: the computer's volume, live EQ and presets.
 //! - `page`: the page: the viewer, the fleet with its hops, the host, and the first snapshot.
 
@@ -18,13 +16,11 @@ mod page;
 use serde::Serialize;
 use serde_json::Value;
 
-use super::view::{REST_GLOW, Screen};
-pub(crate) use computer::ComputerModel;
-pub(crate) use device::{CardModel, LinkModel, PlayingModel};
-use device::{
-    ControlModel, DevicePresetsModel, FactsModel, MetersModel, PowerModel, PresetsModel, ToneModel,
-    VolumeModel,
+use super::view::{
+    Card, ControlView, DevicePresets, Facts, LinkView, Meters, Playing, PowerView, Presets, Screen,
 };
+pub(crate) use computer::ComputerModel;
+use device::{ToneModel, VolumeModel};
 #[cfg(test)]
 pub(crate) use page::route_model;
 pub(crate) use page::{
@@ -50,22 +46,6 @@ pub(crate) enum Part {
 }
 
 impl Part {
-    /// Every part, in the order the model lists them.
-    #[cfg_attr(not(test), allow(dead_code, reason = "only the tests read it"))]
-    pub(crate) const ALL: [Part; 11] = [
-        Part::Link,
-        Part::Card,
-        Part::Volume,
-        Part::Controls,
-        Part::Meters,
-        Part::Power,
-        Part::Tone,
-        Part::Presets,
-        Part::DevicePresets,
-        Part::Facts,
-        Part::Playing,
-    ];
-
     /// The part's key in the model.
     pub(crate) fn name(self) -> &'static str {
         match self {
@@ -110,19 +90,19 @@ pub(crate) struct DeviceModel {
     pub(crate) locked: bool,
     /// The glow's level, 0 to 1.
     pub(crate) glow: f64,
-    pub(crate) link: LinkModel,
-    pub(crate) card: Option<CardModel>,
+    pub(crate) link: LinkView,
+    pub(crate) card: Option<Card>,
     pub(crate) volume: Option<VolumeModel>,
-    pub(crate) controls: Vec<ControlModel>,
-    pub(crate) meters: Option<MetersModel>,
-    pub(crate) power: Option<PowerModel>,
+    pub(crate) controls: Vec<ControlView>,
+    pub(crate) meters: Option<Meters>,
+    pub(crate) power: Option<PowerView>,
     pub(crate) tone: Option<ToneModel>,
     /// Every band's steps with the core's words, for a drag.
-    pub(crate) tone_steps: Option<Value>,
-    pub(crate) presets: Option<PresetsModel>,
-    pub(crate) device_presets: Option<DevicePresetsModel>,
-    pub(crate) facts: FactsModel,
-    pub(crate) playing: Option<PlayingModel>,
+    pub(crate) tone_steps: Option<&'static Value>,
+    pub(crate) presets: Option<Presets>,
+    pub(crate) device_presets: Option<DevicePresets>,
+    pub(crate) facts: Facts,
+    pub(crate) playing: Option<Playing>,
 }
 
 /// `screen` as a theme draws it.
@@ -139,36 +119,30 @@ pub(crate) fn device_model(screen: &Screen) -> DeviceModel {
         inert: screen.inert,
         away: screen.away(),
         locked: screen.locked(),
-        glow: screen.glow.parse().unwrap_or(REST_GLOW),
-        link: (&screen.link).into(),
-        card: screen.card.as_ref().map(Into::into),
+        glow: screen.glow,
+        link: screen.link.clone(),
+        card: screen.card.clone(),
         volume: screen.knob.as_ref().map(Into::into),
-        controls: screen.controls.iter().map(Into::into).collect(),
-        meters: screen.meters.as_ref().map(Into::into),
-        power: screen.power.as_ref().map(Into::into),
+        controls: screen.controls.clone(),
+        meters: screen.meters.clone(),
+        power: screen.power.clone(),
         // An amp's layout draws no tone control or presets, so its model carries none.
         tone: screen
             .tone
             .as_ref()
             .filter(|_| screen.has("tone"))
-            .map(|tone| device::tone(tone, screen.bands.as_ref())),
-        tone_steps: screen
-            .tone_steps
-            .as_deref()
-            .filter(|_| screen.has("tone"))
-            .and_then(|steps| serde_json::from_str(steps).ok()),
-        presets: screen
-            .presets
-            .as_ref()
-            .filter(|_| screen.has("presets"))
-            .map(Into::into),
+            .map(|tone| ToneModel {
+                tone: tone.clone(),
+                bands: screen.bands.clone(),
+            }),
+        tone_steps: screen.tone_steps,
+        presets: screen.presets.clone().filter(|_| screen.has("presets")),
         device_presets: screen
             .device_presets
-            .as_ref()
-            .filter(|_| screen.has("device-presets"))
-            .map(Into::into),
-        facts: (&screen.facts).into(),
-        playing: screen.playing.as_ref().map(Into::into),
+            .clone()
+            .filter(|_| screen.has("device-presets")),
+        facts: screen.facts.clone(),
+        playing: screen.playing.clone(),
     }
 }
 

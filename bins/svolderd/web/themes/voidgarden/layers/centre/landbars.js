@@ -22,7 +22,7 @@
 import { hashStr, mulberry } from '../../rng.js';
 
 export const MOTION_AMP = 0.6;
-/** The scale of the spectrum's heights for the frame's uniforms `u`: full at Full, `MOTION_AMP` at Calm, Still and reduced motion. */
+/** The scale of the spectrum's heights for the frame's uniforms `u`: full at Full, `MOTION_AMP` at Calm and Still. */
 export const motionAmp = (u) => (u?.calm > 0.5 ? MOTION_AMP : 1);
 
 export const LANDBARS = Object.freeze({

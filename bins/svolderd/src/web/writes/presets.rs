@@ -17,12 +17,12 @@ use svolder_profiles::tone::preset;
 use svolder_proto::FunctionId;
 
 use super::config_edit::{config_for, delete_preset, rename_preset, save_preset};
-use super::tone::eq_of;
+use super::tone::{eq_of, not_read};
 use super::{with_parts, writable};
 use crate::web::Web;
 use crate::web::api::Loaded;
 use crate::web::model::Part;
-use crate::web::router::{error, parse};
+use crate::web::router::{Answered, error, parse};
 
 /// The presets' routes.
 pub(super) fn routes() -> Router<Web> {
@@ -66,65 +66,46 @@ async fn save(
     headers: HeaderMap,
     Path(name): Path<String>,
     body: axum::body::Bytes,
-) -> Response {
-    let device = match writable(&web, &headers, &name) {
-        Ok(device) => device,
-        Err(refused) => return refused,
-    };
-    let asked = match parse::<SaveWrite>(&body) {
-        Ok(asked) => asked,
-        Err(refused) => return *refused,
-    };
+) -> Answered {
+    let device = writable(&web, &headers, &name)?;
+    let asked = parse::<SaveWrite>(&body)?;
     let from_computer = match asked.from.as_deref() {
         None | Some("device") => false,
         Some("computer") => true,
         Some(other) => {
-            return error(
+            return Err(error(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 format!("cannot save from {other:?}; use device or computer"),
-            );
+            ));
         }
     };
-    if asked.force
-        && let Err(refused) = overwritable(&web, &asked.name, from_computer).await
-    {
-        return refused;
+    if asked.force {
+        overwritable(&web, &asked.name, from_computer).await?;
     }
     if from_computer {
-        let config = match config_for(&web, "presets").await {
-            Ok(found) => found,
-            Err(refused) => return refused,
-        };
+        let config = config_for(&web, "presets").await?;
         let names = config.presets.iter().map(|p| p.name.as_str());
-        let wanted = match preset::new_name(&asked.name, names, None) {
-            Ok(wanted) => wanted.to_string(),
-            Err(why) => return refused_name(why),
-        };
+        let wanted = preset::new_name(&asked.name, names, None)
+            .map_err(refused_name)?
+            .to_string();
         let op = svolder_ipc::HostEqOp::SaveAs {
             name: wanted.clone(),
         };
         return match web.fleet.request(svolder_ipc::Request::HostEq { op }).await {
-            svolder_ipc::Response::Ack => answer(&web, &name, &wanted).await,
-            svolder_ipc::Response::Error { message, .. } => error(StatusCode::CONFLICT, message),
-            _ => error(StatusCode::BAD_GATEWAY, "the daemon gave no answer"),
+            svolder_ipc::Response::Ack => Ok(answer(&web, &name, &wanted).await),
+            svolder_ipc::Response::Error { message, .. } => {
+                Err(error(StatusCode::CONFLICT, message))
+            }
+            _ => Err(error(StatusCode::BAD_GATEWAY, "the daemon gave no answer")),
         };
     }
-    let (_, eq) = match eq_of(&device) {
-        Ok(found) => found,
-        Err(refused) => return refused,
-    };
+    let (_, eq) = eq_of(&device)?;
     let Some(saved) = preset::from_readings(&eq, |id| raw_of(&device, id), asked.name.clone())
     else {
-        return error(
-            StatusCode::CONFLICT,
-            "the tone control has not been read yet",
-        );
+        return Err(not_read());
     };
-    let wanted = match save_preset(&web, &asked.name, saved, asked.force).await {
-        Ok(wanted) => wanted,
-        Err(refused) => return refused,
-    };
-    answer(&web, &name, &wanted).await
+    let wanted = save_preset(&web, &asked.name, saved, asked.force).await?;
+    Ok(answer(&web, &name, &wanted).await)
 }
 
 /// Function `id`'s raw reading on `device`, as the page shows it.
@@ -139,10 +120,6 @@ fn raw_of(device: &Loaded, id: FunctionId) -> Option<i64> {
 
 /// Whether the preset called `name` may be written over with the device's bands, in the TUI's
 /// refusals: a built-in (422), the computer's side, an imported preset (422).
-#[allow(
-    clippy::result_large_err,
-    reason = "the refusal is the answer the handler returns as it is"
-)]
 async fn overwritable(web: &Web, name: &str, from_computer: bool) -> Result<(), Response> {
     if preset::is_builtin(name.trim()) {
         return Err(refused_name(preset::builtin_update_refusal(name.trim())));
@@ -170,19 +147,11 @@ async fn rename(
     headers: HeaderMap,
     Path(name): Path<String>,
     body: axum::body::Bytes,
-) -> Response {
-    if let Err(refused) = writable(&web, &headers, &name) {
-        return refused;
-    }
-    let asked = match parse::<RenameWrite>(&body) {
-        Ok(asked) => asked,
-        Err(refused) => return *refused,
-    };
-    let new = match rename_preset(&web, &asked.from, &asked.to).await {
-        Ok(new) => new,
-        Err(refused) => return refused,
-    };
-    answer(&web, &name, &new).await
+) -> Answered {
+    writable(&web, &headers, &name)?;
+    let asked = parse::<RenameWrite>(&body)?;
+    let new = rename_preset(&web, &asked.from, &asked.to).await?;
+    Ok(answer(&web, &name, &new).await)
 }
 
 /// What `presets/delete` takes.
@@ -197,19 +166,11 @@ async fn delete(
     headers: HeaderMap,
     Path(name): Path<String>,
     body: axum::body::Bytes,
-) -> Response {
-    if let Err(refused) = writable(&web, &headers, &name) {
-        return refused;
-    }
-    let asked = match parse::<DeleteWrite>(&body) {
-        Ok(asked) => asked,
-        Err(refused) => return *refused,
-    };
-    let gone = match delete_preset(&web, &asked.name).await {
-        Ok(gone) => gone,
-        Err(refused) => return refused,
-    };
-    answer(&web, &name, &gone).await
+) -> Answered {
+    writable(&web, &headers, &name)?;
+    let asked = parse::<DeleteWrite>(&body)?;
+    let gone = delete_preset(&web, &asked.name).await?;
+    Ok(answer(&web, &name, &gone).await)
 }
 
 #[cfg(test)]

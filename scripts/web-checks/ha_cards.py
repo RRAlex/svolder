@@ -34,21 +34,9 @@ import threading
 import time
 
 import common
+from tally import check, done
 
 browser = sys.argv[1] if len(sys.argv) > 1 else 'chromium'
-fails = []
-passed = 0
-t0 = time.time()
-
-
-def check(name, cond, detail=''):
-    global passed
-    if cond:
-        passed += 1
-        print('ok  ', name)
-    else:
-        fails.append(name)
-        print('FAIL', name, detail)
 
 
 def make(size):
@@ -446,5 +434,4 @@ try:
 finally:
     b.close()
 server.shutdown()
-print(f'ha_cards.py {browser}: {passed} passed, {len(fails)} failed in {time.time() - t0:.0f} s')
-sys.exit(1 if fails else 0)
+done(f'ha_cards.py {browser}')

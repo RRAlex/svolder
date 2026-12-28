@@ -51,11 +51,11 @@ const kindOfEvent = (e) => e.kind ?? e.part ?? (e.cat ? `${e.cat}:${e.item}` : '
  * step (V is the live state). Returns `{ feed, events: [{ at, ...event }], jumps, V, seconds }`.
  */
 function walk(songs, {
-  rate = 30, motion = 'full', reduced = false, afford = ALL, force = null, memory, wallMs = 0, seed = 12.34,
+  rate = 30, motion = 'full', afford = ALL, force = null, memory, wallMs = 0, seed = 12.34,
   onStep = null, pause = () => false, mute = () => false, gap = () => 0, worlds = null,
 } = {}) {
   const feed = createFeed(memory ? { force, memory } : { force });
-  const level = levelOf(motion, reduced);
+  const level = levelOf(motion);
   const events = [];
   const jumps = [];
   // `worlds` (`(index) -> kind`): the track's worlds set by hand, for the director's state and its jumps
@@ -418,9 +418,9 @@ ok('warp_and_shatter_lengths_follow_the_look', () => {
   assert.ok(sh.dur >= 3.4 - 1e-9, `shatter ${sh.dur}`);
 });
 
-ok('still_and_reduced_fire_nothing', () => {
+ok('still_fires_nothing', () => {
   tuned(BOLD, () => {
-    for (const opts of [{ motion: 'still' }, { reduced: true }, { motion: 'still', force: { moment: 'bullet', hit: 'white', warp: 'streaks' } }]) {
+    for (const opts of [{ motion: 'still' }, { motion: 'still', force: { moment: 'bullet', hit: 'white', warp: 'streaks' } }]) {
       let swaps = 0;
       let accents = 0;
       walk([{ kind: 'edm', seed: 3 }], {
@@ -591,9 +591,8 @@ ok('a_title_is_a_chance_a_track_once_and_never_at_still', () => {
   const titles = (opts, tune = {}) => tuned(tune, () => of(walk(two, { rate: 10, ...opts }).events, 'vj-title').length);
   assert.equal(titles({}, { titleChance: 1 }), 2, 'at most once a track');
   assert.equal(titles({}, { titleChance: 0 }), 0);
-  // Still and reduced motion never title (the layer refuses it too), forced or not
+  // Still never titles (the layer refuses it too), forced or not
   assert.equal(titles({ motion: 'still' }, { titleChance: 1 }), 0);
-  assert.equal(titles({ reduced: true }, { titleChance: 1 }), 0);
   assert.equal(titles({ motion: 'still', force: { title: true } }), 0);
   // the draw is the seed's: a track's title is decided the same on every run, about 0.3 of the tracks
   const tracks = [];
@@ -1263,7 +1262,7 @@ ok('a_drop_that_changes_the_world_marks_seen_only_the_swing_it_shows', () => {
 
 ok('the_conductors_steps_allocate_nothing', () => {
   const src = readFileSync(new URL('../../../bins/svolderd/web/themes/voidgarden/vj/conductor.js', import.meta.url), 'utf8');
-  // what runs every step (ageEffects ends a journey, a warp, a moment; endAll every step at Still and reduced motion)
+  // what runs every step (ageEffects ends a journey, a warp, a moment; endAll every step at Still)
   const found = [];
   for (const name of ['ageEffects', 'endAll', 'clearJourney', 'endDrift', 'clearSlot', 'performOwed', 'swingNow']) {
     const body = helperBody(src, name);
@@ -1281,7 +1280,7 @@ ok('the_conductors_steps_allocate_nothing', () => {
  * `vj-prepare` events before it: `{ at, cover, world: { kind, seed }, prepares: [{ at, kind, seed }], barS }`. */
 function changesOf(songs, { force = null, seed = 5.1 } = {}) {
   const feed = createFeed({ force });
-  const level = levelOf('full', false);
+  const level = levelOf('full');
   const changes = [];
   const prepares = [];
   let now = 0;
@@ -1370,7 +1369,7 @@ ok('a_forced_warp_waits_a_bar_for_its_world', () => {
 ok('the_world_prepared_is_let_go_when_a_new_track_resets_the_conductor', () => {
   tuned({ ...BOLD, momentMeanS: 1e6, dropSnap: 1 }, () => {
     const feed = createFeed({});
-    const level = levelOf('full', false);
+    const level = levelOf('full');
     const song = songOf('edm', { seed: 2, bars: 64 });
     feed.director.state.seed = 5.1;
     let now = 0;
@@ -1411,7 +1410,7 @@ ok('the_world_prepared_is_let_go_when_a_new_track_resets_the_conductor', () => {
 ok('a_journey_and_its_cover_wait_while_the_change_waits_for_its_world', () => {
   tuned({ ...BOLD, momentMeanS: 1e6 }, () => {
     const feed = createFeed({ force: { journey: 'approach' } });
-    const level = levelOf('full', false);
+    const level = levelOf('full');
     const song = songOf('edm', { seed: 3, bars: 48 });
     feed.director.state.seed = 5.1;
     const V = feed.vj.V;

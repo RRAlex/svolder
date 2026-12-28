@@ -4,25 +4,17 @@
 //! `svolder tui` outside a terminal: the only `tui` invocation an integration test can make,
 //! since a piped stdout is never a TTY.
 
-use std::process::Command;
-
 mod common;
 
-use common::TempPath;
+use common::TempDir;
 
 #[test]
 fn tui_without_a_terminal_exits_one() {
-    let home =
-        TempPath(std::env::temp_dir().join(format!("svolder-tui-cli-test-{}", std::process::id())));
-    let scratch = &home.0;
-    let out = Command::new(env!("CARGO_BIN_EXE_svolder"))
-        .env("SVOLDER_HOST", "off")
+    let home = TempDir::new("tui-cli-test");
+    let scratch = home.path();
+    let out = common::sealed(scratch)
         .env("SVOLDER_TRANSPORT", "fake")
         .env("SVOLDER_SOCKET", scratch.join("no-daemon.sock"))
-        .env("SVOLDER_SYSTEMCTL", scratch.join("no-systemctl"))
-        .env("SVOLDER_WIREPLUMBER", scratch.join("no-wireplumber"))
-        .env("SVOLDER_UNITDIR", scratch.join("units"))
-        .env("XDG_CONFIG_HOME", scratch)
         .arg("tui")
         .output()
         .expect("binary runs");
@@ -37,25 +29,13 @@ fn tui_without_a_terminal_exits_one() {
 /// makes neither the socket nor its `.lock`.
 #[test]
 fn joining_a_dead_socket_outside_a_terminal_creates_no_socket_or_lock() {
-    let home = TempPath(
-        std::env::temp_dir().join(format!("svolder-tui-join-test-{}", std::process::id())),
-    );
-    let scratch = &home.0;
-    std::fs::create_dir_all(scratch).expect("the scratch directory is made");
+    let home = TempDir::new("tui-join-test");
+    let scratch = home.path();
     let dead = scratch.join("none.sock");
-    let out = Command::new(env!("CARGO_BIN_EXE_svolder"))
-        .env("SVOLDER_HOST", "off")
+    let out = common::sealed(scratch)
         .env("SVOLDER_TRANSPORT", "fake")
-        .env("SVOLDER_ADAPTER", "hci-none")
-        .env("SVOLDER_AUTOEQ_URL", "http://127.0.0.1:9/")
+        .envs(common::NOWHERE)
         .env("SVOLDER_SOCKET", scratch.join("no-daemon.sock"))
-        .env("SVOLDER_SYSTEMCTL", scratch.join("no-systemctl"))
-        .env("SVOLDER_WIREPLUMBER", scratch.join("no-wireplumber"))
-        .env("SVOLDER_UNITDIR", scratch.join("units"))
-        .env("XDG_CONFIG_HOME", scratch)
-        .env("XDG_STATE_HOME", scratch)
-        .env("XDG_DATA_HOME", scratch)
-        .env("XDG_RUNTIME_DIR", scratch)
         .args(["tui", "--join"])
         .arg(&dead)
         .output()
@@ -72,23 +52,12 @@ fn joining_a_dead_socket_outside_a_terminal_creates_no_socket_or_lock() {
 /// starts, naming the flag that is missing.
 #[test]
 fn host_and_web_without_demo_are_refused() {
-    let home = TempPath(std::env::temp_dir().join(format!(
-        "svolder-tui-demo-flags-test-{}",
-        std::process::id()
-    )));
-    let scratch = &home.0;
-    std::fs::create_dir_all(scratch).expect("the scratch directory is made");
+    let home = TempDir::new("tui-demo-flags-test");
+    let scratch = home.path();
     for flag in ["--host", "--web"] {
-        let out = Command::new(env!("CARGO_BIN_EXE_svolder"))
-            .env("SVOLDER_HOST", "off")
+        let out = common::sealed(scratch)
             .env("SVOLDER_TRANSPORT", "fake")
             .env("SVOLDER_SOCKET", scratch.join("no-daemon.sock"))
-            .env("SVOLDER_SYSTEMCTL", scratch.join("no-systemctl"))
-            .env("SVOLDER_UNITDIR", scratch.join("units"))
-            .env("XDG_CONFIG_HOME", scratch)
-            .env("XDG_STATE_HOME", scratch)
-            .env("XDG_DATA_HOME", scratch)
-            .env("XDG_RUNTIME_DIR", scratch)
             .args(["tui", flag])
             .output()
             .expect("binary runs");

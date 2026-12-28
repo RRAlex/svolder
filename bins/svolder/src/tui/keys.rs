@@ -316,6 +316,19 @@ impl KeyHint {
     }
 }
 
+/// What an entry of the table is where it says nothing else: one of a screen's own actions, always
+/// worth pressing, that toggles no setting and has no longer word.
+const PLAIN: KeyHint = KeyHint {
+    code: KeyCode::Null,
+    label: "",
+    does: "",
+    screens: &[],
+    when: When::Always,
+    group: ACTIONS,
+    toggles: None,
+    long: None,
+};
+
 /// Every key `App::key` reads, in no particular order; [`hints_for`] is what puts a screen's
 /// own in key-row order.
 static HINTS: &[KeyHint] = &[
@@ -330,30 +343,24 @@ static HINTS: &[KeyHint] = &[
             Screen::Devices,
             Screen::Settings,
         ],
-        when: When::Always,
         group: NAV,
-        toggles: None,
-        long: None,
+        ..PLAIN
     },
     KeyHint {
         code: KeyCode::Right,
         label: "←→",
         does: "change",
         screens: &[Screen::Device, Screen::Settings],
-        when: When::Always,
         group: NAV,
-        toggles: None,
-        long: None,
+        ..PLAIN
     },
     KeyHint {
         code: KeyCode::Right,
         label: "←→",
         does: "mode",
         screens: &[Screen::Visualizer],
-        when: When::Always,
         group: NAV,
-        toggles: None,
-        long: None,
+        ..PLAIN
     },
     KeyHint {
         code: KeyCode::Char('g'),
@@ -361,9 +368,7 @@ static HINTS: &[KeyHint] = &[
         does: "glow",
         screens: &[Screen::Visualizer],
         when: When::Meters,
-        group: ACTIONS,
-        toggles: None,
-        long: None,
+        ..PLAIN
     },
     KeyHint {
         code: KeyCode::Char('-'),
@@ -371,29 +376,24 @@ static HINTS: &[KeyHint] = &[
         does: "VU ref",
         screens: &[Screen::Visualizer],
         when: When::Meters,
-        group: ACTIONS,
-        toggles: None,
         long: Some("VU reference"),
+        ..PLAIN
     },
     KeyHint {
         code: KeyCode::Down,
         label: "↑↓",
         does: "move",
         screens: &[Screen::Tone],
-        when: When::Always,
         group: NAV,
-        toggles: None,
-        long: None,
+        ..PLAIN
     },
     KeyHint {
         code: KeyCode::Right,
         label: "←→",
         does: "change",
         screens: &[Screen::Tone],
-        when: When::Always,
         group: NAV,
-        toggles: None,
-        long: None,
+        ..PLAIN
     },
     KeyHint {
         code: KeyCode::Right,
@@ -402,8 +402,7 @@ static HINTS: &[KeyHint] = &[
         screens: &[Screen::Telemetry],
         when: When::HasTelemetry,
         group: NAV,
-        toggles: None,
-        long: None,
+        ..PLAIN
     },
     // The wizard: the arrows move between a step's choices, or along the line a step that
     // takes one is being typed into.
@@ -414,8 +413,7 @@ static HINTS: &[KeyHint] = &[
         screens: &[Screen::Setup],
         when: When::Choosing,
         group: NAV,
-        toggles: None,
-        long: None,
+        ..PLAIN
     },
     KeyHint {
         code: KeyCode::Right,
@@ -424,8 +422,7 @@ static HINTS: &[KeyHint] = &[
         screens: &[Screen::Setup],
         when: When::Typing,
         group: NAV,
-        toggles: None,
-        long: None,
+        ..PLAIN
     },
     KeyHint {
         code: KeyCode::PageDown,
@@ -434,8 +431,7 @@ static HINTS: &[KeyHint] = &[
         screens: &[Screen::Setup],
         when: When::Scrolling,
         group: NAV,
-        toggles: None,
-        long: None,
+        ..PLAIN
     },
     // Actions: what a screen's own keys do to the row or band the cursor is on. On the device
     // screen `Space` and `Enter` are one key: a toggle turned, the host's mute turned, or the
@@ -446,9 +442,7 @@ static HINTS: &[KeyHint] = &[
         does: "toggle/press",
         screens: &[Screen::Device],
         when: When::HasToggle,
-        group: ACTIONS,
-        toggles: None,
-        long: None,
+        ..PLAIN
     },
     KeyHint {
         code: KeyCode::Char('+'),
@@ -456,9 +450,8 @@ static HINTS: &[KeyHint] = &[
         does: "vol",
         screens: &[Screen::Device],
         when: When::HasVolume,
-        group: ACTIONS,
-        toggles: None,
         long: Some("volume"),
+        ..PLAIN
     },
     KeyHint {
         code: KeyCode::Char('0'),
@@ -466,9 +459,7 @@ static HINTS: &[KeyHint] = &[
         does: "centre balance",
         screens: &[Screen::Device],
         when: When::HasBalance,
-        group: ACTIONS,
-        toggles: None,
-        long: None,
+        ..PLAIN
     },
     KeyHint {
         code: KeyCode::Char('m'),
@@ -476,9 +467,7 @@ static HINTS: &[KeyHint] = &[
         does: "mute",
         screens: EVERY_SCREEN,
         when: When::HasMute,
-        group: ACTIONS,
-        toggles: None,
-        long: None,
+        ..PLAIN
     },
     KeyHint {
         code: KeyCode::Char('i'),
@@ -486,9 +475,7 @@ static HINTS: &[KeyHint] = &[
         does: "phase",
         screens: EVERY_SCREEN,
         when: When::HasPhase,
-        group: ACTIONS,
-        toggles: None,
-        long: None,
+        ..PLAIN
     },
     KeyHint {
         code: KeyCode::Char('o'),
@@ -496,9 +483,7 @@ static HINTS: &[KeyHint] = &[
         does: "NOS",
         screens: EVERY_SCREEN,
         when: When::HasNos,
-        group: ACTIONS,
-        toggles: None,
-        long: None,
+        ..PLAIN
     },
     KeyHint {
         code: KeyCode::Tab,
@@ -506,9 +491,7 @@ static HINTS: &[KeyHint] = &[
         does: "pane",
         screens: &[Screen::Device, Screen::Tone],
         when: When::HasEq,
-        group: ACTIONS,
-        toggles: None,
-        long: None,
+        ..PLAIN
     },
     // On the computer's side of the tone screen `Tab` steps the stages' panels.
     KeyHint {
@@ -517,9 +500,8 @@ static HINTS: &[KeyHint] = &[
         does: "stage",
         screens: &[Screen::Tone],
         when: When::OnComputer,
-        group: ACTIONS,
-        toggles: None,
         long: Some("next / previous stage: EQ, Loudness, Space, Bypass"),
+        ..PLAIN
     },
     KeyHint {
         code: KeyCode::Char('2'),
@@ -527,9 +509,7 @@ static HINTS: &[KeyHint] = &[
         does: "band",
         screens: &[Screen::Tone],
         when: When::HasTone,
-        group: ACTIONS,
-        toggles: None,
-        long: None,
+        ..PLAIN
     },
     KeyHint {
         code: KeyCode::Char('.'),
@@ -537,9 +517,8 @@ static HINTS: &[KeyHint] = &[
         does: "freq",
         screens: &[Screen::Tone],
         when: When::HasTone,
-        group: ACTIONS,
-        toggles: None,
         long: Some("frequency"),
+        ..PLAIN
     },
     KeyHint {
         code: KeyCode::Char(']'),
@@ -547,9 +526,7 @@ static HINTS: &[KeyHint] = &[
         does: "Q",
         screens: &[Screen::Tone],
         when: When::HasTone,
-        group: ACTIONS,
-        toggles: None,
-        long: None,
+        ..PLAIN
     },
     // The line the focused band's frequency, gain and Q are typed into, in place of its row: a
     // modal of its own, which names its own keys on itself.
@@ -559,9 +536,7 @@ static HINTS: &[KeyHint] = &[
         does: "edit band",
         screens: &[Screen::Tone],
         when: When::HasTone,
-        group: ACTIONS,
-        toggles: None,
-        long: None,
+        ..PLAIN
     },
     // A flat curve: every band at 0 dB on its centre frequency and centre Q, as the Flat
     // preset. The device screen's `0` centres the balance instead, which is the same "back to
@@ -572,9 +547,7 @@ static HINTS: &[KeyHint] = &[
         does: "flatten",
         screens: &[Screen::Tone],
         when: When::HasTone,
-        group: ACTIONS,
-        toggles: None,
-        long: None,
+        ..PLAIN
     },
     // The tone control's bypass, from the tone-control screen and from the device screen's
     // Tone pane: toggles, the bands kept either way, so a mode back to EQ brings them back.
@@ -584,9 +557,7 @@ static HINTS: &[KeyHint] = &[
         does: "flat on/off",
         screens: &[Screen::Device, Screen::Tone],
         when: When::DacEq,
-        group: ACTIONS,
-        toggles: None,
-        long: None,
+        ..PLAIN
     },
     // On the computer's side `f` is the bypass: every stage off at once, each back as it was
     // when pressed again.
@@ -596,9 +567,8 @@ static HINTS: &[KeyHint] = &[
         does: "bypass",
         screens: &[Screen::Device, Screen::Tone],
         when: When::OnComputer,
-        group: ACTIONS,
-        toggles: None,
         long: Some("bypass: every stage off, each back as it was"),
+        ..PLAIN
     },
     // The bar between the Controls and Tone panes, which the mouse drags: `<` and `>` nudge it a
     // few columns, `|` puts it back to an even split. At exactly 80 columns the
@@ -609,9 +579,7 @@ static HINTS: &[KeyHint] = &[
         does: "pane divider",
         screens: &[Screen::Device],
         when: When::HasEq,
-        group: ACTIONS,
-        toggles: None,
-        long: None,
+        ..PLAIN
     },
     // The preset list, from the tone-control screen and from the device screen's Tone pane, or the
     // device's own presets from the device screen: a box of its own over either, which names its
@@ -622,9 +590,8 @@ static HINTS: &[KeyHint] = &[
         does: "presets",
         screens: &[Screen::Device, Screen::Tone],
         when: When::HasPresets,
-        group: ACTIONS,
-        toggles: None,
         long: Some(PRESETS_LONG),
+        ..PLAIN
     },
     // The computer's loudness comes before its crossfeed, as the chain does: its keys act on its
     // rows while the keys are in them (`Tab` and `↑↓` reach them).
@@ -634,9 +601,7 @@ static HINTS: &[KeyHint] = &[
         does: "loudness on/off",
         screens: &[Screen::Device, Screen::Tone],
         when: When::HasLoudness,
-        group: ACTIONS,
-        toggles: None,
-        long: None,
+        ..PLAIN
     },
     KeyHint {
         code: KeyCode::Right,
@@ -644,9 +609,7 @@ static HINTS: &[KeyHint] = &[
         does: "on/off / strength / reference · r: volume now",
         screens: &[Screen::Device, Screen::Tone],
         when: When::HasLoudness,
-        group: ACTIONS,
-        toggles: None,
-        long: None,
+        ..PLAIN
     },
     // `L`, `X` and `T` jump to the Loudness, Space and Tube panels of the tone screen; the other
     // keys act on a panel's rows while the keys are in them.
@@ -656,9 +619,8 @@ static HINTS: &[KeyHint] = &[
         does: "toggle Loudness panel",
         screens: &[Screen::Device, Screen::Tone],
         when: When::HasLoudness,
-        group: ACTIONS,
-        toggles: None,
         long: Some("open the Loudness panel on the tone screen (again: back to the strip)"),
+        ..PLAIN
     },
     KeyHint {
         code: KeyCode::Char('X'),
@@ -666,9 +628,8 @@ static HINTS: &[KeyHint] = &[
         does: "toggle Space panel",
         screens: &[Screen::Device, Screen::Tone],
         when: When::HasCrossfeed,
-        group: ACTIONS,
-        toggles: None,
         long: Some("open the Space panel on the tone screen (again: back to the strip)"),
+        ..PLAIN
     },
     KeyHint {
         code: KeyCode::Char('T'),
@@ -676,9 +637,8 @@ static HINTS: &[KeyHint] = &[
         does: "toggle Tube panel",
         screens: &[Screen::Device, Screen::Tone],
         when: When::HasTube,
-        group: ACTIONS,
-        toggles: None,
         long: Some("open the Tube panel on the tone screen (again: back to the strip)"),
+        ..PLAIN
     },
     KeyHint {
         code: KeyCode::Char(' '),
@@ -686,9 +646,7 @@ static HINTS: &[KeyHint] = &[
         does: "crossfeed on/off",
         screens: &[Screen::Device, Screen::Tone],
         when: When::HasCrossfeed,
-        group: ACTIONS,
-        toggles: None,
-        long: None,
+        ..PLAIN
     },
     KeyHint {
         code: KeyCode::Right,
@@ -696,9 +654,7 @@ static HINTS: &[KeyHint] = &[
         does: "model / preset / value",
         screens: &[Screen::Tone],
         when: When::HasCrossfeed,
-        group: ACTIONS,
-        toggles: None,
-        long: None,
+        ..PLAIN
     },
     KeyHint {
         code: KeyCode::Enter,
@@ -706,9 +662,7 @@ static HINTS: &[KeyHint] = &[
         does: "type a value / open",
         screens: &[Screen::Device, Screen::Tone],
         when: When::HasCrossfeed,
-        group: ACTIONS,
-        toggles: None,
-        long: None,
+        ..PLAIN
     },
     // The virtual speakers' set list, from either screen where the computer serves them: a box
     // of its own, which names its own keys on itself. The space choice itself is the crossfeed
@@ -719,11 +673,10 @@ static HINTS: &[KeyHint] = &[
         does: "toggle speaker sets",
         screens: &[Screen::Device, Screen::Tone],
         when: When::HasSpace,
-        group: ACTIONS,
-        toggles: None,
         long: Some(
             "open or close the virtual speakers' sets: fetch, choose, forget, import a file",
         ),
+        ..PLAIN
     },
     // The computer's table of points, on the tone-control screen's computer side.
     KeyHint {
@@ -732,9 +685,7 @@ static HINTS: &[KeyHint] = &[
         does: "add point",
         screens: &[Screen::Tone],
         when: When::OnComputer,
-        group: ACTIONS,
-        toggles: None,
-        long: None,
+        ..PLAIN
     },
     KeyHint {
         code: KeyCode::Char('y'),
@@ -742,9 +693,7 @@ static HINTS: &[KeyHint] = &[
         does: "point type",
         screens: &[Screen::Tone],
         when: When::OnComputer,
-        group: ACTIONS,
-        toggles: None,
-        long: None,
+        ..PLAIN
     },
     KeyHint {
         code: KeyCode::Char('x'),
@@ -752,49 +701,35 @@ static HINTS: &[KeyHint] = &[
         does: "remove point",
         screens: &[Screen::Tone],
         when: When::OnComputer,
-        group: ACTIONS,
-        toggles: None,
-        long: None,
+        ..PLAIN
     },
     KeyHint {
         code: KeyCode::Enter,
         label: ENTER,
         does: "switch",
         screens: &[Screen::Devices],
-        when: When::Always,
-        group: ACTIONS,
-        toggles: None,
-        long: None,
+        ..PLAIN
     },
     KeyHint {
         code: KeyCode::Char('n'),
         label: "n",
         does: "new",
         screens: &[Screen::Devices],
-        when: When::Always,
-        group: ACTIONS,
-        toggles: None,
-        long: None,
+        ..PLAIN
     },
     KeyHint {
         code: KeyCode::Char('u'),
         label: "u",
         does: "update",
         screens: &[Screen::Devices],
-        when: When::Always,
-        group: ACTIONS,
-        toggles: None,
-        long: None,
+        ..PLAIN
     },
     KeyHint {
         code: KeyCode::Char('x'),
         label: "x",
         does: "remove",
         screens: &[Screen::Devices],
-        when: When::Always,
-        group: ACTIONS,
-        toggles: None,
-        long: None,
+        ..PLAIN
     },
     // Whatever a wizard step asks for, `Enter` is what answers it: the choice the cursor is
     // on, or the line as it has been typed.
@@ -803,20 +738,14 @@ static HINTS: &[KeyHint] = &[
         label: ENTER,
         does: "confirm",
         screens: &[Screen::Setup],
-        when: When::Always,
-        group: ACTIONS,
-        toggles: None,
-        long: None,
+        ..PLAIN
     },
     KeyHint {
         code: KeyCode::Char(' '),
         label: "␣/Enter",
         does: "toggle",
         screens: &[Screen::Settings],
-        when: When::Always,
-        group: ACTIONS,
-        toggles: None,
-        long: None,
+        ..PLAIN
     },
     // The Connect category's token row: `R` replaces the token there, and is the rainbow-scroll
     // toggle on every other row (its own hint, above, turns that row). These three are the
@@ -827,9 +756,7 @@ static HINTS: &[KeyHint] = &[
         does: "show token",
         screens: &[Screen::Settings],
         when: When::TokenRow,
-        group: ACTIONS,
-        toggles: None,
-        long: None,
+        ..PLAIN
     },
     KeyHint {
         code: KeyCode::Char('c'),
@@ -837,9 +764,7 @@ static HINTS: &[KeyHint] = &[
         does: "copy token",
         screens: &[Screen::Settings],
         when: When::TokenRow,
-        group: ACTIONS,
-        toggles: None,
-        long: None,
+        ..PLAIN
     },
     KeyHint {
         code: KeyCode::Char('R'),
@@ -847,9 +772,7 @@ static HINTS: &[KeyHint] = &[
         does: "new token",
         screens: &[Screen::Settings],
         when: When::TokenRow,
-        group: ACTIONS,
-        toggles: None,
-        long: None,
+        ..PLAIN
     },
     // The Settings box's categories: `Tab` and `⇧Tab` cycle them, the digits pick one.
     KeyHint {
@@ -857,20 +780,14 @@ static HINTS: &[KeyHint] = &[
         label: "Tab/⇧Tab",
         does: "category",
         screens: &[Screen::Settings],
-        when: When::Always,
-        group: ACTIONS,
-        toggles: None,
-        long: None,
+        ..PLAIN
     },
     KeyHint {
         code: KeyCode::Char('1'),
         label: "1-5",
         does: "category",
         screens: &[Screen::Settings],
-        when: When::Always,
-        group: ACTIONS,
-        toggles: None,
-        long: None,
+        ..PLAIN
     },
     // Ask the unit to show itself: on the Devices list, the one under the cursor.
     KeyHint {
@@ -879,9 +796,7 @@ static HINTS: &[KeyHint] = &[
         does: "identify",
         screens: EVERY_SCREEN,
         when: When::CanIdentify,
-        group: ACTIONS,
-        toggles: None,
-        long: None,
+        ..PLAIN
     },
     // The PipeWire config check: the seven lines that say whether the config lets the sound
     // through untouched.
@@ -891,19 +806,14 @@ static HINTS: &[KeyHint] = &[
         does: "config check",
         screens: &[Screen::Device],
         when: When::HasSetup,
-        group: ACTIONS,
-        toggles: None,
-        long: None,
+        ..PLAIN
     },
     KeyHint {
         code: KeyCode::Char('r'),
         label: "r",
         does: "refresh",
         screens: EVERY_SCREEN,
-        when: When::Always,
-        group: ACTIONS,
-        toggles: None,
-        long: None,
+        ..PLAIN
     },
     // Screens: the keys that switch to another screen, listed everywhere but the screen they
     // switch to.
@@ -918,10 +828,8 @@ static HINTS: &[KeyHint] = &[
             Screen::Visualizer,
             Screen::Settings,
         ],
-        when: When::Always,
         group: SCREENS,
-        toggles: None,
-        long: None,
+        ..PLAIN
     },
     // In the wizard it is the step before this one rather than another screen, which is the
     // same word for the same key; once the device is written there is no step to return to.
@@ -932,8 +840,7 @@ static HINTS: &[KeyHint] = &[
         screens: &[Screen::Setup],
         when: When::Backable,
         group: SCREENS,
-        toggles: None,
-        long: None,
+        ..PLAIN
     },
     KeyHint {
         code: KeyCode::Char('c'),
@@ -945,10 +852,8 @@ static HINTS: &[KeyHint] = &[
             Screen::Devices,
             Screen::Visualizer,
         ],
-        when: When::Always,
         group: SCREENS,
-        toggles: None,
-        long: None,
+        ..PLAIN
     },
     KeyHint {
         code: KeyCode::Char('e'),
@@ -962,8 +867,7 @@ static HINTS: &[KeyHint] = &[
         ],
         when: When::HasTone,
         group: SCREENS,
-        toggles: None,
-        long: None,
+        ..PLAIN
     },
     KeyHint {
         code: KeyCode::Char('t'),
@@ -977,8 +881,8 @@ static HINTS: &[KeyHint] = &[
         ],
         when: When::HasTelemetry,
         group: SCREENS,
-        toggles: None,
         long: Some("telemetry"),
+        ..PLAIN
     },
     // The device list is where a device is added, changed and taken away as well as switched
     // to, so it is worth reaching with one device configured, or with none.
@@ -992,10 +896,9 @@ static HINTS: &[KeyHint] = &[
             Screen::Telemetry,
             Screen::Visualizer,
         ],
-        when: When::Always,
         group: SCREENS,
-        toggles: None,
         long: Some("devices"),
+        ..PLAIN
     },
     KeyHint {
         code: KeyCode::Char('v'),
@@ -1007,10 +910,9 @@ static HINTS: &[KeyHint] = &[
             Screen::Telemetry,
             Screen::Devices,
         ],
-        when: When::Always,
         group: SCREENS,
-        toggles: None,
         long: Some("visualizer"),
+        ..PLAIN
     },
     KeyHint {
         code: KeyCode::Char('s'),
@@ -1023,10 +925,8 @@ static HINTS: &[KeyHint] = &[
             Screen::Devices,
             Screen::Visualizer,
         ],
-        when: When::Always,
         group: SCREENS,
-        toggles: None,
-        long: None,
+        ..PLAIN
     },
     // The scenes box opens from every screen; where the daemon keeps none, the key says why in a
     // toast.
@@ -1037,8 +937,8 @@ static HINTS: &[KeyHint] = &[
         screens: EVERY_SCREEN,
         when: When::HasScenes,
         group: SCREENS,
-        toggles: None,
         long: Some("scenes (↵ n u c x inside)"),
+        ..PLAIN
     },
     // Global: the keys that mean the same thing everywhere. The uppercase ones turn a mode of
     // the TUI's own the other way and write it to the configuration file, which is the same
@@ -1048,40 +948,36 @@ static HINTS: &[KeyHint] = &[
         label: "M",
         does: "toggle mouse capture",
         screens: EVERY_SCREEN_AND_BOX,
-        when: When::Always,
         group: GLOBAL,
         toggles: Some(Setting::Mouse),
-        long: None,
+        ..PLAIN
     },
     KeyHint {
         code: KeyCode::Char('E'),
         label: "E",
         does: "toggle effects",
         screens: EVERY_SCREEN_AND_BOX,
-        when: When::Always,
         group: GLOBAL,
         toggles: Some(Setting::Effects),
-        long: None,
+        ..PLAIN
     },
     KeyHint {
         code: KeyCode::Char('H'),
         label: "H",
         does: "toggle hue drift",
         screens: EVERY_SCREEN_AND_BOX,
-        when: When::Always,
         group: GLOBAL,
         toggles: Some(Setting::HueDrift),
-        long: None,
+        ..PLAIN
     },
     KeyHint {
         code: KeyCode::Char('R'),
         label: "R",
         does: "toggle the rainbow scroll",
         screens: EVERY_SCREEN_AND_BOX,
-        when: When::Always,
         group: GLOBAL,
         toggles: Some(Setting::SpectrumDrift),
-        long: None,
+        ..PLAIN
     },
     // The switch between the device's volume and tone control and the computer's: its own row,
     // `Target`, whose arrows pick the side.
@@ -1092,8 +988,7 @@ static HINTS: &[KeyHint] = &[
         screens: &[Screen::Device, Screen::Tone],
         when: When::HasSwitch,
         group: GLOBAL,
-        toggles: None,
-        long: None,
+        ..PLAIN
     },
     KeyHint {
         code: KeyCode::Char(' '),
@@ -1102,8 +997,7 @@ static HINTS: &[KeyHint] = &[
         screens: &[Screen::Device, Screen::Tone],
         when: When::HasSwitch,
         group: GLOBAL,
-        toggles: None,
-        long: None,
+        ..PLAIN
     },
     KeyHint {
         code: KeyCode::Char('C'),
@@ -1112,28 +1006,25 @@ static HINTS: &[KeyHint] = &[
         screens: &[Screen::Device, Screen::Tone],
         when: When::HasSwitch,
         group: GLOBAL,
-        toggles: None,
-        long: None,
+        ..PLAIN
     },
     KeyHint {
         code: KeyCode::Char('F'),
         label: "F",
         does: "toggle runner",
         screens: EVERY_SCREEN_AND_BOX,
-        when: When::Always,
         group: GLOBAL,
         toggles: Some(Setting::Effect(EffectSwitch::Frames)),
-        long: None,
+        ..PLAIN
     },
     KeyHint {
         code: KeyCode::Char('V'),
         label: "V",
         does: "toggle the title meter",
         screens: EVERY_SCREEN_AND_BOX,
-        when: When::Always,
         group: GLOBAL,
         toggles: Some(Setting::Key(&TITLE_METER)),
-        long: None,
+        ..PLAIN
     },
     // The advice line is drawn in the device screen's Status pane and nowhere else, so the key
     // that turns it is named there and nowhere else. It says whose advice it is, for a reader
@@ -1143,30 +1034,24 @@ static HINTS: &[KeyHint] = &[
         label: "a",
         does: "advice, or all clear",
         screens: &[Screen::Device],
-        when: When::Always,
         group: GLOBAL,
-        toggles: None,
-        long: None,
+        ..PLAIN
     },
     KeyHint {
         code: KeyCode::Char('?'),
         label: "?",
         does: "help",
         screens: EVERY_SCREEN_AND_BOX,
-        when: When::Always,
         group: GLOBAL,
-        toggles: None,
-        long: None,
+        ..PLAIN
     },
     KeyHint {
         code: KeyCode::Char('q'),
         label: "q",
         does: QUIT,
         screens: EVERY_SCREEN_AND_BOX,
-        when: When::Always,
         group: GLOBAL,
-        toggles: None,
-        long: None,
+        ..PLAIN
     },
     // On a wizard step that takes a typed line, `q` is a letter of whatever is being typed;
     // Ctrl-C leaves from there, as it does from every wait.
@@ -1177,8 +1062,7 @@ static HINTS: &[KeyHint] = &[
         screens: &[Screen::Setup],
         when: When::Choosing,
         group: GLOBAL,
-        toggles: None,
-        long: None,
+        ..PLAIN
     },
 ];
 

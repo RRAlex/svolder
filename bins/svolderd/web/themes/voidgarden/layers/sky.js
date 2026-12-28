@@ -430,7 +430,7 @@ export function shading(ctx) {
     mood.step(sdt, frame.section ?? null, rig.loud);
     const M = mood.M;
     // the light rig: a downbeat's cue (each step's events once, whichever layer syncs first), the
-    // Motion level (1 Full, 0.5 Calm, 0 Still or reduced motion: the scene's wire writes `rig.u.light`)
+    // Motion level (1 Full, 0.5 Calm, 0 Still: the scene's wire writes `rig.u.light`)
     const L = light.rig.L;
     const events = frame.events ?? null;
     const input = light.input;

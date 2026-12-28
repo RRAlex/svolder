@@ -31,54 +31,24 @@ With WEB_CHECK_SHOTS=<dir>, a still per atmosphere and world is written there as
 Usage: python3 voidgarden_atmosphere.py chromium|firefox [webgl2,webgpu]
 ATMO_FALL_ONLY=1 runs only the weather kinds (snow, ash, sandstorm): it skips the storm and noir blocks, 2.1's cases and the
 made-ahead loop, so it is a look run, not a proof."""
-import base64
 import math
 import os
 import sys
-import time
 
 import common
+import voidgarden_base as vb
+from voidgarden_base import BOOT, check, done, engine, make_cell as make, poll_cases
 
-engine = sys.argv[1] if len(sys.argv) > 1 else 'chromium'
 CELLS = (sys.argv[2] if len(sys.argv) > 2 else 'webgl2,webgpu').split(',')
-fails = []
-passed = 0
-t0 = time.time()
 SHOTS = os.environ.get('WEB_CHECK_SHOTS')
 
-CHROMIUM_WEBGPU = ['--enable-unsafe-webgpu', '--enable-features=Vulkan',
-                   '--use-webgpu-adapter=swiftshader', '--use-angle=swiftshader']
-FIREFOX_WEBGPU = ['user_pref("dom.webgpu.enabled", true);']
 
-HOOK = """window.__vg = { logs: [], csp: [] };
-for (const k of ['warn', 'error']) { const o = console[k].bind(console);
-  console[k] = (...a) => { window.__vg.logs.push(k + ': ' + a.map(String).join(' ').slice(0, 300)); o(...a); }; }
-addEventListener('securitypolicyviolation', (e) => window.__vg.csp.push(e.violatedDirective + ' ' + e.blockedURI));
-addEventListener('error', (e) => window.__vg.logs.push('error: ' + e.message));
-addEventListener('unhandledrejection', (e) => window.__vg.logs.push('rejection: ' + e.reason));"""
-BOOT = """import(new URL('assets/core/boot.js', document.baseURI)).then(async (m) => {
-  await m.mounted; window.__core = m.core; return m.core.theme.id; })"""
-
-
-def check(name, cond, detail=''):
-    global passed
-    if cond:
-        passed += 1
-        print('ok  ', name)
-    else:
-        fails.append(name)
-        print('FAIL', name, detail)
-
-
-CASES = """(async (withShots, mode) => {
-  const base = new URL('assets/themes/voidgarden/', document.baseURI).href;
-  const { createGpu } = await import(base + 'gpu.js');
-  const { createLayers } = await import(base + 'layers.js');
+CASES = vb.page_js("""(async (withShots, mode) => {
+  __IMPORTS__
   const { createV } = await import(base + 'vj/state.js');
   const W = 640, H = 400;
   const out = { stats: {}, lightning: {}, extras: {}, ahead: {}, pass: {}, still: {} };
-  const canvas = document.createElement('canvas'); canvas.width = W; canvas.height = H; document.body.append(canvas);
-  const gpu = await createGpu({ canvas }); gpu.size(W, H);
+  __GPU__
   const layers = createLayers(gpu, { seed: 7 });
   // the air (haze and shafts) has its own cases below (`the_air_is_in_the_picture`): the atmospheres' numbers are the atmospheres' own
   { const air = layers.list.find((l) => l.name === 'shafts'); air.force('off'); air.forceHaze('off'); }
@@ -90,9 +60,9 @@ CASES = """(async (withShots, mode) => {
   const director = { groove: { kick: 0.5, snare: 0.2, hat: 0.1, energy: 0.7, bar: 0.2, down: 0.1 }, beat: 9, bpm: 120, hits: [3, 1, 0], section: 'build', sections: 1 };
   const VJ = createV(); VJ.level = 1;
   const frame = (o = {}) => ({ t: 3, dt: 0.1, cam, budget: { grit: true, bloom2: true, q: 1, wfx: true }, palette: ['#7fe0ff', '#ff7a4d'], seed: 7, director, section: 'build', events: [], vj: VJ, looping: true, ...o, u: { ...baseU, ...(o.u || {}) } });
-  const grab = () => { const c = document.createElement('canvas'); c.width = W; c.height = H; const x = c.getContext('2d'); x.drawImage(canvas, 0, 0); return [c, x.getImageData(0, 0, W, H).data]; };
+  __GRAB__
   const tick = () => new Promise((r) => setTimeout(r, 0));
-  const diff = (a, b) => { let s = 0; for (let i = 0; i < W * H * 4; i += 4) s += Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]); return s / (W * H * 3); };
+  __DIFF__
   const stats = (d) => { let l = 0, s = 0, kept = 0; for (let i = 0; i < W * H * 4; i += 4) { const r = d[i], g = d[i + 1], b = d[i + 2]; l += 0.2126 * r + 0.7152 * g + 0.0722 * b; const sat = Math.max(r, g, b) - Math.min(r, g, b); s += sat; if (sat > 40) kept++; } const n = W * H; return { luma: l / n, sat: s / n, kept: kept / n }; };
   // one picture of the world `kind` of `seed`: the atmosphere forced (a name, 'none' or null), the layers built (as a still when asked), a few
   // frames, then drawn twice and read
@@ -281,38 +251,10 @@ CASES = """(async (withShots, mode) => {
   out.extras.flashQuadsOn = (() => { let n = 0; layers.ctx.atmo.root.traverse((o) => { if (o.renderOrder === 1000) n++; }); return n; })();
   out.csp = window.__vg.csp;
   return out;
-})"""
+})""")
 
 
-def make(cell):
-    if engine == 'chromium':
-        b = common.Chromium(size=(1280, 800), args=CHROMIUM_WEBGPU if cell == 'webgpu' else [])
-    else:
-        b = common.Firefox(size=(1280, 800), extra_prefs=FIREFOX_WEBGPU if cell == 'webgpu' else [])
-    b.preload(HOOK)
-    return b
-
-
-def poll_cases(b, js, tag, limit=1500.0):
-    b.page(f"(() => {{ window.__{tag}Done = null; window.__{tag}Err = null; ({js}).then((r) => {{ window.__{tag}Done = r; }}, "
-           f"(e) => {{ window.__{tag}Err = String((e && e.stack) || e); }}); return 1; }})()")
-    end = time.time() + limit
-    while time.time() < end:
-        err = b.page(f'window.__{tag}Err')
-        if err:
-            raise RuntimeError(err)
-        got = b.page(f'window.__{tag}Done')
-        if got:
-            return got
-        time.sleep(1.0)
-    raise RuntimeError(f'the cases did not finish in {limit:.0f} s')
-
-
-def save(name, data_url):
-    os.makedirs(SHOTS, exist_ok=True)
-    with open(f'{SHOTS}/{name}.png', 'wb') as f:
-        f.write(base64.b64decode(data_url.split(',')[1]))
-    print('still', f'{SHOTS}/{name}.png')
+save = vb.saver(SHOTS)
 
 
 def cases(b, cell):
@@ -485,7 +427,7 @@ def fall_cases(b, cell, d):
                 check(f'[{cell}] weather_looks_as_designed: snow whitens the ground (luma {n["luma"]:.0f}, saturation {n["sat"]:.1f}, blue over red {1 / n["warm"]:.2f})',
                       n['luma'] > 75 and n['luma'] > r['luma'] * 1.3 and n['sat'] < 25 and 1 / n['warm'] < 1.15, s)
             if name == 'ash' and look == 'light':
-                # ash random, half 0.45.4 light, user 12-17: the light look is 0.45.4's (rest x 1.3 < luma); today's snow is dimmed, so no bound against it
+                # ash random, half light: the light look is 0.45.4's (rest x 1.3 < luma); today's snow is dimmed, so no bound against it
                 check(f'[{cell}] weather_looks_as_designed: ash light greys the ground (luma {n["luma"]:.0f}, saturation {n["sat"]:.1f}), lighter than rest x 1.3 ({r["luma"] * 1.3:.0f})',
                       n['sat'] < 20 and r['luma'] * 1.3 < n['luma'], s)
             elif name == 'ash':
@@ -519,7 +461,7 @@ def fall_cases(b, cell, d):
             r = poll_cases(b, FALL_AHEAD.replace('NAME', repr(name)) + f"(false, '{mode}')", 'fa' + mode)
             res[mode].append(r)
             check(f'[{cell}] the_next_visit_is_built_ahead: the {mode} take shows {name}', r['name'] == name, r)
-            found += list(b.page('window.__vg.logs') or []) + [f'csp: {c}' for c in b.page('window.__vg.csp') or []]
+            found += vb.page_logs(b)
         made_ahead_checks(cell, name, res)
     return found
 
@@ -564,27 +506,22 @@ def one_cell(cell):
                 r = poll_cases(b, CASES + f"(false, '{mode}')", 'ahead' + mode)
                 res[mode].append(r)
                 check(f'[{cell}] the_next_visit_is_built_ahead: the {mode} take shows the storm', r['name'] == 'storm', r)
-                found += list(b.page('window.__vg.logs') or []) + [f'csp: {c}' for c in b.page('window.__vg.csp') or []]
+                found += vb.page_logs(b)
             made_ahead_checks(cell, 'storm', res)
             b.goto(f'{d.url}?theme=paper', settle=1.0)
             b.page(BOOT)
             cases(b, cell)
-            found += list(b.page('window.__vg.logs') or []) + [f'csp: {c}' for c in b.page('window.__vg.csp') or []]
+            found += vb.page_logs(b)
         if not AIR_ONLY:
-            found += fall_cases(b, cell, d)  # 0.44.0 2.2 hook
-            found += shimmer_cases(b, cell, d)  # 0.44.0 2.2b hook
-        found += air_cases(b, cell, d)  # 0.46.0 2.5 hook
+            found += fall_cases(b, cell, d)
+            found += shimmer_cases(b, cell, d)
+        found += air_cases(b, cell, d)
         found += list(b.page('window.__vg.logs') or [])
         errs = b.errors if engine == 'chromium' else b.collect_errors()
         found += [e for e in errs if 'favicon' not in e]
         check(f'[{cell}] no console error or warning, no CSP violation, no page error', found == [], found[:4])
     finally:
-        try:
-            b.goto(f'{d.url}assets/core/frame.css', settle=0.2)
-            b.page('localStorage.clear()')
-        finally:
-            b.close()
-            d.stop()
+        vb.end_cell(b, d)
 
 
 # ---- the sandstorm's heat shimmer (tsl/atmo/fall.js `shimmerHook`): the cases reuse the prelude of CASES
@@ -700,7 +637,7 @@ def shimmer_cases(b, cell, d):
         want_name = {'cold': 'sandstorm', 'prepared': 'sandstorm', 'hooked': 'noir', 'bare': None}[mode]
         check(f'[{cell}] shimmer_made_ahead: the {mode} take shows {want_name or "none"} with the post hook {"off" if mode == "bare" else "on"}',
               r['name'] == want_name and r['shimmer'] is (mode != 'bare'), r)
-        found += list(b.page('window.__vg.logs') or []) + [f'csp: {c}' for c in b.page('window.__vg.csp') or []]
+        found += vb.page_logs(b)
     col = {key: {k: [r[key] for r in v] for k, v in res.items()} for key in ('made', 'pipelines', 'own', 'landRiver', 'others', 'chain', 'by', 'chainNames')}
     mk, pp, own, lr, ch = col['made'], col['pipelines'], col['own'], col['landRiver'], col['chain']
     print(f'info [{cell}] shimmer take: chain builds (object/material) {col["chainNames"]}')
@@ -954,5 +891,4 @@ def air_cases(b, cell, d):
 
 for cell in CELLS:
     one_cell(cell)
-print(f'voidgarden_atmosphere.py {engine}: {passed} passed, {len(fails)} failed in {time.time() - t0:.0f} s')
-sys.exit(1 if fails else 0)
+done(f'voidgarden_atmosphere.py {engine}')

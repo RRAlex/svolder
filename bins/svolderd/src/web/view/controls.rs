@@ -1,10 +1,11 @@
 // SPDX-FileCopyrightText: 2026 the svolder authors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Every control in the page's terms, by its kind (8a): a select with up to five values as a
+//! Every control in the page's terms, by its kind: a select with up to five values as a
 //! segmented track and with more as a list, a toggle as a switch, a level as a slider, a
 //! readout and a fault as a label and its words.
 
+use serde::Serialize;
 use svolder_profiles::{Control, ControlKind, FlagWords, Profile, describe, units};
 use svolder_proto::{Value, ValueType};
 
@@ -13,22 +14,30 @@ use super::{Snapshot, knob_controls, minus};
 /// The most values a select shows as a segmented track.
 const SEGMENTS_MAX: usize = 5;
 
-/// One control.
-#[derive(Debug)]
+/// One control. The page reads a select as one kind, `choice`, in one of two styles.
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
 pub(crate) enum ControlView {
     /// A select of up to five values.
+    #[serde(rename = "choice")]
     Segments {
         key: String,
         label: String,
+        /// `segments`.
+        style: &'static str,
         options: Vec<Choice>,
     },
     /// A select of more.
+    #[serde(rename = "choice")]
     List {
         key: String,
         label: String,
+        /// `list`.
+        style: &'static str,
         options: Vec<Choice>,
     },
     /// A toggle; `None` before it has reported.
+    #[serde(rename = "toggle")]
     Switch {
         key: String,
         label: String,
@@ -62,7 +71,7 @@ impl ControlView {
 }
 
 /// One value of a select: the name a write sends, and whether the device reads it.
-#[derive(Debug)]
+#[derive(Debug, Clone, Serialize)]
 pub(crate) struct Choice {
     pub(crate) label: String,
     pub(crate) on: bool,
@@ -71,7 +80,7 @@ pub(crate) struct Choice {
 }
 
 /// A level as a slider.
-#[derive(Debug)]
+#[derive(Debug, Clone, Serialize)]
 pub(crate) struct Slider {
     pub(crate) key: String,
     pub(crate) label: String,
@@ -83,6 +92,7 @@ pub(crate) struct Slider {
     /// The words of the reading, `–` before one.
     pub(crate) text: String,
     /// The words of every step from `lo` to `hi`.
+    #[serde(rename = "texts")]
     pub(crate) words: Vec<String>,
     /// The reading's place along the track, as a percentage to two decimals.
     pub(crate) at: Option<String>,
@@ -136,11 +146,13 @@ pub(crate) fn view(s: &Snapshot, profile: &Profile, control: &Control) -> Contro
                 true => ControlView::Segments {
                     key,
                     label,
+                    style: "segments",
                     options,
                 },
                 false => ControlView::List {
                     key,
                     label,
+                    style: "list",
                     options,
                 },
             }

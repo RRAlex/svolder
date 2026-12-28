@@ -51,21 +51,20 @@ async fn reload_on(socket: &Path) -> Result<String, Failure> {
             code,
             message,
             reason,
-        }) => Err(Failure {
-            code,
-            what: format!("the daemon did not reload: {message}"),
-            next: match reason {
+        }) => {
+            let next = match reason {
                 Some(svolder_ipc::Reason::Stopping) => {
-                    "The daemon is stopping: run `svolder daemon restart`".to_string()
+                    "The daemon is stopping: run `svolder daemon restart`"
                 }
                 // the missing-file words give the step themselves
-                _ if is_config_missing_refusal(&message) => String::new(),
-                _ => "Fix or restore the file it names, then run `svolder daemon reload` again"
-                    .to_string(),
-            },
-            reason,
-            adapter_hint: None,
-        }),
+                _ if is_config_missing_refusal(&message) => "",
+                _ => "Fix or restore the file it names, then run `svolder daemon reload` again",
+            };
+            Err(Failure {
+                reason,
+                ..Failure::new(code, format!("the daemon did not reload: {message}"), next)
+            })
+        }
         Ok(other) => Err(Failure::of(
             Kind::DaemonError,
             format!("the daemon answered {other:?} rather than reloading"),

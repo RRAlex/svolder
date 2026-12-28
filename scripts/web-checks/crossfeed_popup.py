@@ -35,13 +35,13 @@ With WEB_CHECK_SHOTS=<folder> a picture of the tab, `<theme>-crossfeed-<wide|pho
 written there.
 Usage: python3 crossfeed_popup.py chromium|firefox"""
 import os
-import sys
 import time
 
 import common
 import modal
 from modal import BODY, THEMES, check, load, poll
-from popups import DESK, PHONE, by_the_menu, centre, close_popup, rects
+from popups import (DESK, PHONE, by_the_menu, centre, close_popup, geometry, page_of, tab)
+from tally import done
 
 browser = modal.browser
 
@@ -96,28 +96,6 @@ GEOMETRY = """(() => { const w = innerWidth;
     steps, button: document.getElementById('fx-button').getBoundingClientRect().toJSON(), scroll: scrollY }; })()"""
 
 
-def tab(b, which):
-    """A real click on a tab."""
-    b.click(*centre(b, f'#popup-sound-tab-{which}'))
-    time.sleep(0.4)
-
-
-def page_of(b):
-    return b.page('__core.router.state().page')
-
-
-def geometry(b, tag, state, before):
-    """`before` is the page's geometry read before the popup was opened."""
-    b.page(BODY)
-    r = rects(b, 'sound')
-    g = b.page(GEOMETRY)
-    check(f'geometry_at_1280_and_390_per_tab {tag}: {state}: nothing scrolls sideways, the bar and the page '
-          'are inside the window', r['over'] == [0, 0] and g['bar'] and g['body'], [r['over'], g['bar'], g['body']])
-    check(f'geometry_at_1280_and_390_per_tab {tag}: {state}: the page behind is where it was',
-          g['button'] == before['button'] and g['scroll'] == before['scroll'], [before['button'], g['button']])
-    return g
-
-
 def shot(b, theme, name):
     folder = os.environ.get('WEB_CHECK_SHOTS')
     if folder:
@@ -140,7 +118,7 @@ def case(b, theme):
     check(f'the_menu_row_opens_sound_and_the_tabs_switch {tag}: Sound… opens on the EQ library tab',
           opened is True and pills == ['EQ library', 'Loudness', 'Crossfeed', 'Virtual speakers', 'Tube', 'AutoEq',
                     'Upload a file', 'Saved presets'], pills)
-    geometry(b, tag, 'wide, EQ library', behind)
+    geometry(b, tag, 'wide, EQ library', behind, GEOMETRY)
     shot(b, theme, 'wide-eq-library')
     tab(b, 'xf')
     shown = [page_of(b), b.page("!!document.getElementById('popup-sound-xf-switch')"),
@@ -148,7 +126,7 @@ def case(b, theme):
              b.page("!!document.querySelector('#popup-sound .fp-pill')")]
     check(f'the_menu_row_opens_sound_and_the_tabs_switch {tag}: a click on Crossfeed shows the tab, its '
           'switch and its picture, and no pills', shown == ['crossfeed', True, True, False], shown)
-    g = geometry(b, tag, 'wide, Crossfeed', behind)
+    g = geometry(b, tag, 'wide, Crossfeed', behind, GEOMETRY)
     check(f'geometry_at_1280_and_390_per_tab {tag}: wide: every stepper is at least 44 px',
           len(g['steps']) == 6 and min(g['steps']) >= 44, g['steps'])
     shot(b, theme, 'wide-on')
@@ -218,9 +196,9 @@ def case(b, theme):
     b.page("(document.getElementById('fx-button').focus(), 1)")
     behind = b.page(GEOMETRY)
     by_the_menu(b, 'sound')
-    geometry(b, tag, 'phone, EQ library', behind)
+    geometry(b, tag, 'phone, EQ library', behind, GEOMETRY)
     tab(b, 'xf')
-    g = geometry(b, tag, 'phone, Crossfeed', behind)
+    g = geometry(b, tag, 'phone, Crossfeed', behind, GEOMETRY)
     check(f'geometry_at_1280_and_390_per_tab {tag}: phone: every stepper is at least 44 px',
           len(g['steps']) == 6 and min(g['steps']) >= 44, g['steps'])
     shot(b, theme, 'phone-on')
@@ -330,8 +308,7 @@ def main():
                 b.close()
     finally:
         guest.stop()
-    print(f'crossfeed_popup.py: {modal.passed} passed, {len(modal.fails)} failed')
-    sys.exit(1 if modal.fails else 0)
+    done('crossfeed_popup.py', timed=False)
 
 
 if __name__ == '__main__':

@@ -25,8 +25,8 @@ import { CALM_RIDGE, keepFrame, paceOf } from './motion.js';
 import { bandUnits, bassOf, columnLevels, highsOf, rowRate, silent } from './music.js';
 import { driftSwell } from './ridge.js';
 import { createSky } from './sky.js';
-import { inertOf } from './inert.js';
-import { dullMood, flatMood, moodOf } from './states.js';
+import { inertOf, moodOf } from '../../core/page-mood.js';
+import { dullMood, flatMood } from './states.js';
 import { createStats } from './stats.js';
 import { wireTune } from './tune-wire.js';
 
@@ -118,7 +118,7 @@ export function wireScene({
 
   const clock = () => globalThis.performance.now();
 
-  /** How the page stands now (states.js): the scene is drawn dull in trouble, with the mountains flat or lost. */
+  /** How the page stands now (core/page-mood.js): the scene is drawn dull in trouble, with the mountains flat or lost. */
   const kindNow = () => moodOf(core.model.page(), view.state, capture);
 
   function follow(data) {

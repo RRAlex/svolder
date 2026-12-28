@@ -296,7 +296,7 @@ fn turn(stand: &Stand, raw: i64) {
     let m = svolder_profiles::intent(&profile, "volume", &raw.to_string()).expect("a step");
     let status = Message::status(m.id, m.value);
     stand.feed.send_modify(|feed| {
-        feed.kept.remove(&status.id);
+        heard(feed, status.id);
         feed.readings.retain(|r| r.id != status.id);
         feed.readings.push(status.clone());
     });
@@ -372,9 +372,12 @@ mod echo;
 mod from;
 mod glide;
 mod kept;
+mod lost;
 mod memory;
 mod modes;
 mod ordering;
+mod presses;
 mod recalls;
 mod relative;
 mod settings;
+mod silence;

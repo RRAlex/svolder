@@ -9,7 +9,7 @@ use svolder_ipc::ColorDepth;
 use svolder_profiles::Family;
 
 use crate::tui::palette::{nearest_256, nearest_cube, nearest_grey_256};
-use crate::tui::theme::{Preset, Rgb, Role, Surface, Theme};
+use crate::tui::theme::{Preset, Rgb, Role, Surface, Theme, blend, lerp};
 
 /// The classic analyzer colours by height, toned down: green, yellow-green, amber, orange, red.
 const CLASSIC: [Rgb; 5] = [
@@ -182,12 +182,12 @@ impl VisPalette {
     /// The ramp at `t` (0..1): the preset's tone curve, else the spectrum stops the theme draws
     /// with (`[tui.spectrum]` `stops`, or the preset's own).
     pub fn ramp(&self, t: f64) -> Rgb {
-        sample(&self.ramp_stops, t)
+        blend(&self.ramp_stops, t)
     }
 
     /// The pane grey, then the ramp, at `t`: a waterfall's cell for a level.
     pub fn heat(&self, t: f64) -> Rgb {
-        sample(&self.heat_stops, t)
+        blend(&self.heat_stops, t)
     }
 
     /// The colour of a lit bar segment: `seg` of `count`, bottom first.
@@ -204,7 +204,7 @@ impl VisPalette {
 
     /// The colour of an unlit bar segment: its lit colour at 10 % over the pane grey.
     pub fn bar_ghost(&self, seg: usize, count: usize) -> Rgb {
-        mix(self.pane(), self.bar_segment(seg, count), 0.10)
+        lerp(self.pane(), self.bar_segment(seg, count), 0.10)
     }
 
     /// The left channel's colour: the DAC accent, as the theme has it.
@@ -257,8 +257,8 @@ impl VisPalette {
     pub fn face(&self, light: FaceLight) -> Option<Rgb> {
         match light {
             FaceLight::None => None,
-            FaceLight::Subtle => Some(mix(self.pane(), self.ramp(0.6), 0.12)),
-            FaceLight::Backlight => Some(mix(self.pane(), self.ramp(0.75), 0.75)),
+            FaceLight::Subtle => Some(lerp(self.pane(), self.ramp(0.6), 0.12)),
+            FaceLight::Backlight => Some(lerp(self.pane(), self.ramp(0.75), 0.75)),
         }
     }
 
@@ -282,7 +282,7 @@ impl VisPalette {
     }
 
     fn cream(&self) -> Rgb {
-        mix(self.ramp(0.95), self.preset.text, 0.35)
+        lerp(self.ramp(0.95), self.preset.text, 0.35)
     }
 }
 
@@ -301,30 +301,7 @@ fn classic(h: f64) -> Rgb {
         .find(|&i| x <= CLASSIC_AT[i + 1])
         .unwrap_or(CLASSIC.len() - 2);
     let span = CLASSIC_AT[i + 1] - CLASSIC_AT[i];
-    mix(CLASSIC[i], CLASSIC[i + 1], (x - CLASSIC_AT[i]) / span)
-}
-
-/// `stops` at `t` (0..1), spread evenly and blended linearly.
-fn sample(stops: &[Rgb], t: f64) -> Rgb {
-    match stops {
-        [] => (0, 0, 0),
-        [only] => *only,
-        _ => {
-            let x = t.clamp(0.0, 1.0) * (stops.len() - 1) as f64;
-            let i = (x.floor() as usize).min(stops.len() - 2);
-            mix(stops[i], stops[i + 1], x - i as f64)
-        }
-    }
-}
-
-/// The colour `f` of the way from `a` to `b`.
-fn mix(a: Rgb, b: Rgb, f: f64) -> Rgb {
-    let channel = |from: u8, to: u8| {
-        (f64::from(from) + (f64::from(to) - f64::from(from)) * f)
-            .round()
-            .clamp(0.0, 255.0) as u8
-    };
-    (channel(a.0, b.0), channel(a.1, b.1), channel(a.2, b.2))
+    lerp(CLASSIC[i], CLASSIC[i + 1], (x - CLASSIC_AT[i]) / span)
 }
 
 /// The grey level a colour's brightness amounts to.

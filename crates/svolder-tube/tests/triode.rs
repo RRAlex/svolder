@@ -6,39 +6,15 @@
 
 mod common;
 
-use common::{coherent_len, harmonics, sine};
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
+use common::{CountingAlloc, coherent_len, harmonics, sine};
 use std::sync::OnceLock;
 use svolder_tube::curve::{RANGE, Table};
 use svolder_tube::oversample::{Oversampler, factor_for};
 use svolder_tube::triode::{Fill, MAX_DRIVE, Shape, drive_for_h2, fill, prepare};
 use svolder_tube::tubes::{CHOICES, TubeChoice};
 
-thread_local! {
-    static ALLOCS: Cell<usize> = const { Cell::new(0) };
-}
-
-/// The system allocator, counting the calls of the current thread.
-struct Counting;
-
-// SAFETY: every call is passed to the system allocator unchanged.
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let _ = ALLOCS.try_with(|c| c.set(c.get() + 1));
-        unsafe { System.alloc(layout) }
-    }
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        unsafe { System.dealloc(ptr, layout) }
-    }
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        let _ = ALLOCS.try_with(|c| c.set(c.get() + 1));
-        unsafe { System.realloc(ptr, layout, new_size) }
-    }
-}
-
 #[global_allocator]
-static COUNTING: Counting = Counting;
+static ALLOC: CountingAlloc = CountingAlloc::new();
 
 const HZ: f32 = 997.0;
 const LEVEL: f32 = -12.0;
@@ -424,19 +400,15 @@ fn a_fill_does_not_allocate() {
         ..Shape::default()
     };
     let mut t = Table::new();
-    let before = ALLOCS.with(Cell::get);
+    let before = ALLOC.count();
     prepare(choice);
     let mut f = Fill::new(choice, &shape);
     while !f.step(&mut t, 100) {}
     fill(&mut t, CHOICES[2][1], &Shape::default());
-    assert_eq!(
-        ALLOCS.with(Cell::get),
-        before,
-        "allocations during the fills"
-    );
+    assert_eq!(ALLOC.count(), before, "allocations during the fills");
     // The counter works: a box counts.
     let b = Box::new(std::hint::black_box(16u8));
-    assert!(ALLOCS.with(Cell::get) > before && *b == 16);
+    assert!(ALLOC.count() > before && *b == 16);
 }
 
 /// The figures for the report: per voicing and tube choice, over `even`, H2 and H3 at the drive

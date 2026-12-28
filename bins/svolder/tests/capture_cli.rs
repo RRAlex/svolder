@@ -6,31 +6,16 @@
 mod common;
 
 use std::path::Path;
-use std::process::Command;
-use std::sync::atomic::{AtomicU32, Ordering};
 
-use common::TempPath;
-
-/// A scratch home of one run's own, removed with what the run left in it.
-fn scratch(what: &str) -> TempPath {
-    static NEXT: AtomicU32 = AtomicU32::new(0);
-    let at = NEXT.fetch_add(1, Ordering::Relaxed);
-    TempPath(std::env::temp_dir().join(format!("svolder-{what}-{}-{at}", std::process::id())))
-}
+use common::TempDir;
 
 /// `svolder capture --seconds 2 -o <out>` with every home under `home`, over the fake device
 /// with `envs` set, and the stderr and the file it wrote.
 fn capture(home: &Path, envs: &[(&str, &str)]) -> (i32, String, String) {
-    std::fs::create_dir_all(home).expect("the home is made");
     let out = home.join("capture.txt");
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_svolder"));
-    cmd.env("HOME", home)
-        .env("SVOLDER_HOST", "off")
-        .env("SVOLDER_TRANSPORT", "fake")
+    let mut cmd = common::sealed(home);
+    cmd.env("SVOLDER_TRANSPORT", "fake")
         .env("SVOLDER_SOCKET", home.join("no-daemon.sock"))
-        .env("SVOLDER_SYSTEMCTL", home.join("no-systemctl"))
-        .env("SVOLDER_WIREPLUMBER", home.join("no-wireplumber"))
-        .env("SVOLDER_UNITDIR", home.join("units"))
         .env("XDG_CONFIG_HOME", home.join("config"))
         .env("XDG_STATE_HOME", home.join("state"))
         .env("XDG_RUNTIME_DIR", home.join("run"))
@@ -42,11 +27,8 @@ fn capture(home: &Path, envs: &[(&str, &str)]) -> (i32, String, String) {
     }
     let run = cmd.output().expect("the binary runs");
     let text = std::fs::read_to_string(&out).unwrap_or_default();
-    (
-        run.status.code().unwrap_or(-1),
-        String::from_utf8_lossy(&run.stderr).into_owned(),
-        text,
-    )
+    let (code, _, stderr) = common::ran_code(run);
+    (code, stderr, text)
 }
 
 /// The seconds of a frame line `+S.mmm s  received  ...`.
@@ -58,9 +40,9 @@ fn seconds_of(line: &str) -> Option<f64> {
 /// the first second of the window as well as before it.
 #[test]
 fn notifications_inside_the_window_are_in_the_file() {
-    let home = scratch("capture-signal");
+    let home = TempDir::new("capture-signal");
     let (code, stderr, text) = capture(
-        &home.0,
+        home.path(),
         &[
             ("SVOLDER_FAKE_PROFILE", "fake-amp"),
             ("SVOLDER_FAKE_SIGNAL", "1"),
@@ -83,8 +65,8 @@ fn notifications_inside_the_window_are_in_the_file() {
 /// A name the owner gave an input is not in the file; the profile's own names are.
 #[test]
 fn the_owners_input_names_stay_out_of_the_file() {
-    let home = scratch("capture-inputs");
-    let config = home.0.join("config").join("svolder");
+    let home = TempDir::new("capture-inputs");
+    let config = home.join("config").join("svolder");
     std::fs::create_dir_all(&config).expect("the config directory is made");
     std::fs::write(
         config.join("config.toml"),
@@ -92,7 +74,7 @@ fn the_owners_input_names_stay_out_of_the_file() {
          [device.inputs]\n1 = \"Sam Example laptop\"\n",
     )
     .expect("the config is written");
-    let (code, stderr, text) = capture(&home.0, &[]);
+    let (code, stderr, text) = capture(home.path(), &[]);
     assert_eq!(code, 0, "{stderr}\n{text}");
     assert!(!text.contains("Sam Example laptop"), "{text}");
     assert!(text.contains("== inspect =="), "{text}");

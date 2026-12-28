@@ -1,12 +1,13 @@
 /* SPDX-FileCopyrightText: 2026 the svolder authors */
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-// The open area of an amp (P2): its power with its switches and readouts, its meters as scales with
+// The open area of an amp: its power with its switches and readouts, its meters as scales with
 // the class A share shaded and a needle at the reading, and the device's name with what its facts
 // say first, Identify and Unlink. Pure: the model in, markup out; the needles are placed by
 // `placeOpen` (place.js) and kept current by `metersInPlace` without drawing the section again.
 
 import { AMP } from '../words.js';
-import { esc } from './esc.js';
+import { esc } from '../../../core/html.js';
+import { metersInPlace as inPlace } from '../../../core/place.js';
 import { power } from './shelf.js';
 import { button } from './word.js';
 
@@ -28,28 +29,10 @@ function meters(device) {
     + `<p class="sg-note">${esc(AMP.meterNote)}</p>`;
 }
 
-/** Put a reading of the meters in place without drawing the section again: the needles, their words
- * and the state. Says whether it could (the same meters as were drawn). */
-export function metersInPlace(box, device) {
-  const list = device?.meters?.meters ?? [];
-  const scales = [...(box.querySelectorAll?.('.sg-mscale') ?? [])];
-  if (scales.length === 0 || scales.length !== list.length
-    || scales.some((s, i) => s.dataset.key !== list[i].key)) return false;
-  list.forEach((x, i) => {
-    const mark = scales[i].querySelector('.sg-needle');
-    const read = typeof x.fraction === 'number';
-    if (read) {
-      mark.dataset.at = x.fraction.toFixed(5);
-      mark.style.left = `${(x.fraction * 100).toFixed(2)}%`;
-    } else delete mark.dataset.at;
-    mark.classList.toggle('off', !read);
-    const text = box.querySelector(`[data-meter="${CSS.escape(x.key)}"]`);
-    if (text && text.textContent !== x.text) text.textContent = x.text;
-  });
-  const state = box.querySelector('.sg-mstate');
-  if (state) state.innerHTML = device.meters.state ? `<i>${esc(device.meters.state)}</i>` : '';
-  return true;
-}
+/** Put a reading of the meters in place without drawing the section again, if it can be. */
+export const metersInPlace = (box, device) => inPlace(box, device, {
+  scale: '.sg-mscale', mark: '.sg-needle', state: '.sg-mstate',
+});
 
 /** The faults the amp reports: the facts' rows of the fault family (ids `230.…`: over-current,
  * over-temperature), each with its value, and the advice of the card's faults. */

@@ -25,7 +25,6 @@ use std::io::Write;
 use std::path::Path;
 use std::process::ExitCode;
 
-use svolder_ble::BleError;
 use svolder_ipc::{Client, Config, ConfigError, Request, Response, ValueObject, socket};
 
 use crate::backend::{Backend, Failure, Globals, WriteError};
@@ -59,7 +58,7 @@ pub use values::{get, inspect, raw, set, status};
 pub use watch::watch;
 
 /// Carry out one of the `eq` sub-commands.
-pub(crate) async fn eq(g: &Globals<'_>, command: EqCommand) -> Result<ExitCode, String> {
+pub(crate) async fn eq(g: &Globals<'_>, command: EqCommand) -> Result<ExitCode, Failure> {
     match command {
         EqCommand::Show { json } => eq_show(g, json).await,
         EqCommand::Set {
@@ -79,11 +78,10 @@ pub(crate) async fn eq(g: &Globals<'_>, command: EqCommand) -> Result<ExitCode, 
             name,
             force,
         } => match (file, autoeq) {
-            (Some(_), _) if measured_by.is_some() => Ok(Failure::of(
+            (Some(_), _) if measured_by.is_some() => Err(Failure::of(
                 Kind::Usage,
                 "--measured-by goes with --autoeq, which picks a source of AutoEq's",
-            )
-            .report()),
+            )),
             (Some(file), _) => eq_import(g, &file, name.as_deref(), force).await,
             (None, Some(headphone)) => {
                 eq_import_autoeq(
@@ -103,14 +101,14 @@ pub(crate) async fn eq(g: &Globals<'_>, command: EqCommand) -> Result<ExitCode, 
             refresh,
             json,
         } => eq_search(g, &query, all, refresh, json).await,
-        EqCommand::Rename { old, new } => Ok(eq_rename(g, &old, &new).await),
-        EqCommand::Delete { name, yes } => Ok(eq_delete(g, &name, yes).await),
+        EqCommand::Rename { old, new } => eq_rename(g, &old, &new).await,
+        EqCommand::Delete { name, yes } => eq_delete(g, &name, yes).await,
         EqCommand::Flatten => eq_flatten(g).await,
     }
 }
 
 /// Carry out one of the `preset` sub-commands.
-pub(crate) async fn preset(g: &Globals<'_>, command: PresetCommand) -> Result<ExitCode, String> {
+pub(crate) async fn preset(g: &Globals<'_>, command: PresetCommand) -> Result<ExitCode, Failure> {
     match command {
         PresetCommand::List { json } => preset_list(g, json).await,
         PresetCommand::Apply { name } => preset_apply(g, &name).await,
@@ -121,7 +119,7 @@ pub(crate) async fn preset(g: &Globals<'_>, command: PresetCommand) -> Result<Ex
 pub(crate) async fn passphrase(
     g: &Globals<'_>,
     command: PassphraseCommand,
-) -> Result<ExitCode, String> {
+) -> Result<ExitCode, Failure> {
     match command {
         PassphraseCommand::Set { code, yes } => passphrase_set(g, &code, yes).await,
         PassphraseCommand::Clear { yes } => passphrase_set(g, CLEAR, yes).await,
@@ -184,35 +182,60 @@ async fn opened_saying(
     Ok(backend)
 }
 
-/// [`opened`] with `connect: true`, turning a failure into the exit code it earns: what every
-/// verb that talks to the device once it has a backend uses.
-async fn open(g: &Globals<'_>) -> Result<Backend, ExitCode> {
-    opened(g, true).await.map_err(Failure::report)
+/// Why a verb on an open backend stopped, by when it says so: letting a direct session go can take
+/// a while.
+#[derive(Debug)]
+enum Stopped {
+    /// Said at once, before the device is let go.
+    Before(Failure),
+    /// Said once the device is let go.
+    After(Failure),
 }
 
-/// [`open`] for `watch`, which keeps the link of a device that refuses the passphrase.
-async fn open_watched(g: &Globals<'_>) -> Result<Backend, ExitCode> {
-    opened_keeping_refusal(g, true)
-        .await
-        .map_err(Failure::report)
-}
-
-/// Print a confirmed reading — or nothing, for a no-wait — and hand back the exit code the
-/// outcome earns.
-fn report(outcome: Result<Option<ValueObject>, WriteError>, json: bool) -> ExitCode {
-    match outcome {
-        Ok(Some(vo)) => {
-            print_value(&vo, json);
-            ExitCode::SUCCESS
-        }
-        Ok(None) => ExitCode::SUCCESS,
-        Err(e) => e.failure().report(),
+impl From<Failure> for Stopped {
+    fn from(failure: Failure) -> Stopped {
+        Stopped::Before(failure)
     }
 }
 
-/// Map a BleError to the CLI's exit code.
-pub fn exit_for(err: &BleError) -> ExitCode {
-    ExitCode::from(crate::recovery::code_for(err))
+impl From<String> for Stopped {
+    fn from(words: String) -> Stopped {
+        Stopped::After(words.into())
+    }
+}
+
+/// Run `verb` on the device: open a backend, connected, and let it go whatever `verb` came to.
+async fn on_device(
+    g: &Globals<'_>,
+    verb: impl AsyncFnOnce(&mut Backend) -> Result<ExitCode, Stopped>,
+) -> Result<ExitCode, Failure> {
+    let mut backend = opened(g, true).await?;
+    let outcome = verb(&mut backend).await;
+    let_go(backend, outcome).await
+}
+
+/// Close `backend` and give what the verb on it came to. A direct session is closed on every
+/// path, so the BLE connection is released rather than left open in bluetoothd: a Forkbeard
+/// device accepts one central at a time.
+async fn let_go(backend: Backend, outcome: Result<ExitCode, Stopped>) -> Result<ExitCode, Failure> {
+    let outcome = match outcome {
+        Err(Stopped::Before(failure)) => Ok(failure.report()),
+        Err(Stopped::After(failure)) => Err(failure),
+        Ok(code) => Ok(code),
+    };
+    backend.close().await;
+    outcome
+}
+
+/// Print a confirmed reading, or nothing for a no-wait.
+fn confirmed(
+    outcome: Result<Option<ValueObject>, WriteError>,
+    json: bool,
+) -> Result<ExitCode, Stopped> {
+    if let Some(vo) = outcome.map_err(|e| e.failure())? {
+        print_value(&vo, json);
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 /// Print every reading, one line or JSON object each.
@@ -334,13 +357,7 @@ pub(crate) async fn refuse_if_daemon_misses(
 ) -> Result<(), Failure> {
     let socket = socket::path::resolve(g.socket, config.socket.as_deref());
     match crate::backend::refusal_if_missing(&socket, path).await {
-        Some(words) => Err(Failure {
-            code: 1,
-            what: words,
-            next: String::new(),
-            reason: Some(svolder_ipc::Reason::ReadOnly),
-            adapter_hint: None,
-        }),
+        Some(words) => Err(file_missing(words)),
         None => Ok(()),
     }
 }
@@ -350,15 +367,18 @@ pub(crate) async fn refuse_if_daemon_misses(
 pub(crate) fn config_failure(e: ConfigError) -> Failure {
     // A file that went missing under a write is refused as a daemon's missing file is.
     if matches!(e, ConfigError::Gone(_)) {
-        return Failure {
-            code: 1,
-            what: e.to_string(),
-            next: String::new(),
-            reason: Some(svolder_ipc::Reason::ReadOnly),
-            adapter_hint: None,
-        };
+        return file_missing(e.to_string());
     }
     Failure::of(Kind::ConfigUnreadable, e.to_string())
+}
+
+/// A write refused because the configuration file is gone, in `words` that give the step
+/// themselves.
+fn file_missing(words: String) -> Failure {
+    Failure {
+        reason: Some(svolder_ipc::Reason::ReadOnly),
+        ..Failure::new(1, words, "")
+    }
 }
 
 /// Put `question` on stderr and read one line from stdin; true only for `y`/`yes`,

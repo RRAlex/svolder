@@ -29,6 +29,8 @@ controls, on a fake host (`SVOLDER_HOST=fake`: its sink and EQ live in memory, n
   the_keys_keep_the_focus_across_a_keyboard_flip   the key chosen keeps the focus
   presets_save_rename_delete_from_the_computer_side   the same actions as the DAC's
   the_same_preset_on_both_asks_and_yes_flattens_the_dac   the question; no sends nothing, yes confirms
+  a_question_opens_after_the_sheet_was_drawn_again   the sheet drawn again, then closed, while the daemon answers:
+  a_question_shows_though_the_sheet_was_closed       the question shows, and the sheet is not held after it
   the_amp_page_flips_to_the_computer_with_the_dac_parts   an amp's page, flipped, has the DAC parts
   the_fade_keeps_the_switch_keys_as_the_menu_button   the dash fades, the keys by the menu button stay (a phone has them as a pill in the top left corner); a tap on a key flips at once
   the_right_column_runs_keys_then_words_then_the_eq_line   the words on the right of the top line stand under the keys,
@@ -42,40 +44,34 @@ controls, on a fake host (`SVOLDER_HOST=fake`: its sink and EQ live in memory, n
 Pictures of the computer side (desktop and phone, the sheet shut and open) are saved under target/web-shots/nightdrive/
 (Chromium run). Shared helpers: nightdrive_base.py.
 Usage: python3 computer_nightdrive.py chromium|firefox"""
+import functools
 import os
 import re
 
 os.environ.setdefault('SVOLDER_FAKE_COMPUTER_VOLUME', '42')
 
+import computer_base
 import nightdrive_base as base
 from nightdrive_base import *  # noqa: F401,F403 (the shared helpers, by their own names)
-
-
-def bare(body):
-    """A point write's body without its `slot` (which names the point and is checked on its own)."""
-    return {k: v for k, v in body.items() if k != 'slot'}
+from computer_base import (CARD, COMPUTER, FLEET, HOOK, PLAN, POINTS, bare, gesture, hold, mouse_chromium, move, path_to,
+                           posts, press, release, wheel)
+from computer_base import forget as clear
 
 SHOTS = f'{common.REPO}/target/web-shots/nightdrive'
-FLEET = [('fake-amp', 'Amp', '1112131415161718')]
+
 QUERY = '?theme=nightdrive&effects=off'
-HOOK = ("window.__posts = []; const f = window.fetch; window.fetch = (...a) => {"
-        " if (!(a[1] && a[1].method === 'POST')) return f(...a);"
-        " const entry = [String(a[0]), a[1].body, null, performance.now()]; window.__posts.push(entry);"
-        " return f(...a).then((r) => { entry[2] = r.status; return r; }); };")
-COMPUTER = '__core.model.page().host?.computer'
-POINTS = f'{COMPUTER}.eq.points'
+
 TUNE = '__core.theme.driver.tune()'
 # the map's window (tune.js): 0 dB at H - BASE v, the gain range SPAN v above and below it
 WINDOW_BASE, WINDOW_SPAN = 0.08, 0.14
 TUNE_ON = "document.querySelector('.nd-scene').dataset.tune === 'on'"
-CARD = "document.querySelector('.ask')"
+
 # the question the sheet asks in its own place (ask.js)
 ASK = "document.querySelector('.nd-askbox')"
 SHEET = "!!document.getElementById('nd-dialog')"
-# the plan of a non-flat curve: a low shelf, peaks of both signs and a high shelf
-PLAN = [('LSC', 105, 5.5, 0.7), ('PK', 180, -2.1, 0.9), ('PK', 1200, -1.8, 1.4), ('PK', 2900, 3.2, 2.0),
-        ('PK', 5600, -4.0, 3.1), ('PK', 8900, 2.4, 2.5), ('HSC', 10000, -1.5, 0.7)]
-EXTRA = [('PK', round(40 * 1.28 ** i), 1.0 + (i % 3), 1.0) for i in range(9)]
+
+# the points get as long to arrive as the theme's other waits (nightdrive_base.poll)
+seed = functools.partial(computer_base.seed, wait=5.0)
 
 
 def page_errors(b):
@@ -95,15 +91,6 @@ def start(b, d, query=QUERY):
     load(b, d, query)
     poll(lambda: b.page(f'!!({COMPUTER}?.volume && {COMPUTER}?.eq)'))
     time.sleep(0.5)
-    b.page('window.__posts.length = 0')
-
-
-def posts(b, route=None):
-    log = b.page('window.__posts.map((p) => [p[0], JSON.parse(p[1] || "null"), p[2], p[3]])')
-    return [p for p in log if route is None or p[0].startswith(route)]
-
-
-def clear(b):
     b.page('window.__posts.length = 0')
 
 
@@ -128,17 +115,6 @@ def flip(b, side):
     time.sleep(0.3)
 
 
-def seed(b, count):
-    """The EQ holds `count` points (a spread with the two shelves), through the actions."""
-    have = b.page(f'{POINTS}.length')
-    for kind, f, g, q in (PLAN + EXTRA)[have - 1:count - 1]:
-        b.page(f"__core.actions.computer.addPoint({{ type: {json.dumps(kind)}, f: {f}, g: {g}, q: {q} }}).then(() => 1)")
-        time.sleep(0.15)
-    poll(lambda: b.page(f'{POINTS}.length') >= count)
-    time.sleep(0.5)
-    clear(b)
-
-
 def open_sheet(b):
     if not b.page(SHEET):
         click_el(b, '#nd-sheet')
@@ -155,10 +131,6 @@ def close_sheet(b):
 
 # ------------------------------------------------------------------------------ pointer input
 
-def mouse_chromium(b, kind, x, y, button='left', buttons=0, **extra):
-    b.send('Input.dispatchMouseEvent', {'type': kind, 'x': x, 'y': y, 'button': button,
-                                        'buttons': buttons, 'clickCount': 1, **extra})
-
 
 def hover(b, x, y):
     if browser == 'chromium':
@@ -166,72 +138,6 @@ def hover(b, x, y):
     else:
         b._post('/actions', {'actions': [{'type': 'pointer', 'id': 'mouse', 'parameters': {'pointerType': 'mouse'}, 'actions': [
             {'type': 'pointerMove', 'duration': 0, 'origin': 'viewport', 'x': int(x), 'y': int(y)}]}]})
-
-
-def press(b, x, y, button='left'):
-    mouse_chromium(b, 'mouseMoved', x, y)
-    mouse_chromium(b, 'mousePressed', x, y, button, 1 if button == 'left' else 2)
-
-
-def move(b, x, y, button='left'):
-    mouse_chromium(b, 'mouseMoved', x, y, button, 1 if button == 'left' else 2)
-    b.sleep(0.03)
-
-
-def release(b, x, y, button='left'):
-    mouse_chromium(b, 'mouseReleased', x, y, button, 0)
-
-
-def path_to(x, y, to, step=4):
-    out = []
-    px, py = x, y
-    for tx, ty in to:
-        n = max(1, int(math.hypot(tx - px, ty - py) // step))
-        out += [(px + (tx - px) * i / n, py + (ty - py) * i / n) for i in range(1, n + 1)]
-        px, py = tx, ty
-    return out
-
-
-def gesture(b, x, y, to, step=4):
-    path = path_to(x, y, to, step)
-    if browser == 'chromium':
-        press(b, x, y)
-        for mx, my in path:
-            move(b, mx, my)
-        release(b, *path[-1])
-    else:
-        acts = [{'type': 'pointerMove', 'duration': 0, 'origin': 'viewport', 'x': int(x), 'y': int(y)},
-                {'type': 'pointerDown', 'button': 0}]
-        for mx, my in path:
-            acts.append({'type': 'pointerMove', 'duration': 0, 'origin': 'viewport', 'x': int(mx), 'y': int(my)})
-        acts.append({'type': 'pointerUp', 'button': 0})
-        b._post('/actions', {'actions': [{'type': 'pointer', 'id': 'mouse',
-                                          'parameters': {'pointerType': 'mouse'}, 'actions': acts}]})
-    b.sleep(1.2)
-
-
-def wheel(b, x, y, dy):
-    if browser == 'chromium':
-        b.send('Input.dispatchMouseEvent', {'type': 'mouseMoved', 'x': x, 'y': y})
-        b.send('Input.dispatchMouseEvent', {'type': 'mouseWheel', 'x': x, 'y': y, 'deltaX': 0, 'deltaY': dy})
-    else:
-        b._post('/actions', {'actions': [{'type': 'wheel', 'id': 'wheel', 'actions': [
-            {'type': 'scroll', 'x': int(x), 'y': int(y), 'deltaX': 0, 'deltaY': int(dy),
-             'duration': 0, 'origin': 'viewport'}]}]})
-    b.sleep(0.5)
-
-
-def hold(b, x, y, secs):
-    if browser == 'chromium':
-        press(b, x, y)
-        b.sleep(secs)
-        release(b, x, y)
-    else:
-        b._post('/actions', {'actions': [{'type': 'pointer', 'id': 'mouse', 'parameters': {'pointerType': 'mouse'}, 'actions': [
-            {'type': 'pointerMove', 'duration': 0, 'origin': 'viewport', 'x': int(x), 'y': int(y)},
-            {'type': 'pointerDown', 'button': 0}, {'type': 'pause', 'duration': int(secs * 1000)},
-            {'type': 'pointerUp', 'button': 0}]}]})
-    b.sleep(0.6)
 
 
 def curve_up(b):
@@ -951,6 +857,61 @@ def both_sides(b, d):
     # the answer, the write and the sheet drawn again: the focus is on the chip, and the page's own card never showed
     check(f'{name}: the focus is on the chip after yes, the write and the redraw', poll(lambda: b.page(on_chip)) is True,
           b.page('document.activeElement?.id'))
+
+
+# the POST of a preset leaves the page 1.2 s after the tap
+SLOW_PRESET = ("(() => { const f = window.fetch; window.fetch = (...a) => (String(a[0]).includes('host/eq/preset')"
+               " && a[1] && a[1].method === 'POST' ? new Promise((r) => setTimeout(r, 1200)).then(() => f(...a)) : f(...a)); })()")
+
+
+def question_after_redraw(b, d):
+    """The sheet is drawn again while the preset's POST is on its way: the question shows in the section on
+    the page, and the sheet follows the model once it is answered."""
+    start(b, d)
+    name = 'a_question_opens_after_the_sheet_was_drawn_again'
+    d.post('Gungnir 2', 'presets/recall', {'name': 'Warm'})
+    time.sleep(1.0)
+    flip(b, 'computer')
+    open_sheet(b)
+    clear(b)
+    b.page(SLOW_PRESET)
+    chip = '#nd-presets [data-act="preset"][data-name="Warm"]'
+    tap(b, chip)
+    b.page("(() => { window.__before = document.getElementById('nd-presets'); __core.model.emit('model'); })()")
+    redrawn = b.page("!__before.isConnected && !!document.getElementById('nd-presets')")
+    asked = poll(lambda: b.page(f'!!{ASK}'), 8)
+    check(f'{name}: the sheet was drawn again and the question shows in it', redrawn is True and asked is True, [redrawn, asked])
+    if asked:
+        click_el(b, '.nd-askbox [data-answer="keep"]')
+        time.sleep(0.6)
+    check(f'{name}: keep closes it, sends nothing more and gives the chip the focus',
+          b.page(f'!{ASK}') and len(posts(b)) == 1 and b.page(f"document.activeElement === document.querySelector('{chip}')"),
+          [posts(b), b.page('document.activeElement?.id')])
+    b.page("(() => { window.__before = document.getElementById('nd-presets'); __core.model.emit('model'); })()")
+    check(f'{name}: the sheet is not held after it', b.page('!__before.isConnected') is True)
+
+
+def question_after_close(b, d):
+    """The sheet is closed while the preset's POST is on its way: the page's own card asks, and the sheet
+    opens as ever after it."""
+    start(b, d)
+    name = 'a_question_shows_though_the_sheet_was_closed'
+    d.post('Gungnir 2', 'presets/recall', {'name': 'Warm'})
+    time.sleep(1.0)
+    flip(b, 'computer')
+    open_sheet(b)
+    clear(b)
+    b.page(SLOW_PRESET)
+    tap(b, '#nd-presets [data-act="preset"][data-name="Warm"]')
+    b.press('Escape')
+    check(f'{name}: the sheet is closed before the answer', b.page(f'!{SHEET}') and b.page(f'!{CARD}'))
+    asked = poll(lambda: b.page(f'!!{CARD}'), 8)
+    check(f'{name}: the page\'s card asks', asked is True and 'Gungnir 2' in b.page(f'{CARD}.innerText'), asked)
+    b.press('Escape')
+    time.sleep(0.6)
+    check(f'{name}: Escape sends nothing more', b.page(f'!{CARD}') and len(posts(b)) == 1, posts(b))
+    open_sheet(b)
+    check(f'{name}: the sheet opens with its sections', b.page("!!document.querySelector('#nd-dialog #nd-presets')") is True)
 
 
 def amp(b, d):
@@ -1745,6 +1706,8 @@ one('the_switch_keys_never_ellipsize_this_computer', whole_keys)
 one('the_keys_keep_the_focus_across_a_keyboard_flip', keyboard)
 one('presets_save_rename_delete_from_the_computer_side', save_as)
 one('the_same_preset_on_both_asks_and_yes_flattens_the_dac', both_sides)
+one('a_question_opens_after_the_sheet_was_drawn_again', question_after_redraw)
+one('a_question_shows_though_the_sheet_was_closed', question_after_close)
 one('the_amp_page_flips_to_the_computer_with_the_dac_parts', amp, fleet=FLEET)
 one('the_fade_keeps_the_switch_keys_as_the_menu_button', fade)
 one('the_right_column_runs_keys_then_words_then_the_eq_line', right_column, size=(1280, 800))

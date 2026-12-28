@@ -8,10 +8,11 @@
 // daemon's clock (core/clock.js); `moveProgress` puts the moving parts in place once a second.
 // Pure but for `moveProgress`, which sets what the markup names.
 
-import { daemonNow, elapsedUs, fraction, timeWords } from '../../../core/clock.js';
+import { fraction } from '../../../core/clock.js';
+import { progressOf, progressWords } from '../../../core/track.js';
 import { DASH, SWITCH } from '../words.js';
-import { esc } from './esc.js';
-import { inertOf } from '../inert.js';
+import { esc } from '../../../core/html.js';
+import { inertOf } from '../../../core/page-mood.js';
 import { drawGauges } from './gauges.js';
 import { eqKeyOf } from '../eq-key.js';
 
@@ -118,25 +119,6 @@ export function switchKeys(sw, amp = false) {
   return `<span class="nd-swkeys" role="group" aria-label="${SWITCH.label}">${side('dac', sw.dac)}${side('computer', sw.computer)}</span>${why}`;
 }
 
-/** The track's progress at the browser's `localMs`:
- * `{ elapsed, length }` in microseconds, `null` for a part with no progress. */
-export function progressOf(p, track, localMs) {
-  const prog = track.progress;
-  if (!prog || !Number.isFinite(p.now_ms)) return null;
-  const now = daemonNow(p.now_ms, localMs);
-  const elapsed = elapsedUs({
-    status: track.status,
-    position: prog.position_us,
-    rate: prog.rate_milli,
-    readAt: prog.read_at_ms,
-    length: track.length_us,
-  }, now);
-  return { elapsed, length: track.length_us };
-}
-
-/** `1:42 / 5:29`, or the elapsed time alone for a track of no known length. */
-export const timeWordsOf = (prog) => `${timeWords(prog.elapsed)}${prog.length ? ` / ${timeWords(prog.length)}` : ''}`;
-
 /** The track: title, then artist · album · time, then the progress bar; nothing for a page with no
  * player to speak of. */
 function trackMarkup(p, localMs) {
@@ -146,7 +128,7 @@ function trackMarkup(p, localMs) {
   const prog = progressOf(p, track, localMs);
   const at = prog ? fraction(prog.elapsed, prog.length) : 0;
   const words = [track.artist, track.album].filter(Boolean).map(esc);
-  if (prog) words.push(`<span class="nd-time">${esc(timeWordsOf(prog))}</span>`);
+  if (prog) words.push(`<span class="nd-time">${esc(progressWords(prog))}</span>`);
   return `<div class="nd-track" id="nd-track"><b class="nd-title">${esc(track.headline)}</b>`
     + `<small class="nd-sub">${words.join(' · ')}</small>`
     + `<span class="nd-prog"><i data-at="${at.toFixed(5)}"></i></span></div>`;
@@ -216,7 +198,7 @@ export function moveProgress(root, page, localMs, always = false) {
   const fill = root.querySelector('.nd-prog i');
   const time = root.querySelector('.nd-time');
   if (fill) fill.style.width = `${(fraction(prog.elapsed, prog.length) * 100).toFixed(2)}%`;
-  if (time) time.textContent = timeWordsOf(prog);
+  if (time) time.textContent = progressWords(prog);
 }
 
 /** Put every `[data-at]` of `root` at that fraction of its box's width (no `style` attribute: the

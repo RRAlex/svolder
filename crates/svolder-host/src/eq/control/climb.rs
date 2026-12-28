@@ -235,7 +235,7 @@ impl EqControl {
     /// f32 the graph runs): the 16 slots, the preamp, the crossfeed stage's bypass, the speakers'
     /// dry mixers when the node has them and the loudness sections.
     pub(super) fn ports_are_identity(&self, held: &HashMap<String, f64>) -> bool {
-        let rate = self.sent.rate.unwrap_or(CONFIG_RATE_HZ);
+        let rate = self.sent_rate();
         let mut wanted: Vec<(String, f64)> = (1..=SLOTS as u8)
             .flat_map(|slot| slot_params(slot, None, rate))
             .collect();

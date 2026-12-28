@@ -391,12 +391,10 @@ fn two_presses_before_the_echo_move_two_steps() {
     assert_eq_set(&ch(&mut app, '.'), 1, "f", asked * semitone);
 }
 
-/// A band step the device never answers gives up once [`ANSWER_LIFETIME`] has passed since
-/// the press that asked for it last, and the next press steps from the reading again: a
-/// press made in the meantime starts the time again, and a step answered in its time ends
-/// the wait as it always did.
+/// A band step stands until the device answers it: every press less than [`STEP_LIFETIME`] after the
+/// one before goes on from the step asked for last, however long they go on.
 #[test]
-fn a_band_step_left_unanswered_gives_up_after_its_time() {
+fn a_band_step_stands_until_the_device_answers_it() {
     let mut app = app();
     ch(&mut app, 'e');
     let start = Instant::now();
@@ -404,36 +402,85 @@ fn a_band_step_left_unanswered_gives_up_after_its_time() {
     feed(&mut app, raw_vo("12.1.3", "u8", 98), start);
     let eq = app.profile.eq.clone().expect("a tone control");
     let step = |raw: u8| eq.gain_db(raw);
-    assert_eq_set(&press(&mut app, KeyCode::Right), 1, "g", step(99));
-
-    let later = start + ANSWER_LIFETIME - Duration::from_millis(1);
-    app.tick(later);
-    assert_eq_set(&press(&mut app, KeyCode::Right), 1, "g", step(100));
-    app.tick(start + ANSWER_LIFETIME);
-    assert!(
-        !app.readings.pending.is_empty(),
-        "the second press did not start the time again"
-    );
-    app.tick(later + ANSWER_LIFETIME);
-    assert!(
-        app.readings.pending.is_empty(),
-        "{:?}",
-        app.readings.pending
-    );
-    assert_eq_set(&press(&mut app, KeyCode::Right), 1, "g", step(99));
-
-    // Answered in its time, the wait ends on the echo and the next press steps from it.
-    feed(
-        &mut app,
-        raw_vo("12.1.3", "u8", 99),
-        later + ANSWER_LIFETIME,
-    );
+    let almost = STEP_LIFETIME - Duration::from_millis(1);
+    let mut now = start;
+    for raw in [97, 96, 95, 94] {
+        app.tick(now);
+        assert_eq_set(&press(&mut app, KeyCode::Left), 1, "g", step(raw));
+        now += almost;
+    }
+    app.tick(now);
+    for raw in [97, 96, 95, 94] {
+        assert!(!app.readings.pending.is_empty(), "over before {raw}");
+        feed(&mut app, raw_vo("12.1.3", "u8", raw), now);
+    }
     assert!(
         app.readings.pending.is_empty(),
         "{:?}",
         app.readings.pending
     );
-    assert_eq_set(&press(&mut app, KeyCode::Right), 1, "g", step(100));
+    assert_eq_set(&press(&mut app, KeyCode::Left), 1, "g", step(93));
+}
+
+/// A band step the device does not confirm is given up [`STEP_LIFETIME`] after the last press,
+/// whether it has answered some of the writes or none, and the next press goes on from the reading.
+#[test]
+fn a_band_step_is_given_up_its_time_after_the_last_press() {
+    let mut app = app();
+    ch(&mut app, 'e');
+    let start = Instant::now();
+    feed(&mut app, raw_vo("12.1.2", "u8", 64), start);
+    feed(&mut app, raw_vo("12.1.3", "u8", 98), start);
+    let eq = app.profile.eq.clone().expect("a tone control");
+    let step = |raw: u8| eq.gain_db(raw);
+    let almost = STEP_LIFETIME - Duration::from_millis(1);
+    app.tick(start);
+    for raw in [99, 100, 101] {
+        assert_eq_set(&press(&mut app, KeyCode::Right), 1, "g", step(raw));
+    }
+    let last = start + almost;
+    app.tick(last);
+    assert_eq_set(&press(&mut app, KeyCode::Right), 1, "g", step(102));
+    app.tick(last + almost);
+    assert!(!app.readings.pending.is_empty(), "given up before its time");
+    app.tick(last + STEP_LIFETIME);
+    assert!(
+        app.readings.pending.is_empty(),
+        "{:?}",
+        app.readings.pending
+    );
+
+    // Two of three answered, the last time by another hand's level, which does not put it off.
+    for raw in [99, 100, 101] {
+        assert_eq_set(&press(&mut app, KeyCode::Right), 1, "g", step(raw));
+    }
+    let last = last + STEP_LIFETIME;
+    feed(&mut app, raw_vo("12.1.3", "u8", 99), last + almost);
+    feed(&mut app, raw_vo("12.1.3", "u8", 60), last + almost);
+    app.tick(last + almost);
+    assert!(!app.readings.pending.is_empty(), "given up before its time");
+    app.tick(last + STEP_LIFETIME);
+    assert_eq_set(&press(&mut app, KeyCode::Right), 1, "g", step(61));
+}
+
+/// A link that is lost ends the wait: nothing asked for before it is stepped from after.
+#[test]
+fn a_lost_link_ends_the_wait_for_a_band_step() {
+    let mut app = app();
+    ch(&mut app, 'e');
+    let now = Instant::now();
+    feed(&mut app, raw_vo("12.1.2", "u8", 64), now);
+    feed(&mut app, raw_vo("12.1.3", "u8", 98), now);
+    press(&mut app, KeyCode::Right);
+    assert!(!app.readings.pending.is_empty());
+    app.link_changed(true);
+    assert!(!app.readings.pending.is_empty(), "the link was not lost");
+    app.link_changed(false);
+    assert!(
+        app.readings.pending.is_empty(),
+        "{:?}",
+        app.readings.pending
+    );
 }
 
 /// The value one step sends is the one that step stands for, so on every profile with a
@@ -721,29 +768,14 @@ fn a_profile_that_names_the_loudness_control_is_set_by_key() {
     let mut profile = profile();
     let eq = profile.eq.clone().expect("the profile has tone control");
     profile.controls.push(Control {
-        id: eq.loudness_id(),
-        key: "eq_loudness".into(),
-        label: "Loudness".into(),
-        kind: ControlKind::Level,
-        value_type: ValueType::U8,
-        values: vec![],
         range: Some((0, 127)),
-        center: None,
-        unit: None,
-        convert: None,
-        channel: None,
-        floor: None,
-        tick: None,
-        log_scale: None,
-        advice: None,
-        only_while: None,
-        auto_off: false,
-        output_gain: false,
-        mutes_output: false,
-        powers_output: false,
-        asks_on_change: false,
-        key_reading: false,
-        reads: Vec::new(),
+        ..Control::new(
+            eq.loudness_id(),
+            "eq_loudness",
+            "Loudness",
+            ControlKind::Level,
+            ValueType::U8,
+        )
     });
     let mut app = App::new(
         profile,

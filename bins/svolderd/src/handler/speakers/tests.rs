@@ -352,7 +352,7 @@ async fn a_fetch_of_an_unlisted_set_or_with_fetching_off_is_refused_before_a_job
         .await;
     assert_eq!(reason_of(refused), Some(Reason::NotListed));
     assert_eq!(server.hits(), 0, "an id that is not listed reaches nothing");
-    assert_eq!(daemon.speakers.jobs().running(), 0);
+    assert_eq!(daemon.speakers.jobs.running(), 0);
 
     let off = daemon_with(&Dir::new("refuse-off"), Some("http://127.0.0.1:9/".into()));
     let refused = off
@@ -361,7 +361,7 @@ async fn a_fetch_of_an_unlisted_set_or_with_fetching_off_is_refused_before_a_job
         }))
         .await;
     assert_eq!(reason_of(refused), Some(Reason::Unreachable));
-    assert_eq!(off.speakers.jobs().running(), 0);
+    assert_eq!(off.speakers.jobs.running(), 0);
 }
 
 #[tokio::test]
@@ -616,7 +616,7 @@ async fn a_pipe_is_refused_as_not_a_regular_file_and_does_not_hold_the_slot() {
         }
         other => panic!("{other:?}"),
     }
-    assert_eq!(daemon.speakers.jobs().running(), 0);
+    assert_eq!(daemon.speakers.jobs.running(), 0);
 }
 
 fn linked(dir: &Dir, chosen: Option<String>) -> (Arc<Daemon>, Arc<std::sync::atomic::AtomicU32>) {
@@ -930,26 +930,11 @@ fn state_holding(
     svolder_host::eq::HostEqState {
         on,
         name: "Saved".into(),
-        origin: None,
         target: "sink".into(),
-        route: svolder_host::eq::Route::Smart,
         manager: svolder_host::eq::Manager::Process,
-        previous_default: None,
-        preamp_db: 0.0,
-        filters: Vec::new(),
-        slots: Vec::new(),
-        crossfeed: None,
-        crossfeed_on: false,
-        flat: false,
         speakers: chosen.map(str::to_string),
-        speakers_on: false,
         speakers_loaded: loaded.map(str::to_string),
-        crossfeed_loaded: None,
-        tube: None,
-        tube_on: false,
-        tube_loaded: false,
-        loudness: None,
-        bypass: None,
+        ..svolder_host::eq::HostEqState::blank()
     }
 }
 

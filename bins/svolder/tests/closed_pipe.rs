@@ -7,33 +7,22 @@
 mod common;
 
 use std::io::Read;
-use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
-use common::TempPath;
+use common::TempDir;
 
 /// Run the binary over the fake device in a home of its own, its standard output (and, with
 /// `both`, its standard error) a pipe nobody reads any more. Gives the exit code and what it
 /// said on standard error.
 fn unread(args: &[&str], both: bool) -> (Option<i32>, String) {
-    static NEXT: AtomicU32 = AtomicU32::new(0);
-    let at = NEXT.fetch_add(1, Ordering::Relaxed);
-    let home = TempPath(
-        std::env::temp_dir().join(format!("svolder-closed-pipe-{}-{at}", std::process::id())),
-    );
+    let home = TempDir::new("closed-pipe");
     let (reader, writer) = std::io::pipe().expect("a pipe");
     drop(reader);
-    let mut command = Command::new(env!("CARGO_BIN_EXE_svolder"));
+    let mut command = common::sealed(home.path());
     command
-        .env("SVOLDER_HOST", "off")
         .env("SVOLDER_TRANSPORT", "fake")
-        .env("SVOLDER_SOCKET", home.0.join("no-daemon.sock"))
-        .env("SVOLDER_SYSTEMCTL", home.0.join("no-systemctl"))
-        .env("SVOLDER_WIREPLUMBER", home.0.join("no-wireplumber"))
-        .env("SVOLDER_UNITDIR", home.0.join("units"))
-        .env("XDG_CONFIG_HOME", &home.0)
-        .env("XDG_STATE_HOME", &home.0)
+        .env("SVOLDER_SOCKET", home.join("no-daemon.sock"))
         .args(args)
         .stdin(Stdio::null())
         .stderr(match both {

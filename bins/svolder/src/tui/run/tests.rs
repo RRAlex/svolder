@@ -17,7 +17,6 @@ use svolder_profiles::Registry;
 use svolder_proto::{FunctionId, Value};
 
 use crate::tui::theme::Theme;
-use crate::wizard::fake::FakeEffects;
 
 use super::test_support::*;
 use super::*;
@@ -61,14 +60,6 @@ const ECHO_DEADLINE: Duration = Duration::from_secs(10);
 /// The function address the Input control sits on.
 const INPUT: FunctionId = FunctionId::one(2);
 
-/// A walk no case takes: the key that asks for one is not among the ones they press, so
-/// being asked for a wizard at all is the case having gone wrong.
-fn nothing_to_add() -> Adds {
-    Adds {
-        effects: FakeEffects::healthy(),
-    }
-}
-
 /// One left click at `(column, row)`, as a terminal reports it.
 fn left_click(column: u16, row: u16) -> io::Result<Event> {
     Ok(Event::Mouse(crossterm::event::MouseEvent {
@@ -77,22 +68,6 @@ fn left_click(column: u16, row: u16) -> io::Result<Event> {
         row,
         modifiers: crossterm::event::KeyModifiers::NONE,
     }))
-}
-
-/// A stream that reports `qq` `after` a delay and nothing before it: the `q` that asks
-/// and the second `q` that answers the question it asks.
-///
-/// The delay is what lets a case say when the loop is interrupted: with the clock paused
-/// it costs nothing, and until it passes the loop has only its own tick and the device to
-/// wake on.
-fn quit_after(after: Duration) -> BoxStream<'static, io::Result<Event>> {
-    Box::pin(
-        stream::once(async move {
-            tokio::time::sleep(after).await;
-            key('q')
-        })
-        .chain(stream::iter(vec![key('q')])),
-    )
 }
 
 /// Run the loop on `watching` over `input` while `script` plays against the stub daemon, and
@@ -109,25 +84,14 @@ where
     F: FnOnce(Frames) -> Fut,
     Fut: std::future::Future<Output = ()>,
 {
-    let (recorder, frames) = Recorder::new(80, 24);
-    let mut terminal = Terminal::new(recorder).expect("a test terminal opens");
+    let rig = Rig::new(SIZE);
+    let frames = Arc::clone(&rig.frames);
     let adds = nothing_to_add();
-    let mut mouse = SpyMouse::default();
-    let mut title = title();
-    let (end, ()) = tokio::join!(
-        event_loop(LoopParts {
-            opener,
-            adder: &adds,
-            watching,
-            terminal: &mut terminal,
-            events: input,
-            mouse: &mut mouse,
-            title: &mut title,
-            look: look(),
-        }),
+    let (ran, ()) = tokio::join!(
+        rig.run(opener, &adds, watching, input),
         script(Arc::clone(&frames))
     );
-    (end, drawn(&frames))
+    (ran.end, drawn(&frames))
 }
 
 /// Keys a script sends the loop when it wants, and the stream the loop reads them from.
@@ -255,18 +219,7 @@ fn daemon_opener(socket: &std::path::Path, wait: Duration) -> Opener<impl Open +
 fn said(version: &str) -> DaemonInfo {
     DaemonInfo {
         version: version.to_string(),
-        mqtt: None,
-        mcp: None,
-        config: None,
-        mcp_token: None,
-        web: None,
-        web_token: None,
-        features: Vec::new(),
-        config_changed: false,
-        config_missing: false,
-        adapter: None,
-        adapter_pinned: false,
-        activity: None,
+        ..DaemonInfo::default()
     }
 }
 

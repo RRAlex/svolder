@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 the svolder authors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The Path row as the row model draws it: the four cases of the plan at 58 and at 120 columns,
+//! The Path row as the row model draws it: its four cases at 58 and at 120 columns,
 //! each line's text and the colour of every run of cells, and the lines a narrow row wraps onto.
 
 use svolder_ipc::host::{PathRow, RowHop, RowLabel, RowWord, Tone};
@@ -27,7 +27,7 @@ fn hop(label: &str, words: &[RowWord]) -> RowHop {
     }
 }
 
-/// The row of one of the plan's cases: its label, the word on the computer hop, the values.
+/// The row of one of the cases: its label, the word on the computer hop, the values.
 fn case(label: Tone, computer: &[RowWord], values: Vec<RowWord>) -> PathRow {
     PathRow {
         label: RowLabel {

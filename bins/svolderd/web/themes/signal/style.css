@@ -488,7 +488,7 @@ span.sg-stage { cursor: default; text-decoration: none; }
 .sg-bar .sg-fill { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 2px; background: var(--sg-accent); }
 .sg-time { flex: none; color: var(--sg-mid); font-variant-numeric: tabular-nums; }
 
-/* ---- a live amp (P2): power, meters with the class A share shaded, the amp itself ---- */
+/* ---- a live amp: power, meters with the class A share shaded, the amp itself ---- */
 
 .sg-ampcol { min-width: 0; display: grid; gap: 12px; align-content: start; }
 .sg-meter { display: grid; grid-template-columns: 24px 1fr 70px; align-items: center; gap: 12px; font-size: 14px; margin: 10px 0; }
@@ -568,7 +568,7 @@ span.sg-prm { border-color: transparent; cursor: default; }
   .sg-shelf :is(button, input, [role=slider], [tabindex]) { scroll-margin-bottom: 140px; }
 }
 
-/* ---- declared hops: the sheet, the open area of a declared hop (P3) ---- */
+/* ---- declared hops: the sheet, the open area of a declared hop ---- */
 
 .sg-box.sg-boxdecl, .sg-pbox.sg-boxdecl { border-style: dashed; }
 .sg-box.sg-boxdecl::after { border-right-style: dashed; border-bottom-style: dashed; }
@@ -604,7 +604,7 @@ span.sg-prm { border-color: transparent; cursor: default; }
   .sg-hopname { font-size: 40px; }
 }
 
-/* ---- the player's and the computer's open areas (P4, P5) ---- */
+/* ---- the player's and the computer's open areas ---- */
 
 .sg-plain { grid-column: 1 / -1; min-width: 0; max-width: 640px; display: grid; gap: 10px; align-content: start; }
 .sg-plain h2, .sg-card h2 { font-size: 16px; font-weight: 500; color: var(--sg-ink); }
@@ -651,7 +651,7 @@ span.sg-prm { border-color: transparent; cursor: default; }
 .sg-plain .sg-ok, .sg-facts .sg-ok { color: var(--sg-player); }
 .sg-plain .sg-warn, .sg-facts .sg-warn { color: var(--sg-computer); }
 
-/* ---- the states (P6): a device in trouble, the stream lost, the page waiting ---- */
+/* ---- the states: a device in trouble, the stream lost, the page waiting ---- */
 
 .sg-said { position: absolute; left: 14px; top: 14px; font-size: 13px; color: var(--sg-bad); }
 .sg-said:empty { display: none; }

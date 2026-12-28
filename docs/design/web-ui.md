@@ -106,7 +106,7 @@ is a hash of what makes a device a different device (the card, the profile, the 
 exist): when it changes the stream sends the whole model rather than parts that no longer fit.
 
 The model gives the page what a drag on the graph needs, so the page never converts a raw step or
-formats a number itself. `tone_steps` (`view::tone::steps_json`) holds every step of every band: per
+formats a number itself. `tone_steps` (`view::tone::steps`) holds every step of every band: per
 band `{"f": [[hz, "words"], …]}` and, for all bands, `"gain"` and `"q"` as `[[db, "words"], …]` and
 `[[q, "words"], …]`, 128 entries each, the index being the raw step and the words exactly
 `units::band_text` through `minus`. `tone.readings` is `{"mode": "eq"|"flat"|"loudness"|null,
@@ -117,8 +117,8 @@ summed curve: in Loudness and with no mode read at 0 dB; a band not read in full
 
 ## Live updates
 
-`GET api/v1/events?device=<url>&needs=<meters,host>&follow=<url,url>` (`src/web/events.rs`) is one
-server-sent stream of JSON events per page: `device` is the device shown (`model.device.url`),
+`GET api/v1/events?device=<url>&needs=<meters,host,walk>&follow=<url,url>` (`src/web/events.rs`) is
+one server-sent stream of JSON events per page: `device` is the device shown (`model.device.url`),
 `follow` the others it keeps live, `needs` what else it draws from. It opens with `retry: 2000` and
 the page's `model`, then the shown device's `volume`, each slider's `level`, its `meters` (with
 `needs=meters`) and its `strip` of the last five minutes, and the same components of each followed
@@ -138,9 +138,8 @@ and the host in `events/page.rs`). Every event but `model`, `fleet` and `host` n
 - `strip`: the shown device's bars of each second not sent yet; a keep-alive every 15 s;
 - `fleet`: the links, families, list or hops changed (an entry's `key` is an opaque hash of its
   unit, kept through a rename); `host` (with `needs=host`): the player, route or controls changed,
-  or a DAC came or went; `scenes` (a writer's, no `needs`): its view ([scenes.md](scenes.md)).
-
-A write answers with the parts it changed (`parts`) and the words of its toast (`toast`).
+  or a DAC came or went; `scenes` (a writer's, no `needs`): its view ([scenes.md](scenes.md));
+- `walk` (a writer's, with `needs=walk`): the device walk's states ([device-walk.md](device-walk.md)).
 
 A page hidden for 2 s (`GRACE_MS`) closes the stream and opens it when it is shown, so a background
 tab costs the daemon nothing and its next snapshot catches the page up. A rest is not a lost link,
@@ -150,7 +149,8 @@ reads on (a `HostWatch`), so the daemon reads PipeWire for a page that is open, 
 else. A rotated token ends the stream. The page's first answer is a frame carrying the first snapshot of the model (the
 strip's bars included) in a `<script type="application/json" id="svolder-page">` block, which the
 CSP does not execute; the theme draws the page from it before the stream opens. A lost stream dims
-the controls and the link's dot beside the device's name says so until it returns.
+the controls and the link's dot beside the device's name says so until it returns. A write answers
+with the parts it changed (`parts`) and the words of its toast (`toast`).
 
 ## Components and the page script
 

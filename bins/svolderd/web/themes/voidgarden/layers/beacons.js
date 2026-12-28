@@ -313,7 +313,7 @@ export function growthOf(distance, h = 0) {
 }
 
 /** The facets' glints: the envelope `prev` decays at `GLINT.rate` a second, and each hat event of `events` raises it to
- * `level` (0 at Still and in reduced motion: nothing glints). Nothing else raises it, so none rise in silence, pause or mute. */
+ * `level` (0 at Still: nothing glints). Nothing else raises it, so none rise in silence, pause or mute. */
 export const GLINT = Object.freeze({ rate: 7 });
 export function glintStep(prev, dt, events, level = 1) {
   if (!(level > 0)) return 0;

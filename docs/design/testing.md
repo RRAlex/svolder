@@ -21,19 +21,18 @@ live" lists where each module's tests are.
 - **`make safety-tests`**: every test on the safety list still exists; run it after touching one.
 - **`make gnome-extension-check`**: the indicator's [tests and headless load](gnome-indicator.md); in `make gate`.
 - **`make docs-check`**: links, anchors, process tags, repo paths, page sizes; in `make check`.
-- **`make tube-release-check`**: the tube tests in release (over 3 min; `make gate` runs it).
+- **`make tube-release-check`**: the tube tests in release (`make gate` runs it).
 - **`make tui-harness`**: the real `svolder tui --demo` in a pseudo-terminal, read through a screen
   parser: start-up bytes, the Web UI box, the mouse, a resize, quit, signals. Opt-in; run it
   after a change to the TUI's terminal handling or loop. See [the harness](tui-pty-harness.md).
 - **`make web-checks-task`**: the quick gate with the logic-only checks in Chromium only; the
   rung for a task or a lane end (the ladder is in the web checks' README).
-- **`make web-checks-quick`**: the node harnesses, the browser checks that leave the smoke alone
-  and one short smoke check per browser. Run it after a change to the page, its styles or its
-  templates that does not touch the smoke; it takes about 38 minutes with the default number of
-  checks at a time, about six on 24 cores, and much longer with `WEB_CHECKS_JOBS=1`, one by one.
+- **`make web-checks-quick`**: the node harnesses, the browser checks that leave the smoke alone and
+  one short smoke check per browser. Run it after a change to the page, its styles or its templates
+  that does not touch the smoke; it runs several checks at a time (`WEB_CHECKS_JOBS`).
 - **`make web-checks`**: everything the quick gate runs plus every smoke check, in headless
   Chromium and Firefox. Run it before merging any change to the web page and whenever a smoke file
-  changed; it takes over an hour at about six checks at a time (24 cores).
+  changed. [CONTRIBUTING](../../CONTRIBUTING.md#which-gate-to-run-when) says how long the gates take.
 - **`make e2e`**: the daemon, the CLI and a web write against a simulator over real Bluetooth. Run
   it after a change to the transport, the session, the scanner, the daemon's reconnect or the
   simulator; it is not part of `make check`.
@@ -73,9 +72,11 @@ invocation and a test that needs a sibling binary runs the one on disk (`SVOLDER
 PATH; `NO_LLD=1` turns it off; never in release builds or CI) through `COMPILER_PATH`, which is in
 cargo's fingerprint: every dev-profile `make` target sets it and they agree; a hand `cargo` run
 without it rebuilds ring, psm and their dependents once. `NEXTEST=1` runs cargo-nextest (166-272 s,
-`cargo test` 196 s): opt-in; its concurrent processes fail real-time tests on a loaded machine.
-It runs in a scratch environment and fails naming anything a test leaves in its TMPDIR. `make check`
-runs with no BlueZ: only a hand run takes the BlueZ branch of `backend.rs`:179, `device_cli.rs`:507.
+`cargo test` 196 s): opt-in; its concurrent processes fail real-time tests on a loaded machine. It
+runs in a scratch environment and fails naming anything a test leaves in its TMPDIR. `make check`
+runs with no BlueZ: only a hand run takes the BlueZ branch of
+`the_chain_prints_nothing_of_its_own_when_a_daemon_will_not_come_up` and
+`a_missing_adapter_names_the_next_step`.
 
 The in-process MQTT broker (`rumqttd`, about 175 crates svolder-mqtt would otherwise build) is an
 optional dependency behind the `broker-tests` feature of `svolder-mqtt`, `svolderd` and `svolder`.
@@ -95,7 +96,7 @@ database to `~/.cargo/advisory-db`, and is not part of `make check`.
 ### The minimum-compiler job
 
 `Cargo.toml` promises `rust-version = "1.93"`, and the local `make check` runs on it. CI's `test`
-job in `check.yml` runs `make check` on Rust 1.100.1, the compiler the release builds use. Its
+job in `check.yml` runs `make check` on Rust 1.101.0, the compiler the release builds use. Its
 `minimum` job runs `make test` on 1.93.1: it proves the workspace builds and its tests pass on the
 minimum compiler, with every feature on. It runs no lints: clippy's lints move with the compiler.
 
@@ -117,17 +118,17 @@ A silent recall reports nothing, so the session's refresh after a recall is test
 
 `FakeTransport` (`crates/svolder-ble/src/fake.rs`) wraps a `FakeDevice` as a `Transport`. With
 `SVOLDER_TRANSPORT=fake` (or `--transport fake`) a front end or the daemon talks to it in-process
-with no radio. The fake's behaviour is set by environment variables the tests and demos use:
+with no radio. Environment variables, all in `docs/usage/environment.md`, set how the fake behaves:
 `SVOLDER_FAKE_PROFILE`, `SVOLDER_FAKE_UNIT`, `SVOLDER_FAKE_FIRMWARE`, `SVOLDER_FAKE_PASSPHRASE`,
 `SVOLDER_FAKE_FAULTS`, `SVOLDER_FAKE_SIGNAL`, `SVOLDER_FAKE_LOKI_REPORTS` (`full` or `short`, the id
 a Loki Max band is reported on), `SVOLDER_FAKE_SILENT_RECALL` (`1`, a recall reports nothing),
-`SVOLDER_FAKE_QUIET_SAME` (`1`, a Command equal to the held value reports nothing, on every
-control), and three that play hard cases, `SVOLDER_FAKE_SEVER_AFTER_MS` (cut the first link, to
-watch a reconnect), `SVOLDER_FAKE_GONE_AFTER_MS` (take the device off the air) and
-`SVOLDER_FAKE_GONE_FILE` (the same, the moment a file appears at that path, for a check that must
-drop it on its own cue). `FakeTransport` also counts connects and releases and can advertise
-differently, go quiet, answer late as a radio does (`answer_late`) or push readings, for tests.
-`docs/usage/environment.md` lists the variables.
+`SVOLDER_FAKE_QUIET_SAME` (`1`, a Command equal to the held value reports nothing),
+`SVOLDER_FAKE_WALK_MS` (the volume walks a step at a time), `SVOLDER_FAKE_DEAF_MS` (a write too soon
+after an echo is ignored), and three that play hard cases, `SVOLDER_FAKE_SEVER_AFTER_MS` (cut the
+first link, to watch a reconnect), `SVOLDER_FAKE_GONE_AFTER_MS` (take the device off the air) and
+`SVOLDER_FAKE_GONE_FILE` (the same, the moment a file appears at that path). `FakeTransport` also
+counts connects and releases and can advertise differently, go quiet, answer late as a radio does
+(`answer_late`) or push readings, for tests.
 
 `make demo-safe` and `svolder tui --demo` run a fake device behind a throwaway daemon in a directory
 of their own, touching nothing of the user's; the daemon's host is the fake one
@@ -145,8 +146,9 @@ driven over a radio with no hardware. Its flags choose the device (`--profile`, 
 code the device advertises, not the one it checks), seed faults (`--faults`), play a signal
 (`--signal`, for a profile whose meters have a scale such as `fake-amp`), report a Loki Max's bands
 on the short id form (`--loki-reports short`) or not at all after a recall (`--silent-recall`),
-report a change only (`--quiet-same`), start with USB, S/PDIF lock and a sample rate of its own and
-change them from stdin (`--usb`, `--spdif-locked`, `--sample-rate`; `usb 1`, `spdif 0`, `rate
+report a change only (`--quiet-same`), walk its volume a step at a time (`--walk-ms`), ignore what
+comes too soon after an echo (`--deaf-ms`), start with USB, S/PDIF lock and a sample rate of its own
+and change them from stdin (`--usb`, `--spdif-locked`, `--sample-rate`; `usb 1`, `spdif 0`, `rate
 44100`), print every decoded frame (`--trace`), lay the advertisement out as an older device does
 (`--layout legacy`) and answer pairing (`--accept-pairing`, which must never run on a host that also
 has a Bluetooth central of its own on the same adapters). It needs an adapter (`--adapter`).
@@ -154,11 +156,10 @@ has a Bluetooth central of its own on the same adapters). It needs an adapter (`
 The device reports the tone-control mode on a change only: a Command equal to the mode it holds is
 stored and answered with nothing, found by the profile's tone-control role so every parametric-EQ
 profile has it. The official app answers every report of the mode with a write of it, so a device
-that answered each write would have it write forever. `--quiet-same` (or
-`SVOLDER_FAKE_QUIET_SAME=1` on the fake) extends the silence to every control, which is how a unit
-that reports changes only is played; firmware asks, identify, refresh, actions and the passphrase
-are never silenced. A session answers a write of the value a device holds, left without an echo
-past the set timeout, with that value instead of an error.
+that answered each write would have it write forever. `--quiet-same` (or `SVOLDER_FAKE_QUIET_SAME=1`
+on the fake) extends the silence to every control, which is how a unit that reports changes only is
+played; firmware asks, identify, refresh, actions and the passphrase are never silenced. A session
+waits for no echo of a value the device holds where its profile says `echoes_unchanged = false`.
 
 ## End to end over two controllers
 
@@ -219,6 +220,8 @@ can use:
 - every relative Markdown link in the README and the Markdown under `docs/`, `profiles/` and
   `scripts/` reaches an existing file, and every `#anchor` an existing heading;
 - no process tag, and no "bit-perfect" or "bit-exact", in shipped words (see the script);
+- no history tag (task numbers, reviews, dated words) in `docs/`, the README, CONTRIBUTING.md or
+  `scripts/` (Void Garden's own checks left out); each case named in `COVERAGE.md` exists, by whole name;
 - a code span that looks like a repo path, in a shipped Markdown file or a `//` comment of the Rust
   sources, names a tracked file or folder; the `PATH_ALLOW` list in `scripts/docs-check.py` takes a
   span that is not a repo path, each with its reason;
@@ -255,49 +258,46 @@ fake daemon). The script, the styles and the smoke need a real browser and are c
   touch events: a drag, a right drag, the wheel, a pinch, the page still scrolling away from a
   point, the swap that waits for a drag (`tone_drag.py` in both browsers, `tone_touch.py` in
   Chromium, where touch pans). They read the smoke with `readPixels` and float readbacks, no
-  picture. - **The theme contract** holds every theme the page lists to one set of checks:
-  `node/contract.mjs` for the lists of what a theme must reach and show, `contract.py` for a short
-  pass per theme in each browser (volume, mute, a band, a preset, a device lost and back, a refused
-  write, resting and waking, the menu button and `T`, `?theme=`, a guest), `completeness.py` for
-  every control and fact on every kind of device in the fake fleet, and `core_rows.py` for what the
-  core holds for themes to come. They go through each theme's test driver and judge what the fake
-  daemon received and what the theme showed, never a pixel. [Web themes](web-themes.md) says why.
-  The core's stack of modals and its router of the history are held by `node/core-modal.mjs` and
-  `node/core-router.mjs` on a jsdom page (the apt package `node-jsdom`) and by `modal.py` in each
-  browser, in every theme: no key acts behind a modal, and Back steps a popup without changing the
-  shown device. A harness that needs jsdom skips loudly where it is missing (`SKIPPED`, exit 77, a
-  failure for the gate) and passes only under `WEB_CHECK_ALLOW_NO_JSDOM=1`, under which the whole
-  node list passes on a machine without jsdom; `node/dom.mjs` says when a harness uses a jsdom page.
-  Paper adds six node harnesses (`paper-*.mjs`: tokens and contrast, words, the live sheet, the
-  ruler, every section from every fixture, the notes), `paper.py` in both browsers (dark from the
-  first byte, the needle's value against its place, drags, the cap, a held section, the questions,
-  no sideways scroll at 390 px, the notes), and two mutation runners;
+  picture.
+- **The theme contract** holds every theme the page lists to one set of checks: `node/contract.mjs` for
+  the lists of what a theme must reach and show, `contract.py` for a short pass per theme in each browser
+  (volume, mute, a band, a preset, a device lost and back, a refused write, resting and waking, the menu
+  button and `T`, `?theme=`, a guest), `completeness.py` for every control and fact on every kind of
+  device in the fake fleet, and `core_rows.py` for what the core holds for themes to come. They go
+  through each theme's test driver and judge what the fake daemon received and what the theme showed,
+  never a pixel. [Web themes](web-themes.md) says why. The core's stack of modals and its router of the
+  history are held by `node/core-modal.mjs` and `node/core-router.mjs` on a jsdom page (the apt package
+  `node-jsdom`) and by `modal.py` in each browser, in every theme: no key acts behind a modal, and Back
+  steps a popup without changing the shown device. A harness that needs jsdom skips loudly where it is
+  missing (`SKIPPED`, exit 77, a failure for the gate) and passes only under
+  `WEB_CHECK_ALLOW_NO_JSDOM=1`, under which the whole node list passes on a machine without jsdom;
+  `node/dom.mjs` says when a harness uses a jsdom page. Paper adds six node harnesses (`paper-*.mjs`:
+  tokens and contrast, words, the live sheet, the ruler, every section from every fixture, the notes),
+  `paper.py` in both browsers (dark from the first byte, the needle's value against its place, drags, the
+  cap, a held section, the questions, no sideways scroll at 390 px, the notes), and two mutation runners;
   [web-paper.md](web-paper.md#the-checks-and-the-mutants) lists them. `WEB_CHECK_THEMES` limits the
-  contract passes to the themes it names and fails on a name the page does not list. - **The
-  sweeps** hold what the other checks leave to the eye. `contrast.py` computes WCAG 2.2 contrast
-  from the colours the browser draws for the page, the menu and every listed popup, in every theme
-  and scheme (a picture ground is sampled); `phone_sweep.py` loads the same states at 360, 390 and
-  768 px and reads sideways scroll, cut elements and small controls. Each keeps a baseline of
-  today's failures (a new or worse one fails) and fails on a state it did not reach or a planted
-  fault it misses. Full gate only; blind to canvas text, hover, animation, forced colours. `make
-  routes-doc-check` ties the daemon's routes, the fields of the devices, series, walk and AutoEq
-  routes and their writer gate to the table in [web-ui.md](../usage/web-ui.md). - **Arrange mode**
-  has `node/ember-order.mjs` (the order's rules) and `arrange.py` (every section into every zone,
-  keys, touch, Reset, Escape, the order across a reload). - **Mutation runners** (`mutate_*.py`,
-  `node/mutate_*.sh`) edit a copy of the page's files and must make a check fail, so a check that
-  cannot fail is found. They are slow and run by hand, one worker. `snippets.py` (`make
-  web-snippets`, part of `make check`) needs no browser: it loads each runner's table and fails when
-  a mutation's text no longer occurs exactly once in its file. - **The coverage map**
-  (`COVERAGE.md`) says which check proves each rule. - **The approved look**
-  (`node/look-values.mjs`) holds the smoke's tuned numbers the node scenarios are written for. A
-  number retuned in `TUNING` alone fails one check, `node/model.mjs` "the approved look", which
-  names the number and the place to update. The browser checks that depend on a look number read it
-  from the page's `TUNING`, so they follow it. - **The gate's refusal** (`gate_refusal.sh`) proves
-  on a throwaway repository that the quick gate refuses after a smoke file changed.
+  contract passes to the themes it names and fails on a name the page does not list.
+- **The sweeps** hold what the other checks leave to the eye. `contrast.py` computes WCAG 2.2 contrast
+  from the colours the browser draws for the page, the menu and every listed popup, in every theme and
+  scheme (a picture ground is sampled); `phone_sweep.py` loads the same states at 360, 390 and 768 px and
+  reads sideways scroll, cut elements and small controls. Each keeps a baseline of today's failures (a
+  new or worse one fails) and fails on a state it did not reach or a planted fault it misses. Full gate
+  only; blind to canvas text, hover, animation, forced colours. `make routes-doc-check` ties the daemon's
+  routes, the fields of the devices, series, walk and AutoEq routes and their writer gate to the table in
+  [web-ui.md](../usage/web-ui.md).
+- **Mutation runners** (`mutate_*.py`, `node/mutate_*.sh`) edit a copy of the page's files and must make
+  a check fail, so a check that cannot fail is found. They are slow and run by hand, one worker.
+  `snippets.py` (`make web-snippets`, part of `make check`) needs no browser: it loads each runner's
+  table and fails when a mutation's text no longer occurs exactly once in its file.
+- **The approved look** (`node/look-values.mjs`) holds the smoke's tuned numbers the node scenarios are
+  written for. A number retuned in `TUNING` alone fails one check, `node/model.mjs` "the approved look",
+  which names the number and the place to update. The browser checks that depend on a look number read it
+  from the page's `TUNING`, so they follow it.
 
-The soak (`soak.py`) runs the smoke for half an hour and compares its frame rate and mean alpha
-with a recorded run; its numbers, not a picture, are what is trusted. The detail of every check, the
-tools needed (node, two browsers, geckodriver, a few Python packages) and the timings are in
+The soak (`soak.py`) runs the smoke for half an hour and compares its frame rate and mean alpha with
+a recorded run; its numbers, not a picture, are what is trusted. The map of which check proves each
+rule is `COVERAGE.md`; the detail of every check, the tools needed (node, two browsers, geckodriver,
+a few Python packages) and the timings are in
 [scripts/web-checks/README.md](../../scripts/web-checks/README.md).
 
 ## Other gates `make check` runs
@@ -305,8 +305,7 @@ tools needed (node, two browsers, geckodriver, a few Python packages) and the ti
 - `make license-check` (`scripts/check-licenses.py`) fails on a licence GPL-3.0-or-later cannot use.
 - `make speakers-fixtures` rewrites the synthetic SOFA files (made with `python3-h5py`, committed)
   and tests them. `make speakers-catalogue-check` (network; before a release, not part of `make
-  check`) fetches each catalogue entry and checks its size, its checksum and that the converter
-  accepts it.
+  check`) fetches each catalogue entry and checks size, checksum and that the converter takes it.
 - `make spdx-check` (`scripts/spdx-check.sh`) fails when a source file lacks its SPDX header; a
   test (`bins/svolder/tests/spdx_check.rs`) proves the checker on small trees.
 - `make network-check` fails when `cargo tree -p svolder -e normal -i ureq` or `-i rustls` prints
@@ -343,7 +342,8 @@ and never an installed svolder binary.
 
 **A test never reaches the user's files.** `make test` runs in scratch homes and fails on a
 leftover; a binary run by hand is given temporary XDG homes and `SVOLDER_TRANSPORT=fake`, never the
-installed one. A test that wrote to a real configuration would change a person's setup.
+installed one. One that is to talk to a daemon has no such variable, and `svolder` starts a svolderd
+on real Bluetooth where none serves its socket: wait for that socket first.
 
 **What is safety-critical is listed.** The volume rule, the firmware-update refusals and the
 capture's argv are in `scripts/safety-tests.list`, so deleting or renaming a guard is a visible

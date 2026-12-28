@@ -12,6 +12,8 @@ import sys
 import time
 
 import common
+import tally
+from tally import check
 
 browser = sys.argv[1] if len(sys.argv) > 1 else 'chromium'
 SIZES = ((390, 844), (1280, 900), (2560, 1440))
@@ -20,18 +22,6 @@ SETTLE = 1.2  # seconds a load settles before it is read
 # a warning that matters here (the software GL's own notes, as headless Chromium prints them, do
 # not)
 BAD_WARNING = re.compile(r'content security policy|too many active|context lost|graphics', re.I)
-fails = []
-passed = 0
-
-
-def check(name, cond, detail=''):
-    global passed
-    if cond:
-        passed += 1
-        print('ok  ', name)
-    else:
-        fails.append(name)
-        print('FAIL', name, detail)
 
 
 def errors(b):
@@ -109,5 +99,5 @@ try:
 finally:
     for d in daemons:
         d.stop()
-print(f'{passed} passed, {len(fails)} failed')
-sys.exit(1 if fails else 0)
+print(f'{tally.passed} passed, {len(tally.fails)} failed')
+sys.exit(1 if tally.fails else 0)

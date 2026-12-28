@@ -171,7 +171,7 @@ export function runFeed(song, {
   rate = 30, motion = 'full', afford = { drift: 1, vjfx: true }, force = null, memory, wallMs = 0,
 } = {}) {
   const feed = createFeed(memory ? { force, memory } : { force });
-  const level = levelOf(motion, false);
+  const level = levelOf(motion);
   const out = [];
   let first = true;
   for (const step of song.steps(rate)) {

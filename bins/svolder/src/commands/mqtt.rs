@@ -29,7 +29,7 @@ use std::time::Duration;
 use svolder_ipc::socket::daemon_version::version_within;
 use svolder_ipc::{Config, FEATURE_MQTT_SET, MqttOp, MqttStatus, Request, Response};
 
-use crate::backend::Globals;
+use crate::backend::{Failure, Globals};
 use crate::cli::{CommandsMode, MqttCommand, MqttKey};
 use crate::commands::daemon::status::mqtt_line;
 use crate::commands::server_switch::{Done, Failed, ask_daemon, finish, places};
@@ -42,7 +42,7 @@ const PASSWORD_VAR: &str = "SVOLDER_MQTT_PASSWORD";
 const SETTLE: Duration = Duration::from_secs(3);
 
 /// Carry out `mqtt` or one of its sub-commands.
-pub(crate) async fn run(g: &Globals<'_>, command: MqttCommand) -> Result<ExitCode, String> {
+pub(crate) async fn run(g: &Globals<'_>, command: MqttCommand) -> Result<ExitCode, Failure> {
     let op = match command {
         MqttCommand::Password { clear } => MqttOp::Password {
             value: match clear {

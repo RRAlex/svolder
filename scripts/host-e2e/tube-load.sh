@@ -45,13 +45,12 @@ if [ -z "$EXPECT_L" ]; then
 fi
 case "$EXPECT_L" in ''|*[!0-9]*) fail "the expected latency '$EXPECT_L' is not a whole number" 2 ;; esac
 
-ME=$(id -un) || fail "cannot tell who runs this" 2
-UID_NUM=$(id -u) || fail "cannot tell who runs this" 2
-audio_procs() {
-  local pid rest
-  ps -o pid=,comm=,args= -u "$ME" | awk '$2 ~ /^(pipewire|pipewire-pulse|wireplumber)$/' | while read -r pid rest; do
-    if grep -q "user@${UID_NUM}\.service/session\.slice/" "/proc/$pid/cgroup" 2>/dev/null; then echo "$pid $rest"; fi
-  done || true
+LABEL=tube-load
+. "$HERE/session-guard.sh"
+# What this run may have started, by its command line.
+ours() {
+  case "$1" in *pw-cat*|*pw-metadata*|*tube-sink.conf*) return 0 ;; esac
+  return 1
 }
 
 command -v pipewire >/dev/null && command -v pw-dump >/dev/null && command -v pw-cat >/dev/null \
@@ -61,10 +60,7 @@ command -v pipewire >/dev/null && command -v pw-dump >/dev/null && command -v pw
 python3 -I -c 'import numpy' 2>/dev/null || fail "python3 needs numpy" 2
 PIPEWIRE_BIN=$(command -v pipewire)
 
-BEFORE=$(audio_procs)
-[ -n "$BEFORE" ] || fail "cannot see your own PipeWire processes (is your session's PipeWire running?): the before and after comparison would prove nothing" 2
-echo "== your PipeWire and WirePlumber processes before:"
-echo "$BEFORE"
+list_before
 
 UNIT="svolder-tube-load-$$"
 # The user manager is reached through its own runtime directory, whatever the private environment says; the
@@ -93,28 +89,9 @@ cleanup() {
     tail -n 8 "$SVPW_RUN"/unit-*.log "$SVPW_RUN/pipewire.log" 2>/dev/null
   fi
   if [ -n "$STARTED" ]; then
-    local d pid
-    for d in /proc/[0-9]*; do
-      pid=${d#/proc/}
-      [ "$pid" != "$$" ] || continue
-      if { tr '\0' '\n' <"$d/environ" | grep -qxF "SVPW_RUN=$SVPW_RUN"; } 2>/dev/null; then
-        case "$(tr '\0' ' ' <"$d/cmdline" 2>/dev/null)" in
-          *pw-cat*|*pw-metadata*|*tube-sink.conf*) kill -TERM "$pid" 2>/dev/null ;;
-        esac
-      fi
-    done
-    bash "$LAUNCHER" stop || rc=1
+    stop_private || rc=1
   fi
-  local after; after=$(audio_procs)
-  echo "== your PipeWire and WirePlumber processes after:"
-  echo "$after"
-  if [ "$BEFORE" = "$after" ]; then
-    echo "tube-load: your session's processes are unchanged"
-  else
-    echo "tube-load: FAIL: the process lists differ" >&2
-    diff <(echo "$BEFORE") <(echo "$after") >&2
-    rc=1
-  fi
+  list_after || rc=1
   if usr systemctl --user list-units --all --no-legend "$UNIT.service" 2>/dev/null | grep -q .; then
     echo "tube-load: FAIL: the unit $UNIT is still listed" >&2
     rc=1
@@ -127,17 +104,7 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-. "$HERE/../tmp-base.sh"
-SVPW_RUN=$(SVOLDER_TMP_BASE=/tmp/svolder svtmp_dir pw) || fail "mktemp failed" 2
-export SVPW_RUN
-STARTED=1
-env_out=$(bash "$LAUNCHER" start) || fail "the private PipeWire did not start" 2
-eval "$env_out"
-case "${SVPW_RUN:-}" in /tmp/svolder/pw.??????) ;; *) fail "the launcher's environment is missing" 2 ;; esac
-[ "${XDG_RUNTIME_DIR:-}" = "$SVPW_RUN" ] && [ "${PIPEWIRE_RUNTIME_DIR:-}" = "$SVPW_RUN" ] \
-  && [ "${PIPEWIRE_REMOTE:-}" = svolder-e2e-0 ] || fail "the launcher's environment is missing" 2
-echo "== private instance: $SVPW_RUN"
-bash "$LAUNCHER" proof || fail "proof failed: nothing played" 2
+start_private
 
 RUN=$SVPW_RUN
 # The plugin by absolute path under a name that carries its hash, as svolder writes it.

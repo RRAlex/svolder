@@ -17,13 +17,10 @@ use crate::format::{bare_value, print_value};
 use crate::recovery::Kind;
 
 use super::device_presets::send_action;
-use super::{open, print_values, report};
+use super::{Stopped, confirmed, on_device, print_values};
 
 /// Reach the device, refreshing it on the way, and print every status it holds.
-///
-/// A direct session is closed before returning, so the BLE connection is released rather
-/// than left open in bluetoothd — a Forkbeard device accepts one central at a time.
-pub async fn inspect(g: &Globals<'_>, json: bool) -> Result<ExitCode, String> {
+pub async fn inspect(g: &Globals<'_>, json: bool) -> Result<ExitCode, Failure> {
     read_and_print(g, json, Faults::Ignore).await
 }
 
@@ -31,10 +28,9 @@ pub async fn inspect(g: &Globals<'_>, json: bool) -> Result<ExitCode, String> {
 /// [`computer_status`]) it prints the computer's state instead.
 ///
 /// Exits 5, after printing every reading, if any `Fault` control's state is boolean true.
-/// A direct session is closed before returning, on either exit path.
-pub async fn status(g: &Globals<'_>, json: bool) -> Result<ExitCode, String> {
-    if let Some(code) = computer_status::instead(g, json).await {
-        return Ok(code);
+pub async fn status(g: &Globals<'_>, json: bool) -> Result<ExitCode, Failure> {
+    if let Some(done) = computer_status::instead(g, json).await {
+        return done;
     }
     read_and_print(g, json, Faults::Check).await
 }
@@ -46,53 +42,37 @@ enum Faults {
     Check,
 }
 
-/// Reach the device, print every status it holds, close the session, and answer with the code.
-async fn read_and_print(g: &Globals<'_>, json: bool, faults: Faults) -> Result<ExitCode, String> {
-    let mut backend = match open(g).await {
-        Ok(backend) => backend,
-        Err(code) => return Ok(code),
-    };
-    let code = match backend.state().await {
-        Ok(values) => {
-            print_values(&values, json);
-            match faults {
-                Faults::Ignore => ExitCode::SUCCESS,
-                Faults::Check => fault_code(&backend, &values),
-            }
+/// Reach the device and print every status it holds.
+async fn read_and_print(g: &Globals<'_>, json: bool, faults: Faults) -> Result<ExitCode, Failure> {
+    on_device(g, async |backend| {
+        let values = backend.state().await?;
+        print_values(&values, json);
+        if let Faults::Check = faults {
+            check_faults(backend, &values)?;
         }
-        Err(failure) => failure.report(),
-    };
-    backend.close().await;
-    Ok(code)
+        Ok(ExitCode::SUCCESS)
+    })
+    .await
 }
 
-/// 5 for an active fault, 3 when the faults cannot be read, 0 otherwise.
-fn fault_code(backend: &Backend, values: &[ValueObject]) -> ExitCode {
+/// Exit 5 for an active fault, 3 when the faults cannot be read.
+fn check_faults(backend: &Backend, values: &[ValueObject]) -> Result<(), Failure> {
     match backend.faulted(values) {
-        Ok(Some(label)) => {
-            eprintln!("svolder: active fault: {label}");
-            ExitCode::from(5)
-        }
-        Ok(None) => ExitCode::SUCCESS,
-        Err(message) => {
-            eprintln!("svolder: {message}");
-            ExitCode::from(3)
-        }
+        Ok(None) => Ok(()),
+        Ok(Some(label)) => Err(Failure::new(5, format!("active fault: {label}"), "")),
+        Err(message) => Err(Failure::new(3, message, "")),
     }
 }
 
 /// Reach the device and print one control's current value.
 ///
 /// An unknown key is a usage error (exit 1); a known key the device has not yet reported
-/// exits 4. A direct session is closed before returning, on every path.
-pub async fn get(g: &Globals<'_>, key: &str, json: bool) -> Result<ExitCode, String> {
-    let mut backend = match open(g).await {
-        Ok(backend) => backend,
-        Err(code) => return Ok(code),
-    };
-    let outcome = print_one_reading(&mut backend, key, json).await;
-    backend.close().await;
-    outcome
+/// exits 4.
+pub async fn get(g: &Globals<'_>, key: &str, json: bool) -> Result<ExitCode, Failure> {
+    on_device(g, async |backend| {
+        print_one_reading(backend, key, json).await
+    })
+    .await
 }
 
 /// Print the value the device last reported for `key`, or say why there is none.
@@ -100,19 +80,13 @@ async fn print_one_reading(
     backend: &mut Backend,
     key: &str,
     json: bool,
-) -> Result<ExitCode, String> {
+) -> Result<ExitCode, Stopped> {
     // The readings come first so that a backend with nothing to read says so in its own
     // words rather than complaining about the key.
-    let values = match backend.state().await {
-        Ok(values) => values,
-        Err(failure) => return Ok(failure.report()),
-    };
+    let values = backend.state().await?;
     // A device the daemon answered for but no longer lists has no profile, so the key would
     // read as unknown whatever it is.
-    if let Some(name) = backend.unlisted_device() {
-        eprintln!("svolder: the daemon answered for an unknown device {name}; {key} not checked");
-        return Ok(ExitCode::from(3));
-    }
+    refuse_unlisted(backend, key)?;
     // An action is sent and never read, so it has no value to wait for, and the words say which
     // verb sends it.
     if let Some(action) = backend.profile().action_by_key(key)
@@ -122,7 +96,8 @@ async fn print_one_reading(
             key: action.key.clone(),
             device_word: action.slots_word(),
         }
-        .to_string());
+        .to_string()
+        .into());
     }
     let control = backend
         .profile()
@@ -131,8 +106,7 @@ async fn print_one_reading(
         .ok_or_else(|| backend.profile().unknown_key(key).to_string())?;
     let id = control.id.to_string();
     let Some(vo) = values.iter().find(|vo| vo.id == id) else {
-        eprintln!("svolder: no value reported yet for {key}");
-        return Ok(ExitCode::from(4));
+        return Err(Failure::new(4, format!("no value reported yet for {key}"), "").into());
     };
     if json {
         print_value(vo, true);
@@ -142,6 +116,19 @@ async fn print_one_reading(
     Ok(ExitCode::SUCCESS)
 }
 
+/// Refuse `key` on a device the daemon answered for but no longer lists, whose profile is not
+/// known.
+fn refuse_unlisted(backend: &Backend, key: &str) -> Result<(), Failure> {
+    match backend.unlisted_device() {
+        None => Ok(()),
+        Some(name) => Err(Failure::new(
+            3,
+            format!("the daemon answered for an unknown device {name}; {key} not checked"),
+            "",
+        )),
+    }
+}
+
 /// Reach the device, command one control, and print the value it confirmed.
 ///
 /// `value` is a literal (a number, name, unit-suffixed number, or `min`/`max`) passed to
@@ -149,7 +136,7 @@ async fn print_one_reading(
 /// value by `step`, clamped to its range. A whole number for a centred level, the balance, counts
 /// from its centre. `--no-wait` sends without confirming and prints
 /// nothing on success. A device the daemon answered for but no longer lists is refused, as `get`
-/// refuses it. A direct session is closed before returning, on every path.
+/// refuses it.
 ///
 /// A key that names an action of the profile, a recall or a save, takes a slot for its value and
 /// has no reading to confirm: see [`send_action`]. `yes` answers the question a save asks, and
@@ -161,36 +148,21 @@ pub async fn set(
     step: i64,
     (no_wait, yes): (bool, bool),
     json: bool,
-) -> Result<ExitCode, String> {
-    let mut backend = match open(g).await {
-        Ok(backend) => backend,
-        Err(code) => return Ok(code),
-    };
-    // Without the device's profile a centred level would go to the daemon as a raw step.
-    if let Some(name) = backend.unlisted_device() {
-        eprintln!("svolder: the daemon answered for an unknown device {name}; {key} not checked");
-        backend.close().await;
-        return Ok(ExitCode::from(3));
-    }
-    let action = match backend.profile().control_by_key(key) {
-        Some(_) => None,
-        None => backend.profile().action_by_key(key).cloned(),
-    };
-    if let Some(action) = action {
-        let outcome = send_action(&mut backend, &action, value, yes, json).await;
-        backend.close().await;
-        return outcome;
-    }
-    let value = match centred(backend.profile(), key, value) {
-        Ok(value) => value,
-        Err(failure) => {
-            backend.close().await;
-            return Ok(failure.report());
+) -> Result<ExitCode, Failure> {
+    on_device(g, async |backend| {
+        // Without the device's profile a centred level would go to the daemon as a raw step.
+        refuse_unlisted(backend, key)?;
+        let action = match backend.profile().control_by_key(key) {
+            Some(_) => None,
+            None => backend.profile().action_by_key(key).cloned(),
+        };
+        if let Some(action) = action {
+            return send_action(backend, &action, value, yes, json).await;
         }
-    };
-    let code = report(backend.set(key, &value, step, no_wait).await, json);
-    backend.close().await;
-    Ok(code)
+        let value = centred(backend.profile(), key, value).map_err(Stopped::After)?;
+        confirmed(backend.set(key, &value, step, no_wait).await, json)
+    })
+    .await
 }
 
 /// `value` as the backend reads it. A whole number for a centred level, the balance, counts from
@@ -232,8 +204,7 @@ fn centred(profile: &Profile, key: &str, value: &str) -> Result<String, Failure>
 /// 250 changes the passphrase, and a `Restricted` id belongs to the firmware-update family.
 /// [`FunctionId::refusal`] is the gate, so a direct session, the daemon and this early check all
 /// say the same thing; `encode_command` refuses the firmware family a fourth time inside a
-/// session, so no frame can reach a device by any other route. A direct session is closed
-/// before returning, on every path.
+/// session, so no frame can reach a device by any other route.
 pub async fn raw(
     g: &Globals<'_>,
     id: &str,
@@ -241,20 +212,14 @@ pub async fn raw(
     value: &str,
     no_wait: bool,
     json: bool,
-) -> Result<ExitCode, String> {
+) -> Result<ExitCode, Failure> {
     let parsed: FunctionId = id.parse().map_err(|e: ProtoError| e.to_string())?;
     if let Some(refusal) = parsed.refusal() {
-        eprintln!("svolder: {refusal}");
-        return Ok(ExitCode::from(1));
+        return Err(refusal.to_string().into());
     }
-    if let Err(failure) = Backend::check_raw(id, value_type, value) {
-        return Ok(failure.report());
-    }
-    let mut backend = match open(g).await {
-        Ok(backend) => backend,
-        Err(code) => return Ok(code),
-    };
-    let code = report(backend.raw(id, value_type, value, no_wait).await, json);
-    backend.close().await;
-    Ok(code)
+    Backend::check_raw(id, value_type, value)?;
+    on_device(g, async |backend| {
+        confirmed(backend.raw(id, value_type, value, no_wait).await, json)
+    })
+    .await
 }

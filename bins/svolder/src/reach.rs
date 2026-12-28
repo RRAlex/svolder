@@ -54,14 +54,35 @@ pub(crate) async fn daemon_going(events: &mut BoxStream<'static, Event>, socket:
     tokio::time::timeout(ENDED_WAIT, ended).await.is_ok()
 }
 
+/// Ask the daemon on `socket` one thing on a connection of its own: its answer, which may be a
+/// refusal, or `None` when none comes within `wait`.
+pub(crate) async fn ask_once(socket: &Path, request: Request, wait: Duration) -> Option<Response> {
+    let ask = async {
+        let mut client = Client::connect(socket).await.ok()?;
+        client.request(request).await.ok()
+    };
+    tokio::time::timeout(wait, ask).await.ok().flatten()
+}
+
 /// Whether a daemon answers on `socket`, and has `feature`.
 ///
 /// `Ok(false)`, no daemon, is the only answer that lets a front end use its own writer. A daemon
 /// that lacks `feature` is refused with the step that brings it up to date.
 pub(crate) async fn daemon_runs(socket: &Path, feature: &str, what: &str) -> Result<bool, Failure> {
+    let too_old = |version: &str| too_old_words(Some(version), what);
+    Ok(daemon_with(socket, feature, too_old).await?.is_some())
+}
+
+/// A connection to the daemon on `socket`, once it has said that it has `feature`; `None` when no
+/// daemon answers there. `too_old` gives the words for one without the feature from its version.
+pub(crate) async fn daemon_with(
+    socket: &Path,
+    feature: &str,
+    too_old: impl FnOnce(&str) -> String,
+) -> Result<Option<Client>, Failure> {
     let mut client = match Client::connect_if_any(socket).await {
         Ok(Some(client)) => client,
-        Ok(None) => return Ok(false),
+        Ok(None) => return Ok(None),
         // A daemon may run behind a socket that cannot be tried.
         Err(why) => {
             return Err(Failure::of(
@@ -85,13 +106,10 @@ pub(crate) async fn daemon_runs(socket: &Path, feature: &str, what: &str) -> Res
             ));
         }
     };
-    if !info.supports(feature) {
-        return Err(Failure::of(
-            Kind::DaemonTooOld,
-            too_old_words(Some(&info.version), what),
-        ));
+    match info.supports(feature) {
+        true => Ok(Some(client)),
+        false => Err(Failure::of(Kind::DaemonTooOld, too_old(&info.version))),
     }
-    Ok(true)
 }
 
 /// Send a `device_config` op to the daemon on `socket`, when one that has the family runs:

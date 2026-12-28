@@ -5,16 +5,18 @@
 
 use std::process::ExitCode;
 
-use svolder_profiles::Zero;
+use svolder_profiles::{Pace, Zero};
 
 use crate::cli::ProfilesCommand;
+use crate::recovery::Failure;
 
 /// Carry out one of the `profiles` sub-commands.
-pub(crate) fn run(command: ProfilesCommand) -> Result<ExitCode, String> {
+pub(crate) fn run(command: ProfilesCommand) -> Result<ExitCode, Failure> {
     match command {
-        ProfilesCommand::List => list().map(|()| ExitCode::SUCCESS),
-        ProfilesCommand::Show { name } => show(&name).map(|()| ExitCode::SUCCESS),
+        ProfilesCommand::List => list()?,
+        ProfilesCommand::Show { name } => show(&name)?,
     }
+    Ok(ExitCode::SUCCESS)
 }
 
 fn list() -> Result<(), String> {
@@ -42,6 +44,12 @@ fn show(name: &str) -> Result<(), String> {
     println!("{} ({})", p.display, p.name);
     if let Some(id) = p.product_id {
         println!("product {id}, firmware >= {}", p.min_firmware);
+    }
+    if p.pace != Pace::default() {
+        println!(
+            "takes its time: write_settle_ms {}, walk_step_ms {}, echoes_unchanged {}",
+            p.pace.write_settle_ms, p.pace.walk_step_ms, p.pace.echoes_unchanged
+        );
     }
     println!();
     // The key column is as wide as the longest key shown, and never narrower than 22.

@@ -46,6 +46,6 @@ pub use error::ProfileError;
 pub use meter::{LogScale, Placed, Scale, Zero};
 pub use model::{
     Action, BuiltinSetting, BuiltinSettings, Control, ControlKind, Convert, EqBand, EqSpec, Family,
-    FlagWords, Profile,
+    FlagWords, Pace, Profile,
 };
 pub use registry::{RESERVED_KEYS, Registry};

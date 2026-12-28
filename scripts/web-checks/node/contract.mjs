@@ -4,7 +4,8 @@
 // actions) and the facts a device's model holds, read from the fixture's pages (every device kind
 // the page draws, a guest's included). Every control of the model is of a kind the core knows,
 // every target maps to one action request with today's path and body, and a followed device's
-// targets reach that device by its name. The post is a fake that answers 200. Run: node contract.mjs
+// targets reach that device by its name. The post is a fake that answers 200. The two lists of
+// facts (`deviceFactsOf`, `themeFactsOf`) share no label and together are every fact, in order. Run: node contract.mjs
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createActions } from '../../../bins/svolderd/web/core/actions.js';

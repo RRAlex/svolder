@@ -338,7 +338,6 @@ async fn events_under_the_name_in_another_letter_case_reach_the_backend() {
 #[test]
 fn a_reported_device_becomes_a_row_carrying_its_link_state() {
     let mut info = DeviceInfo {
-        signal: None,
         name: "gungnir".into(),
         unit: "0102030405060708".into(),
         product_id: 2,
@@ -346,14 +345,7 @@ fn a_reported_device_becomes_a_row_carrying_its_link_state() {
         firmware: 3,
         profile: "gungnir2-v2".into(),
         connected: true,
-        stale: false,
-        retry_in_secs: None,
-        passphrase_note: None,
-        refused: false,
-        recalled: None,
-        key_readings: Vec::new(),
-        adapter_hint: None,
-        unreachable: None,
+        ..DeviceInfo::default()
     };
     assert_eq!(
         device_row(&info),

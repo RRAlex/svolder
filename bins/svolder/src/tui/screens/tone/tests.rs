@@ -6,8 +6,6 @@
 
 use std::time::Instant;
 
-use ratatui::Terminal;
-use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Modifier;
@@ -20,11 +18,11 @@ use crossterm::event::{KeyCode, KeyEvent};
 
 use crate::tui::app::{App, Intent, Screen, ToneRow};
 use crate::tui::boxes::toast::ToastKind;
-use crate::tui::mouse::{Hit, HitMap};
+use crate::tui::mouse::Hit;
 use crate::tui::render;
 use crate::tui::test_support::{
-    assert_rows, assert_usage_md_shows, frame_with_theme, hear, plain_vo as vo, profile, text,
-    theme_for,
+    Drawn, assert_rows, assert_usage_md_shows, drawn, drawn_in, frame_with_theme, hear,
+    plain_vo as vo, profile, text, theme_for,
 };
 use crate::tui::theme::{Role, Theme};
 use crate::tui::widgets;
@@ -88,19 +86,13 @@ fn framed(
     (width, height): (u16, u16),
     theme: &Theme,
 ) -> (Buffer, render::FrameAreas, (u16, u16)) {
-    let mut terminal =
-        Terminal::new(TestBackend::new(width, height)).expect("a test terminal opens");
-    let mut hits = HitMap::default();
-    let mut areas = render::FrameAreas::default();
-    terminal
-        .draw(|f| areas = render::draw(f, app, theme, &mut hits))
-        .expect("the frame draws");
-    let cursor = terminal.get_cursor_position().expect("the cursor");
-    (
-        terminal.backend().buffer().clone(),
+    let Drawn {
+        buffer,
         areas,
-        (cursor.x, cursor.y),
-    )
+        cursor,
+        ..
+    } = drawn_in(app, (width, height), theme);
+    (buffer, areas, (cursor.x, cursor.y))
 }
 
 /// Press each key of `keys` in turn: a character for each of `text`'s, bar the named keys.

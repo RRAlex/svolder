@@ -1,6 +1,6 @@
 /* SPDX-FileCopyrightText: 2026 the svolder authors */
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-// Node harness for the timewarp (0.43.0 task 1.6, themes/voidgarden/vj/timewarp.js): the ring of camera
+// Node harness for the timewarp (themes/voidgarden/vj/timewarp.js): the ring of camera
 // poses, bullet time, stutter, rewind, the planet pull and the warps' camera. Steps are fed a live
 // camera that flies on, the beat events of a 120 bpm song (vj-songs.mjs's beat timing) and a `V`.
 // Run: node voidgarden-timewarp.mjs

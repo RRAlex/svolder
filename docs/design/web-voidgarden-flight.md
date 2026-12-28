@@ -45,7 +45,7 @@ of 2.2, so the faster flight keeps the clearance. Calm halves the speed as befor
 to 1.3 (`CALM_SHOT_V`), so the calm passages glide whatever the seeded shot; the floor holds after a live race's cruise. A punch, a
 dolly and a hard cut live only while the music is heard (beats counted, not muted, not paused, not silent): the armed cut, the landing
 a mid-bar section owes the next downbeat and the punch lapse on the page's clock, and the build's dolly eases on the music's. They
-read the Motion level the lights read (`levelOf`, and the V's level, 0 under reduced motion at any kept level): reduced motion has none of the three.
+read the Motion level the lights read (`levelOf`, and the V's level, 0 at Still): Still has none of the three.
 
 **The composition** (`motion.js`). On a calm part (an intro or a break) the view tilts up by 3.5 degrees (the
 horizon sits about a fifth of the frame under the top, from about a ninth, at a break's height and lens) and turns 4 degrees off the hero (a seeded side per shot), eased and by the Motion
@@ -88,8 +88,8 @@ takes half of the first two waves' reach, so the line's drift stays inside the l
 (`shape.bendAt(z)`): a turn at a phrase boundary starts 420 units ahead of the camera, past the fill's window, and eases over 210 units
 of depth, so the line the set pieces stand on never moves. Rings of the accent colour run down the tube on each kick (at most 3 alive, 1.2 s each, 240 units a second) and
 push the wall inward in a ripple of at most 12 % of the half height, scaled by the bass; streaks (the fill's `streaks` life) rush
-at the camera on each beat at the flight's speed times one plus the loudness (at most 24); Calm halves every launch, Still and
-reduced motion launch none, and a pause or a mute ends what is on show. One visit in three has windows: at a phrase
+at the camera on each beat at the flight's speed times one plus the loudness (at most 24); Calm halves every launch, Still
+launches none, and a pause or a mute ends what is on show. One visit in three has windows: at a phrase
 boundary a patch of wall (at most 2 at once) opens onto the sky and land outside for 4 to 8 bars; `tubewin:on|off` shows two
 always (130 and 250 units ahead) or never. A side bore opens in the wall at a plan cell of 1152 units (seeded, a still shows it; about
 one in 37 to 55 s of flight, 2 to 3.5 phrases of 8 bars at 120 bpm); `tubefork:on|off` holds one 70 units ahead or none. The openings
@@ -99,7 +99,7 @@ not tied: the camera's speed is `motion.js`'s.
 **The sphere's presence** (`layers/hero.js`). Each section draws from the seed whether the sphere is there (half of
 them it is away; Calm a quarter), where it stands (centred in about half, else off to a side or up and
 down) and how far (small and far in 3 sections in 10). It fades out and in over a few seconds and never
-pops; a still, a probe, Still and reduced motion show it whole and centred. In every frame the disc is
+pops; a still, a probe, Still shows it whole and centred. In every frame the disc is
 kept inside the frame: the body shrinks as it nears an edge and is gone by the time its centre leaves it,
 so it is never cut. `ctx.hero.hs` carries the shrink; the layer draws nothing under 2 % of it.
 

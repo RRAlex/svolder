@@ -176,7 +176,8 @@ pub fn toggle_line(
 /// it on the one cell they'd otherwise share.
 ///
 /// `target` is the raw value the volume is climbing to, `None` for every other row and while it
-/// is not climbing ([`level_bar`] draws its cell dim).
+/// is not climbing ([`level_bar`] draws its cell dim). A level on its way, on a device that takes its
+/// time, writes out both steps.
 pub fn level_line(
     control: &Control,
     reading: Option<&Reading>,
@@ -189,13 +190,18 @@ pub fn level_line(
     let (Some(raw), Some((min, max))) = (reading.and_then(Reading::raw_i64), control.range) else {
         return plain_row(control, reading, columns);
     };
+    let on_way = reading.and_then(|reading| reading.value.on_way.as_ref());
+    let steps = match on_way {
+        Some(on_way) => format!("{raw}→{}/{max}", on_way.raw),
+        None => format!("{raw}/{max}"),
+    };
     let mut spans = vec![label(&control.label, columns.field)];
     spans.extend(level_bar(
         theme,
         (eased.unwrap_or(raw), raw),
         (min, max),
         columns.bar,
-        &format!("{raw}/{max}"),
+        &steps,
         (selected, stale),
         (clip, target),
     ));

@@ -503,53 +503,17 @@ pub fn note_press(app: &mut App, event: &MouseEvent, now: Instant) {
 /// Turn one mouse event into what it asks for, against `hits` (the rectangles the last frame
 /// drew) and `app` (the current values a toggle or a select needs to know which way to step).
 ///
-/// A left click (`Down`) and the wheel (`ScrollUp`/`ScrollDown`) resolve against whatever they
-/// land on; the second press of a double-click ([`note_press`]) on one of a band row's values
-/// opens the edit line on that value's field, where a single click focuses the band as anywhere
-/// on its row. On the tone-control screen's curve a left or a right press grabs a band's point
-/// instead ([`curve_drag::grab`]) — a right press anywhere else asks for nothing. Dragging with the
-/// button a drag is held by drags the point wherever the pointer goes while the curve is drawn,
-/// and releasing that button lets go of it. While a drag is held, a press of the other button
-/// asks for nothing; a press of its own is read as a fresh press, the loop having let the drag
-/// go first ([`curve_drag::lost`]). A move (which [`tooltip::hover`](super::boxes::tooltip::hover)
-/// reads instead), a middle click, and a drag or release with no drag held by its button ask
-/// for nothing.
+/// The toast is asked first, being drawn over everything, then the box on top, which is all the
+/// mouse reaches while it is open, then a drag that is held, which follows its own button
+/// wherever the pointer goes until that button is let go, and last whatever lies under the press
+/// or the wheel. The second press of a double-click ([`note_press`]) on one of a band row's
+/// values opens the edit line on that value's field, where a single click focuses the band as
+/// anywhere on its row. A right press asks for something only on the tone-control screen's curve
+/// ([`curve_drag::grab`]).
 ///
-/// A left press on a level's bar ([`Hit::LevelBar`], [`Hit::LoudnessBar`]) holds the bar: the
-/// drag then follows the pointer wherever it goes, and the release lets go of it
-/// ([`glide`](super::app::glide)). While one is held, a press of any other button asks for nothing.
-///
-/// While the help overlay is open it is the only thing the mouse reaches: a click anywhere
-/// closes it (as `Esc` does), and the wheel scrolls it a line at a time (as `↑`/`↓` do). The
-/// screen under it is read through the overlay, never clicked through it.
-///
-/// The menu is the mouse's own while it is open: a left click on an entry takes it as its key
-/// does, a left click outside the box closes it, and everything else asks for nothing.
-///
-/// The Settings box is the mouse's own while it is open: a left click on a row selects it, on
-/// the `‹` or `›` of the selected row steps it as `←` or `→` do, and on a category's name shows
-/// that category, and on the `esc close` of its bottom border closes it; a click inside the box
-/// anywhere else, the right button and the wheel ask for nothing. A left click outside the box
-/// closes it as `Esc` does, or, with an edit line or a question open over its rows, outside that
-/// box, cancels it.
-///
-/// The preset list is the mouse's own while it shows its presets: a left click on a row loads it
-/// as `Enter` does, the wheel moves the selection as `↑`/`↓` do, a click on the `more ↑` or
-/// `more ↓` of its border goes to the first or last row, and a left click outside the box closes
-/// it as `Esc` does. Its prompts and questions are answered from the keyboard.
-///
-/// The device's own preset list is the same: its rows, wheel, `more` words and outside click act
-/// as the preset list's do; its header takes no click, and its save question is answered from the
-/// keyboard.
-///
-/// The device editor, the removal question, a band's edit line and the `q` question are answered
-/// from the keyboard: a click inside one asks for nothing, and a left click outside it presses
-/// `Esc`, which closes it or cancels what it asks, and reaches nothing under it.
-///
-/// The toast is the one exception to all of that: it is drawn over every box, so a left click
-/// on it dismisses it whatever box is open and reaches nothing under it; a right press, a
-/// middle press and the wheel over it ask for nothing, and a drag or release passes through to
-/// what it would reach without the toast.
+/// A press of the button a drag is held by is read as a fresh press, the loop having let the
+/// drag go first ([`curve_drag::lost`]). A move asks for nothing here:
+/// [`tooltip::hover`](super::boxes::tooltip::hover) reads it.
 pub fn resolve(hits: &HitMap, event: MouseEvent, app: &App) -> Option<MouseAction> {
     // The toast is drawn over everything, boxes included: a click on it dismisses it, and
     // nothing under it is reached.

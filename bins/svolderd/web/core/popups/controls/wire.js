@@ -19,6 +19,7 @@
 // keys to `onKey`.
 
 import { askForm, askQuestion } from '../../inline-ask.js';
+import { keyClicks } from '../../repeat.js';
 import { ASK_MS, createVolumeAsker, noteReading } from '../../volume-ask.js';
 import { SOUND } from '../listed.js';
 import {
@@ -49,6 +50,8 @@ export function wire({ core, frame }) {
   const asked = new Map();
   /** The volume's ask, the asker that holds it (one per opening) and the reading last noted. */
   const volumeView = { asked: null };
+  /** Which clicks of a stepper Enter kept down makes. */
+  const clicks = keyClicks();
   let asker = null;
   let noted = null;
 
@@ -183,9 +186,9 @@ export function wire({ core, frame }) {
     asked.clear();
   }
 
-  /** One step of the shown device's volume. */
-  function stepVolume(dir) {
-    asker.nudge(dir, store.shown());
+  /** One step of the shown device's volume; `held` for one that a button or Enter kept down repeats. */
+  function stepVolume(dir, held) {
+    asker.nudge(dir, store.shown(), held);
   }
 
   /** One step of the slider `key` of the shown device. A raise goes on from the step asked, a
@@ -218,10 +221,10 @@ export function wire({ core, frame }) {
     }
   }
 
-  /** One step of the volume stepper `el` (the device's, or the computer's). */
-  function stepOf(el) {
+  /** One step of the volume stepper `el` (the device's, or the computer's); `held` as `stepVolume` takes it. */
+  function stepOf(el, held) {
     const dir = el.dataset.step === '-1' ? -1 : 1;
-    if (el.dataset.act === 'volume-down' || el.dataset.act === 'volume-up') stepVolume(dir);
+    if (el.dataset.act === 'volume-down' || el.dataset.act === 'volume-up') stepVolume(dir, held);
     else if (el.dataset.act === 'c-volume-down' || el.dataset.act === 'c-volume-up') {
       write(core.actions.computer.step(dir));
     }
@@ -285,8 +288,8 @@ export function wire({ core, frame }) {
     }));
   }
 
-  /** What a tap on the control `el` does. */
-  function act(el) {
+  /** What a tap on the control `el` does; `held` for the click of an Enter kept down. */
+  function act(el, held) {
     const device = store.shown();
     const model = store.device(device);
     const { act: what } = el.dataset;
@@ -306,7 +309,7 @@ export function wire({ core, frame }) {
     if (!model) return;
     switch (what) {
       case 'volume-down': case 'volume-up': case 'c-volume-down': case 'c-volume-up':
-        stepOf(el);
+        stepOf(el, held);
         break;
       case 'mute':
         write(core.actions.setControl(el.dataset.key, { value: !model.volume?.muted }, { device }));
@@ -428,7 +431,7 @@ export function wire({ core, frame }) {
     const raise = el.dataset.step !== '-1';
     core.repeat(event, {
       root: frame.el,
-      step: (button) => stepOf(button),
+      step: (button, held) => stepOf(button, held),
       live: () => open && core.actions.canWrite() && (!raise || store.state() === 'open'),
       signal: aborter.signal,
       onStart: () => { holding += 1; },
@@ -448,7 +451,7 @@ export function wire({ core, frame }) {
     // a press of a stepper already stepped it (the pointer's repeat); a click with no pointer
     // (a key, a screen reader) steps once
     if (el.dataset.repeat && event.detail > 0 && el.getAttribute('aria-disabled') !== 'true') return;
-    act(el);
+    act(el, clicks.held(event));
   });
 
   frame.el.addEventListener('change', (event) => {
@@ -513,6 +516,7 @@ export function wire({ core, frame }) {
       said = null;
     },
     onKey(event) {
+      clicks.note(event);
       if (asking?.key(event) === true) return true;
       const field = event.target?.closest?.('input[data-act="c-point"]');
       if (!field || !frame.el.contains(field)) return false;

@@ -68,34 +68,8 @@ impl FromStr for UnitId {
     }
 }
 
-/// A unit id travels as its sixteen uppercase hex characters.
 #[cfg(feature = "serde")]
-impl serde::Serialize for UnitId {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_str(self)
-    }
-}
-
-#[cfg(feature = "serde")]
-impl<'de> serde::Deserialize<'de> for UnitId {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct Visitor;
-
-        impl serde::de::Visitor<'_> for Visitor {
-            type Value = UnitId;
-
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("sixteen hex characters")
-            }
-
-            fn visit_str<E: serde::de::Error>(self, text: &str) -> Result<UnitId, E> {
-                text.parse().map_err(E::custom)
-            }
-        }
-
-        deserializer.deserialize_str(Visitor)
-    }
-}
+crate::function::serde_as_text!(UnitId, "sixteen hex characters");
 
 #[cfg(test)]
 mod tests {

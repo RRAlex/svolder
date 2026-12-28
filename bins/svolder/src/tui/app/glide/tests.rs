@@ -7,7 +7,9 @@ use crossterm::event::{KeyCode, MouseButton, MouseEventKind};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::layout::Rect;
-use svolder_ipc::TuiConfig;
+use svolder_ipc::{OnWay, TuiConfig, ValueObject};
+use svolder_profiles::describe;
+use svolder_proto::{Message, Value};
 
 use super::*;
 use crate::backend::DeviceRow;
@@ -1450,6 +1452,58 @@ fn mouse_event_unmatched(app: &mut App, kind: MouseEventKind) {
 // ---- the keys and the wheel above three quarters ----
 
 /// A one-notch raise of the Volume, as `+`, `→` on its row and the wheel send it.
+/// The Volume says that it is at `raw`, on its way to `to`.
+fn hear_walk(app: &mut App, raw: i64, to: i64) {
+    let profile = profile();
+    let step = u8::try_from(raw).expect("a step");
+    let m = Message::status(FunctionId::one(10), Value::U8(step));
+    let value = ValueObject {
+        on_way: OnWay::of(&profile, &m, to),
+        ..ValueObject::from_reading(&describe(&profile, &m), &m)
+    };
+    app.apply(crate::backend::Update::Status(value), app.now);
+}
+
+/// While the Volume walks, a step of the bar is worked out from where the walk ends: one below that is
+/// a lowering, though it is above the reading, and one on a level passed is written.
+#[test]
+fn a_step_in_a_walk_goes_from_where_the_walk_ends() {
+    for (want, from) in [(60, 80), (40, 80), (20, 80)] {
+        let mut app = app_at(30);
+        hear_walk(&mut app, 40, 80);
+        let bar = Bar::Row(row_of(&app, "volume"));
+        let writes = press_bar(&mut app, bar, wide(), col(want));
+        let named = Intent::SetFrom {
+            key: "volume".into(),
+            raw: want,
+            from,
+        };
+        assert_eq!(writes, [named], "{want}");
+        assert!(!app.climbing());
+    }
+}
+
+/// A climb waits for the end of the walk each of its steps sets off, however many reports that makes,
+/// and goes on from there.
+#[test]
+fn a_climb_waits_for_the_walk_of_each_step() {
+    let mut app = app_at(90);
+    let bar = Bar::Row(row_of(&app, "volume"));
+    let writes = press_bar(&mut app, bar, wide(), col(100));
+    assert_eq!(volumes(&writes), [95]);
+    for raw in 91..95 {
+        hear_walk(&mut app, raw, 95);
+        wait(&mut app, Duration::from_millis(300));
+        assert_eq!(confirmed(&mut app), [], "at {raw}");
+        assert!(app.climbing(), "at {raw}");
+    }
+    hear(&mut app, VOLUME, 95);
+    assert_eq!(volumes(&confirmed(&mut app)), [96]);
+    // The knob stops the next one short.
+    hear(&mut app, VOLUME, 80);
+    assert!(!app.climbing());
+}
+
 fn up() -> Intent {
     Intent::Set {
         key: "volume".into(),
@@ -1546,6 +1600,45 @@ fn a_rise_of_the_reading_covers_only_the_raises_it_shows() {
     hear(&mut app, VOLUME, 93);
     assert!(app.paces(&up(), start + Duration::from_millis(3)));
     assert!(!app.paces(&up(), start + Duration::from_millis(4)));
+}
+
+/// On a device that walks its Volume, a key held down is followed no further than two steps above
+/// where the Volume is, so that it stops soon after the release; presses a hand makes one by one
+/// all go, also while it walks to a far level.
+#[test]
+fn a_held_key_waits_for_a_volume_that_walks() {
+    for a_second in [20u64, 25, 30, 33] {
+        for by in [1i64, 3] {
+            let mut app = app_at(50);
+            app.profile.pace.walk_step_ms = 300;
+            let start = app.now;
+            let press = Intent::Set {
+                key: "volume".into(),
+                value: "up".into(),
+                step: by,
+            };
+            let (mut raw, mut to) = (50, 50);
+            for n in 0..a_second * 5 / 2 {
+                let at = Duration::from_millis(1000 * n / a_second);
+                let there = 50 + i64::try_from(at.as_millis() / 300).expect("a step");
+                raw = there.min(to).max(raw);
+                hear_walk(&mut app, raw, to);
+                if app.paces(&press, start + at) {
+                    to += by;
+                }
+            }
+            assert!(raw > 53, "{by} at {a_second} a second: {raw}");
+            assert!(
+                to <= raw + 2 * by,
+                "{by} at {a_second} a second: {to} from {raw}"
+            );
+        }
+    }
+    let mut app = app_at(50);
+    app.profile.pace.walk_step_ms = 300;
+    let start = app.now;
+    hear_walk(&mut app, 52, 70);
+    assert!((0..10u64).all(|n| app.paces(&up(), start + Duration::from_millis(100 * n))));
 }
 
 /// A raise by several notches costs as many steps of credit, all or nothing: from 100 a rested

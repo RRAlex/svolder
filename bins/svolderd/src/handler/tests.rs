@@ -2,23 +2,49 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::*;
+use crate::test_support::live_info;
 use crate::writer::Glided;
-use svolder_ipc::{CODE_LINK, CODE_USAGE, Reason};
+use svolder_ipc::config::MqttConfig;
+use svolder_ipc::{CODE_LINK, CODE_USAGE, MqttStatus, Reason};
+use svolder_profiles::tone::preset::Preset;
+
+/// A fake gungnir2-v2 whose code is `1234`.
+fn fake() -> svolder_ble::FakeTransport {
+    let registry = Registry::builtin().expect("the built-in profiles load");
+    svolder_ble::FakeTransport::from_profile(
+        registry.get("gungnir2-v2").expect("a built-in"),
+        "0102030405060708".parse().expect("a valid unit id"),
+        3,
+        svolder_proto::Passphrase::from_text("1234").expect("four digits"),
+    )
+}
+
+/// An empty folder of the test's own, which `tag` names.
+pub(super) fn folder(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("svolderd-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("a temp dir");
+    dir
+}
+
+/// The reason of an answer that refuses, which is always code 1.
+pub(super) fn refused(answer: Response) -> Reason {
+    match answer {
+        Response::Error {
+            code: CODE_USAGE,
+            reason: Some(reason),
+            ..
+        } => reason,
+        other => panic!("not a refusal with a reason: {other:?}"),
+    }
+}
 
 /// A daemon with no devices over the fake transport, whose socket and files are paths
 /// nothing reads: only its MQTT client is asked about.
 pub(super) fn daemon() -> Daemon {
-    let registry = Arc::new(Registry::builtin().expect("the built-in profiles load"));
-    let profile = registry.get("gungnir2-v2").expect("a built-in").clone();
-    let transport = svolder_ble::FakeTransport::from_profile(
-        &profile,
-        "0102030405060708".parse().expect("a valid unit id"),
-        3,
-        svolder_proto::Passphrase::from_text("1234").expect("four digits"),
-    );
     Daemon::new(
-        Arc::new(transport),
-        registry,
+        Arc::new(fake()),
+        Arc::new(Registry::builtin().expect("the built-in profiles load")),
         PathBuf::from("/nonexistent/config.toml"),
         PathBuf::from("/nonexistent/profiles"),
         PathBuf::from("/nonexistent/svolder.sock"),
@@ -101,23 +127,7 @@ fn answering_device(
         commands,
         writer: crate::writer::Writer::unattended(),
         events,
-        info: Arc::new(std::sync::Mutex::new(device::LiveInfo {
-            signal: None,
-            unit: "0102030405060708".to_string(),
-            product_id: 0,
-            product: None,
-            firmware: 0,
-            profile: String::new(),
-            connected: true,
-            stale: false,
-            next_attempt: None,
-            passphrase_note: None,
-            adapter_hint: None,
-            hint_epoch: 0,
-            refused: false,
-            history: Arc::default(),
-            ring: Arc::default(),
-        })),
+        info: Arc::new(std::sync::Mutex::new(live_info("0102030405060708"))),
         feed,
     })
 }
@@ -127,11 +137,7 @@ fn answering_device(
 #[tokio::test(start_paused = true)]
 async fn a_reload_asks_every_actor_at_once() {
     let daemon = daemon();
-    daemon
-        .devices
-        .write()
-        .unwrap_or_else(|e| e.into_inner())
-        .devices = (0..5)
+    written(&daemon.devices).devices = (0..5)
         .map(|i| slow_device(&format!("dev{i}"), Duration::from_secs(1)))
         .collect();
     let registry = Arc::clone(&daemon.registry.read().unwrap_or_else(|e| e.into_inner()));
@@ -211,11 +217,7 @@ async fn a_scan_that_hears_a_configured_device_feeds_its_signal() {
     )
     .expect("the actor starts");
     let handle = Arc::new(handle);
-    daemon
-        .devices
-        .write()
-        .unwrap_or_else(|e| e.into_inner())
-        .devices = vec![Arc::clone(&handle)];
+    written(&daemon.devices).devices = vec![Arc::clone(&handle)];
     assert!(handle.describe().signal.is_none());
     daemon.scan(Duration::from_millis(100)).await;
     let signal = handle
@@ -349,11 +351,7 @@ async fn shutdown_waits_for_an_actor_that_reclaims_for_twice_the_close_grace() {
         info: Arc::clone(&slow.info),
         feed: slow.feed.clone(),
     });
-    daemon
-        .devices
-        .write()
-        .unwrap_or_else(|e| e.into_inner())
-        .devices = vec![device];
+    written(&daemon.devices).devices = vec![device];
     daemon.shutdown().await;
     assert!(
         answered.load(std::sync::atomic::Ordering::SeqCst),
@@ -384,11 +382,7 @@ async fn history_refuses_an_unknown_device_and_is_empty_for_a_quiet_one() {
     );
 
     let quiet = slow_device("quiet", Duration::ZERO);
-    daemon
-        .devices
-        .write()
-        .unwrap_or_else(|e| e.into_inner())
-        .devices = vec![quiet];
+    written(&daemon.devices).devices = vec![quiet];
     let reply = daemon
         .handle(Request::History {
             device: Some("quiet".into()),
@@ -403,6 +397,25 @@ async fn history_refuses_an_unknown_device_and_is_empty_for_a_quiet_one() {
         ),
         "got {reply:?}"
     );
+}
+
+/// The handle of `name` whose writer is the real one, over the actor that takes `commands` and
+/// says `feed`.
+fn written_device(
+    name: &str,
+    commands: tokio::sync::mpsc::Sender<(Command, oneshot::Sender<Response>)>,
+    feed: tokio::sync::watch::Receiver<device::Feed>,
+) -> Arc<DeviceHandle> {
+    let slow = slow_device(name, Duration::ZERO);
+    Arc::new(DeviceHandle {
+        name: name.to_string(),
+        udid: slow.udid.clone(),
+        writer: crate::writer::Writer::spawn(commands.clone(), feed.clone()),
+        commands,
+        events: slow.events.clone(),
+        info: Arc::clone(&slow.info),
+        feed,
+    })
 }
 
 /// A device handle on a gungnir2-v2 whose writer is the real one, over an actor that answers
@@ -420,24 +433,13 @@ fn gated_device(name: &str) -> (Arc<DeviceHandle>, Arc<tokio::sync::Semaphore>) 
             let _ = reply.send(Response::Ack);
         }
     });
-    let (events, _) = tokio::sync::broadcast::channel(4);
     let (_feed, feed) = tokio::sync::watch::channel(device::Feed {
         name: name.to_string(),
         profile: Some(profile),
         connected: true,
         ..device::Feed::default()
     });
-    let slow = slow_device(name, Duration::ZERO);
-    let handle = Arc::new(DeviceHandle {
-        name: name.to_string(),
-        udid: slow.udid.clone(),
-        writer: crate::writer::Writer::spawn(commands.clone(), feed.clone()),
-        commands,
-        events,
-        info: Arc::clone(&slow.info),
-        feed,
-    });
-    (handle, gate)
+    (written_device(name, commands, feed), gate)
 }
 
 /// The presets that fit `device`'s tone control.
@@ -471,11 +473,7 @@ fn band_write() -> Request {
 async fn a_socket_band_write_is_held_by_the_writer_during_a_recall() {
     let daemon = daemon();
     let (device, gate) = gated_device("amp");
-    daemon
-        .devices
-        .write()
-        .unwrap_or_else(|e| e.into_inner())
-        .devices = vec![Arc::clone(&device)];
+    written(&daemon.devices).devices = vec![Arc::clone(&device)];
     let recalling = device.writer.recall(
         crate::writer::Origin::Mqtt,
         "Warm".into(),
@@ -498,11 +496,7 @@ async fn a_socket_band_write_is_held_by_the_writer_during_a_recall() {
 async fn a_write_for_a_device_whose_writer_has_stopped_says_it_is_not_running() {
     let daemon = daemon();
     let stopped = slow_device("amp", Duration::ZERO);
-    daemon
-        .devices
-        .write()
-        .unwrap_or_else(|e| e.into_inner())
-        .devices = vec![stopped];
+    written(&daemon.devices).devices = vec![stopped];
     let response = daemon
         .handle_from(crate::writer::Origin::Socket, band_write())
         .await;
@@ -523,11 +517,7 @@ async fn a_write_for_a_device_whose_writer_has_stopped_says_it_is_not_running() 
 async fn a_write_an_actor_never_answers_is_answered_when_the_deadline_passes() {
     let daemon = daemon();
     let (device, _gate) = gated_device("amp");
-    daemon
-        .devices
-        .write()
-        .unwrap_or_else(|e| e.into_inner())
-        .devices = vec![device];
+    written(&daemon.devices).devices = vec![device];
     let started = tokio::time::Instant::now();
     let response = daemon
         .handle_from(crate::writer::Origin::Socket, band_write())
@@ -550,11 +540,7 @@ async fn an_mcp_recall_replaced_before_it_started_says_so() {
     use crate::fleet::Fleet;
     let daemon = daemon().shared();
     let (device, gate) = gated_device("amp");
-    daemon
-        .devices
-        .write()
-        .unwrap_or_else(|e| e.into_inner())
-        .devices = vec![Arc::clone(&device)];
+    written(&daemon.devices).devices = vec![Arc::clone(&device)];
     let fitting = fitting_of(&device);
     let running = device
         .writer
@@ -595,11 +581,7 @@ async fn a_setting_asked_of_a_device_without_builtin_settings_is_refused_in_word
     use crate::fleet::Fleet;
     let daemon = daemon().shared();
     let (device, _gate) = gated_device("amp");
-    daemon
-        .devices
-        .write()
-        .unwrap_or_else(|e| e.into_inner())
-        .devices = vec![Arc::clone(&device)];
+    written(&daemon.devices).devices = vec![Arc::clone(&device)];
     let fleet = crate::fleet::DaemonFleet::new(Arc::downgrade(&daemon), Origin::Mcp, Mode::Ordered);
     let answer = fleet.apply(&device.describe(), "Flat").await;
     assert!(
@@ -619,7 +601,6 @@ fn volume_device(name: &str) -> (Arc<DeviceHandle>, Arc<tokio::sync::Semaphore>)
     let gate = Arc::new(tokio::sync::Semaphore::new(0));
     let opened = Arc::clone(&gate);
     let m = svolder_profiles::intent(&profile, "volume", "63").expect("a step");
-    let (events, _) = tokio::sync::broadcast::channel(4);
     let (feed_in, feed) = tokio::sync::watch::channel(device::Feed {
         name: name.to_string(),
         profile: Some(profile),
@@ -655,17 +636,7 @@ fn volume_device(name: &str) -> (Arc<DeviceHandle>, Arc<tokio::sync::Semaphore>)
             )));
         }
     });
-    let slow = slow_device(name, Duration::ZERO);
-    let handle = Arc::new(DeviceHandle {
-        name: name.to_string(),
-        udid: slow.udid.clone(),
-        writer: crate::writer::Writer::spawn(commands.clone(), feed.clone()),
-        commands,
-        events,
-        info: Arc::clone(&slow.info),
-        feed,
-    });
-    (handle, gate)
+    (written_device(name, commands, feed), gate)
 }
 
 /// A glide through a `DaemonFleet` is the fleet's origin's: its climb is owned by it, so that
@@ -676,11 +647,7 @@ async fn a_fleet_glide_climbs_for_the_origin_the_fleet_carries() {
     let daemon = daemon().shared();
     let (device, gate) = volume_device("amp");
     gate.add_permits(1000);
-    daemon
-        .devices
-        .write()
-        .unwrap_or_else(|e| e.into_inner())
-        .devices = vec![Arc::clone(&device)];
+    written(&daemon.devices).devices = vec![Arc::clone(&device)];
     let fleet = crate::fleet::DaemonFleet::new(Arc::downgrade(&daemon), Origin::Mqtt, Mode::Latest);
     let first = fleet.glide(&device.describe(), "volume", 127).await;
     assert!(matches!(first, Glided::Climbing { .. }), "{first:?}");
@@ -720,11 +687,7 @@ async fn a_fleet_glide_waits_in_the_mode_the_fleet_carries() {
     use crate::fleet::Fleet;
     let daemon = daemon().shared();
     let (device, gate) = volume_device("amp");
-    daemon
-        .devices
-        .write()
-        .unwrap_or_else(|e| e.into_inner())
-        .devices = vec![Arc::clone(&device)];
+    written(&daemon.devices).devices = vec![Arc::clone(&device)];
     let fleet = Arc::new(crate::fleet::DaemonFleet::new(
         Arc::downgrade(&daemon),
         Origin::Mqtt,
@@ -802,11 +765,7 @@ async fn a_set_that_waits_behind_a_lower_volume_is_answered_early_where_it_asks(
 #[tokio::test]
 async fn a_recalled_request_for_an_unknown_device_is_refused() {
     let daemon = daemon();
-    daemon
-        .devices
-        .write()
-        .unwrap_or_else(|e| e.into_inner())
-        .devices = vec![slow_device("quiet", Duration::ZERO)];
+    written(&daemon.devices).devices = vec![slow_device("quiet", Duration::ZERO)];
     let answer = daemon
         .handle_from(
             crate::writer::Origin::Socket,
@@ -841,7 +800,7 @@ fn the_clients_default_bound_outlasts_the_daemons_worst_case() {
 #[tokio::test]
 async fn version_lists_the_features() {
     let daemon = daemon().shared();
-    let Response::Version { features, .. } =
+    let Response::Version(VersionInfo { features, .. }) =
         daemon.handle_from(Origin::Socket, Request::Version).await
     else {
         panic!("no version");
@@ -849,29 +808,34 @@ async fn version_lists_the_features() {
     assert_eq!(features, svolder_ipc::FEATURES);
 }
 
+/// A `[web]` section that serves everyone, on a port of this machine the system picks.
+fn open_web() -> svolder_ipc::config::WebConfig {
+    svolder_ipc::config::WebConfig {
+        enabled: true,
+        listen: "127.0.0.1:0".parse().unwrap(),
+        auth: svolder_ipc::config::WebAuth::None,
+        ..svolder_ipc::config::WebConfig::default()
+    }
+}
+
 /// A `[web]` section turns the web UI on, a reload that turns it off closes it, and `version`
 /// says so each time.
 #[tokio::test]
 async fn the_web_ui_follows_its_section_and_version_says_where_it_stands() {
     let daemon = daemon().shared();
-    let on = svolder_ipc::config::WebConfig {
-        enabled: true,
-        listen: "127.0.0.1:0".parse().unwrap(),
-        auth: svolder_ipc::config::WebAuth::None,
-        ..svolder_ipc::config::WebConfig::default()
-    };
-    daemon.web_to(&on).await;
-    let Response::Version {
+    daemon.web_to(&open_web()).await;
+    let Response::Version(VersionInfo {
         web: Some(svolder_ipc::WebStatus::Listening { .. }),
         ..
-    } = daemon.handle_from(Origin::Socket, Request::Version).await
+    }) = daemon.handle_from(Origin::Socket, Request::Version).await
     else {
         panic!("the web UI is not listening");
     };
     daemon
         .web_to(&svolder_ipc::config::WebConfig::default())
         .await;
-    let Response::Version { web, .. } = daemon.handle_from(Origin::Socket, Request::Version).await
+    let Response::Version(VersionInfo { web, .. }) =
+        daemon.handle_from(Origin::Socket, Request::Version).await
     else {
         panic!("no version");
     };
@@ -886,14 +850,13 @@ async fn a_failed_web_ui_recovers_on_the_next_reload_and_the_devices_stay() {
     let daemon = daemon().shared();
     let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let section = svolder_ipc::config::WebConfig {
-        enabled: true,
         listen: held.local_addr().unwrap(),
-        auth: svolder_ipc::config::WebAuth::None,
-        ..svolder_ipc::config::WebConfig::default()
+        ..open_web()
     };
     let devices = daemon.handle_from(Origin::Socket, Request::Devices).await;
     daemon.web_to(&section).await;
-    let Response::Version { web, .. } = daemon.handle_from(Origin::Socket, Request::Version).await
+    let Response::Version(VersionInfo { web, .. }) =
+        daemon.handle_from(Origin::Socket, Request::Version).await
     else {
         panic!("no version");
     };
@@ -907,7 +870,8 @@ async fn a_failed_web_ui_recovers_on_the_next_reload_and_the_devices_stay() {
     );
     drop(held);
     daemon.web_to(&section).await;
-    let Response::Version { web, .. } = daemon.handle_from(Origin::Socket, Request::Version).await
+    let Response::Version(VersionInfo { web, .. }) =
+        daemon.handle_from(Origin::Socket, Request::Version).await
     else {
         panic!("no version");
     };
@@ -940,11 +904,11 @@ async fn web_page(addr: std::net::SocketAddr, cookie: &str) -> String {
 
 /// Where the web UI listens and the tail of the token it reports, from `version`.
 async fn web_standing(daemon: &Arc<Daemon>) -> (svolder_ipc::WebStatus, Option<String>) {
-    let Response::Version {
+    let Response::Version(VersionInfo {
         web: Some(web),
         web_token,
         ..
-    } = daemon.handle_from(Origin::Socket, Request::Version).await
+    }) = daemon.handle_from(Origin::Socket, Request::Version).await
     else {
         panic!("no version");
     };
@@ -966,8 +930,7 @@ async fn a_web_token_that_was_replaced_signs_every_browser_out_at_once() {
     use crate::web::auth::{mint, now_secs};
     const OLD: &str = "the-first-web-token-0123456789abcdef";
     const NEW: &str = "the-second-web-token-0123456789abcxyz";
-    let dir = std::env::temp_dir().join(format!("svolderd-web-rotate-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("a temp dir");
+    let dir = folder("web-rotate");
     let file = dir.join("web-token");
     write_secret(&file, OLD);
     let daemon = daemon().shared();
@@ -1038,13 +1001,7 @@ async fn web_codes_come_from_the_running_web_ui() {
         off,
         Response::error(CODE_USAGE, svolder_ipc::WEB_OFF.to_string())
     );
-    let on = svolder_ipc::config::WebConfig {
-        enabled: true,
-        listen: "127.0.0.1:0".parse().unwrap(),
-        auth: svolder_ipc::config::WebAuth::None,
-        ..svolder_ipc::config::WebConfig::default()
-    };
-    daemon.web_to(&on).await;
+    daemon.web_to(&open_web()).await;
     let Response::WebPair {
         code,
         expires_in_secs,
@@ -1074,13 +1031,7 @@ async fn a_link_code_is_asked_about_without_being_spent() {
         off,
         Response::error(CODE_USAGE, svolder_ipc::WEB_OFF.to_string())
     );
-    let on = svolder_ipc::config::WebConfig {
-        enabled: true,
-        listen: "127.0.0.1:0".parse().unwrap(),
-        auth: svolder_ipc::config::WebAuth::None,
-        ..svolder_ipc::config::WebConfig::default()
-    };
-    daemon.web_to(&on).await;
+    daemon.web_to(&open_web()).await;
     let Response::WebLink { code, .. } = daemon.handle_from(Origin::Socket, Request::WebLink).await
     else {
         panic!("no link code");
@@ -1113,6 +1064,20 @@ pub(super) fn daemon_over(config: PathBuf, profiles: PathBuf) -> Daemon {
         PathBuf::from("/nonexistent/svolder.sock"),
         held,
     )
+}
+
+/// A folder of the test's own with a configuration file that holds `text`, the file's path, and a
+/// shared daemon reading it.
+pub(super) fn daemon_on(tag: &str, text: &str) -> (PathBuf, PathBuf, Arc<Daemon>) {
+    // Two modules may use one tag: each call has its own folder.
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let nth = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = folder(&format!("on-{tag}-{nth}"));
+    std::fs::create_dir(dir.join("profiles")).unwrap();
+    let path = dir.join("config.toml");
+    std::fs::write(&path, text).unwrap();
+    let daemon = daemon_over(path.clone(), dir.join("profiles")).shared();
+    (dir, path, daemon)
 }
 
 /// Two different free loopback ports: both are held while the second is chosen.
@@ -1159,7 +1124,7 @@ async fn one_reload_swaps_the_ports_of_the_mcp_server_and_the_web_ui() {
         daemon.reload_all().await.expect("the first reload");
         write(b, a);
         daemon.reload_all().await.expect("the swapping reload");
-        let Response::Version { mcp, web, .. } =
+        let Response::Version(VersionInfo { mcp, web, .. }) =
             daemon.handle_from(Origin::Socket, Request::Version).await
         else {
             panic!("no version");
@@ -1195,6 +1160,23 @@ pub(super) fn amp_entry(udid: &str) -> DeviceConfig {
     }
 }
 
+/// The actor of `entry` over `transport`, once it is connected, as the one device of `daemon`.
+async fn linked_to(
+    daemon: &Daemon,
+    transport: Arc<dyn Transport>,
+    entry: DeviceConfig,
+) -> Arc<DeviceHandle> {
+    let registry = Arc::new(Registry::builtin().expect("the built-in profiles load"));
+    let scanner = Arc::new(crate::scanner::Scanner::new(Arc::clone(&transport)));
+    let handle =
+        Arc::new(device::spawn(transport, registry, entry, scanner).expect("the actor starts"));
+    while !handle.describe().connected {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    written(&daemon.devices).devices = vec![Arc::clone(&handle)];
+    handle
+}
+
 /// Identify asked of a device the daemon is waiting to reach is answered not connected, at
 /// once, and leaves the wait as it was: it ends no wait and starts no attempt, which the
 /// transport's count of scans and the wait the device reports both say after the clock has moved.
@@ -1214,11 +1196,7 @@ async fn identify_on_a_waiting_device_is_not_connected_and_keeps_the_wait() {
     // The first attempt finds nothing and the actor settles into its first wait.
     tokio::time::sleep(Duration::from_millis(1)).await;
     let handle = Arc::new(handle);
-    daemon
-        .devices
-        .write()
-        .unwrap_or_else(|e| e.into_inner())
-        .devices = vec![Arc::clone(&handle)];
+    written(&daemon.devices).devices = vec![Arc::clone(&handle)];
     let attempts = scans();
     assert!(
         handle.describe().retry_in_secs.is_some(),
@@ -1246,34 +1224,9 @@ async fn identify_on_a_waiting_device_is_not_connected_and_keeps_the_wait() {
 #[tokio::test(start_paused = true)]
 async fn identify_on_a_linked_fake_answers_sent() {
     let daemon = daemon();
-    let registry = Arc::new(Registry::builtin().expect("the built-in profiles load"));
-    let profile = registry.get("gungnir2-v2").expect("a built-in").clone();
-    let unit: svolder_proto::UnitId = "0102030405060708".parse().expect("a valid unit id");
-    let fake = svolder_ble::FakeTransport::from_profile(
-        &profile,
-        unit,
-        3,
-        svolder_proto::Passphrase::from_text("1234").expect("four digits"),
-    );
+    let fake = fake();
     let seen = fake.device();
-    let transport: Arc<dyn Transport> = Arc::new(fake);
-    let handle = Arc::new(
-        device::spawn(
-            Arc::clone(&transport),
-            registry,
-            amp_entry("0102030405060708"),
-            Arc::new(crate::scanner::Scanner::new(transport)),
-        )
-        .expect("the actor starts"),
-    );
-    while !handle.describe().connected {
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    daemon
-        .devices
-        .write()
-        .unwrap_or_else(|e| e.into_inner())
-        .devices = vec![Arc::clone(&handle)];
+    linked_to(&daemon, Arc::new(fake), amp_entry("0102030405060708")).await;
     let connected = seen.lock().unwrap().commands_seen();
 
     for sent in [true, false] {
@@ -1302,40 +1255,12 @@ async fn identify_on_a_linked_fake_answers_sent() {
 #[tokio::test(start_paused = true)]
 async fn identify_on_a_refused_but_held_link_answers_sent_and_reaches_the_device() {
     let daemon = daemon();
-    let registry = Arc::new(Registry::builtin().expect("the built-in profiles load"));
-    let profile = registry.get("gungnir2-v2").expect("a built-in").clone();
-    let unit: svolder_proto::UnitId = "0102030405060708".parse().expect("a valid unit id");
-    let fake = svolder_ble::FakeTransport::from_profile(
-        &profile,
-        unit,
-        3,
-        svolder_proto::Passphrase::from_text("1234").expect("four digits"),
-    );
     let tap = svolder_ble::FrameTap::new();
-    let transport: Arc<dyn Transport> = Arc::new(svolder_ble::TappedTransport::new(
-        Arc::new(fake),
-        tap.clone(),
-    ));
+    let tapped = svolder_ble::TappedTransport::new(Arc::new(fake()), tap.clone());
     // The entry holds a code the device does not.
     let mut entry = amp_entry("0102030405060708");
     entry.passphrase = "9999".into();
-    let handle = Arc::new(
-        device::spawn(
-            Arc::clone(&transport),
-            registry,
-            entry,
-            Arc::new(crate::scanner::Scanner::new(transport)),
-        )
-        .expect("the actor starts"),
-    );
-    while !handle.describe().connected {
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    daemon
-        .devices
-        .write()
-        .unwrap_or_else(|e| e.into_inner())
-        .devices = vec![Arc::clone(&handle)];
+    let handle = linked_to(&daemon, Arc::new(tapped), entry).await;
     assert!(handle.describe().refused, "the device refused the code");
 
     let answer = daemon
@@ -1392,8 +1317,8 @@ async fn a_unit_configured_twice_gets_one_actor_at_start_and_at_reload() {
 
 /// A device file with one unit, for the tests that reload against the stop.
 fn one_device_file(tag: &str) -> (std::path::PathBuf, PathBuf) {
-    let dir = std::env::temp_dir().join(format!("svolderd-{tag}-{}", std::process::id()));
-    std::fs::create_dir_all(dir.join("profiles")).unwrap();
+    let dir = folder(tag);
+    std::fs::create_dir(dir.join("profiles")).unwrap();
     let config = dir.join("config.toml");
     std::fs::write(
         &config,
@@ -1519,17 +1444,10 @@ fn daemon_with_a_slow_configure(
     let mut slow = both.devices[0].clone();
     slow.name = "slow".into();
     both.devices.push(slow);
-    let registry = Arc::new(Registry::builtin().expect("the built-in profiles load"));
-    let profile = registry.get("gungnir2-v2").expect("a built-in").clone();
-    let fake = Arc::new(svolder_ble::FakeTransport::from_profile(
-        &profile,
-        "0102030405060708".parse().expect("a valid unit id"),
-        3,
-        svolder_proto::Passphrase::from_text("1234").expect("four digits"),
-    ));
+    let fake = Arc::new(fake());
     let daemon = Daemon::new(
         Arc::clone(&fake) as Arc<dyn Transport>,
-        registry,
+        Arc::new(Registry::builtin().expect("the built-in profiles load")),
         config,
         dir.join("profiles"),
         PathBuf::from("/nonexistent/svolder.sock"),
@@ -1713,11 +1631,11 @@ fn following(config: &std::path::Path) -> Arc<Daemon> {
 /// What a daemon's `version` answer says of its adapter.
 async fn adapter_said(daemon: &Daemon) -> (Option<String>, bool) {
     match daemon.handle(Request::Version).await {
-        Response::Version {
+        Response::Version(VersionInfo {
             adapter,
             adapter_pinned,
             ..
-        } => (adapter, adapter_pinned),
+        }) => (adapter, adapter_pinned),
         other => panic!("{other:?}"),
     }
 }
@@ -1726,9 +1644,7 @@ async fn adapter_said(daemon: &Daemon) -> (Option<String>, bool) {
 /// pins it, which is what a front end needs to tell a pick that took from one that did not.
 #[tokio::test]
 async fn the_version_answer_names_the_adapter_and_whether_it_is_pinned() {
-    let dir = std::env::temp_dir().join(format!("svolderd-said-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = folder("said");
     let path = dir.join("config.toml");
     std::fs::write(&path, "schema = 1\n").unwrap();
     // a transport that names its adapter, as BlueZ's does: the answer carries that name
@@ -1796,40 +1712,23 @@ async fn the_version_answer_names_the_adapter_and_whether_it_is_pinned() {
 /// an edit of anything else moves nothing.
 #[tokio::test]
 async fn a_hand_edited_adapter_is_followed_without_a_reload() {
-    let dir = std::env::temp_dir().join(format!("svolderd-edited-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("config.toml");
-    let device = "[[device]]\nname = \"amp\"\nudid = \"0102030405060708\"\n";
-    std::fs::write(&path, format!("schema = 1\n{device}")).unwrap();
-    let daemon = following(&path);
-    daemon.reload_all().await.expect("the first reload");
-    let handle = Arc::clone(&daemon.devices()[0]);
-    for _ in 0..250 {
-        if handle.info.lock().unwrap().connected {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    assert!(handle.info.lock().unwrap().connected, "never connected");
-    let mut events = handle.events.subscribe();
-    let watching = tokio::spawn(crate::watch_adapter_edits(
-        path.clone(),
-        Arc::clone(&daemon),
-    ));
-    // Let the watch be placed before the file changes.
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    let (path, _daemon, mut events, watching) = watched_daemon("edited", "").await;
+    let dir = path.parent().unwrap().to_path_buf();
     let wait = Duration::from_secs(5);
 
     // An edit that leaves the adapter as it was touches no link.
-    std::fs::write(&path, format!("schema = 1\n# a comment\n{device}")).unwrap();
+    std::fs::write(&path, format!("schema = 1\n# a comment\n{DEVICE_BLOCK}")).unwrap();
     assert_eq!(
         next_link(&mut events, Duration::from_millis(900)).await,
         None,
         "an edit that left the adapter alone touched a link"
     );
 
-    std::fs::write(&path, format!("schema = 1\nadapter = \"hci1\"\n{device}")).unwrap();
+    std::fs::write(
+        &path,
+        format!("schema = 1\nadapter = \"hci1\"\n{DEVICE_BLOCK}"),
+    )
+    .unwrap();
     assert_eq!(
         next_link(&mut events, wait).await,
         Some(false),
@@ -1844,6 +1743,29 @@ async fn a_hand_edited_adapter_is_followed_without_a_reload() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Have `daemon` read its file, wait for its first device to connect, and hear that device's
+/// events from now on.
+async fn first_link(daemon: &Daemon) -> tokio::sync::broadcast::Receiver<svolder_ipc::Event> {
+    daemon.reload_all().await.expect("the first reload");
+    let handle = Arc::clone(&daemon.devices()[0]);
+    for _ in 0..250 {
+        if handle.info.lock().unwrap().connected {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(handle.info.lock().unwrap().connected, "never connected");
+    handle.events.subscribe()
+}
+
+/// Watch the file at `path` for `daemon`, once the watch is placed.
+async fn watch(path: &std::path::Path, daemon: &Arc<Daemon>) -> tokio::task::JoinHandle<()> {
+    let (path, daemon) = (path.to_path_buf(), Arc::clone(daemon));
+    let watching = tokio::spawn(crate::watch_adapter_edits(path, daemon));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    watching
+}
+
 /// A watch over a config with one connected device: the daemon, the device's link events and the
 /// watching task, with the directory the file lives in.
 async fn watched_daemon(
@@ -1855,28 +1777,12 @@ async fn watched_daemon(
     tokio::sync::broadcast::Receiver<svolder_ipc::Event>,
     tokio::task::JoinHandle<()>,
 ) {
-    let dir = std::env::temp_dir().join(format!("svolderd-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = folder(name);
     let path = dir.join("config.toml");
     std::fs::write(&path, format!("schema = 1\n{adapter}{DEVICE_BLOCK}")).unwrap();
     let daemon = following(&path);
-    daemon.reload_all().await.expect("the first reload");
-    let handle = Arc::clone(&daemon.devices()[0]);
-    for _ in 0..250 {
-        if handle.info.lock().unwrap().connected {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    assert!(handle.info.lock().unwrap().connected, "never connected");
-    let events = handle.events.subscribe();
-    let watching = tokio::spawn(crate::watch_adapter_edits(
-        path.clone(),
-        Arc::clone(&daemon),
-    ));
-    // Let the watch be placed before the file changes.
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    let events = first_link(&daemon).await;
+    let watching = watch(&path, &daemon).await;
     (path, daemon, events, watching)
 }
 
@@ -1960,21 +1866,8 @@ async fn an_edit_of_a_symlinked_config_is_followed() {
     let path = link_dir.join("config.toml");
     std::os::unix::fs::symlink(&target, &path).unwrap();
     let daemon = following(&path);
-    daemon.reload_all().await.expect("the first reload");
-    let handle = Arc::clone(&daemon.devices()[0]);
-    for _ in 0..250 {
-        if handle.info.lock().unwrap().connected {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    assert!(handle.info.lock().unwrap().connected, "never connected");
-    let mut events = handle.events.subscribe();
-    let watching = tokio::spawn(crate::watch_adapter_edits(
-        path.clone(),
-        Arc::clone(&daemon),
-    ));
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    let mut events = first_link(&daemon).await;
+    let watching = watch(&path, &daemon).await;
     std::fs::write(
         &target,
         format!("schema = 1\nadapter = \"hci1\"\n{DEVICE_BLOCK}"),
@@ -2011,26 +1904,18 @@ pub(super) async fn next_link(
 /// the adapter now named; a reload that leaves `adapter` as it was touches no link.
 #[tokio::test]
 async fn a_reload_with_a_new_adapter_connects_every_device_again() {
-    let dir = std::env::temp_dir().join(format!("svolderd-adapter-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = folder("adapter");
     let path = dir.join("config.toml");
-    let device = "[[device]]\nname = \"amp\"\nudid = \"0102030405060708\"\n";
-    std::fs::write(&path, format!("schema = 1\n{device}")).unwrap();
+    std::fs::write(&path, format!("schema = 1\n{DEVICE_BLOCK}")).unwrap();
     let daemon = following(&path);
-    daemon.reload_all().await.expect("the first reload");
-    let handle = Arc::clone(&daemon.devices()[0]);
-    for _ in 0..250 {
-        if handle.info.lock().unwrap().connected {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    assert!(handle.info.lock().unwrap().connected, "never connected");
-    let mut events = handle.events.subscribe();
+    let mut events = first_link(&daemon).await;
     let wait = Duration::from_secs(5);
 
-    std::fs::write(&path, format!("schema = 1\nadapter = \"hci1\"\n{device}")).unwrap();
+    std::fs::write(
+        &path,
+        format!("schema = 1\nadapter = \"hci1\"\n{DEVICE_BLOCK}"),
+    )
+    .unwrap();
     daemon
         .reload_all()
         .await
@@ -2113,9 +1998,7 @@ fn over_a_dongle(
     Arc<std::sync::Mutex<Dongle>>,
     Arc<std::sync::atomic::AtomicUsize>,
 ) {
-    let dir = std::env::temp_dir().join(format!("svolderd-{folder}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = self::folder(folder);
     let path = dir.join("config.toml");
     std::fs::write(
         &path,
@@ -2167,16 +2050,7 @@ fn over_a_dongle(
 /// is not plugged in leaves the daemon where it is.
 async fn follows_the_dongle(folder: &str, adapter: &str, pinned: bool) {
     let (path, daemon, dongle, _) = over_a_dongle(folder, adapter, pinned);
-    daemon.reload_all().await.expect("the first reload");
-    let handle = Arc::clone(&daemon.devices()[0]);
-    for _ in 0..250 {
-        if handle.info.lock().unwrap().connected {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    assert!(handle.info.lock().unwrap().connected, "never connected");
-    let mut events = handle.events.subscribe();
+    let mut events = first_link(&daemon).await;
     let (wait, quiet) = (Duration::from_secs(5), Duration::from_millis(600));
 
     daemon.reload_all().await.expect("a reload");

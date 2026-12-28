@@ -32,12 +32,14 @@ use serde_json::{Value as Json, json};
 use svolder_ipc::Response;
 use svolder_ipc::socket::protocol::{PartOutcome, PartStatus, Reason, SceneOp, ScenesView};
 use svolder_mqtt::computer::scenes;
+use svolder_mqtt::topics;
 use svolder_profiles::tone::preset::NAME_MAX;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
-use super::discovery::config_body;
-use super::{BridgeTask, SceneDesk, ScenesLink, WriteOutcome};
+use super::discovery::{announce_computer, config_bodies};
+use super::{BridgeTask, SceneDesk, ScenesLink, WriteOutcome, watch_view};
+use crate::device::wall_ms;
 use crate::log;
 
 /// What the broker is told of a recall that failed in words it may not carry.
@@ -84,16 +86,9 @@ impl Published {
     /// The `seq` of the next answer: above every earlier one, and above any a former run left
     /// retained (the clock in ms), so a repeat of an answer is a different attributes payload.
     fn next_seq(&mut self) -> u64 {
-        self.last_seq = (self.last_seq + 1).max(now_ms());
+        self.last_seq = (self.last_seq + 1).max(wall_ms());
         self.last_seq
     }
-}
-
-/// The wall clock in milliseconds since the epoch.
-fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
 impl Drop for Published {
@@ -113,7 +108,11 @@ pub(super) enum SceneAnswer {
 impl BridgeTask {
     /// Follow the daemon's scenes through `link` from the first publish on.
     pub(super) fn follow_scenes(&mut self, link: ScenesLink) {
-        let watcher = tokio::spawn(watch_view(link.view.clone(), self.changes_tx.clone()));
+        let watcher = tokio::spawn(watch_view(
+            link.view.clone(),
+            CHANGED.to_string(),
+            self.changes_tx.clone(),
+        ));
         self.scenes = Some(Published {
             view: link.view,
             desk: link.desk,
@@ -125,19 +124,18 @@ impl BridgeTask {
             attributes: None,
             outcome: None,
             saved: None,
-            last_seq: now_ms(),
+            last_seq: wall_ms(),
         });
         self.changed(CHANGED);
     }
 
     /// Publish what changed of the scenes: the entities, the select's state and its attributes.
     pub(super) fn publish_scenes(&mut self) {
-        let base = self.config.base_topic.clone();
-        let prefix = self.config.discovery_prefix.clone();
-        let commands = self.config.commands;
         let commands_off = self.commands_off_topic();
-        let me = self.me.clone();
-        let client = &self.client;
+        let base = &self.config.base_topic;
+        let prefix = &self.config.discovery_prefix;
+        let commands = self.config.commands;
+        let (client, me) = (&self.client, &self.me);
         let Some(published) = self.scenes.as_mut().filter(|s| s.dirty) else {
             return;
         };
@@ -146,30 +144,21 @@ impl BridgeTask {
         if !published.swept {
             published.swept = true;
             // An earlier run with the other commands setting left the other kind of entity.
-            for topic in scenes::topics_of(&me, &prefix, !commands) {
+            for topic in scenes::topics_of(me, prefix, !commands) {
                 client.clear(topic);
             }
         }
         let names: Vec<&str> = view.scenes.iter().map(|s| s.name.as_str()).collect();
-        let next: BTreeMap<String, String> = scenes::entries(&me, &base, &prefix, commands, &names)
-            .into_iter()
-            .map(|entry| {
-                let body = config_body(entry.payload, commands_off.as_deref());
-                (entry.topic, body)
-            })
-            .collect();
-        for (topic, body) in &next {
-            if published.configs.get(topic) != Some(body) {
-                client.announce_parent(topic.clone(), body.clone());
-            }
-        }
-        published.configs = next;
+        let entries = scenes::entries(me, base, prefix, commands, &names);
+        let next = config_bodies(entries, commands_off.as_deref());
+        announce_computer(client, &mut published.configs, next);
 
         // A scene on is only said once the daemon knows which: until then the state stays.
         if view.known {
             let state = scenes::state(view.on.as_deref());
             if published.state.as_ref() != Some(&state) {
-                client.retain(topics_state(&base, &me), state.clone());
+                let topic = topics::diagnostic(base, me.unit(), scenes::SELECT_KEY);
+                client.retain(topic, state.clone());
                 published.state = Some(state);
             }
         }
@@ -181,7 +170,7 @@ impl BridgeTask {
             published.saved.as_ref(),
         );
         if published.attributes.as_ref() != Some(&attributes) {
-            client.retain(scenes::attributes_topic(&me, &base), attributes.clone());
+            client.retain(scenes::attributes_topic(me, base), attributes.clone());
             published.attributes = Some(attributes);
         }
     }
@@ -306,11 +295,6 @@ impl BridgeTask {
     }
 }
 
-/// The select's state topic.
-fn topics_state(base: &str, me: &svolder_mqtt::computer::Computer) -> String {
-    svolder_mqtt::topics::diagnostic(base, me.unit(), scenes::SELECT_KEY)
-}
-
 /// A refusal's `message` as the broker is told it: `failed` in place of one about the
 /// configuration file, or of any that names a path; the other reasons' words name only scenes,
 /// presets and devices, and go as they are.
@@ -367,13 +351,4 @@ fn outcome_lines(host: &str, name: &str, outcome: &[PartOutcome]) -> Vec<String>
             )
         })
         .collect()
-}
-
-/// Tell the bridge each time the view changes, until the view or the bridge goes.
-async fn watch_view(mut view: watch::Receiver<ScenesView>, changes: mpsc::UnboundedSender<String>) {
-    while view.changed().await.is_ok() {
-        if changes.send(CHANGED.to_string()).is_err() {
-            return;
-        }
-    }
 }

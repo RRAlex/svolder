@@ -5,7 +5,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::Value;
-use svolder_ipc::config::{WebConfig, WebGuest};
 use svolder_ipc::socket::protocol::SceneOp;
 use svolder_ipc::{Request, Response};
 use tower::ServiceExt;
@@ -13,14 +12,10 @@ use tower::ServiceExt;
 use super::*;
 use crate::web::router::router;
 use crate::web::test_support::{
-    Code, FakeDaemon, call, events_until, fake_daemon, get, open, page_model, post, web, web_with,
+    Code, FakeDaemon, call, events_until, fake_daemon, get, guest_page, json, open, page_model,
+    post, read_only_page, web,
 };
 use crate::writer::Origin;
-
-/// The body of a reply as JSON.
-fn json(body: &str) -> Value {
-    serde_json::from_str(body).unwrap_or_else(|e| panic!("{e}: {body}"))
-}
 
 /// The one event named `name` among `seen`, as JSON.
 fn event(seen: &[(String, String)], name: &str) -> Option<Value> {
@@ -31,22 +26,8 @@ fn event(seen: &[(String, String)], name: &str) -> Option<Value> {
 
 /// A web page over a guest-readable config (a token is asked for) and one that is read-only.
 fn guest_and_read_only(dac: &FakeDaemon) -> (Web, Web) {
-    let guests = web_with(
-        WebConfig {
-            enabled: true,
-            guest: WebGuest::Read,
-            ..WebConfig::default()
-        },
-        Arc::clone(&dac.fleet),
-        Some("a-test-token-0123456789abcdefghijklmn"),
-    );
-    let read_only = web(
-        WebConfig {
-            writes: false,
-            ..open()
-        },
-        Arc::clone(&dac.fleet),
-    );
+    let guests = guest_page(Arc::clone(&dac.fleet));
+    let read_only = read_only_page(Arc::clone(&dac.fleet));
     (guests, read_only)
 }
 

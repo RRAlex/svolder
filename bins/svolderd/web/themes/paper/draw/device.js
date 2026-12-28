@@ -6,7 +6,7 @@
 
 import { mayWrite } from '../../../core/write.js';
 import { WORDS } from '../words.js';
-import { esc } from './esc.js';
+import { esc } from '../../../core/html.js';
 import { word } from './word.js';
 
 /** *Device settings…*, the one line the sheet keeps of the device's facts: it opens the device's

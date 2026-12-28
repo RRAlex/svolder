@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 the svolder authors
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The theme Void Garden's motion image drift in a browser (0.43.0 task 1.3): the old picture kept
+"""The theme Void Garden's motion image drift in a browser: the old picture kept
 without a keyframe, advected by the new world's motion, and resolved. The check drives the drift
 itself (the post chain's `setVj` is given its own `V`, the loop is stopped and the chain rendered by
 hand), so it does not wait on the conductor. A cell is one engine at one tier (`webgl2`: the stock

@@ -3,8 +3,9 @@
 
 //! The web UI's view models: what each part of a device's screen shows, worked out from its
 //! row, its profile, its readings and the writer's climb, in the page's wording — the core's text
-//! ([`svolder_profiles::units`]) with a typographic minus. Pure: the handlers render these
-//! through the templates, the stream sends their changes, and the tests read them directly.
+//! ([`svolder_profiles::units`]) with a typographic minus. They are the JSON the page and the
+//! stream send ([`super::model`]), so a field added here reaches the viewer, a guest included,
+//! unless it is skipped. Pure: the tests read them directly.
 //!
 //! - `controls`: every control in the page's terms, by its kind.
 //! - `device_presets`: a device's own presets: its slots and its built-in settings.
@@ -24,7 +25,7 @@ mod meters;
 mod strip;
 mod tone;
 
-pub(crate) use controls::{Choice, ControlView, Slider};
+pub(crate) use controls::ControlView;
 pub(crate) use device_presets::DevicePresets;
 pub(crate) use dial::Knob;
 pub(crate) use facts::Facts;
@@ -36,12 +37,13 @@ pub(crate) use tone::{Bands, POINTS, Presets, Tone};
 use std::collections::BTreeMap;
 
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
+use serde::Serialize;
 use svolder_ipc::DeviceInfo;
 use svolder_ipc::host::HostView;
 use svolder_profiles::{
     Control, ControlKind, Convert, Family, Profile, db_tables, roles, tone::response,
 };
-use svolder_proto::{FunctionId, Message, Value};
+use svolder_proto::{FunctionId, Message};
 
 use crate::writer::ClimbView;
 
@@ -68,6 +70,8 @@ pub(crate) struct Snapshot<'a> {
     pub(crate) now_ms: u64,
     /// The writer's climb, while one is on.
     pub(crate) climb: Option<&'a ClimbView>,
+    /// The step the volume is on its way to, on a device that takes its time.
+    pub(crate) on_way: Option<i64>,
     /// `[web] max_volume_db`.
     pub(crate) cap_db: Option<f64>,
     /// What the viewer may do.
@@ -99,11 +103,7 @@ impl Snapshot<'_> {
 
     /// Function `id`'s raw reading: an integer as itself, a bool as 0 or 1.
     pub(crate) fn raw(&self, id: FunctionId) -> Option<i64> {
-        let value = &self.message(id)?.value;
-        value.as_i64().or_else(|| match value {
-            Value::Bool(on) => Some(i64::from(*on)),
-            _ => None,
-        })
+        svolder_profiles::scene::raw_of(self.readings)(id)
     }
 
     /// Whether the control `key` reads on, `None` before it has reported.
@@ -114,7 +114,7 @@ impl Snapshot<'_> {
 }
 
 /// The glow's level when nothing sets it: a device with no level to show.
-pub(crate) const REST_GLOW: f64 = 0.06;
+const REST_GLOW: f64 = 0.06;
 
 /// A device's whole screen.
 pub(crate) struct Screen {
@@ -155,15 +155,15 @@ pub(crate) struct Screen {
     pub(crate) device_presets: Option<DevicePresets>,
     /// The band table.
     pub(crate) bands: Option<Bands>,
-    /// Every band's steps with the core's words, as JSON for the page's drag: sent once per
-    /// screen, where the tone part is drawn.
-    pub(crate) tone_steps: Option<String>,
+    /// Every band's steps with the core's words, for the page's drag: sent once per screen,
+    /// where the tone part is drawn.
+    pub(crate) tone_steps: Option<&'static serde_json::Value>,
     /// The Now playing card, when the daemon watches the computer's player.
     pub(crate) playing: Option<Playing>,
     /// The Device fold-out below the rest.
     pub(crate) facts: Facts,
     /// The glow's level, 0 to 1, to two decimals.
-    pub(crate) glow: String,
+    pub(crate) glow: f64,
     /// Whether every control is drawn inert: a guest, or writes off.
     pub(crate) inert: bool,
     /// What the screen is made of, as a token: the card that stands above it, its layout and
@@ -172,6 +172,7 @@ pub(crate) struct Screen {
 }
 
 /// The link pill.
+#[derive(Debug, Clone, Serialize)]
 pub(crate) struct LinkView {
     /// `connected`, `connecting…` or `not connected`.
     pub(crate) word: &'static str,
@@ -183,15 +184,17 @@ pub(crate) struct LinkView {
 }
 
 /// A card above the view.
-#[derive(Debug)]
+#[derive(Debug, Clone, Serialize)]
 pub(crate) struct Card {
     /// Its tint: `warn` (a lost link), `fault`, or `dim`.
     pub(crate) kind: &'static str,
     /// Its title.
     pub(crate) title: String,
-    /// Its line under the title; a command in it is in backticks ([`spans`]). Empty on a fault's
-    /// card, which has a line for each fault instead.
+    /// Its line under the title; a command in it is in backticks. Empty on a fault's card, which
+    /// has a line for each fault instead.
     pub(crate) detail: String,
+    /// The detail as text and code ([`spans`]).
+    pub(crate) spans: Vec<Span>,
     /// The active faults, one line each, in the profile's order.
     pub(crate) faults: Vec<Fault>,
     /// The whole seconds until the next connect attempt, for the countdown bar.
@@ -201,7 +204,7 @@ pub(crate) struct Card {
 }
 
 /// One active fault: what it is and what the profile advises.
-#[derive(Debug)]
+#[derive(Debug, Clone, Serialize)]
 pub(crate) struct Fault {
     /// The profile's label for it.
     pub(crate) label: String,
@@ -210,14 +213,22 @@ pub(crate) struct Fault {
 }
 
 impl Card {
-    /// The detail as text and code.
-    pub(crate) fn spans(&self) -> Vec<Span> {
-        spans(&self.detail)
+    /// A card of `kind` that says `title` and `detail`, with no faults, no countdown and no Try now.
+    fn new(kind: &'static str, title: String, detail: String) -> Card {
+        Card {
+            kind,
+            title,
+            spans: spans(&detail),
+            detail,
+            faults: Vec::new(),
+            retry_in: None,
+            try_now: false,
+        }
     }
 }
 
 /// A run of words, or a command.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct Span {
     /// Whether it is a command, drawn in the mono face.
     pub(crate) code: bool,
@@ -244,26 +255,16 @@ pub(crate) fn no_devices(computer_only: bool) -> Card {
         true => "Using this computer only. `svolder setup` adds a device.",
         false => "No devices yet. `svolder setup` adds one.",
     };
-    Card {
-        kind: "dim",
-        title: "No devices".to_string(),
-        detail: detail.to_string(),
-        faults: Vec::new(),
-        retry_in: None,
-        try_now: false,
-    }
+    Card::new("dim", "No devices".to_string(), detail.to_string())
 }
 
 /// The card for a device that is listed but cannot be read this moment (a reload under way).
 pub(crate) fn unavailable(name: &str) -> Card {
-    Card {
-        kind: "dim",
-        title: format!("{name} is not available"),
-        detail: "svolder cannot read it right now; the page updates when it can.".to_string(),
-        faults: Vec::new(),
-        retry_in: None,
-        try_now: false,
-    }
+    Card::new(
+        "dim",
+        format!("{name} is not available"),
+        "svolder cannot read it right now; the page updates when it can.".to_string(),
+    )
 }
 
 /// `text` with every `-` that signs a number written `−` (U+2212), the page's minus.
@@ -372,7 +373,7 @@ pub(crate) fn screen(s: &Snapshot) -> Screen {
         tone_steps: None,
         playing: host::playing(s, family),
         facts: facts::facts(s),
-        glow: format!("{REST_GLOW:.2}"),
+        glow: REST_GLOW,
         inert: !s.access.writes || s.access.guest,
         shape: String::new(),
     };
@@ -390,7 +391,7 @@ pub(crate) fn screen(s: &Snapshot) -> Screen {
         screen.tone = Some(tone::tone(s, eq));
         screen.presets = Some(tone::presets(s, eq));
         screen.bands = Some(tone::bands(s, eq));
-        screen.tone_steps = screen.has("tone").then(|| tone::steps_json(eq));
+        screen.tone_steps = screen.has("tone").then(|| tone::steps(eq));
     }
     screen.device_presets = device_presets::device_presets(s, profile);
     let level = match (&screen.knob, &screen.meters) {
@@ -398,9 +399,14 @@ pub(crate) fn screen(s: &Snapshot) -> Screen {
         (None, Some(meters)) => meters.louder(),
         _ => None,
     };
-    screen.glow = format!("{:.2}", level.unwrap_or(REST_GLOW));
+    screen.glow = two_decimals(level.unwrap_or(REST_GLOW));
     screen.shape = shape_of(&screen, Some(&profile.name));
     screen
+}
+
+/// `level` to two decimals, rounded as its text is.
+fn two_decimals(level: f64) -> f64 {
+    format!("{level:.2}").parse().unwrap_or(level)
 }
 
 /// The token of `screen`'s shape: a hash of its card (kind and title, not the countdown in its
@@ -457,60 +463,52 @@ impl Screen {
 /// seen, a refused passphrase, a lost link, the active faults (all of them, one line each).
 fn card(s: &Snapshot) -> Option<Card> {
     let name = &s.info.name;
+    // The wait's countdown, and Try now for a viewer who may write, while an attempt is scheduled.
+    let waiting = |card: Card| Card {
+        retry_in: s.info.retry_in_secs,
+        try_now: s.info.retry_in_secs.is_some() && s.access.writes && !s.access.guest,
+        ..card
+    };
     if let Some(why) = s.info.unreachable.as_ref().filter(|_| !s.info.connected) {
-        return Some(Card {
-            kind: if s.unseen() { "dim" } else { "warn" },
-            title: format!("{name} is out of reach"),
-            detail: format!("{}.", svolder_ipc::no_bluetooth(why)),
-            faults: Vec::new(),
-            retry_in: None,
-            try_now: false,
-        });
+        return Some(Card::new(
+            if s.unseen() { "dim" } else { "warn" },
+            format!("{name} is out of reach"),
+            format!("{}.", svolder_ipc::no_bluetooth(why)),
+        ));
     }
     let Some(profile) = s.profile.filter(|_| !s.unseen()) else {
-        // No link yet in this daemon's run (a restart included): looking for it, with the
-        // wait's countdown and Try now when an attempt is scheduled.
+        // No link yet in this daemon's run (a restart included): looking for it.
         let wait = s
             .info
             .retry_in_secs
             .map(|secs| format!(" Next attempt in {secs} s."))
             .unwrap_or_default();
-        return Some(Card {
-            kind: "dim",
-            title: format!("Looking for {name}…"),
-            detail: format!(
+        return Some(waiting(Card::new(
+            "dim",
+            format!("Looking for {name}…"),
+            format!(
                 "svolder has not found it yet: is it on, in range, and free of the phone app?{wait}"
             ),
-            faults: Vec::new(),
-            retry_in: s.info.retry_in_secs,
-            try_now: s.info.retry_in_secs.is_some() && s.access.writes && !s.access.guest,
-        });
+        )));
     };
     if s.info.refused {
-        return Some(Card {
-            kind: "dim",
-            title: format!("{name} refused its passphrase"),
-            detail: "Run `svolder doctor` on the computer svolder runs on: it says which code to \
-                     set."
+        return Some(Card::new(
+            "dim",
+            format!("{name} refused its passphrase"),
+            "Run `svolder doctor` on the computer svolder runs on: it says which code to set."
                 .to_string(),
-            faults: Vec::new(),
-            retry_in: None,
-            try_now: false,
-        });
+        ));
     }
     if !s.info.connected {
         let detail = match s.info.retry_in_secs {
             Some(secs) => format!("Not connected. Next attempt in {secs} s."),
             None => "Not connected. Trying now.".to_string(),
         };
-        return Some(Card {
-            kind: "warn",
-            title: format!("{name} is out of reach"),
+        return Some(waiting(Card::new(
+            "warn",
+            format!("{name} is out of reach"),
             detail,
-            faults: Vec::new(),
-            retry_in: s.info.retry_in_secs,
-            try_now: s.info.retry_in_secs.is_some() && s.access.writes && !s.access.guest,
-        });
+        )));
     }
     let faults: Vec<Fault> = profile
         .controls
@@ -528,12 +526,8 @@ fn card(s: &Snapshot) -> Option<Card> {
         n => format!("{n} faults"),
     };
     Some(Card {
-        kind: "fault",
-        title,
-        detail: String::new(),
         faults,
-        retry_in: None,
-        try_now: false,
+        ..Card::new("fault", title, String::new())
     })
 }
 

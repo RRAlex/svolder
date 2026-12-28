@@ -12,6 +12,7 @@ use svolder_host::Frame;
 use svolder_host::analysis::{BANDS, WAVE_LEN};
 use svolder_ipc::{ColorDepth, TuiConfig};
 
+use crate::tui::test_support::row_text;
 use crate::tui::theme::{Role, Theme};
 use crate::tui::visualizer::palette::VisPalette;
 use crate::tui::visualizer::signal::{BARS, Signal};
@@ -57,12 +58,6 @@ fn draw_bars(signal: &Signal, pal: &VisPalette, w: u16, h: u16) -> Buffer {
     let mut buf = Buffer::empty(rect(w, h));
     bars::draw(&mut buf, rect(w, h), signal, pal);
     buf
-}
-
-fn row_text(buf: &Buffer, y: u16) -> String {
-    (0..buf.area.width)
-        .map(|x| buf[(x, y)].symbol().to_string())
-        .collect()
 }
 
 fn rgb((r, g, b): (u8, u8, u8)) -> Color {

@@ -11,7 +11,6 @@
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Paragraph};
 use svolder_ipc::host::{SETUP_LIMIT, SetupOutcome, SetupSummary};
 
 use super::device::path_line::{VALUE_JOIN, role};
@@ -49,17 +48,10 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) -> Rect {
     let height = u16::try_from(lines.len() + 2)
         .unwrap_or(area.height)
         .min(area.height);
-    let box_area = Rect {
-        x: area.x + (area.width - width) / 2,
-        y: area.y + (area.height - height) / 2,
-        width,
-        height,
-    };
-    widgets::surfaces::modal_ground(frame, box_area, theme);
+    let box_area = widgets::surfaces::boxed(area, width, height);
     let close = Line::from(Span::styled(CLOSE, theme.style(Role::Dim))).right_aligned();
-    let block =
-        widgets::surfaces::modal_block(Block::bordered(), TITLE, app, theme).title_top(close);
-    frame.render_widget(Paragraph::new(lines).block(block), box_area);
+    let block = widgets::surfaces::modal_block(TITLE, app, theme).title_top(close);
+    widgets::surfaces::draw_modal(frame, box_area, block, lines, theme);
     box_area
 }
 

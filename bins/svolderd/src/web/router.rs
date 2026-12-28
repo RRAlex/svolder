@@ -31,6 +31,9 @@ const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-
                    font-src 'self'; connect-src 'self'; manifest-src 'self'; base-uri 'none'; \
                    form-action 'self'; frame-ancestors 'none'";
 
+/// What a route comes to: its answer, or the refusal that is sent in its place.
+pub(crate) type Answered = Result<Response, Response>;
+
 /// The web UI's router over `web`.
 pub(crate) fn router(web: Web) -> Router {
     Router::new()
@@ -108,10 +111,6 @@ fn count(web: &Web, request: &mut Request) {
 /// `request`, when it may go on: its `Host` is one the server answers to, and a POST names an
 /// allowed `Origin` (403, nothing said), carries JSON (415) and at most [`MAX_BODY`] of it
 /// (413). The body of a POST is read here, within the cap, and handed on whole.
-#[allow(
-    clippy::result_large_err,
-    reason = "the refusal is the answer the handler returns as it is"
-)]
 async fn admitted(web: &Web, request: Request) -> Result<Request, Response> {
     let host = request
         .headers()
@@ -377,36 +376,36 @@ struct Login {
 }
 
 /// `body` as `T`, or a 400 saying the body is not what the endpoint takes.
-pub(crate) fn parse<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, Box<Response>> {
-    serde_json::from_slice(body).map_err(|e| {
-        Box::new(error(
-            StatusCode::BAD_REQUEST,
-            format!("the body is not what this takes: {e}"),
-        ))
-    })
+pub(crate) fn parse<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, Response> {
+    serde_json::from_slice(body).map_err(bad_body)
+}
+
+/// A 400 saying why a body is not what the endpoint takes.
+pub(super) fn bad_body(why: impl std::fmt::Display) -> Response {
+    error(
+        StatusCode::BAD_REQUEST,
+        format!("the body is not what this takes: {why}"),
+    )
 }
 
 /// Sign a browser in with the web token or a link's code: the cookie on the right one, a 401 on
 /// any other. With `auth = "none"` every browser is signed in already.
-async fn login(State(web): State<Web>, headers: HeaderMap, body: axum::body::Bytes) -> Response {
-    let login = match parse::<Login>(&body) {
-        Ok(login) => login,
-        Err(refused) => return *refused,
-    };
+async fn login(State(web): State<Web>, headers: HeaderMap, body: axum::body::Bytes) -> Answered {
+    let login = parse::<Login>(&body)?;
     let Some(key) = web.key.as_ref() else {
-        return axum::Json(serde_json::json!({ "signed_in": true })).into_response();
+        return Ok(axum::Json(serde_json::json!({ "signed_in": true })).into_response());
     };
     match (login.token, login.link) {
         (Some(given), None) => {
             // The token is read once: the one the given token is compared with signs the cookie.
             let token = key.token();
             if !token_matches(&token, given.trim()) {
-                return error(
+                return Err(error(
                     StatusCode::UNAUTHORIZED,
                     "That is not this svolder's token.",
-                );
+                ));
             }
-            signed_in(&web, &headers, &token, auth::now_secs())
+            Ok(signed_in(&web, &headers, &token, auth::now_secs()))
         }
         (None, Some(link)) => {
             // The token is read under the codes' lock, so a rotation cannot fall between
@@ -414,19 +413,19 @@ async fn login(State(web): State<Web>, headers: HeaderMap, body: axum::body::Byt
             let token = {
                 let mut codes = locked(&web.codes);
                 if !codes.link(link.trim(), tokio::time::Instant::now()) {
-                    return error(
+                    return Err(error(
                         StatusCode::UNAUTHORIZED,
                         "This link has been used or has ended. Make another with `svolder web`.",
-                    );
+                    ));
                 }
                 key.token()
             };
-            signed_in(&web, &headers, &token, auth::now_secs())
+            Ok(signed_in(&web, &headers, &token, auth::now_secs()))
         }
-        _ => error(
+        _ => Err(error(
             StatusCode::BAD_REQUEST,
             "send a token or a link, one of them",
-        ),
+        )),
     }
 }
 
@@ -437,13 +436,10 @@ struct PairCode {
 }
 
 /// Sign a browser in with the pairing code `svolder web pair` printed.
-async fn pair(State(web): State<Web>, headers: HeaderMap, body: axum::body::Bytes) -> Response {
-    let typed = match parse::<PairCode>(&body) {
-        Ok(typed) => typed,
-        Err(refused) => return *refused,
-    };
+async fn pair(State(web): State<Web>, headers: HeaderMap, body: axum::body::Bytes) -> Answered {
+    let typed = parse::<PairCode>(&body)?;
     let Some(key) = web.key.as_ref() else {
-        return axum::Json(serde_json::json!({ "signed_in": true })).into_response();
+        return Ok(axum::Json(serde_json::json!({ "signed_in": true })).into_response());
     };
     // A signed-in pairing reads the token under the codes' lock, as `login` does.
     let (paired, token) = {
@@ -453,18 +449,21 @@ async fn pair(State(web): State<Web>, headers: HeaderMap, body: axum::body::Byte
         (paired, token)
     };
     match paired {
-        Paired::Signed => signed_in(&web, &headers, &token.unwrap_or_default(), auth::now_secs()),
-        Paired::Wrong(left) => error(
+        Paired::Signed => {
+            let token = token.unwrap_or_default();
+            Ok(signed_in(&web, &headers, &token, auth::now_secs()))
+        }
+        Paired::Wrong(left) => Err(error(
             StatusCode::UNAUTHORIZED,
             format!(
                 "That is not the code shown. {left} {} left.",
                 if left == 1 { "try" } else { "tries" }
             ),
-        ),
-        Paired::Ended => error(
+        )),
+        Paired::Ended => Err(error(
             StatusCode::UNAUTHORIZED,
             "This code has ended. Make another with `svolder web pair`.",
-        ),
+        )),
     }
 }
 
@@ -610,24 +609,50 @@ pub(crate) fn html(text: String) -> Response {
 
 /// An answer of `status` with nothing in the body.
 pub(crate) fn bare(status: StatusCode) -> Response {
-    let mut response = Body::empty().into_response();
-    *response.status_mut() = status;
-    response
+    status.into_response()
 }
 
 /// An answer of `status` with `{"error": message}` as its JSON body.
 pub(crate) fn error(status: StatusCode, message: impl Into<String>) -> Response {
-    let mut response = axum::Json(serde_json::json!({ "error": message.into() })).into_response();
-    *response.status_mut() = status;
-    response
+    error_with(status, message, None)
+}
+
+/// [`error`] with the daemon's `reason`, when it gives one, as `reason`: a page acts on the reason
+/// (`missing`: read the sets again), never on the words.
+pub(super) fn error_with(
+    status: StatusCode,
+    message: impl Into<String>,
+    reason: Option<svolder_ipc::Reason>,
+) -> Response {
+    let mut body = serde_json::json!({ "error": message.into() });
+    if let Some(reason) = reason {
+        body["reason"] = serde_json::json!(reason);
+    }
+    (status, axum::Json(body)).into_response()
+}
+
+/// The 409 that asks the question of a recall that two sides would play: `{"error": message,
+/// "ask": {"kind": "both_sides", "name", "devices", "question"}}`. `question` is the sentence to
+/// put to the user; yes sends the same request again with `"confirm": true`.
+pub(super) fn ask(message: &str, name: &str, devices: &[String], question: &str) -> Response {
+    let body = serde_json::json!({
+        "error": message,
+        "ask": {
+            "kind": "both_sides",
+            "name": name,
+            "devices": devices,
+            "question": question,
+        },
+    });
+    (StatusCode::CONFLICT, axum::Json(body)).into_response()
 }
 
 /// The status a daemon's refusal is answered under, by its reason: 422 for what the request
-/// asked wrongly, 404 for what is not there, 502 for AutoEq's repository out of reach, 409 for what cannot be done now, 503 while the
-/// daemon stops, and 500 for a failure and for a reason this build does not know. A refusal
-/// that gives no reason is judged by its `code`: 404 for a device nothing configures (a selector
-/// that matches none, as when a device is removed while a request for it is under way), 503 for
-/// no link or no daemon, 500 for the rest.
+/// asked wrongly, 404 for what is not there, 502 for a source on the internet out of reach, 409
+/// for what cannot be done now, 503 while the daemon stops, and 500 for a failure and for a reason
+/// this build does not know. A refusal that gives no reason is judged by its `code`: 404 for a
+/// device nothing configures (a selector that matches none, as when a device is removed while a
+/// request for it is under way), 503 for no link or no daemon, 500 for the rest.
 pub(crate) fn status_of(reason: Option<svolder_ipc::Reason>, code: u8) -> StatusCode {
     use svolder_ipc::Reason;
     let Some(reason) = reason else {
@@ -670,13 +695,7 @@ pub(crate) fn refusal(answer: svolder_ipc::Response) -> Response {
             "the daemon gave an answer of another kind",
         );
     };
-    let mut body = serde_json::json!({ "error": message });
-    if let Some(reason) = reason {
-        body["reason"] = serde_json::json!(reason);
-    }
-    let mut response = axum::Json(body).into_response();
-    *response.status_mut() = status_of(reason, code);
-    response
+    error_with(status_of(reason, code), message, reason)
 }
 
 #[cfg(test)]

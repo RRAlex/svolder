@@ -88,18 +88,17 @@ pub(super) struct Sent {
 }
 
 impl Sent {
-    /// What a page has that was sent `model`, read as `screen`: its shape and its parts, and no
-    /// component.
-    fn of(screen: &Screen, model: &DeviceModel) -> Sent {
+    /// What a page has that was sent `model`: its shape and its parts, and no component.
+    fn of(model: &DeviceModel) -> Sent {
         Sent {
             shape: Some(model.shape.clone()),
             parts: PARTS
                 .into_iter()
                 .map(|part| (part.name(), model::part_value(model, part).to_string()))
                 .collect(),
-            facts: Some(screen.facts.key()),
+            facts: Some(model.facts.key()),
             facts_at: Some(Instant::now()),
-            playing: screen.playing.as_ref().map(Playing::key),
+            playing: model.playing.as_ref().map(Playing::key),
             ..Sent::default()
         }
     }
@@ -141,8 +140,8 @@ fn parts_out(device: &str, model: &DeviceModel, parts: &[Part], sent: &mut Sent)
 /// The facts part, when what it says has changed since it was last sent and the last send is
 /// more than [`FACTS_AFTER`] old. A change that has to wait goes out on the next turn after
 /// that, the second's tick at the latest.
-fn facts_out(device: &str, screen: &Screen, model: &DeviceModel, sent: &mut Sent) -> Option<Out> {
-    let key = screen.facts.key();
+fn facts_out(device: &str, model: &DeviceModel, sent: &mut Sent) -> Option<Out> {
+    let key = model.facts.key();
     if sent.facts.as_ref() == Some(&key) {
         return None;
     }
@@ -160,8 +159,8 @@ fn facts_out(device: &str, screen: &Screen, model: &DeviceModel, sent: &mut Sent
 
 /// The Now playing card, when what it says has changed since it was last sent: the card carries
 /// the daemon's clock, so a card that says the same is not sent again.
-fn playing_out(device: &str, screen: &Screen, model: &DeviceModel, sent: &mut Sent) -> Option<Out> {
-    let key = screen.playing.as_ref().map(Playing::key);
+fn playing_out(device: &str, model: &DeviceModel, sent: &mut Sent) -> Option<Out> {
+    let key = model.playing.as_ref().map(Playing::key);
     if sent.playing == key {
         return None;
     }
@@ -254,7 +253,7 @@ impl Task {
             host.changes.borrow_and_update();
         }
         Task {
-            sent: read.map_or_else(Sent::default, |read| Sent::of(&read.screen, &read.model())),
+            sent: read.map_or_else(Sent::default, |read| Sent::of(&read.model())),
             url: view::segment(&tracked.info.name),
             name: tracked.info.name,
             watched: tracked.watched,
@@ -386,8 +385,8 @@ impl Task {
         }
         let model = read.model();
         let mut out = parts_out(&self.url, &model, &[Part::Link, Part::Card], &mut self.sent);
-        out.extend(facts_out(&self.url, &read.screen, &model, &mut self.sent));
-        out.extend(playing_out(&self.url, &read.screen, &model, &mut self.sent));
+        out.extend(facts_out(&self.url, &model, &mut self.sent));
+        out.extend(playing_out(&self.url, &model, &mut self.sent));
         send_all(tx, out).await
     }
 
@@ -420,11 +419,11 @@ impl Task {
                 return false;
             }
             // The components read their state afresh from the new model's events.
-            self.sent = Sent::of(&read.screen, &model);
+            self.sent = Sent::of(&model);
         } else if parts {
             out.extend(parts_out(&self.url, &model, &PARTS, &mut self.sent));
-            out.extend(facts_out(&self.url, &read.screen, &model, &mut self.sent));
-            out.extend(playing_out(&self.url, &read.screen, &model, &mut self.sent));
+            out.extend(facts_out(&self.url, &model, &mut self.sent));
+            out.extend(playing_out(&self.url, &model, &mut self.sent));
         }
         out.extend(components_out(
             &self.url,

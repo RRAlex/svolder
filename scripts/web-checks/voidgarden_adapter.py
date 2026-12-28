@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 the svolder authors
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Which renderer the browser checks really run on (0.43.0 task L2.7). Every cell must draw on a
+"""Which renderer the browser checks really run on. Every cell must draw on a
 software renderer, never the machine's GPU: Chromium on SwiftShader, Firefox on lavapipe (WebGPU)
 and llvmpipe (WebGL2). The page reads what the engine reports: `navigator.gpu.requestAdapter()`
 -> `adapter.info` (vendor, architecture, description) and the WebGL2 renderer string

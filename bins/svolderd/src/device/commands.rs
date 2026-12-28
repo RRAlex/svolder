@@ -19,7 +19,7 @@ use super::answers::{
 };
 use super::{Actor, Command};
 use crate::log;
-use crate::writer::ASKED_LIFETIME;
+use crate::writer::Handed;
 use svolder_ipc::{CODE_LINK, CODE_TIMEOUT, CODE_USAGE, Reason};
 
 impl Actor {
@@ -73,6 +73,7 @@ impl Actor {
                 Ok(message) => self.send(message, no_wait, None).await,
                 Err(refused) => refused.into(),
             },
+            Command::Watched { command, landed } => self.watched(*command, landed).await,
             Command::EqSet {
                 band,
                 param,
@@ -87,6 +88,12 @@ impl Actor {
                 Err(refused) => refused.into(),
             },
             Command::Passphrase { digits } => self.passphrase(&digits).await,
+            Command::AskAgain => {
+                if let Some(session) = self.session.as_mut() {
+                    session.ask_again();
+                }
+                Response::Ack
+            }
             Command::Identify => self.identify().await,
             Command::Reload(registry) => {
                 self.reload(registry);
@@ -157,7 +164,9 @@ impl Actor {
                 | Err(
                     BleError::Timeout(_) | BleError::Unconfirmed { .. } | BleError::Connection(_),
                 ) => {
-                    self.written.insert(id, (raw, tokio::time::Instant::now()));
+                    let link = self.feed.borrow().links;
+                    let handed = Handed::after(self.written.get(&id), raw, false, link);
+                    self.written.insert(id, handed);
                 }
                 // It was never written, so the one before it stands.
                 Err(_) => {}
@@ -165,6 +174,11 @@ impl Actor {
         }
         if let (Some((id, _)), Ok(Some(_)) | Err(BleError::Overtaken)) = (step, &outcome) {
             self.note_overtaken(id);
+        }
+        if matches!(outcome, Ok(None)) && self.profile.takes_time(message.id) {
+            // Where the level is on its way to is known before the write is answered.
+            self.refresh_feed();
+            self.hand_over(message.clone());
         }
         if step != handed {
             log::debug(&format!(
@@ -228,7 +242,11 @@ impl Actor {
     /// Note in the feed that the step `handed` over for a level was written as `step`, or, where the
     /// two are one, that the level's last write was no press counted again
     /// ([`Feed::recounted`](super::Feed::recounted)). The feed's watchers are not woken.
-    fn note_recounted(&self, handed: Option<(FunctionId, i64)>, step: Option<(FunctionId, i64)>) {
+    pub(super) fn note_recounted(
+        &self,
+        handed: Option<(FunctionId, i64)>,
+        step: Option<(FunctionId, i64)>,
+    ) {
         let Some(((id, handed), (_, step))) = handed.zip(step) else {
             return;
         };
@@ -323,11 +341,7 @@ impl Actor {
         if !self.seen() {
             return self.not_found();
         }
-        let values = self
-            .state_of()
-            .messages()
-            .map(|m| self.value_object(m))
-            .collect();
+        let values = self.state_of().messages().map(|m| self.shown(m)).collect();
         Response::Values {
             device: self.name.clone(),
             values,
@@ -376,7 +390,7 @@ impl Actor {
             return usage_error(&self.profile.unknown_key(key).to_string());
         };
         match self.state_of().get(control.id) {
-            Some(m) => Response::Value(self.value_object(m)),
+            Some(m) => Response::Value(self.shown(m)),
             None => Response::error(CODE_TIMEOUT, format!("no value reported yet for {key}")),
         }
     }
@@ -412,8 +426,19 @@ impl Actor {
 
     /// The device reported `m`: a step written and now read back is no longer what a step goes from.
     pub(super) fn read_back(&mut self, m: &Message) {
-        let written = self.written.get(&m.id).map(|(raw, _)| *raw);
-        if written.is_some() && written == m.value.as_i64() {
+        let session = self.session.as_ref();
+        let on_its_way = session.is_some_and(|session| session.heading(m.id).is_some());
+        let takes_time = self.profile.takes_time(m.id);
+        let link = self.feed.borrow().links;
+        let Some((written, raw)) = self.written.get_mut(&m.id).zip(m.value.as_i64()) else {
+            return;
+        };
+        let ended = match takes_time {
+            // A step passed on the way says nothing of where the level ends.
+            true => written.raw == raw || !on_its_way,
+            false => written.heard(raw),
+        };
+        if ended || written.left_behind(link) {
             self.written.remove(&m.id);
         }
     }
@@ -421,6 +446,7 @@ impl Actor {
     /// The command that nudges a level control, and the raw step it goes from: what the device last
     /// reported on this link, or the step last written to it while that is lower and not read back:
     /// the writer's own rule for a lowering on its way, for the steps it could not work out itself.
+    /// On a device that takes its time it goes from where the level ends ([`roles::step_from`]).
     /// A reading kept from before the link is no reading to step from, since a knob turned meanwhile
     /// would make a `down` from it a rise.
     ///
@@ -430,11 +456,11 @@ impl Actor {
     pub(super) fn build_relative(&self, key: &str, delta: i64) -> Result<(Message, i64), Refused> {
         let current = self.profile.control_by_key(key).and_then(|control| {
             let reading = self.state_of().current(control.id)?.value.as_i64()?;
-            let written = self
-                .written
-                .get(&control.id)
-                .filter(|(_, at)| at.elapsed() < ASKED_LIFETIME);
-            Some(written.map_or(reading, |(raw, _)| reading.min(*raw)))
+            let ends = self.feed.borrow().level(control.id);
+            let ends = ends.filter(|_| self.profile.takes_time(control.id));
+            let reading = ends.map_or(reading, |ends| roles::step_from((reading, ends), delta));
+            let written = self.written.get(&control.id).filter(|on| on.counts());
+            Some(written.map_or(reading, |on| reading.min(on.raw)))
         });
         roles::relative_step(&self.profile, key, current, delta)
             .map_err(|e| usage(e.to_string()))?

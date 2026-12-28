@@ -374,7 +374,6 @@ impl Handler for Big {
             Request::Devices => Response::Devices {
                 devices: (0..500)
                     .map(|i| DeviceInfo {
-                        signal: None,
                         name: format!("a-device-named-at-some-length-{i}"),
                         unit: format!("{i:016x}"),
                         product_id: 0x1234,
@@ -382,14 +381,8 @@ impl Handler for Big {
                         firmware: 300,
                         profile: "gungnir2-v2".into(),
                         connected: true,
-                        stale: false,
                         retry_in_secs: Some(60),
-                        passphrase_note: None,
-                        refused: false,
-                        recalled: None,
-                        key_readings: Vec::new(),
-                        adapter_hint: None,
-                        unreachable: None,
+                        ..DeviceInfo::default()
                     })
                     .collect(),
             },

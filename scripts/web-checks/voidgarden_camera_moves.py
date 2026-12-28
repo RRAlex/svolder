@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 the svolder authors
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The theme Void Garden's camera moves in a browser (0.44.0 task 5.6): the whip's smear and the race's streaks are a pass of their
+"""The theme Void Garden's camera moves in a browser: the whip's smear and the race's streaks are a pass of their
 own (layers/whipblur.js) drawn over the post chain's picture from the scene a frame back. A cell is one engine at one tier (as
 voidgarden_lens.py); every cell is the software renderer. The pixel cases are mean absolute differences of two 640 x 400
 readbacks (0 to 255).
@@ -13,48 +13,20 @@ readbacks (0 to 255).
   a_still_is_deterministic           a still of a seed with the VJ at rest and with a whip running draws the same pixels twice
 With WEB_CHECK_SHOTS=<dir>, a still per move is written there as camera-<engine>-<cell>-<name>.png.
 Usage: python3 voidgarden_camera_moves.py chromium|firefox [webgl2,webgpu]"""
-import base64
 import os
 import sys
 import time
 
 import common
+import voidgarden_base as vb
+from voidgarden_base import BOOT, check, done, engine, make_cell as make
 
-engine = sys.argv[1] if len(sys.argv) > 1 else 'chromium'
 CELLS = (sys.argv[2] if len(sys.argv) > 2 else 'webgl2,webgpu').split(',')
-fails = []
-passed = 0
-t0 = time.time()
 SHOTS = os.environ.get('WEB_CHECK_SHOTS')
 
-CHROMIUM_WEBGPU = ['--enable-unsafe-webgpu', '--enable-features=Vulkan',
-                   '--use-webgpu-adapter=swiftshader', '--use-angle=swiftshader']
-FIREFOX_WEBGPU = ['user_pref("dom.webgpu.enabled", true);']
 
-HOOK = """window.__vg = { logs: [], csp: [] };
-for (const k of ['warn', 'error']) { const o = console[k].bind(console);
-  console[k] = (...a) => { window.__vg.logs.push(k + ': ' + a.map(String).join(' ').slice(0, 300)); o(...a); }; }
-addEventListener('securitypolicyviolation', (e) => window.__vg.csp.push(e.violatedDirective + ' ' + e.blockedURI));
-addEventListener('error', (e) => window.__vg.logs.push('error: ' + e.message));
-addEventListener('unhandledrejection', (e) => window.__vg.logs.push('rejection: ' + e.reason));"""
-BOOT = """import(new URL('assets/core/boot.js', document.baseURI)).then(async (m) => {
-  await m.mounted; window.__core = m.core; return m.core.theme.id; })"""
-
-
-def check(name, cond, detail=''):
-    global passed
-    if cond:
-        passed += 1
-        print('ok  ', name)
-    else:
-        fails.append(name)
-        print('FAIL', name, detail)
-
-
-CASES = """(async (withShots, mode) => {
-  const base = new URL('assets/themes/voidgarden/', document.baseURI).href;
-  const { createGpu } = await import(base + 'gpu.js');
-  const { createLayers } = await import(base + 'layers.js');
+CASES = vb.page_js("""(async (withShots, mode) => {
+  __IMPORTS__
   const { createV } = await import(base + 'vj/state.js');
   const { createRig } = await import(base + 'motion.js');
   const { createTimewarp } = await import(base + 'vj/timewarp.js');
@@ -63,8 +35,7 @@ CASES = """(async (withShots, mode) => {
   const W = small ? 320 : 640, H = small ? 200 : 400;
   const t00 = performance.now();
   const out = { stats: {}, still: {} };
-  const canvas = document.createElement('canvas'); canvas.width = W; canvas.height = H; document.body.append(canvas);
-  const gpu = await createGpu({ canvas }); gpu.size(W, H);
+  __GPU__
   const layers = createLayers(gpu, { seed: 7 });
   // the move pages pin the look lenses off: a lens holds a frame the same in both runs and hides the move under it
   if (small) layers.list.find((l) => l.name === 'post').setEffectsOff(['lens']);
@@ -75,9 +46,9 @@ CASES = """(async (withShots, mode) => {
   const director = () => ({ groove: { kick: 0.5, snare: 0.2, hat: 0.1, energy: 0.7, bar: 0.2, down: 0.1 }, beat: 9, bpm: 120, hits: [3, 1, 0], section: 'build', sections: 0 });
   const VJ = createV(); VJ.level = 1; VJ.part = 'groove';
   const frame = (o = {}) => ({ t: 3, dt: 0.1, cam, budget: { grit: true, bloom2: true, q: 1, wfx: true }, palette: ['#7fe0ff', '#ff7a4d'], seed: 7, director: director(), section: 'build', events: [], vj: VJ, looping: true, ...o, u: { ...baseU, ...(o.u || {}) } });
-  const grab = () => { const c = document.createElement('canvas'); c.width = W; c.height = H; const x = c.getContext('2d'); x.drawImage(canvas, 0, 0); return [c, x.getImageData(0, 0, W, H).data]; };
+  __GRAB__
   const tick = () => new Promise((r) => setTimeout(r, 0));
-  const diff = (a, b) => { let s = 0; for (let i = 0; i < W * H * 4; i += 4) s += Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]); return s / (W * H * 3); };
+  __DIFF__
   const nodes = gpu.renderer._nodes;
   let built = 0; let who = [];
   const was = nodes._createNodeBuilderState.bind(nodes);
@@ -229,43 +200,14 @@ CASES = """(async (withShots, mode) => {
   out.csp = window.__vg.csp;
   out.logs = window.__vg.logs;
   return out;
-})"""
+})""")
 
 
-def make(cell):
-    if engine == 'chromium':
-        b = common.Chromium(size=(1280, 800), args=CHROMIUM_WEBGPU if cell == 'webgpu' else [])
-    else:
-        b = common.Firefox(size=(1280, 800), extra_prefs=FIREFOX_WEBGPU if cell == 'webgpu' else [])
-    b.preload(HOOK)
-    return b
+def poll_cases(b, js, tag):
+    return vb.poll_cases(b, js, tag, 2400.0, retry='silent')
 
 
-def poll_cases(b, js, tag, limit=2400.0):
-    b.page(f"(() => {{ window.__{tag}Done = null; window.__{tag}Err = null; ({js}).then((r) => {{ window.__{tag}Done = r; }}, "
-           f"(e) => {{ window.__{tag}Err = String((e && e.stack) || e); }}); return 1; }})()")
-    end = time.time() + limit
-    while time.time() < end:
-        # a long synchronous stretch of frames keeps the page from answering for a while on a busy
-        # machine (the call times out at 60 s): ask again until the limit
-        try:
-            err = b.page(f'window.__{tag}Err')
-            if err:
-                raise RuntimeError(err)
-            got = b.page(f'window.__{tag}Done')
-        except TimeoutError:
-            continue
-        if got:
-            return got
-        time.sleep(1.0)
-    raise RuntimeError(f'the cases did not finish in {limit:.0f} s')
-
-
-def save(name, data_url):
-    os.makedirs(SHOTS, exist_ok=True)
-    with open(f'{SHOTS}/{name}.png', 'wb') as f:
-        f.write(base64.b64decode(data_url.split(',')[1]))
-    print('still', f'{SHOTS}/{name}.png')
+save = vb.saver(SHOTS)
 
 
 MOVES = os.environ.get('CAM_MOVES', 'hit-crash,hit-roll,moment-rise,cut-whip,shot-race').split(',')
@@ -327,7 +269,7 @@ def one_cell(cell):
             ms[mode].append(r['ms'])
             builds[mode].append(r['built'])
             if mode == 'warmed': print('info nodes built in the warmed first draw:', r.get('who'))
-            found += list(b.page('window.__vg.logs') or []) + [f'csp: {c}' for c in b.page('window.__vg.csp') or []]
+            found += vb.page_logs(b)
         print(f'info [{cell}] first draw of the blur pass, ms: cold {[round(x) for x in ms["cold"]]}, warmed {[round(x) for x in ms["warmed"]]}; '
               f'node builds in it: cold {builds["cold"]}, warmed {builds["warmed"]}')
         check(f'[{cell}] the_blur_builds_nothing_on_a_frame: neither the first shown draw of a pass armed ahead nor the draw that arms it builds a node (warmed {builds["warmed"]}, cold {builds["cold"]})',
@@ -336,20 +278,11 @@ def one_cell(cell):
         b.goto(f'{d.url}?theme=paper', settle=1.0)
         b.page(BOOT)
         cases(b, cell)
-        found += list(b.page('window.__vg.logs') or []) + [f'csp: {c}' for c in b.page('window.__vg.csp') or []]
-        errs = b.errors if engine == 'chromium' else b.collect_errors()
-        found += [e for e in errs if 'favicon' not in e]
-        check(f'[{cell}] no console error or warning, no CSP violation, no page error', found == [], found[:4])
+        vb.clean_log(b, cell, found)
     finally:
-        try:
-            b.goto(f'{d.url}assets/core/frame.css', settle=0.2)
-            b.page('localStorage.clear()')
-        finally:
-            b.close()
-            d.stop()
+        vb.end_cell(b, d)
 
 
 for cell in CELLS:
     one_cell(cell)
-print(f'voidgarden_camera_moves.py {engine}: {passed} passed, {len(fails)} failed in {time.time() - t0:.0f} s')
-sys.exit(1 if fails else 0)
+done(f'voidgarden_camera_moves.py {engine}')

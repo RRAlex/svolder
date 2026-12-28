@@ -6,10 +6,12 @@ the timing part holds the cases that read the wall clock, a frame rate or a fram
 machine to themselves (run-all.sh runs them in its serial lane, labelled NAME_timing-ENGINE).
 
 Import it before reading the command line: the flag is taken out of sys.argv here, so a check reads
-its own arguments (the engine, a section) as it always did. A check counts a case with
-`parts.counts(timing)` (its `timing=True` argument) and skips a whole stretch of a run with
+its own arguments (the engine, a section) as it always did. A check counts a case with `parts.check`
+(a case of the timing part says `timing=True`) and skips a whole stretch of a run with
 `parts.part_has('logic')` or `parts.part_has('timing')`."""
 import sys
+
+import tally
 
 PARTS = ('all', 'logic', 'timing')
 
@@ -43,6 +45,12 @@ def part_has(kind):
 def counts(timing):
     """True when a case of the given kind is counted in the selected part."""
     return part_has('timing' if timing else 'logic')
+
+
+def check(name, cond, detail='', timing=False):
+    """tally.check for a case of the selected part; a case of the other part is left out."""
+    if counts(timing):
+        tally.check(name, cond, detail)
 
 
 def part_tag():

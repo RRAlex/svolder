@@ -1,30 +1,22 @@
 // SPDX-FileCopyrightText: 2026 the svolder authors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The configured devices as requests: the `device_config` family ([`DeviceConfigOp`]).
+//! The configured devices as requests: the `device_config` family ([`DeviceConfigOp`];
+//! docs/design/device-walk.md, "The configured devices").
 //!
-//! Placement rule: everything of this family lives here. [`Daemon`] routes
-//! `Request::DeviceConfig` to it in one line of `handle_from`; the web and MCP reach it through
-//! `Fleet::request` only.
+//! [`Daemon`] routes `Request::DeviceConfig` here; the web reaches it through `Fleet::request`.
+//! While the daemon runs it is the one writer of the `[[device]]` blocks and of `default_device`.
+//! Each write goes through [`Daemon::edit_then_reload`], so the actors follow the file. The answer
+//! is the configured devices as the daemon holds them after the write. A reload that outlasts the
+//! write's wait goes on after the answer, so a device just added may not be among `devices` yet.
 //!
-//! While the daemon runs it is the one writer of the `[[device]]` blocks and of
-//! `default_device`. Each write goes through [`Daemon::edit_then_reload`]: the core's writer
-//! edits the file the daemon reads, under the file's lock, and the daemon reloads it, so the
-//! actors follow the file. A changed passphrase or profile reaches the running actor on its
-//! link; a removed device has its actor stopped; a renamed one is stopped and started under its
-//! new name. The answer is the configured devices as the daemon holds them after the write. A
-//! reload that outlasts the write's wait goes on after the answer, so a device just added may
-//! not be among `devices` yet.
-//!
-//! Every answer also lists the profiles a device can be pinned to ([`offered_profiles`]). A
-//! write is judged against that same list, read the same way, so an editor never offers a
-//! profile a write refuses, and no write takes one the list leaves out.
+//! Every answer also lists the profiles a device can be pinned to ([`offered_profiles`]), the same
+//! list a write is judged against, so an editor never offers a profile a write refuses.
 //!
 //! An op names its device by configured name or by whole unit id, neither case-sensitive. The
 //! core's writer finds the device and writes it under the file's one lock
 //! ([`Config::patch_device`] and its siblings), against the file as it is then and not against
-//! the daemon's snapshot: a hand edit made since the last reload is neither lost nor needed to
-//! be reloaded first, and two writers at once, the CLI's among them, take turns. Every refusal
+//! the daemon's snapshot, so a hand edit made since the last reload is not lost. Every refusal
 //! reaches the socket through [`ConfigWriteError::answer`].
 //!
 //! A device's profile is also the scale its volume is read on, so the volume cap and the climb are

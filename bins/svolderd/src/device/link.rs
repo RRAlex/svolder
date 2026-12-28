@@ -11,8 +11,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use svolder_ble::adapters::{Better, better_for};
-use svolder_ble::{BleError, CodeVerdict, Session};
+use svolder_ble::{BleError, CodeVerdict, Heard, Session};
 use svolder_ipc::{Event, Response};
+use svolder_profiles::Pace;
 use svolder_proto::Message;
 use tokio::sync::oneshot;
 
@@ -71,6 +72,9 @@ pub(super) enum Woke {
     Command(Option<(Command, oneshot::Sender<Response>)>),
     /// A status arrived, or the link ended.
     Status(Option<Message>),
+    /// What is on its way on a device that takes its time has changed with no status to show it, a
+    /// climb with it, or a write that waits for its answer has waited long enough.
+    Moved,
     /// The device has said what a probe waits for, or has had its time to, or the link ended.
     Verdict(Result<CodeVerdict, BleError>),
 }
@@ -122,6 +126,12 @@ impl Actor {
                     let taken = self.session.as_ref().is_some_and(Session::code_accepted);
                     if locked(&self.info).refused || taken {
                         self.report_connected();
+                    }
+                    let burst: Vec<Message> =
+                        self.state_of().heard_since_stale().cloned().collect();
+                    // Whatever was written on the link before, this is where it left the device.
+                    for m in &burst {
+                        self.written.remove(&m.id);
                     }
                     self.record_state();
                     self.set_connected(true);
@@ -315,9 +325,17 @@ impl Actor {
         let up = tokio::time::Instant::now();
         loop {
             let unanswered = self.first_attempt.is_some();
+            let due = self.awaited_until();
             let woke = {
                 let Some(session) = self.session.as_mut() else {
                     return true;
+                };
+                let paced = self.profile.pace != Pace::default();
+                let climbs = async {
+                    if self.climb.changed().await.is_err() {
+                        // The writer is gone, and its climbs with it.
+                        std::future::pending::<()>().await;
+                    }
                 };
                 let heard = async {
                     match unanswered {
@@ -325,12 +343,20 @@ impl Actor {
                             let deadline = up + session.config().set_timeout;
                             Woke::Verdict(session.code_verdict(deadline).await)
                         }
-                        false => Woke::Status(session.recv().await),
+                        false => match session.listen().await {
+                            Heard::Status(m) => Woke::Status(Some(m)),
+                            Heard::Moved => Woke::Moved,
+                            Heard::Lost => Woke::Status(None),
+                        },
                     }
                 };
                 tokio::select! {
                     incoming = rx.recv() => Woke::Command(incoming),
                     heard = heard => heard,
+                    () = climbs, if paced => Woke::Moved,
+                    () = tokio::time::sleep_until(due.unwrap_or(up)), if due.is_some() => {
+                        Woke::Moved
+                    }
                 }
             };
             match woke {
@@ -353,12 +379,19 @@ impl Actor {
                 Woke::Status(Some(m)) => {
                     self.read_back(&m);
                     self.publish_status(&m);
+                    self.publish_turns();
+                    self.follow_pace();
                     // A refresh a wake owed may have shown the code works, and a refusal ends
                     // what an earlier answer showed.
                     self.judge_passphrase();
                     if self.release_after_refusal().await {
                         return true;
                     }
+                }
+                Woke::Moved => {
+                    self.refresh_feed();
+                    self.publish_turns();
+                    self.follow_pace();
                 }
                 Woke::Verdict(Ok(CodeVerdict::Silent)) => {
                     self.report_first(FirstAttempt::Failed { heard: true });

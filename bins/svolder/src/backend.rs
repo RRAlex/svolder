@@ -268,13 +268,7 @@ impl WriteError {
                 code,
                 message,
                 next,
-            } => Failure {
-                code: *code,
-                what: message.clone(),
-                next: (*next).to_string(),
-                reason: None,
-                adapter_hint: None,
-            },
+            } => Failure::new(*code, message, *next),
         }
     }
 }
@@ -472,16 +466,14 @@ impl Backend {
         let chosen = match (selector, infos.as_slice()) {
             (Some(selector), _) => Some(remote::resolve(&infos, selector).ok_or_else(|| {
                 let names: Vec<&str> = infos.iter().map(|i| i.name.as_str()).collect();
-                Failure {
-                    code: Kind::NothingInRange.code(),
-                    what: format!(
+                Failure::new(
+                    Kind::NothingInRange.code(),
+                    format!(
                         "no device named {selector:?} (the daemon has: {})",
                         names.join(", ")
                     ),
-                    next: "`svolder devices` lists them".to_string(),
-                    reason: None,
-                    adapter_hint: None,
-                }
+                    "`svolder devices` lists them",
+                )
             })?),
             (None, []) => None,
             (None, [only]) => Some(only.clone()),

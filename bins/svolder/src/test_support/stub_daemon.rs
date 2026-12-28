@@ -14,7 +14,7 @@ use futures::{StreamExt, stream};
 use svolder_ipc::host::HostView;
 use svolder_ipc::{
     CODE_LINK, CODE_NOT_FOUND, CODE_USAGE, Client, DeviceInfo, Event, Handler, LinkChange, Request,
-    Response, ValueObject, serve,
+    Response, ValueObject, VersionInfo, serve,
 };
 use tokio::sync::broadcast;
 
@@ -468,12 +468,11 @@ impl Handler for StubDaemon {
                     web_token,
                 } = self.says.lock().expect("the status").clone();
                 let (adapter, adapter_pinned) = self.adapter.lock().expect("the adapter").clone();
-                Response::Version {
+                Response::Version(VersionInfo {
                     version: self.version.lock().expect("the version").clone(),
                     mqtt,
                     mcp,
                     config,
-                    log: None,
                     mcp_token: token,
                     web,
                     web_token,
@@ -486,8 +485,8 @@ impl Handler for StubDaemon {
                         .load(std::sync::atomic::Ordering::SeqCst),
                     adapter,
                     adapter_pinned,
-                    activity: None,
-                }
+                    ..VersionInfo::default()
+                })
             }
             Request::WebLinkOpen { code } => {
                 self.link_open_asks
@@ -917,7 +916,6 @@ impl StubDaemon {
 /// One device the stub daemon holds, as it describes it.
 fn device_info(name: &str, unit: &str) -> DeviceInfo {
     DeviceInfo {
-        signal: None,
         name: name.into(),
         unit: unit.into(),
         product_id: 2,
@@ -925,14 +923,7 @@ fn device_info(name: &str, unit: &str) -> DeviceInfo {
         firmware: 3,
         profile: "gungnir2-v2".into(),
         connected: true,
-        stale: false,
-        retry_in_secs: None,
-        passphrase_note: None,
-        refused: false,
-        recalled: None,
-        key_readings: Vec::new(),
-        adapter_hint: None,
-        unreachable: None,
+        ..DeviceInfo::default()
     }
 }
 
@@ -941,6 +932,7 @@ pub(crate) fn mute(display: &str) -> ValueObject {
     ValueObject {
         heard_at_ms: None,
         kept: false,
+        on_way: None,
         id: "5".into(),
         key: Some("mute".into()),
         label: "Mute".into(),

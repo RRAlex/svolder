@@ -164,7 +164,7 @@ reads.
 ## Fakes
 
 The fakes of host audio at large live here for want of room in [host-audio.md](host-audio.md):
-`crates/svolder-host/src/fake.rs` holds a stand-in for each source that answers from what a test
+`crates/svolder-host/src/fake.rs` and `fake/` hold a stand-in for each source that answers from what a test
 gave it and records what it was asked; a clone shares its original's state, so a test keeps one and
 hands the other to the code under test. This is what lets the TUI's buffer tests cover every state,
 including each part missing. `FakePlayers::answering` makes the players answer a press as a real

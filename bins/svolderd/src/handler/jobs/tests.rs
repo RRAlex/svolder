@@ -15,6 +15,20 @@ use super::*;
 
 const BOUND: Duration = Duration::from_secs(5);
 
+impl JobCtx {
+    /// Run `work` on a blocking thread, handing it the ask to stop to look at between its steps.
+    /// Dropping the future leaves the thread running to its next look.
+    pub(in crate::handler) async fn blocking<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&CancellationToken) -> T + Send + 'static,
+    ) -> Result<T, JobError> {
+        let stop = self.stop.clone();
+        tokio::task::spawn_blocking(move || work(&stop))
+            .await
+            .map_err(|_| JobError::failed("the job's work stopped unexpectedly", Reason::Internal))
+    }
+}
+
 fn progress(n: u64) -> JobState {
     JobState::Progress {
         payload: serde_json::json!(n),
@@ -156,7 +170,7 @@ async fn blocking_work_stops_at_its_next_step() {
     let id = jobs
         .start("test", |job| async move {
             job.blocking(move |stop| {
-                while !stop.load(Ordering::SeqCst) {
+                while !stop.is_cancelled() {
                     counted.fetch_add(1, Ordering::SeqCst);
                     std::thread::sleep(Duration::from_millis(2));
                 }

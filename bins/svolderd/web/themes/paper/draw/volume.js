@@ -13,7 +13,7 @@ import {
   NARROW_PX, fractionOf, labelGap, marks, percentVolume, ticks, zones,
 } from '../ruler.js';
 import { WORDS } from '../words.js';
-import { esc } from './esc.js';
+import { esc } from '../../../core/html.js';
 import { onComputer, viewerQuiet } from './side.js';
 import { word } from './word.js';
 

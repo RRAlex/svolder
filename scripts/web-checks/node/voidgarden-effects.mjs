@@ -4,7 +4,7 @@
 // CUTS; vj/categories.js `veil`; layers/veil-kinds.js, layers/veil.js, tsl/veil.js; debug.js's `hit:` `moment:` `shot:`
 // and `veil:` words): the new names are registered once with a spec; a hit with no body still picks, costs its slot and
 // draws nothing; the surprise sim keeps 0.43.0's rates with the names in the pools and the fresh-first memory spreads
-// them; Still and reduced motion fire none of the new hits, moments, shots or cuts (one case for each category); the veil
+// them; Still fires none of the new hits, moments, shots or cuts (one case for each category); the veil
 // pick is pure, seeded, one in three sections, one at a time and held; the veil layer makes the next section's pass ahead,
 // draws it once at no strength so the first frame it shows builds nothing, adopts it at the swap, frees what it does not
 // use and never the one on show; a still shows the veil of its seed twice the same whatever the VJ does; the composite has no
@@ -150,7 +150,7 @@ function session(seed, seconds, motionName = 'full', { force = null, rate = 20 }
     if (cat === 'hit') out.picks.push({ t: ms / 1000, kind: item, pending: feed.director.state.pending, part: feed.vj.V.part });
     return see(cat, item, ms);
   };
-  const level = levelOf(motionName, false);
+  const level = levelOf(motionName);
   feed.director.state.seed = 12.34 + seed;
   const out = {
     hits: [], picks: [], moments: [], sections: 0, rares: 0, heldBy: [], maxHeld: 0, seconds,
@@ -404,15 +404,13 @@ await ok('veil_sections_are_a_third_of_the_sections_a_session_has', async () => 
   assert.ok(total > 50 && Math.abs(shown / total - 1 / 3) < 0.1, `${shown} of ${total} sections`);
 });
 
-// ---------------------------------------------------------------- Still and reduced motion, one case for each category
+// ---------------------------------------------------------------- Still, one case for each category
 
-await ok('hits_at_still_and_reduced_motion_none_fire_and_calm_shows_no_jerky_one', async () => {
+await ok('hits_at_still_none_fire_and_calm_shows_no_jerky_one', async () => {
   const still = session(FROM + 1, 1500, 'still');
   assert.equal(still.hits.length, 0, 'no hit at Still');
   const forced = session(FROM + 1, 600, 'still', { force: { hit: 'blinders' } });
   assert.equal(forced.hits.length, 0, 'a forced word fires none at Still');
-  const reduced = levelOf('full', true);
-  assert.equal(reduced, 0, 'reduced motion is level 0');
   const calm = session(FROM + 1, 1800, 'calm');
   assert.ok(calm.hits.length > 3, `Calm picks hits (${calm.hits.length})`);
   for (const h of calm.hits) assert.ok(!state.JERKY.includes(h.kind), `${h.kind}: no jerky hit at Calm`);

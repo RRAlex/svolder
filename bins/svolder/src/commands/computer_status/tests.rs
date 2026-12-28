@@ -10,7 +10,7 @@ use svolder_ipc::host::{HostView, HostVolume, PlayingView};
 
 use super::*;
 use crate::test_support::stub_daemon::stub_daemon;
-use crate::test_support::{install_script, temp_dir};
+use crate::test_support::{globals, install_script, temp_dir};
 
 /// One stream playing into the default sink, and an idle Firefox stream.
 const ONE_STREAM: &str = "one-stream.json";
@@ -38,16 +38,6 @@ fn route_of() -> RouteFacts {
     let mut facts = route_in(ONE_STREAM, "");
     facts.player_match = PlayerMatch::Assumed;
     facts
-}
-
-fn globals<'a>(transport: &'a str, socket: Option<&'a str>) -> Globals<'a> {
-    Globals {
-        transport,
-        adapter: None,
-        socket,
-        device: None,
-        verbose: false,
-    }
 }
 
 /// The report of a daemon showing `view`, with a `pw-dump` of its own that would fail.

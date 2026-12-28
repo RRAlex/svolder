@@ -361,3 +361,45 @@ async fn a_config_with_the_node_pays_the_reserve_in_its_preamp_and_one_without_p
         "{plain} with the node's reserve is {want}, not {with_node}"
     );
 }
+
+#[tokio::test]
+async fn a_remove_clears_every_stage_that_was_on_or_loaded_and_keeps_the_settings() {
+    use crate::eq::crossfeed::{CrossfeedSettings, Model};
+    let f = Fixture::new();
+    let host = f.host(Manager::Process);
+    let crossfeed = CrossfeedSettings::for_model(Model::MidSide);
+    let mut asked = with_tube("All");
+    asked.flat = true;
+    asked.crossfeed = Some(crossfeed.clone());
+    asked.speakers = Some(SpeakersConf {
+        id: "set".to_string(),
+        wav: PathBuf::from("/state/svolder/speakers/set/set.wav"),
+        on: true,
+    });
+    host.apply(asked).await.unwrap();
+    // The stages switched on live, as the controller records them.
+    let mut state = host.state().unwrap();
+    state.crossfeed_on = true;
+    state.speakers_on = true;
+    state.tube = Some(TubeSettings::default());
+    state.tube_on = true;
+    assert!(state.flat && state.tube_loaded);
+    assert!(state.crossfeed_loaded.is_some() && state.speakers_loaded.is_some());
+    state
+        .save(&f.dir.join("state/svolder/host-eq.toml"))
+        .unwrap();
+
+    host.remove().await.unwrap();
+    let state = host.state().unwrap();
+    assert!(!state.on, "on");
+    assert!(!state.flat, "flat");
+    assert!(!state.crossfeed_on, "crossfeed_on");
+    assert!(!state.speakers_on, "speakers_on");
+    assert!(!state.tube_on, "tube_on");
+    assert!(!state.tube_loaded, "tube_loaded");
+    assert_eq!(state.crossfeed_loaded, None);
+    assert_eq!(state.speakers_loaded, None);
+    assert_eq!(state.crossfeed, Some(crossfeed));
+    assert_eq!(state.speakers.as_deref(), Some("set"));
+    assert_eq!(state.tube, Some(TubeSettings::default()));
+}

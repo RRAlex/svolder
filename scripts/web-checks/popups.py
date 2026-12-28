@@ -147,6 +147,7 @@ The per-popup hook: an entry of `POPUPS`, `name: { ... }` with
   extra    a function `(b, d, tag, theme)` for what only this popup has, or None: `b` is the
            browser with the popup open at 1280 px, `d` the daemon (so it can load another page of
            it, a guest's)
+WEB_CHECK_THEMES and WEB_CHECK_POPUPS (comma lists) narrow a run.
 Usage: python3 popups.py chromium|firefox"""
 import json
 import os
@@ -156,6 +157,7 @@ import time
 import common
 import modal
 from modal import AT, BODY, ENTRY, HOOK, INERT, POSTS, STATE, THEMES, check, load, poll
+from tally import done
 # Chromium keeps 250 resource entries: a theme that loads more fills them before a popup's own files are asked for, and
 # the count of requests under the popup's folder would read 0 for ever
 HOOK = 'performance.setResourceTimingBufferSize(5000); ' + HOOK
@@ -1110,6 +1112,29 @@ def rects(b, name):
     return b.page(RECTS % (el(name), el(name), el(name)))
 
 
+def tab(b, which):
+    """A real click on a tab of the Sound popup."""
+    b.click(*centre(b, f'#popup-sound-tab-{which}'))
+    time.sleep(0.4)
+
+
+def page_of(b):
+    return b.page('__core.router.state().page')
+
+
+def geometry(b, tag, state, before, expr, name='geometry_at_1280_and_390_per_tab'):
+    """The Sound popup fits the window and the page behind stays put: `expr` is the check's own reading,
+    `before` the one from before the popup was opened."""
+    b.page(BODY)
+    r = rects(b, 'sound')
+    g = b.page(expr)
+    check(f'{name} {tag}: {state}: nothing scrolls sideways, the bar and the page '
+          'are inside the window', r['over'] == [0, 0] and g['bar'] and g['body'], [r['over'], g['bar'], g['body']])
+    check(f'{name} {tag}: {state}: the page behind is where it was',
+          g['button'] == before['button'] and g['scroll'] == before['scroll'], [before['button'], g['button']])
+    return g
+
+
 def dragged(b, name, hook, tag):
     """A press in the name form's field let go on the veil, then a click on the veil."""
     tag = f'a_drag_that_ends_on_the_veil_keeps_the_popup {tag}'
@@ -1447,8 +1472,7 @@ def main():
                       len(scrolls) > 0, scrolls)
     finally:
         d.stop()
-    print(f'popups.py: {modal.passed} passed, {len(modal.fails)} failed')
-    sys.exit(1 if modal.fails else 0)
+    done('popups.py', timed=False)
 
 
 if __name__ == '__main__':

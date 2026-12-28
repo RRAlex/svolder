@@ -2,29 +2,25 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The computer's own controls, served beside its player: the default sink's volume and mute,
-//! and the computer EQ's points, kept once for every front end.
+//! and the computer EQ's points, kept once for every front end (docs/design/host-control.md).
 //!
-//! - The EQ is one [`EqControl`] behind an async lock. A task ticks it every 50 ms (the period
-//!   its coalescing counts in) and has it read its state file again about once a second. Readers
-//!   never take that lock: the view they get is the controller's own watch channel
-//!   ([`EqControl::watcher`]), because a tick can sit inside a `pw-dump` or a `pw-cli` write.
-//! - What goes into the host view is that watch channel thinned to at most [`VIEW_EVERY`]
-//!   apart, with the last value always delivered: ten updates a second to a watcher, however
-//!   fast a drag moves.
+//! - The EQ is one [`EqControl`] behind an async lock, which a task ticks every 50 ms. Readers
+//!   never take that lock, because a tick can sit inside a `pw-dump` or a `pw-cli` write: the view
+//!   they get is the controller's own watch channel ([`EqControl::watcher`]), thinned for the host
+//!   view to at most one update each [`VIEW_EVERY`], with the last value always delivered.
 //! - The volume is read every [`VOLUME_EVERY`] while someone watches, once after a write and once
-//!   for a one-shot `host` request; with nobody watching nothing is read.
+//!   for a one-shot `host` request; with nobody watching nothing is read. Its writes are coalesced
+//!   to the newest value, at most [`VOLUME_WRITE_EVERY`] apart, and the last value is always
+//!   written.
 //! - Nothing here writes to the computer's audio unless a request asks it to. Starting the
 //!   service writes nothing; only a daemon in a container applies the chain again, at each
 //!   start of the computer side (the daemon's start, or the host coming back on after a reload),
 //!   when the saved state says it was on ([`Computer::start`]); one that fails is tried again
 //!   after 1, 2, 4 and then every 8 s. The view says on with no chain only while a try is still to
-//!   come. The one exception is the crossfeed: a state that says it plays was left by a
-//!   run that did not stop, so the start takes the stage out (or removes a chain that ran for it
+//!   come. The one exception is the crossfeed, which never stays on across a restart: the start
+//!   takes a stage out that a run which did not stop left on (or removes a chain that ran for it
 //!   alone), and a stop or a reload that ends the computer side does the same
-//!   ([`Computer::shutdown`]): crossfeed never stays on across a restart. The virtual speakers
-//!   follow the same rule.
-//! - Volume writes are coalesced to the newest value, at most [`VOLUME_WRITE_EVERY`] apart, and
-//!   the last value is always written. The volume is 0 to 100 on the wire.
+//!   ([`Computer::shutdown`]). The virtual speakers follow the same rule.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -701,9 +697,6 @@ fn flattened_note(why: String, devices: &[String], name: &str) -> String {
     }
 }
 
-#[cfg(test)]
-mod tests;
-
 /// Say in the log, once for each read of the file, the `[tube]` keys the settings ignore, naming
 /// the file read (the state file, or the settings file when there is no state file).
 fn log_unknown_tube_keys(control: &mut EqControl) {
@@ -720,3 +713,6 @@ fn log_unknown_tube_keys(control: &mut EqControl) {
         ));
     }
 }
+
+#[cfg(test)]
+mod tests;

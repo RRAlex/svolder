@@ -11,12 +11,13 @@ measurement's correction, fits it to a tone control and saves it as a preset; ev
 
 ## The crates
 
-`svolder-autoeq` has two halves. `index` parses the index text, searches it and holds the words
+`svolder-autoeq` has three modules. `index` parses the index text, searches it and holds the words
 and rules both sides share: `Entry::group_key` (the name as lowercase letters and digits; equal
 keys are one headphone, whoever measured it), `Entry::measurement` (`source · form[ · rig]`),
 `Entry::origin` and `Refresh::of` / `Refresh::is_stale` (when the index is fetched again). It has no
 network dependency. `client` (ureq, rustls) is behind the feature `net`, off by default;
-`svolderd` enables it. `make network-check` fails while `cargo tree -p svolder -e normal -i ureq`
+`svolderd` enables it. `http`, behind `net` too, is the agent `client` and the virtual speakers' download
+client both ask with. `make network-check` fails while `cargo tree -p svolder -e normal -i ureq`
 or `-i rustls` prints anything: the `svolder` binary must not link an HTTP client, since only the
 daemon reaches the internet. Tests that need a repository use the feature `test-server`
 (`svolder_autoeq::test_server`, a loopback server on a port the system picks); no test reaches a
@@ -88,20 +89,22 @@ once and hands the `Client` to the daemon (`Daemon::with_autoeq`); a daemon give
 
 ## The CLI and the TUI
 
-`bins/svolder/src/autoeq.rs` is the one place a front end sends the ops: `search`, `import` and
-`upload`, each over a connection of its own, each ending in the daemon's answer or a `Refused`
-(its words and its reason). `import` starts the job, opens the follow stream and waits for the
-job's end by its id (the stream tells each job's last state first, so a job that ended before the
-stream opened is read all the same); a call dropped while its job runs cancels the job. A daemon
-from before the feature answers the request as an unknown one, which reads as "restart it".
+`bins/svolder/src/autoeq.rs` is the one place a front end sends the ops: `search` and `import`, each
+over a connection of its own, each ending in the daemon's answer or a `Refused` (its words and its
+reason). `import` runs a job, and the job's steps are in `bins/svolder/src/daemon_job.rs`, shared
+with the virtual speakers' sets: start the job, open the follow stream and wait for the job's end by
+its id (the stream tells each job's last state first, so a job that ended before the stream opened
+is read all the same); a call dropped while its job runs cancels the job. A daemon from before the
+feature answers the request as an unknown one, which reads as "restart it".
 
 `svolder` links no HTTP client (`make network-check`), so with no daemon there is no AutoEq: the
 CLI's `eq search` and `eq import --autoeq` say AutoEq needs `svolderd` and name `svolder daemon
 restart`, and so do they under `--transport ble` and `fake`, which open none. The CLI asks for the
-`autoeq` feature as `device_crud` callers do (`reach::daemon_runs`). `eq import FILE` goes through
-`upload` while a daemon runs, so the daemon stays the one writer, and writes the file itself with
-none. The CLI's `import --autoeq` names the computer as the side: the preset goes to the library,
-which no side owns, and the side only bounds a correction to 16 filters.
+`autoeq` feature as `device_crud` callers do (`reach::daemon_runs`). `eq import FILE` reads the file
+itself and saves the preset as `eq save` does: through the daemon's `preset_write` while one runs,
+so the daemon stays the one writer, and into the configuration file itself with none. The CLI's
+`import --autoeq` names the computer as the side: the preset goes to the library, which no side
+owns, and the side only bounds a correction to 16 filters.
 
 The TUI's search box (`tui/boxes/presets/search.rs`) holds no index. Each change of its query is
 a numbered `Ask`; the loop waits 200 ms for the typing to pause (`Jobs::due`, one `select!` arm)

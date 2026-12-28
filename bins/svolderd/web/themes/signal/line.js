@@ -16,7 +16,7 @@
 // drive comes before it. The ring the applied AutoEq preset names ends the line when no
 // headphones are declared after the device.
 
-import { heldCard } from './draw/card.js';
+import { heldCard } from '../../core/page-mood.js';
 import { volumeWords } from './slim.js';
 import {
   AUTOEQ, CHANGES, COMPUTER, COMPUTER_NAME, COMPUTER_SERVER, CONTROLS_BELOW, STATES, KIND_WORDS, NO_DAC, AS_SENT,

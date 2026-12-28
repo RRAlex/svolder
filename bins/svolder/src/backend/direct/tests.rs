@@ -5,6 +5,7 @@ use svolder_ble::SessionConfig;
 
 use super::test_support::*;
 use super::*;
+use crate::test_support::globals;
 use svolder_ipc::{CODE_LINK, CODE_TIMEOUT};
 
 /// The `passphrase` verb's own path over the fake device, and what the setter it ends
@@ -120,11 +121,8 @@ async fn a_session_opened_on_a_held_advertisement_stamps_no_signal() {
     let unit: UnitId = "0102030405060708".parse().expect("a valid unit id");
     let passphrase = Passphrase::from_digits([1, 2, 3, 4]).expect("four digits");
     let g = Globals {
-        transport: "fake",
-        adapter: None,
-        socket: None,
         device: Some("01020304"),
-        verbose: false,
+        ..globals("fake", None)
     };
     let config = Config::default();
     let mut signals = Vec::new();
@@ -491,6 +489,16 @@ async fn judged_backend(
         true => Registry::generic(0),
         false => registry.get("gungnir2-v2").expect("a profile").clone(),
     };
+    backend_of(entry, shown, profile).await
+}
+
+/// The same on a device of `profile`.
+async fn backend_of(
+    entry: &str,
+    shown: Option<&str>,
+    profile: Profile,
+) -> (DirectBackend, Arc<FakeGate>) {
+    let registry = Registry::builtin().expect("the built-in profiles load");
     let unit: UnitId = "0102030405060708".parse().expect("a valid unit id");
     let device = Passphrase::from_digits([1, 2, 3, 4]).expect("four digits");
     let gate = Arc::new(FakeGate::new(&profile, unit, device));
@@ -920,6 +928,85 @@ async fn two_quick_steps_on_a_direct_session_move_two_steps() {
             volume.push(gate.volume().expect("a volume"));
         }
         assert_eq!(volume, expected, "deaf {deaf}");
+    }
+}
+
+/// The volume's function on a Kara.
+const KARA_VOLUME: FunctionId = FunctionId::one(6);
+
+/// A backend on a Kara that walks its volume, which stands at `raw`, at some tenth of a real one's
+/// times.
+async fn walking(raw: u8) -> (DirectBackend, Arc<FakeGate>) {
+    let registry = Registry::builtin().expect("the built-in profiles load");
+    let mut profile = registry.get("kara").expect("a profile").clone();
+    profile.pace.write_settle_ms = 20;
+    profile.pace.walk_step_ms = 20;
+    let (mut backend, gate) = backend_of("1234", None, profile).await;
+    gate.set_raw(KARA_VOLUME, Value::U8(raw));
+    gate.push(&[Message::status(KARA_VOLUME, Value::U8(raw))]);
+    updates(&mut backend, 100).await;
+    (backend, gate)
+}
+
+/// On a device that walks its volume a waited level is answered as on its way, with where it is and
+/// where it ends, and presses in the middle of the walk go on from there.
+#[tokio::test]
+async fn a_level_on_its_way_is_answered_as_one_and_stepped_from() {
+    let (mut backend, gate) = walking(30).await;
+    let said = backend.set("volume", "50", 1, false).await;
+    let said = said.expect("an answer").expect("a reading");
+    assert_eq!(said.ends_at(), Some(50), "{said:?}");
+    assert!(said.raw.as_i64().is_some_and(|raw| raw < 40), "{said:?}");
+    for _ in 0..3 {
+        let up = backend.set("volume", "up", 1, true).await;
+        up.expect("a write that waits for nothing");
+    }
+    updates(&mut backend, 1500).await;
+    assert_eq!(gate.stands(KARA_VOLUME), Some(53));
+}
+
+/// A press down in the middle of a long way up ends it where the volume is; right after two up it takes
+/// one of them back.
+#[tokio::test]
+async fn a_press_down_ends_a_long_way_up_and_takes_a_quick_press_back() {
+    for _ in 0..5 {
+        let (mut backend, gate) = walking(30).await;
+        let set = backend.set("volume", "80", 1, true).await;
+        set.expect("a write that waits for nothing");
+        updates(&mut backend, 300).await;
+        let reads = gate.stands(KARA_VOLUME).expect("a level");
+        assert!((33..70).contains(&reads), "{reads}");
+        let down = backend.set("volume", "down", 1, true).await;
+        down.expect("a write that waits for nothing");
+        updates(&mut backend, 1500).await;
+        let ends = gate.stands(KARA_VOLUME).expect("a level");
+        assert!(
+            (reads - 2..=reads + 1).contains(&ends),
+            "{ends} from {reads}"
+        );
+    }
+    let (mut backend, gate) = walking(30).await;
+    for way in ["up", "up", "down"] {
+        let press = backend.set("volume", way, 1, true).await;
+        press.expect("a write that waits for nothing");
+        updates(&mut backend, 10).await;
+    }
+    updates(&mut backend, 1500).await;
+    assert_eq!(gate.stands(KARA_VOLUME), Some(31));
+}
+
+/// A step of the terminal's bar below where the walk ends is no raise, wherever the volume is by then,
+/// and one above it is only from there.
+#[tokio::test]
+async fn a_bars_step_in_a_walk_is_judged_from_where_it_ends() {
+    for (raw, from, ends) in [(45, 32, 45), (60, 50, 60), (60, 32, 50)] {
+        let (mut backend, gate) = walking(30).await;
+        let set = backend.set("volume", "50", 1, false).await;
+        set.expect("an answer");
+        let step = backend.set_from("volume", raw, from).await;
+        step.expect("an answer");
+        updates(&mut backend, 1500).await;
+        assert_eq!(gate.stands(KARA_VOLUME), Some(ends), "{raw} from {from}");
     }
 }
 
@@ -1503,13 +1590,7 @@ async fn open_over_a_given_transport_connects_or_only_holds_it() {
     let profile = registry.get("gungnir2-v2").expect("a built-in profile");
     let unit: UnitId = "0102030405060708".parse().expect("a valid unit id");
     let passphrase = Passphrase::from_digits([1, 2, 3, 4]).expect("four digits");
-    let g = Globals {
-        transport: "fake",
-        adapter: None,
-        socket: None,
-        device: None,
-        verbose: false,
-    };
+    let g = globals("fake", None);
     let config = Config::default();
 
     let transport: Arc<dyn Transport> = Arc::new(svolder_ble::FakeTransport::from_profile(
@@ -1630,31 +1711,13 @@ async fn a_direct_session_hears_the_firmware_versions_it_asked_for() {
 async fn a_control_on_the_passphrase_function_is_refused_by_the_direct_send() {
     let registry = Registry::builtin().expect("the built-in profiles load");
     let mut profile = registry.get("gungnir2-v2").expect("a profile").clone();
-    profile.controls.push(svolder_profiles::Control {
-        id: PASSPHRASE,
-        key: "danger".into(),
-        label: "Danger".into(),
-        kind: svolder_profiles::ControlKind::Select,
-        value_type: ValueType::U8,
-        values: Vec::new(),
-        range: None,
-        center: None,
-        unit: None,
-        convert: None,
-        channel: None,
-        floor: None,
-        tick: None,
-        log_scale: None,
-        advice: None,
-        only_while: None,
-        auto_off: false,
-        output_gain: false,
-        mutes_output: false,
-        powers_output: false,
-        asks_on_change: false,
-        key_reading: false,
-        reads: Vec::new(),
-    });
+    profile.controls.push(svolder_profiles::Control::new(
+        PASSPHRASE,
+        "danger",
+        "Danger",
+        svolder_profiles::ControlKind::Select,
+        ValueType::U8,
+    ));
     let (mut backend, _gate) = fake_backend_over(profile, Duration::from_secs(5)).await;
     let refused = backend
         .set("danger", "1", 1, false)
@@ -1896,11 +1959,8 @@ impl Transport for NeverUp {
 #[tokio::test]
 async fn open_over_points_a_connect_deadline_at_the_adapter_that_hears_the_device() {
     let g = Globals {
-        transport: "ble",
-        adapter: None,
-        socket: None,
         device: Some("BF3"),
-        verbose: false,
+        ..globals("ble", None)
     };
     let mut config = Config::default();
     config.devices.push(bf3());

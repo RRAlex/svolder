@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 the svolder authors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use svolder_ble::{Advertisement, FakeTransport};
+use svolder_ble::{Advertisement, BleError, FakeTransport};
 use svolder_ipc::{DeviceConfigOp, DeviceInfo};
 use svolder_profiles::Registry;
 use svolder_proto::{Passphrase, UnitId};
@@ -10,6 +10,7 @@ use super::devices::device_info_line;
 use super::eq::{partial_failure_line, write_count};
 use super::select::ambiguous;
 use super::*;
+use crate::test_support::globals;
 
 /// One advertisement, as a fake device on `unit` broadcasts it.
 fn advert(unit: &str) -> Advertisement {
@@ -61,7 +62,6 @@ fn the_candidates_a_bare_selector_leaves_are_named_on_one_line() {
 #[test]
 fn a_listed_device_says_when_the_daemon_tries_it_again() {
     let mut info = DeviceInfo {
-        signal: None,
         name: "dac".into(),
         unit: "0102030405060708".into(),
         product_id: 2,
@@ -69,14 +69,7 @@ fn a_listed_device_says_when_the_daemon_tries_it_again() {
         firmware: 3,
         profile: "gungnir2-v2".into(),
         connected: true,
-        stale: false,
-        retry_in_secs: None,
-        passphrase_note: None,
-        refused: false,
-        recalled: None,
-        key_readings: Vec::new(),
-        adapter_hint: None,
-        unreachable: None,
+        ..DeviceInfo::default()
     };
     let now_ms = Some(1_700_000_300_000);
     assert_eq!(
@@ -132,14 +125,7 @@ fn a_listed_device_says_its_signal() {
         firmware: 3,
         profile: "gungnir2-v2".into(),
         connected: true,
-        stale: false,
-        retry_in_secs: None,
-        passphrase_note: None,
-        refused: false,
-        recalled: None,
-        key_readings: Vec::new(),
-        adapter_hint: None,
-        unreachable: None,
+        ..DeviceInfo::default()
     };
     assert_eq!(
         device_info_line(&info, Some(1_700_000_180_000)),
@@ -214,27 +200,20 @@ async fn a_preset_verb_reloads_only_a_daemon_reading_its_file() {
     let config = Config::load_from(&path).expect("an empty file loads");
     let daemon = stub_daemon().await;
     let socket = daemon.socket.display().to_string();
-    let globals = |transport| Globals {
-        transport,
-        adapter: None,
-        socket: Some(&socket),
-        device: None,
-        verbose: false,
-    };
 
     daemon.says(None, path.to_str());
-    reload_daemon_for_presets(&globals("auto"), &config, &path).await;
+    reload_daemon_for_presets(&globals("auto", Some(&socket)), &config, &path).await;
     assert_eq!(daemon.reloads(), 1, "a daemon reading the file");
-    reload_daemon_for_presets(&globals("fake"), &config, &path).await;
-    reload_daemon_for_presets(&globals("ble"), &config, &path).await;
+    reload_daemon_for_presets(&globals("fake", Some(&socket)), &config, &path).await;
+    reload_daemon_for_presets(&globals("ble", Some(&socket)), &config, &path).await;
     assert_eq!(
         daemon.reloads(),
         3,
         "a direct transport still has a daemon to tell"
     );
     daemon.says(None, Some("/elsewhere/config.toml"));
-    reload_daemon_for_presets(&globals("auto"), &config, &path).await;
-    reload_daemon_for_presets(&globals("fake"), &config, &path).await;
+    reload_daemon_for_presets(&globals("auto", Some(&socket)), &config, &path).await;
+    reload_daemon_for_presets(&globals("fake", Some(&socket)), &config, &path).await;
     assert_eq!(daemon.reloads(), 3, "a daemon reading another file");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -266,13 +245,7 @@ async fn the_device_verbs_write_through_a_daemon_that_runs_and_never_behind_it()
     let config = Config::default();
     let daemon = stub_daemon().await;
     let socket = daemon.socket.display().to_string();
-    let g = Globals {
-        transport: "auto",
-        adapter: None,
-        socket: Some(&socket),
-        device: None,
-        verbose: false,
-    };
+    let g = globals("auto", Some(&socket));
     let remove = || DeviceConfigOp::Remove {
         device: "dac".into(),
     };
@@ -328,13 +301,7 @@ async fn the_autoeq_verbs_ask_a_daemon_that_has_the_feature() {
     let config = Config::default();
     let daemon = stub_daemon().await;
     let socket = daemon.socket.display().to_string();
-    let g = Globals {
-        transport: "auto",
-        adapter: None,
-        socket: Some(&socket),
-        device: None,
-        verbose: false,
-    };
+    let g = globals("auto", Some(&socket));
 
     let failure = autoeq::daemon(&g, &config, "search AutoEq")
         .await
@@ -402,13 +369,13 @@ fn an_interrupted_autoeq_import_exits_130() {
         interrupted: true,
         connection: None,
     };
-    let code = autoeq::refusal_exit(&refused, false);
+    let code = autoeq::refusal_exit(&refused, false).report();
     assert_eq!(format!("{code:?}"), format!("{:?}", ExitCode::from(130)));
     let other = crate::autoeq::Refused {
         interrupted: false,
         ..refused
     };
-    let code = autoeq::refusal_exit(&other, false);
+    let code = autoeq::refusal_exit(&other, false).report();
     assert_eq!(format!("{code:?}"), format!("{:?}", ExitCode::from(1)));
 }
 
@@ -435,16 +402,6 @@ mod preset_verbs {
     use crate::test_support::stub_daemon::stub_daemon;
     use std::path::PathBuf;
     use svolder_ipc::{PresetOp, Reason, Response};
-
-    fn globals(socket: &str) -> Globals<'_> {
-        Globals {
-            transport: "auto",
-            adapter: None,
-            socket: Some(socket),
-            device: None,
-            verbose: false,
-        }
-    }
 
     /// A config file of this test's own, in a folder removed when the returned guard drops.
     fn scratch(tag: &str) -> (crate::test_support::TempDir, PathBuf) {
@@ -493,15 +450,16 @@ mod preset_verbs {
         daemon.applies_preset_ops_to(&path);
         daemon.says(None, path.to_str());
         let socket = daemon.socket.display().to_string();
+        let g = globals("auto", Some(&socket));
         let config = Config::default();
-        write_preset(&globals(&socket), &config, &path, save("one"))
+        write_preset(&g, &config, &path, save("one"))
             .await
             .expect("the daemon writes");
         let rename = PresetOp::Rename {
             from: "one".into(),
             to: "two".into(),
         };
-        write_preset(&globals(&socket), &config, &path, rename)
+        write_preset(&g, &config, &path, rename)
             .await
             .expect("the daemon renames");
         assert_eq!(names(&path), ["two"]);
@@ -516,12 +474,13 @@ mod preset_verbs {
         daemon.applies_preset_ops_to(&path);
         daemon.says(None, path.to_str());
         let socket = daemon.socket.display().to_string();
+        let g = globals("auto", Some(&socket));
         let imported = Imported {
             origin: None,
             correction: preset("x").source.expect("a source").correction,
         };
         let code = super::presets::import_and_report(
-            &globals(&socket),
+            &g,
             &Config::default(),
             &path,
             "one",
@@ -529,7 +488,8 @@ mod preset_verbs {
             0,
             false,
         )
-        .await;
+        .await
+        .unwrap_or_else(Failure::report);
         assert_eq!(code, std::process::ExitCode::SUCCESS);
         assert_eq!(names(&path), ["one"]);
         assert_eq!(daemon.preset_ops().len(), 1, "the daemon made the write");
@@ -542,7 +502,8 @@ mod preset_verbs {
         daemon.applies_preset_ops_to(&path);
         daemon.says(None, Some("/elsewhere/config.toml"));
         let socket = daemon.socket.display().to_string();
-        write_preset(&globals(&socket), &Config::default(), &path, save("one"))
+        let g = globals("auto", Some(&socket));
+        write_preset(&g, &Config::default(), &path, save("one"))
             .await
             .expect("the file is written in process");
         assert_eq!(names(&path), ["one"]);
@@ -556,7 +517,8 @@ mod preset_verbs {
         daemon.lists_features(&["device_crud"]);
         daemon.says(None, path.to_str());
         let socket = daemon.socket.display().to_string();
-        let failure = write_preset(&globals(&socket), &Config::default(), &path, save("one"))
+        let g = globals("auto", Some(&socket));
+        let failure = write_preset(&g, &Config::default(), &path, save("one"))
             .await
             .expect_err("an old daemon");
         assert!(
@@ -579,7 +541,8 @@ mod preset_verbs {
         );
         daemon.says(None, path.to_str());
         let socket = daemon.socket.display().to_string();
-        let failure = write_preset(&globals(&socket), &Config::default(), &path, save("one"))
+        let g = globals("auto", Some(&socket));
+        let failure = write_preset(&g, &Config::default(), &path, save("one"))
             .await
             .expect_err("refused");
         assert_eq!(failure.what, words);
@@ -594,15 +557,16 @@ mod preset_verbs {
         let (_dir, path) = scratch("direct");
         daemon.says(None, path.to_str());
         let socket = daemon.socket.display().to_string();
-        let direct = |transport| Globals {
-            transport,
-            ..globals(&socket)
-        };
         let config = Config::default();
         for (n, transport) in ["fake", "ble"].into_iter().enumerate() {
-            write_preset(&direct(transport), &config, &path, save(&format!("p{n}")))
-                .await
-                .expect("in process");
+            write_preset(
+                &globals(transport, Some(&socket)),
+                &config,
+                &path,
+                save(&format!("p{n}")),
+            )
+            .await
+            .expect("in process");
         }
         assert_eq!(
             names(&path),
@@ -612,7 +576,7 @@ mod preset_verbs {
         assert!(daemon.preset_ops().is_empty());
         assert_eq!(daemon.reloads(), 2, "one reload per direct write");
         daemon.says(None, Some("/elsewhere/config.toml"));
-        write_preset(&direct("fake"), &config, &path, save("p2"))
+        write_preset(&globals("fake", Some(&socket)), &config, &path, save("p2"))
             .await
             .expect("in process");
         assert_eq!(daemon.reloads(), 2, "a daemon reading another file");
@@ -623,7 +587,8 @@ mod preset_verbs {
         let (_dir, path) = scratch("none");
         let none = crate::test_support::stub_daemon::fresh_socket();
         let socket = none.display().to_string();
-        write_preset(&globals(&socket), &Config::default(), &path, save("one"))
+        let g = globals("auto", Some(&socket));
+        write_preset(&g, &Config::default(), &path, save("one"))
             .await
             .expect("in process");
         assert_eq!(names(&path), ["one"]);

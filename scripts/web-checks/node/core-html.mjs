@@ -1,7 +1,8 @@
 /* SPDX-FileCopyrightText: 2026 the svolder authors */
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 // Node harness for core/html.js, the markup helpers every theme and popup draws with: `esc` makes
-// a word safe in text and in a quoted attribute, `attr` writes one attribute. Run: node core-html.mjs
+// a word safe in text and in a quoted attribute (the five markup characters; `null` and `undefined`
+// are empty), `attr` writes one attribute (quoted, a bare one for true, none for no value). Run: node core-html.mjs
 import assert from 'node:assert/strict';
 import { attr, esc } from '../../../bins/svolderd/web/core/html.js';
 

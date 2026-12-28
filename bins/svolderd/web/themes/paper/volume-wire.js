@@ -11,6 +11,7 @@
 import { askExpiry, createVolumeAsker, noteReading, shownRaw } from '../../core/volume-ask.js';
 import { showVolume } from './draw/volume.js';
 import { dragAlong, sliderKeys } from '../../core/gestures.js';
+import { keyClicks } from '../../core/repeat.js';
 import { fractionOf, rawAt } from './ruler.js';
 
 const KEY_MATCH = '#p-needle';
@@ -110,19 +111,21 @@ export function wireVolume({ root, core, live, act, view, signal }) {
   sliderKeys(box, {
     signal,
     match: KEY_MATCH,
-    step: (delta) => nudge(delta),
+    step: (delta, _needle, held) => nudge(delta, undefined, held),
     home() {
       const v = flipped() ? null : volume();
       if (v) ask(v.lo);
     },
   });
 
+  const clicks = keyClicks();
+  box.addEventListener('keydown', clicks.note, { signal });
   box.addEventListener('click', (event) => {
     const word = event.target.closest?.('[data-act]');
     if (!word || flipped()) return;
     const v = volume();
     if (word.dataset.act === 'volume-down') nudge(-1);
-    else if (word.dataset.act === 'volume-up') nudge(1);
+    else if (word.dataset.act === 'volume-up') nudge(1, undefined, clicks.held(event));
     else if (word.dataset.act === 'mute' && v) {
       const value = !v.muted;
       act.act('mute', value, (actions) => actions.setControl(word.dataset.key, { value }))

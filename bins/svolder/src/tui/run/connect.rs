@@ -25,8 +25,8 @@ use svolder_ipc::{
 use super::arrival::show_found;
 use super::devices::touches;
 use super::{
-    Backend, DAEMON_POLL_FIRST, DAEMON_POLL_MAX, DaemonInfo, Flow, Look, Open, Opener, RECONNECTED,
-    Shown, Switched, Watching, gave_up, switch_via,
+    Backend, DAEMON_POLL_FIRST, DAEMON_POLL_MAX, DaemonInfo, Ending, Look, Open, Opener, QUIT,
+    RECONNECTED, Shown, Switched, Watching, recv, switch_via,
 };
 use crate::tui::app::{ConnChange, Holding};
 use crate::tui::boxes::connections::{REVEAL_FOR, TokenState};
@@ -682,21 +682,21 @@ pub(super) async fn daemon_back<O: Open>(
     answered: bool,
     socket: PathBuf,
     opener: &Opener<O>,
-    mut watching: Watching,
+    watching: &mut Watching,
     look: &Look,
     screen: &mut dyn Shown,
-) -> Flow {
+) -> Result<(), Ending> {
     if !answered {
         watching.gone(true);
         watching.keep_looking_for_daemon(socket);
-        return Flow::Continue(watching);
+        return Ok(());
     }
     let had_none = matches!(watching.app.session.holding, Some(Holding::Nothing { .. }));
     // A device that was waited for behind the computer's side and is open once the daemon is
     // back has turned up by itself.
     let waited = watching.app.computer_alone();
-    match switch_via(opener, &mut watching, None, Some(socket), look, screen).await {
-        Switched::GaveUp => return gave_up(watching),
+    match switch_via(opener, watching, None, Some(socket), look, screen).await {
+        Switched::GaveUp => return Err(QUIT),
         Switched::Opened if waited && watching.app.session.holding.is_none() => {
             // What was typed during the reopen is read before the side can flip, and dropped as
             // every key of a reopen is.
@@ -704,7 +704,7 @@ pub(super) async fn daemon_back<O: Open>(
             {
                 watching.app.session.touched |= touches(&event);
                 if matches!(event, Event::Key(key) if gives_up(key)) {
-                    return gave_up(watching);
+                    return Err(QUIT);
                 }
             }
             watching.app.notify(RECONNECTED);
@@ -717,7 +717,7 @@ pub(super) async fn daemon_back<O: Open>(
         Switched::Stayed if had_none && watching.feed_open => watching.app.notify(RECONNECTED),
         Switched::Stayed => watching.gone(false),
     }
-    Flow::Continue(watching)
+    Ok(())
 }
 
 /// Wait for the daemon's version on `rx`, while a receiver is still open for it. A direct
@@ -726,8 +726,5 @@ pub(super) async fn daemon_back<O: Open>(
 pub(super) async fn recv_version(
     rx: &mut Option<tokio::sync::oneshot::Receiver<Option<DaemonInfo>>>,
 ) -> Option<DaemonInfo> {
-    match rx {
-        Some(receiver) => receiver.await.unwrap_or(None),
-        None => std::future::pending().await,
-    }
+    recv(rx).await.flatten()
 }

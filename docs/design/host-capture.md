@@ -207,7 +207,7 @@ capture; a client from before them skips the events.
 
 ## Where the code and tests live
 
-`bins/svolderd/src/host.rs` and `host/capture.rs`, `host/synthetic.rs`; tests in
+`bins/svolderd/src/host.rs` and `host/capture.rs`, `host/fake.rs`, `host/synthetic.rs`; tests in
 `bins/svolderd/src/host/capture/tests.rs` and `bins/svolderd/src/handler/host_tests.rs`. The web
 route is `bins/svolderd/src/web/host/frames.rs` with its tests beside it; the wire types are in
 `crates/svolder-ipc/src/host/views.rs` and the request in `crates/svolder-ipc/src/socket/`. The TUI's

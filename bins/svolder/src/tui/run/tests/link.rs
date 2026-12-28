@@ -118,22 +118,9 @@ async fn a_refresh_on_a_closed_feed_opens_the_device_again() {
     let opener = opener_over(fake_open(Arc::clone(&log), Arc::clone(&gate), &[]));
     let mut watching = watching(backend, app, Some("gungnir"));
     watching.feed_open = false;
-    let (recorder, frames) = Recorder::new(SIZE.0, SIZE.1);
-    let mut terminal = Terminal::new(recorder).expect("a test terminal opens");
-    let mut mouse = SpyMouse::default();
     let script = stream::iter(vec![key('r')]).chain(quit_after(Duration::from_secs(5)));
 
-    let end = event_loop(LoopParts {
-        opener: &opener,
-        adder: &nothing_to_add(),
-        watching,
-        terminal: &mut terminal,
-        events: script,
-        mouse: &mut mouse,
-        title: &mut title(),
-        look: look(),
-    })
-    .await;
+    let (end, frames) = looped_over(&opener, watching, script).await;
 
     assert_eq!(end.code, 0, "{:?}", end.why);
     assert_eq!(
@@ -168,23 +155,10 @@ async fn quitting_during_the_reopen_of_a_refresh_ends_the_loop() {
     });
     let mut watching = watching(backend, app, Some("gungnir"));
     watching.feed_open = false;
-    let (recorder, _frames) = Recorder::new(SIZE.0, SIZE.1);
-    let mut terminal = Terminal::new(recorder).expect("a test terminal opens");
-    let mut mouse = SpyMouse::default();
     let script = stream::iter(vec![key('r')]).chain(quit_after(Duration::from_secs(1)));
     let start = tokio::time::Instant::now();
 
-    let end = event_loop(LoopParts {
-        opener: &opener,
-        adder: &nothing_to_add(),
-        watching,
-        terminal: &mut terminal,
-        events: script,
-        mouse: &mut mouse,
-        title: &mut title(),
-        look: look(),
-    })
-    .await;
+    let (end, _) = looped_over(&opener, watching, script).await;
 
     assert_eq!(end.code, 0, "{:?}", end.why);
     assert!(
@@ -232,24 +206,15 @@ async fn a_failure_ages_out_after_six_seconds() {
 #[tokio::test(start_paused = true)]
 async fn a_dropped_link_is_drawn_down_then_up_again_with_what_the_device_holds_now() {
     let (backend, gate, app) = fake(LONG_DEADLINE).await;
-    let (recorder, frames) = Recorder::new(SIZE.0, SIZE.1);
-    let mut terminal = Terminal::new(recorder).expect("a test terminal opens");
-    let mut mouse = SpyMouse::default();
 
     gate.slow_connects(CONNECT_TIME);
     gate.sever();
     gate.set_raw(INPUT, Value::U8(4));
 
-    let end = event_loop(LoopParts {
-        opener: &opener_over(never_opens()),
-        adder: &nothing_to_add(),
-        watching: watching(backend, app, None),
-        terminal: &mut terminal,
-        events: quit_after(Duration::from_secs(5)),
-        mouse: &mut mouse,
-        title: &mut title(),
-        look: look(),
-    })
+    let (end, frames) = looped(
+        watching(backend, app, None),
+        quit_after(Duration::from_secs(5)),
+    )
     .await;
 
     assert_eq!(end.code, 0, "{:?}", end.why);
@@ -284,25 +249,16 @@ async fn a_dropped_link_is_drawn_down_then_up_again_with_what_the_device_holds_n
 #[tokio::test(start_paused = true)]
 async fn an_ended_feed_leaves_the_loop_ticking_rather_than_spinning() {
     let (backend, gate, app) = fake(SHORT_DEADLINE).await;
-    let (recorder, frames) = Recorder::new(SIZE.0, SIZE.1);
-    let mut terminal = Terminal::new(recorder).expect("a test terminal opens");
-    let mut mouse = SpyMouse::default();
 
     // Out of reach for good: the attempt spends its deadline and the feed ends.
     gate.refuse_connects();
     gate.sever();
 
     let seconds = 5;
-    let end = event_loop(LoopParts {
-        opener: &opener_over(never_opens()),
-        adder: &nothing_to_add(),
-        watching: watching(backend, app, None),
-        terminal: &mut terminal,
-        events: quit_after(Duration::from_secs(seconds)),
-        mouse: &mut mouse,
-        title: &mut title(),
-        look: look(),
-    })
+    let (end, frames) = looped(
+        watching(backend, app, None),
+        quit_after(Duration::from_secs(seconds)),
+    )
     .await;
 
     assert_eq!(end.code, 0, "the loop kept taking keys: {:?}", end.why);
@@ -348,25 +304,12 @@ async fn a_link_back_on_another_product_opens_the_device_afresh() {
         }
     });
     let watching = watching(backend, app, Some("desk"));
-    let (recorder, _frames) = Recorder::new(SIZE.0, SIZE.1);
-    let mut terminal = Terminal::new(recorder).expect("a test terminal opens");
-    let mut mouse = SpyMouse::default();
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_secs(1)).await;
         air.sever();
     });
 
-    let end = event_loop(LoopParts {
-        opener: &opener,
-        adder: &nothing_to_add(),
-        watching,
-        terminal: &mut terminal,
-        events: quit_after(Duration::from_secs(8)).boxed(),
-        mouse: &mut mouse,
-        title: &mut title(),
-        look: look(),
-    })
-    .await;
+    let (end, _) = looped_over(&opener, watching, quit_after(Duration::from_secs(8))).await;
 
     assert_eq!(end.code, 0, "{:?}", end.why);
     assert_eq!(end.watching.app.profile.name, "saga2");

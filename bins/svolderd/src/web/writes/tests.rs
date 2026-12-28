@@ -4,13 +4,14 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use svolder_ipc::config::{WebConfig, WebGuest};
+use svolder_ipc::config::WebConfig;
 use svolder_ipc::{Request, Response};
 
 use crate::fleet::{DaemonFleet, Fleet};
+use crate::web::test_support::relay::Relay;
 use crate::web::test_support::{
-    Code, FakeDaemon, call, fake_daemon, fake_daemon_and_device, open, post, relinked, web,
-    web_with,
+    Code, FakeDaemon, call, fake_daemon, fake_daemon_and_device, guest_page, open, post,
+    read_only_page, relinked, web,
 };
 use crate::writer::{Mode, Origin};
 use svolder_ipc::CODE_LINK;
@@ -72,6 +73,35 @@ async fn the_web_knob_at_the_top_climbs_instead_of_jumping() {
     assert!(after_one <= 95 + 14, "{after_one}");
     tokio::time::sleep(Duration::from_secs(3)).await;
     assert_eq!(volume(&dac).await, 127);
+    dac.stop().await;
+}
+
+/// On a device that walks its volume a write has landed once it is on its way: the page hears where
+/// the volume ends and where it is. A press up in the middle of the walk counts from the end, and one
+/// down ends a long way up where the volume is.
+#[tokio::test(start_paused = true)]
+async fn a_volume_on_its_way_has_landed_where_it_ends() {
+    let dac = fake_daemon("kara", "pre").await;
+    set_volume(&dac, 40).await;
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    assert_eq!(volume(&dac).await, 40);
+    let web = web(open(), Arc::clone(&dac.fleet));
+    let mut end = 0;
+    for (asked, ends) in [
+        (r#"{"raw":60}"#, 60..=60),
+        (r#"{"raw":61,"from":60}"#, 61..=61),
+        (r#"{"raw":60,"from":61}"#, 40..=43),
+    ] {
+        let reply = call(&web, post("/api/v1/devices/pre/volume", asked)).await;
+        assert_eq!(reply.status, Code::OK, "{asked}: {}", reply.body);
+        let said: serde_json::Value = serde_json::from_str(&reply.body).unwrap();
+        end = said["landed"]["raw"].as_i64().expect("a level");
+        assert!(ends.contains(&end), "{asked}: {said}");
+        let reads = said["landed"]["reads"].as_i64().unwrap_or(end);
+        assert!((40..59).contains(&reads), "{said}");
+    }
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    assert_eq!(volume(&dac).await, end);
     dac.stop().await;
 }
 
@@ -147,6 +177,32 @@ async fn a_step_goes_from_the_level_its_page_saw() {
         assert_eq!(reply.status, Code::OK, "{at} {asked}: {}", reply.body);
         assert_eq!(volume(&dac).await, landed, "{at} {asked}");
     }
+    dac.stop().await;
+}
+
+/// A press up on a page that has heard nothing since its press down, and so counts from the level
+/// before that one, is one step from where the device is: the two end where they began, never above.
+#[tokio::test(start_paused = true)]
+async fn a_press_up_counted_from_before_a_press_down_ends_where_the_two_began() {
+    let (dac, transport) = fake_daemon_and_device("gungnir2-v2", "dac").await;
+    set_volume(&dac, 50).await;
+    let web = web(open(), Arc::clone(&dac.fleet));
+    let press = |asked| call(&web, post("/api/v1/devices/dac/volume", asked));
+    assert_eq!(press(r#"{"raw":49,"from":50}"#).await.status, Code::OK);
+    // longer than a page stands by a step it asked for
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert_eq!(knob(&transport), 49);
+    let watching = async {
+        let mut loudest = 0;
+        for _ in 0..2000 {
+            loudest = loudest.max(knob(&transport));
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        loudest
+    };
+    let (reply, loudest) = tokio::join!(press(r#"{"raw":51,"from":50}"#), watching);
+    assert_eq!(reply.status, Code::OK, "{}", reply.body);
+    assert_eq!((loudest, knob(&transport)), (50, 50), "{}", reply.body);
     dac.stop().await;
 }
 
@@ -602,6 +658,27 @@ async fn a_cap_below_every_step_lets_the_page_turn_the_volume_down_to_the_quiete
     pre.stop().await;
 }
 
+/// In the middle of a walk down the page's level is judged from where the walk ends: below what the
+/// device reads at that moment, it may be a raise that this cap does not let through.
+#[tokio::test(start_paused = true)]
+async fn a_level_in_the_middle_of_a_walk_down_is_judged_from_its_end() {
+    let pre = fake_daemon("kara", "pre").await;
+    set_volume(&pre, 60).await;
+    tokio::time::sleep(Duration::from_secs(40)).await;
+    set_volume(&pre, 10).await;
+    let capped = WebConfig {
+        max_volume_db: Some(-200.0),
+        ..open()
+    };
+    let web = web(capped, Arc::clone(&pre.fleet));
+    let raise = call(&web, post("/api/v1/devices/pre/volume", r#"{"raw":30}"#)).await;
+    assert!(volume(&pre).await > 30);
+    assert_eq!(raise.status, Code::CONFLICT, "{}", raise.body);
+    tokio::time::sleep(Duration::from_secs(40)).await;
+    assert_eq!(volume(&pre).await, 10);
+    pre.stop().await;
+}
+
 /// A raw step outside the volume's range is refused with 422 and the volume stays where it was;
 /// so is the stop of a device with no volume (404).
 #[tokio::test]
@@ -869,16 +946,7 @@ async fn every_write_answers_json_even_from_htmx() {
 async fn a_guest_and_a_read_only_page_cannot_write() {
     let dac = fake_daemon("gungnir2-v2", "dac").await;
     set_volume(&dac, 40).await;
-    let token = "a-test-token-0123456789abcdefghijklmn";
-    let guests = web_with(
-        WebConfig {
-            enabled: true,
-            guest: WebGuest::Read,
-            ..WebConfig::default()
-        },
-        Arc::clone(&dac.fleet),
-        Some(token),
-    );
+    let guests = guest_page(Arc::clone(&dac.fleet));
     let reply = call(&guests, post("/api/v1/devices/dac/volume", r#"{"raw":50}"#)).await;
     assert_eq!(reply.status, Code::UNAUTHORIZED);
     assert!(
@@ -886,13 +954,7 @@ async fn a_guest_and_a_read_only_page_cannot_write() {
         "{}",
         reply.body
     );
-    let read_only = web(
-        WebConfig {
-            writes: false,
-            ..open()
-        },
-        Arc::clone(&dac.fleet),
-    );
+    let read_only = read_only_page(Arc::clone(&dac.fleet));
     for (path, body) in [
         ("/api/v1/devices/dac/volume", r#"{"raw":50}"#),
         ("/api/v1/devices/dac/controls/mute", r#"{"value":true}"#),
@@ -916,16 +978,7 @@ async fn a_guest_and_a_read_only_page_cannot_write() {
 async fn a_guest_is_refused_on_every_write_route() {
     let dac = fake_daemon("gungnir2-v2", "dac").await;
     set_volume(&dac, 40).await;
-    let token = "a-test-token-0123456789abcdefghijklmn";
-    let guests = web_with(
-        WebConfig {
-            enabled: true,
-            guest: WebGuest::Read,
-            ..WebConfig::default()
-        },
-        Arc::clone(&dac.fleet),
-        Some(token),
-    );
+    let guests = guest_page(Arc::clone(&dac.fleet));
     for (path, body) in [
         ("/api/v1/devices/dac/volume", r#"{"raw":50}"#),
         ("/api/v1/devices/dac/volume/stop", "{}"),
@@ -1065,16 +1118,7 @@ fn config_bytes(dac: &FakeDaemon) -> Option<Vec<u8>> {
 async fn a_guest_is_refused_on_every_route_that_writes() {
     let dac = fake_daemon("gungnir2-v2", "dac").await;
     set_volume(&dac, 40).await;
-    let token = "a-test-token-0123456789abcdefghijklmn";
-    let guests = web_with(
-        WebConfig {
-            enabled: true,
-            guest: WebGuest::Read,
-            ..WebConfig::default()
-        },
-        Arc::clone(&dac.fleet),
-        Some(token),
-    );
+    let guests = guest_page(Arc::clone(&dac.fleet));
     let before = config_bytes(&dac);
     for (method, path, body) in WRITE_ROUTES {
         let reply = call(&guests, write_request(method, path, body)).await;
@@ -1096,13 +1140,7 @@ async fn a_guest_is_refused_on_every_route_that_writes() {
 async fn a_page_with_writes_off_is_refused_on_every_route_that_writes() {
     let dac = fake_daemon("gungnir2-v2", "dac").await;
     set_volume(&dac, 40).await;
-    let read_only = web(
-        WebConfig {
-            writes: false,
-            ..open()
-        },
-        Arc::clone(&dac.fleet),
-    );
+    let read_only = read_only_page(Arc::clone(&dac.fleet));
     let before = config_bytes(&dac);
     for (method, path, body) in WRITE_ROUTES {
         let reply = call(&read_only, write_request(method, path, body)).await;
@@ -1157,63 +1195,6 @@ async fn the_volume_through_controls_is_capped_and_glides() {
     dac.stop().await;
 }
 
-/// A fleet that is the daemon's own but for Try now, which it counts and answers as told.
-struct Counting {
-    inner: Arc<dyn Fleet>,
-    wakes: std::sync::atomic::AtomicUsize,
-    configs: std::sync::atomic::AtomicUsize,
-    answer: Response,
-}
-
-#[async_trait::async_trait]
-impl Fleet for Counting {
-    fn resolve(&self, selector: Option<&str>) -> Result<svolder_ipc::DeviceInfo, String> {
-        self.inner.resolve(selector)
-    }
-    async fn request(&self, request: Request) -> Response {
-        self.inner.request(request).await
-    }
-    async fn recall(
-        &self,
-        device: &svolder_ipc::DeviceInfo,
-        name: &str,
-        fitting: Vec<svolder_profiles::tone::preset::Preset>,
-    ) -> Result<(crate::recall::Recalled, Response), String> {
-        self.inner.recall(device, name, fitting).await
-    }
-    async fn glide(
-        &self,
-        device: &svolder_ipc::DeviceInfo,
-        key: &str,
-        raw: i64,
-    ) -> crate::writer::Glided {
-        self.inner.glide(device, key, raw).await
-    }
-    async fn submit(
-        &self,
-        device: &svolder_ipc::DeviceInfo,
-        command: crate::device::Command,
-        options: crate::writer::Options,
-    ) -> crate::writer::Outcome {
-        self.inner.submit(device, command, options).await
-    }
-    async fn wake(&self, _device: &svolder_ipc::DeviceInfo) -> Response {
-        self.wakes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        self.answer.clone()
-    }
-    fn profile(&self, device: &svolder_ipc::DeviceInfo) -> Option<svolder_profiles::Profile> {
-        self.inner.profile(device)
-    }
-    fn watch(&self, device: &svolder_ipc::DeviceInfo) -> Option<crate::fleet::Watched> {
-        self.inner.watch(device)
-    }
-    fn config(&self) -> Result<Arc<svolder_ipc::Config>, String> {
-        self.configs
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        self.inner.config()
-    }
-}
-
 /// Try now asks the device's actor to wake once, and says so; a refusal is a 409 in its words.
 #[tokio::test]
 async fn try_now_wakes_the_device_and_a_refusal_is_a_409() {
@@ -1225,11 +1206,9 @@ async fn try_now_wakes_the_device_and_a_refusal_is_a_409() {
             Code::CONFLICT,
         ),
     ] {
-        let fleet = Arc::new(Counting {
-            inner: Arc::clone(&dac.fleet),
-            wakes: 0.into(),
-            configs: 0.into(),
-            answer,
+        let fleet = Arc::new(Relay {
+            wake: Some(answer),
+            ..Relay::over(&dac)
         });
         let web = web(open(), Arc::clone(&fleet) as Arc<dyn Fleet>);
         let reply = call(&web, post("/api/v1/devices/dac/connect", "{}")).await;
@@ -1252,12 +1231,7 @@ async fn try_now_wakes_the_device_and_a_refusal_is_a_409() {
 async fn a_write_does_not_read_the_configuration() {
     let dac = fake_daemon("gungnir2-v2", "dac").await;
     set_volume(&dac, 40).await;
-    let fleet = Arc::new(Counting {
-        inner: Arc::clone(&dac.fleet),
-        wakes: 0.into(),
-        configs: 0.into(),
-        answer: Response::Ack,
-    });
+    let fleet = Arc::new(Relay::over(&dac));
     let web = web(open(), Arc::clone(&fleet) as Arc<dyn Fleet>);
     let reply = call(&web, post("/api/v1/devices/dac/volume", r#"{"raw":50}"#)).await;
     assert_eq!(reply.status, Code::OK, "{}", reply.body);
@@ -1330,80 +1304,16 @@ async fn a_superseded_write_answers_204_and_draws_nothing() {
     dac.stop().await;
 }
 
-/// A fleet that is the daemon's own but for what it answers an identify request.
-struct Identifying {
-    inner: Arc<dyn Fleet>,
-    answer: Response,
-}
-
-#[async_trait::async_trait]
-impl Fleet for Identifying {
-    fn resolve(&self, selector: Option<&str>) -> Result<svolder_ipc::DeviceInfo, String> {
-        self.inner
-            .resolve(selector)
-            .map(|info| svolder_ipc::DeviceInfo {
-                retry_in_secs: Some(12),
-                ..info
-            })
-    }
-    async fn request(&self, request: Request) -> Response {
-        match request {
-            Request::Identify { .. } => self.answer.clone(),
-            other => self.inner.request(other).await,
-        }
-    }
-    async fn recall(
-        &self,
-        device: &svolder_ipc::DeviceInfo,
-        name: &str,
-        fitting: Vec<svolder_profiles::tone::preset::Preset>,
-    ) -> Result<(crate::recall::Recalled, Response), String> {
-        self.inner.recall(device, name, fitting).await
-    }
-    async fn glide(
-        &self,
-        device: &svolder_ipc::DeviceInfo,
-        key: &str,
-        raw: i64,
-    ) -> crate::writer::Glided {
-        self.inner.glide(device, key, raw).await
-    }
-    fn profile(&self, device: &svolder_ipc::DeviceInfo) -> Option<svolder_profiles::Profile> {
-        self.inner.profile(device)
-    }
-    fn watch(&self, device: &svolder_ipc::DeviceInfo) -> Option<crate::fleet::Watched> {
-        self.inner.watch(device)
-    }
-    fn config(&self) -> Result<Arc<svolder_ipc::Config>, String> {
-        self.inner.config()
-    }
-}
-
 /// Identify is a write: a page with writes off is refused 403 and a guest 401, as every write
 /// is, and the device is not asked; a signed-in page's answer is `{"sent": bool}`, `true` the
 /// first time and `false` inside the gap the session keeps.
 #[tokio::test(start_paused = true)]
 async fn identify_route_obeys_the_write_gate() {
     let dac = fake_daemon("gungnir2-v2", "dac").await;
-    let token = "a-test-token-0123456789abcdefghijklmn";
-    let guests = web_with(
-        WebConfig {
-            enabled: true,
-            guest: WebGuest::Read,
-            ..WebConfig::default()
-        },
-        Arc::clone(&dac.fleet),
-        Some(token),
-    );
+    let guests = guest_page(Arc::clone(&dac.fleet));
     let reply = call(&guests, post("/api/v1/devices/dac/identify", "{}")).await;
     assert_eq!(reply.status, Code::UNAUTHORIZED, "{}", reply.body);
-    let read_only = web(
-        WebConfig {
-            writes: false,
-            ..open()
-        },
-        Arc::clone(&dac.fleet),
-    );
+    let read_only = read_only_page(Arc::clone(&dac.fleet));
     let reply = call(&read_only, post("/api/v1/devices/dac/identify", "{}")).await;
     assert_eq!(reply.status, Code::FORBIDDEN, "{}", reply.body);
     // Neither reached the device: the first signed-in press is the first send.
@@ -1434,12 +1344,18 @@ async fn identify_route_obeys_the_write_gate() {
 #[tokio::test]
 async fn identify_on_a_device_that_is_down_says_so_with_the_wait() {
     let dac = fake_daemon("gungnir2-v2", "dac").await;
-    let down = Arc::new(Identifying {
-        inner: Arc::clone(&dac.fleet),
-        answer: Response::error(CODE_LINK, svolder_ipc::NOT_CONNECTED)
+    let refusing = |answer: Response| {
+        let fleet = Relay {
+            identify: Some(answer),
+            retry_in_secs: Some(12),
+            ..Relay::over(&dac)
+        };
+        web(open(), Arc::new(fleet))
+    };
+    let page = refusing(
+        Response::error(CODE_LINK, svolder_ipc::NOT_CONNECTED)
             .with_reason(svolder_ipc::Reason::NotConnected),
-    });
-    let page = web(open(), down as Arc<dyn Fleet>);
+    );
     let reply = call(&page, post("/api/v1/devices/dac/identify", "{}")).await;
     assert_eq!(reply.status, Code::CONFLICT, "{}", reply.body);
     assert!(
@@ -1449,11 +1365,7 @@ async fn identify_on_a_device_that_is_down_says_so_with_the_wait() {
         "{}",
         reply.body
     );
-    let other = Arc::new(Identifying {
-        inner: Arc::clone(&dac.fleet),
-        answer: Response::error(CODE_LINK, "the transport failed".to_string()),
-    });
-    let page = web(open(), other as Arc<dyn Fleet>);
+    let page = refusing(Response::error(CODE_LINK, "the transport failed"));
     let reply = call(&page, post("/api/v1/devices/dac/identify", "{}")).await;
     assert_eq!(reply.status, Code::CONFLICT);
     assert!(
@@ -1464,87 +1376,6 @@ async fn identify_on_a_device_that_is_down_says_so_with_the_wait() {
     let reply = call(&page, post("/api/v1/devices/nope/identify", "{}")).await;
     assert_eq!(reply.status, Code::NOT_FOUND, "{}", reply.body);
     dac.stop().await;
-}
-
-/// A fleet that is the daemon's own and logs what the page sends through it: each write with how
-/// it waits, and each built-in setting applied.
-struct Recording {
-    inner: Arc<dyn Fleet>,
-    sent: std::sync::Mutex<Vec<(String, crate::writer::Options)>>,
-    applied: std::sync::Mutex<Vec<String>>,
-}
-
-impl Recording {
-    fn over(dac: &FakeDaemon) -> Arc<Self> {
-        Arc::new(Self {
-            inner: Arc::clone(&dac.fleet),
-            sent: Default::default(),
-            applied: Default::default(),
-        })
-    }
-
-    /// The writes sent, as the stand-ins log them.
-    fn sent(&self) -> Vec<String> {
-        self.sent
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|(shown, _)| shown.clone())
-            .collect()
-    }
-}
-
-#[async_trait::async_trait]
-impl Fleet for Recording {
-    fn resolve(&self, selector: Option<&str>) -> Result<svolder_ipc::DeviceInfo, String> {
-        self.inner.resolve(selector)
-    }
-    async fn request(&self, request: Request) -> Response {
-        self.inner.request(request).await
-    }
-    async fn recall(
-        &self,
-        device: &svolder_ipc::DeviceInfo,
-        name: &str,
-        fitting: Vec<svolder_profiles::tone::preset::Preset>,
-    ) -> Result<(crate::recall::Recalled, Response), String> {
-        self.inner.recall(device, name, fitting).await
-    }
-    async fn apply(
-        &self,
-        device: &svolder_ipc::DeviceInfo,
-        name: &str,
-    ) -> Result<(crate::recall::Applied, Response), String> {
-        self.applied.lock().unwrap().push(name.to_string());
-        self.inner.apply(device, name).await
-    }
-    async fn glide(
-        &self,
-        device: &svolder_ipc::DeviceInfo,
-        key: &str,
-        raw: i64,
-    ) -> crate::writer::Glided {
-        self.inner.glide(device, key, raw).await
-    }
-    async fn submit(
-        &self,
-        device: &svolder_ipc::DeviceInfo,
-        command: crate::device::Command,
-        options: crate::writer::Options,
-    ) -> crate::writer::Outcome {
-        let shown = crate::test_support::shown(&command);
-        self.sent.lock().unwrap().push((shown, options));
-        self.inner.submit(device, command, options).await
-    }
-    fn profile(&self, device: &svolder_ipc::DeviceInfo) -> Option<svolder_profiles::Profile> {
-        self.inner.profile(device)
-    }
-    fn watch(&self, device: &svolder_ipc::DeviceInfo) -> Option<crate::fleet::Watched> {
-        self.inner.watch(device)
-    }
-    fn config(&self) -> Result<Arc<svolder_ipc::Config>, String> {
-        self.inner.config()
-    }
 }
 
 /// The band `key`'s reading on the Loki Max `dac` as the daemon holds it, in raw steps.
@@ -1570,7 +1401,7 @@ async fn band(dac: &FakeDaemon, key: &str) -> Option<i64> {
 #[tokio::test]
 async fn a_slot_recall_posts_the_recall_through_the_writer() {
     let loki = fake_daemon("lokimax", "Loki Max").await;
-    let fleet = Recording::over(&loki);
+    let fleet = Arc::new(Relay::over(&loki));
     let web = web(open(), Arc::clone(&fleet) as Arc<dyn Fleet>);
     let url = "/api/v1/devices/Loki%20Max/device-presets/recall";
     let reply = call(&web, post(url, r#"{"slot":2}"#)).await;
@@ -1648,7 +1479,7 @@ async fn a_setting_already_on_says_so() {
 #[tokio::test]
 async fn a_builtin_apply_goes_through_the_writer_as_one_batch() {
     let loki = fake_daemon("lokimax", "Loki Max").await;
-    let fleet = Recording::over(&loki);
+    let fleet = Arc::new(Relay::over(&loki));
     let web = web(open(), Arc::clone(&fleet) as Arc<dyn Fleet>);
     let url = "/api/v1/devices/Loki%20Max/device-presets/apply";
     let reply = call(&web, post(url, r#"{"name":"bass boost"}"#)).await;
@@ -1682,7 +1513,7 @@ async fn a_builtin_apply_goes_through_the_writer_as_one_batch() {
 #[tokio::test]
 async fn a_slot_save_without_confirm_true_is_refused_and_sends_nothing() {
     let loki = fake_daemon("lokimax", "Loki Max").await;
-    let fleet = Recording::over(&loki);
+    let fleet = Arc::new(Relay::over(&loki));
     let web = web(open(), Arc::clone(&fleet) as Arc<dyn Fleet>);
     let url = "/api/v1/devices/Loki%20Max/device-presets/save";
     for body in [
@@ -1715,24 +1546,9 @@ async fn a_slot_save_without_confirm_true_is_refused_and_sends_nothing() {
 #[tokio::test]
 async fn a_slot_save_needs_writes() {
     let loki = fake_daemon("lokimax", "Loki Max").await;
-    let fleet = Recording::over(&loki);
-    let token = "a-test-token-0123456789abcdefghijklmn";
-    let guests = web_with(
-        WebConfig {
-            enabled: true,
-            guest: WebGuest::Read,
-            ..WebConfig::default()
-        },
-        Arc::clone(&fleet) as Arc<dyn Fleet>,
-        Some(token),
-    );
-    let read_only = web(
-        WebConfig {
-            writes: false,
-            ..open()
-        },
-        Arc::clone(&fleet) as Arc<dyn Fleet>,
-    );
+    let fleet = Arc::new(Relay::over(&loki));
+    let guests = guest_page(fleet.clone());
+    let read_only = read_only_page(fleet.clone());
     for (web, status) in [(&guests, Code::UNAUTHORIZED), (&read_only, Code::FORBIDDEN)] {
         for (path, body) in [
             ("save", r#"{"slot":2,"confirm":true}"#),
@@ -1754,7 +1570,7 @@ async fn a_slot_save_needs_writes() {
 #[tokio::test]
 async fn the_control_route_refuses_an_action_key() {
     let loki = fake_daemon("lokimax", "Loki Max").await;
-    let fleet = Recording::over(&loki);
+    let fleet = Arc::new(Relay::over(&loki));
     let web = web(open(), Arc::clone(&fleet) as Arc<dyn Fleet>);
     for key in ["recall", "save"] {
         for body in [r#"{"value":2}"#, r#"{"raw":2}"#, r#"{"value":"2"}"#] {
@@ -1776,7 +1592,7 @@ async fn the_control_route_refuses_an_action_key() {
 #[tokio::test]
 async fn a_device_without_presets_of_its_own_has_nothing_to_recall_or_save() {
     let dac = fake_daemon("gungnir2-v2", "dac").await;
-    let fleet = Recording::over(&dac);
+    let fleet = Arc::new(Relay::over(&dac));
     let web = web(open(), Arc::clone(&fleet) as Arc<dyn Fleet>);
     for (path, body) in [
         ("recall", r#"{"slot":1}"#),

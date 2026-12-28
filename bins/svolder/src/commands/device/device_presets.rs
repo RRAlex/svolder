@@ -22,7 +22,7 @@ use crate::recovery::Kind;
 
 use super::eq::{current_raw, partial_failure_line, write_count};
 use super::presets::configured_profile;
-use super::{ask, nothing_changed, open, opened};
+use super::{Stopped, ask, let_go, nothing_changed, on_device, opened};
 
 /// What `eq load` and `eq list` add on a device that has no tone control but has presets of its
 /// own: the verb that lists them.
@@ -51,10 +51,8 @@ struct Row {
 /// The profile is the one the configured device names, read without connecting, as `eq list`
 /// reads it; with a daemon that holds the device it is the daemon's, and the setting the bands
 /// read is marked `on`. A device with neither slots nor settings is said to have none.
-pub async fn preset_list(g: &Globals<'_>, json: bool) -> Result<ExitCode, String> {
-    if let Err(failure) = crate::backend::known_transport(g.transport) {
-        return Ok(failure.report());
-    }
+pub async fn preset_list(g: &Globals<'_>, json: bool) -> Result<ExitCode, Failure> {
+    crate::backend::known_transport(g.transport)?;
     let config = Config::load().map_err(|e| e.to_string())?;
     crate::backend::print_warnings(&config);
     if crate::backend::asks_a_daemon(g.transport)
@@ -62,20 +60,20 @@ pub async fn preset_list(g: &Globals<'_>, json: bool) -> Result<ExitCode, String
         && let Ok(mut backend) = opened(g, true).await
     {
         let outcome = match backend.state().await {
-            Ok(values) => print_list(backend.profile(), Some(&values), json),
-            Err(failure) => Ok(failure.report()),
+            Ok(values) => {
+                print_list(backend.profile(), Some(&values), json).map_err(Stopped::After)
+            }
+            Err(failure) => Err(failure.into()),
         };
-        backend.close().await;
-        return outcome;
+        return let_go(backend, outcome).await;
     }
     match configured_profile(g, &config, "its presets are not listed") {
         Some(profile) => print_list(&profile, None, json),
-        None => Ok(Failure::of(
+        None => Err(Failure::of(
             Kind::Usage,
             "no profile is known for the device, so its presets cannot be listed; connect to it \
              once (svolder status) or name its profile in the configuration",
-        )
-        .report()),
+        )),
     }
 }
 
@@ -84,7 +82,7 @@ fn print_list(
     profile: &Profile,
     values: Option<&[ValueObject]>,
     json: bool,
-) -> Result<ExitCode, String> {
+) -> Result<ExitCode, Failure> {
     let rows = rows(profile, values)?;
     if json {
         for row in &rows {
@@ -163,24 +161,14 @@ fn no_presets(profile: &Profile) -> String {
 
 /// Reach the device and put it on the built-in setting `name`: the writes
 /// [`device_presets::plan`] plans from what the bands read, each sent as the table says and
-/// waited for, in order. A device already on the setting is sent nothing. A direct session is
-/// closed before returning, on every path.
-pub async fn preset_apply(g: &Globals<'_>, name: &str) -> Result<ExitCode, String> {
-    let mut backend = match open(g).await {
-        Ok(backend) => backend,
-        Err(code) => return Ok(code),
-    };
-    let outcome = apply_on(&mut backend, name).await;
-    backend.close().await;
-    outcome
+/// waited for, in order. A device already on the setting is sent nothing.
+pub async fn preset_apply(g: &Globals<'_>, name: &str) -> Result<ExitCode, Failure> {
+    on_device(g, async |backend| apply_on(backend, name).await).await
 }
 
 /// [`preset_apply`]'s body, once a backend is open.
-async fn apply_on(backend: &mut Backend, name: &str) -> Result<ExitCode, String> {
-    let values = match backend.state().await {
-        Ok(values) => values,
-        Err(failure) => return Ok(failure.report()),
-    };
+async fn apply_on(backend: &mut Backend, name: &str) -> Result<ExitCode, Stopped> {
+    let values = backend.state().await?;
     let plan = device_presets::plan(backend.profile(), name, current_raw(&values))
         .map_err(|e| e.to_string())?;
     if plan.writes.is_empty() {
@@ -192,7 +180,7 @@ async fn apply_on(backend: &mut Backend, name: &str) -> Result<ExitCode, String>
         let raw = write.raw.to_string();
         if let Err(err) = backend.raw(&write.id.to_string(), "u8", &raw, false).await {
             eprintln!("svolder: {}", partial_failure_line(sent, total));
-            return Ok(err.failure().report());
+            return Err(err.failure().into());
         }
     }
     eprintln!("svolder: {} on ({})", plan.name, write_count(total));
@@ -214,7 +202,7 @@ pub(super) async fn send_action(
     value: &str,
     yes: bool,
     json: bool,
-) -> Result<ExitCode, String> {
+) -> Result<ExitCode, Stopped> {
     let terminal = std::io::stdin().is_terminal();
     send_action_asking(backend, action, value, json, (yes, terminal, ask)).await
 }
@@ -227,13 +215,14 @@ async fn send_action_asking(
     value: &str,
     json: bool,
     (yes, terminal, ask): (bool, bool, impl FnOnce(&str) -> std::io::Result<bool>),
-) -> Result<ExitCode, String> {
+) -> Result<ExitCode, Stopped> {
     let Some(slot) = device_presets::parse_slot(value, action.slots) else {
         return Err(ProfileError::BadSlot {
             key: action.key.clone(),
             slots: action.slots,
         }
-        .to_string());
+        .to_string()
+        .into());
     };
     let words = Words::of(action, slot, &backend.profile().display);
     if action.overwrites {
@@ -249,13 +238,14 @@ async fn send_action_asking(
                         error: Some(&refused),
                     })?;
                 }
-                return Err(refused);
+                return Err(refused.into());
             }
         }
     }
-    if let Err(err) = backend.set(&action.key, &slot.to_string(), 1, false).await {
-        return Ok(err.failure().report());
-    }
+    backend
+        .set(&action.key, &slot.to_string(), 1, false)
+        .await
+        .map_err(|e| e.failure())?;
     eprintln!("svolder: {}", words.done);
     if json {
         print_sent(&Sent {

@@ -176,6 +176,72 @@
         }
       ],
       "availability_mode": "all",
+      "command_topic": "svolder/0102030405060708/volume_down/set",
+      "device": {
+        "identifiers": [
+          "svolder_0102030405060708"
+        ],
+        "manufacturer": "Schiit Audio",
+        "model": "Gungnir 2",
+        "name": "Living room DAC",
+        "sw_version": "3",
+        "via_device": "svolder_computer_reframe"
+      },
+      "icon": "mdi:volume-minus",
+      "name": "Volume down",
+      "origin": {
+        "name": "svolder",
+        "sw_version": "{version}"
+      },
+      "payload_press": "PRESS",
+      "unique_id": "svolder_0102030405060708_volume_down"
+    },
+    "topic": "homeassistant/button/svolder_0102030405060708/volume_down/config"
+  },
+  {
+    "payload": {
+      "availability": [
+        {
+          "topic": "svolder/bridge/reframe/availability"
+        },
+        {
+          "topic": "svolder/0102030405060708/availability"
+        }
+      ],
+      "availability_mode": "all",
+      "command_topic": "svolder/0102030405060708/volume_up/set",
+      "device": {
+        "identifiers": [
+          "svolder_0102030405060708"
+        ],
+        "manufacturer": "Schiit Audio",
+        "model": "Gungnir 2",
+        "name": "Living room DAC",
+        "sw_version": "3",
+        "via_device": "svolder_computer_reframe"
+      },
+      "icon": "mdi:volume-plus",
+      "name": "Volume up",
+      "origin": {
+        "name": "svolder",
+        "sw_version": "{version}"
+      },
+      "payload_press": "PRESS",
+      "unique_id": "svolder_0102030405060708_volume_up"
+    },
+    "topic": "homeassistant/button/svolder_0102030405060708/volume_up/config"
+  },
+  {
+    "payload": {
+      "availability": [
+        {
+          "topic": "svolder/bridge/reframe/availability"
+        },
+        {
+          "topic": "svolder/0102030405060708/availability"
+        }
+      ],
+      "availability_mode": "all",
       "command_topic": "svolder/0102030405060708/balance/set",
       "device": {
         "identifiers": [

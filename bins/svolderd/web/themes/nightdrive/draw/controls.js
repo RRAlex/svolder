@@ -6,7 +6,7 @@
 // key of. The input is the sheet's own row, so it is not drawn here. Pure: the model in, markup out.
 
 import { SHEET } from '../words.js';
-import { esc } from './esc.js';
+import { esc } from '../../../core/html.js';
 import { button, chip, idOf } from './modes.js';
 
 /** Whether the sheet draws the control `c` in its own row (the input), so Controls does not. */
@@ -14,9 +14,6 @@ export const drawnAbove = (c) => c.key === 'input' && c.kind === 'choice';
 
 /** The fraction (0 to 1) of the scale `c` that step `raw` stands at. */
 export const fractionOf = (c, raw) => (c.hi > c.lo ? Math.min(1, Math.max(0, (raw - c.lo) / (c.hi - c.lo))) : 0);
-
-/** The step a fraction of the scale `c` is, within its range. */
-export const rawAt = (c, fraction) => Math.min(c.hi, Math.max(c.lo, Math.round(c.lo + fraction * (c.hi - c.lo))));
 
 /** A switch: its label and a pill that reads `On`, `Off` or a dash where the device has not said. */
 function toggle(c, inert) {

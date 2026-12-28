@@ -592,37 +592,6 @@ pub(super) fn copy_ended(watching: &mut Watching, done: Option<Copied>) {
     }
 }
 
-/// Wait for the copy being made on `rx`, while one is; the `select!` arm reading this is
-/// guarded to never poll it with none.
-pub(super) async fn recv_copy(
-    rx: &mut Option<tokio::sync::oneshot::Receiver<Copied>>,
-) -> Option<Copied> {
-    match rx {
-        Some(receiver) => receiver.await.ok(),
-        None => std::future::pending().await,
-    }
-}
-
-/// Wait for the link check on `rx`, while one is in flight; the `select!` arm reading this is
-/// guarded to never poll it with none.
-pub(super) async fn recv_check(
-    rx: &mut Option<tokio::sync::oneshot::Receiver<Checked>>,
-) -> Option<Checked> {
-    match rx {
-        Some(receiver) => receiver.await.ok(),
-        None => std::future::pending().await,
-    }
-}
-
-/// Wait for the code ask on `rx`, while one is in flight; the `select!` arm reading this is
-/// guarded to never poll it with none.
-pub(super) async fn recv(rx: &mut Option<tokio::sync::oneshot::Receiver<Asked>>) -> Option<Asked> {
-    match rx {
-        Some(receiver) => receiver.await.ok(),
-        None => std::future::pending().await,
-    }
-}
-
 /// Wait for the copy being made and say how it came out (tests, and nothing else, wait).
 #[cfg(test)]
 pub(super) async fn settle_copy(watching: &mut Watching) {

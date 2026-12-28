@@ -1,31 +1,23 @@
 // SPDX-FileCopyrightText: 2026 the svolder authors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The device walk in the daemon: one service that owns the walk's jobs.
+//! The device walk in the daemon: one service that owns the walk's jobs
+//! (docs/design/device-walk.md).
 //!
-//! Placement rule: everything of this family lives here and in the module of the work it runs.
-//! [`Daemon`] holds the service in one field and routes `Request::Walk` to it in
-//! one line of `handle_from` and one of `stream`. The web and MCP reach the family through
-//! `Fleet::request` and `Fleet::stream` only: `Fleet` has no method per feature, and a stub
-//! answers each in one arm.
-//!
-//! The service runs one walk for the whole daemon (a second start is refused as busy and names
-//! whose walk is running; that walk's id and origin are in the follow stream's states). A walk
-//! is a [`DeviceWalk`] run as a job, over [`effects::DaemonEffects`]: the shared scanner for its
-//! scan, a probe actor for its passphrase test, and the `device_config` add for its write.
+//! [`Daemon`] holds the service in one field and routes `Request::Walk` to it; the web and MCP
+//! reach it through `Fleet::request` and `Fleet::stream`. It runs one walk for the whole daemon (a
+//! second start is refused as busy and names whose walk is running): a [`DeviceWalk`] run as a
+//! job, over [`effects::DaemonEffects`].
 //!
 //! A job has no inbox of its own, so the service keeps one channel per walk: `answer` and `back`
 //! go down it while the walk waits for one, and are refused `not_waiting` while it works on the
 //! last one or once it has ended. Each state the walk publishes is the whole of where it stands
-//! ([`WalkState`]: its origin, its prompt, the devices heard so far, why the last answer did not
-//! move it on), so a follower that comes late reads everything from the last one. A walk nobody
-//! answers for [`WALK_IDLE_BOUND`] ends as cancelled. It ends done with the device it wrote, as
-//! `device_config` answers it, or with nothing when a quiet scan was given up on.
+//! ([`WalkState`]), so a follower that comes late reads everything from the last one. A walk
+//! nobody answers for [`WALK_IDLE_BOUND`] ends as cancelled.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use futures::StreamExt;
 use futures::stream::BoxStream;
@@ -68,7 +60,7 @@ type Inboxes = Arc<Mutex<BTreeMap<JobId, Inbox>>>;
 
 /// The walk: its job slot and the inbox of each walk that runs.
 pub(super) struct WalkService {
-    jobs: Jobs,
+    pub(super) jobs: Jobs,
     inboxes: Inboxes,
 }
 
@@ -109,18 +101,6 @@ impl WalkService {
                 Response::error(CODE_USAGE, "only walk follow is a stream"),
             )),
         }
-    }
-
-    /// Cancel the walk's jobs and wait for them no longer than `bound`; how many were given up
-    /// on.
-    pub(super) async fn shutdown(&self, bound: Duration) -> usize {
-        self.jobs.stop_all(bound).await
-    }
-
-    /// The walk's jobs, for the tests that start one.
-    #[cfg(test)]
-    pub(super) fn jobs(&self) -> &Jobs {
-        &self.jobs
     }
 
     /// Start a walk for `origin`, with its inbox in place before anyone can know its id.

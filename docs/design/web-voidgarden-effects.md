@@ -44,7 +44,7 @@ cost and the memory are the real ones, so the rates the sim reports stay the rea
   A body removes its name from the list. `FX_RELEASE=1` makes the harness fail while either list has a name.
 - The debug words `hit:<name>`, `moment:<name>` and `shot:<name>` parse the new names with no change; `veil:<name>` and
   `veil:none` are new (below).
-- Still and reduced motion fire none of the new hits, moments, shots or cuts (the conductor starts nothing at level 0;
+- Still fires none of the new hits, moments, shots or cuts (the conductor starts nothing at level 0;
   the rig shows no shot or cut below Full). Calm softens, and never picks a jerky hit.
 - `barrel` is already a cut and stays. The `roll` hit is the same turn started by the VJ (its pick, cost and memory)
   instead of by the rig's seeded drop cut; the body should start the rig's barrel kick from `V.hit` and keep the
@@ -112,7 +112,7 @@ record's `at` projected by the frame's camera, y down: 0 at the top). A new body
 `scripts/web-checks/node/voidgarden-effects.mjs`: the registered names and words; a body-less hit draws nothing; the
 pick (pure, one in three, one at a time, held); the sim over an hour of the real conductor (moments, hit picks and
 rare specials against 0.43.0's numbers, every new name picked, no name repeats before the others have shown, a rare
-special five minutes after the last, a body-less hit pays its cost and holds the slot); Still and reduced motion for
+special five minutes after the last, a body-less hit pays its cost and holds the slot); Still for
 each category (hits, moments, shots, cuts); the layer against the real module with a fake renderer (the warm is called,
 the swap builds nothing, the first shown frame draws a pass already drawn once, a wait is adopted or freed unused, the
 pass on show is never freed early, a still equals itself with the VJ running, no veil in the post files); the layer
@@ -130,7 +130,7 @@ the rig shows no cut, no race charge and no blur (the conductor starts no hit or
   a shot change on a downbeat. With a live VJ the drop's
   seeded cut is never a whip (the section change lands wherever the director's timer ends); the `cut:whip` word still cuts one.
   The kick's rate is `u.whip` (signed, 1 at its start). "Live" is a conductor that sets `V.part`, at Full, with `V.level` above 0:
-  a neutral `V` (vj:off) and reduced motion fly the seeded path.
+  a neutral `V` (vj:off) and level 0 fly the seeded path.
 - **roll** (hit, `motion.js`): while `V.hit` is `roll` (Full only), the barrel kick starts with the hit and no other cut
   starts, so the seeded barrel stays quiet; the cut itself is unchanged.
 - **race** (shot, `motion.js`): with a live `V` the race cruises below its top speed and builds up to it as its charge fills
@@ -163,7 +163,7 @@ length (`LEVELS` in `tsl/flash.js`, pure, `p` the share of the length gone) and 
 with One / OneMinusSrcAlpha (not three's `premultipliedAlpha`, which also multiplies the colour by alpha): the body's light is
 added (`rgb * cover`, the blend's alpha 0) and the picture under it is dimmed by the `dark` uniform (`DARKS`, only the strobe
 run has one). The palette's colours (`colA`, `colB`) are lifted toward white. No flash limit applies (Void Garden's own
-call); Still and reduced motion fire none, Calm halves the soft ones (`V.hit.k`) and shows no jerky one: a `strobe-run` that
+call); Still fires none, Calm halves the soft ones (`V.hit.k`) and shows no jerky one: a `strobe-run` that
 is in force when Motion drops to Calm ends at once (the layer, as the hits stage does for 0.43.0's `strobe`). Forced `hit:`
 words fire on the next downbeat, so no body assumes a drop follows.
 

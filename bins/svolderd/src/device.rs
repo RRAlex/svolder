@@ -11,6 +11,7 @@
 //! the children are its parts:
 //! - `answers`: the response codes and words an actor answers with.
 //! - `attempt`: one discover-and-connect attempt, run in a task of its own.
+//! - `awaited`: the writes to a device that takes its time, answered while others go on.
 //! - `commands`: answering one command.
 //! - `entry`: adopting a changed config entry or profile registry.
 //! - `history`: the day of link changes.
@@ -21,6 +22,7 @@
 
 mod answers;
 mod attempt;
+mod awaited;
 mod commands;
 mod entry;
 mod history;
@@ -37,9 +39,9 @@ pub use answers::{Refused, code_for, without_bluetooth};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 
-use svolder_ble::{Advertisement, Basis, DeviceState, Episode, Session, Transport};
+use svolder_ble::{Advertisement, Basis, DeviceState, Episode, Heading, Session, Transport};
 use svolder_ipc::config::DeviceConfig;
-use svolder_ipc::{Event, PassphraseNote, Response};
+use svolder_ipc::{Event, OnWay, PassphraseNote, Response};
 use svolder_profiles::history::Window;
 use svolder_profiles::{Profile, Registry};
 use svolder_proto::{FunctionId, Message, UnitId};
@@ -48,7 +50,8 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use crate::locks::locked;
 use crate::log;
 use crate::scanner::Scanner;
-use crate::writer::Writer;
+use crate::writer::{ClimbView, Handed, Writer};
+use awaited::Awaited;
 use history::History;
 #[cfg(test)]
 pub(crate) use history::TEST_CLOCK;
@@ -131,6 +134,16 @@ pub enum Command {
         /// Send without waiting for the echoed status.
         no_wait: bool,
     },
+    /// A write to a control of a device that takes its time ([`Profile::takes_time`]), sent without
+    /// waiting: `Ack` once it is handed over, so that the actor goes on with other commands, and how
+    /// it ended to `landed` once the device has shown it. Any other answer is the end of it, and
+    /// `landed` is dropped.
+    Watched {
+        /// The write: a [`Command::Set`], [`Command::Step`] or [`Command::Raw`] with `no_wait`.
+        command: Box<Command>,
+        /// Where the answer of a waited write goes.
+        landed: oneshot::Sender<Response>,
+    },
     /// Every tone-control reading the device has confirmed.
     EqShow,
     /// Set one band's frequency, gain or Q. `band` is 1-based, as on the wire.
@@ -156,6 +169,9 @@ pub enum Command {
         /// The new passphrase's four digits.
         digits: String,
     },
+    /// Ask the device for its readings again: it may stand at a step it never read back
+    /// ([`svolder_ble::Session::ask_again`]).
+    AskAgain,
     /// Ask the device to show itself (function 200), on the link the actor holds. Not on the
     /// `needs_link` list: a device that is away answers not connected without the wait ending.
     Identify,
@@ -180,6 +196,7 @@ impl Command {
     #[cfg(test)]
     pub fn into_set(self) -> Command {
         match self {
+            Command::Watched { command, .. } => command.into_set(),
             Command::Step {
                 key,
                 value,
@@ -200,6 +217,9 @@ impl Command {
     /// `Identify` is not on it either: it is a cue, not a change, so it never ends the wait
     /// between connect attempts; the actor refuses it itself while there is no link.
     fn needs_link(&self) -> bool {
+        if let Command::Watched { command, .. } = self {
+            return command.needs_link();
+        }
         matches!(
             self,
             Command::Set { .. }
@@ -318,6 +338,10 @@ pub struct Feed {
     /// raw step it was handed over as, then the one it was written as. In place before the write is
     /// answered.
     pub recounted: BTreeMap<FunctionId, (i64, i64)>,
+    /// Where each level is on its way to, on a device that takes its time
+    /// ([`Session::heading`](svolder_ble::Session::heading)). In place before the write is answered,
+    /// `Ack` included.
+    pub headings: BTreeMap<FunctionId, Heading>,
 }
 
 impl Feed {
@@ -329,6 +353,29 @@ impl Feed {
             .iter()
             .find(|m| m.id == id && !self.kept.contains(&id))
             .and_then(|m| m.value.as_i64())
+    }
+
+    /// The step the level `id` is on its way to, on a device that takes its time, for as long as that
+    /// may take: every reading on the way is one of its own.
+    pub fn heads_to(&self, id: FunctionId) -> Option<i64> {
+        self.current(id)?;
+        let on = self.headings.get(&id)?;
+        (tokio::time::Instant::now() < on.until).then_some(on.to)
+    }
+
+    /// The step a change of the level `id` is worked out from: the one it is on its way to, else
+    /// [`Feed::current`] ([`Heading::goes_on_from`]).
+    pub fn level(&self, id: FunctionId) -> Option<i64> {
+        let reading = self.current(id)?;
+        let on = self.headings.get(&id);
+        Some(on.map_or(reading, |on| on.goes_on_from(reading)))
+    }
+
+    /// [`Feed::heads_to`] in words, for the front ends, while the level is not there.
+    pub fn on_way(&self, id: FunctionId) -> Option<Box<OnWay>> {
+        let to = self.heads_to(id)?;
+        let reading = self.readings.iter().find(|m| m.id == id)?;
+        OnWay::of(self.profile.as_deref()?, reading, to)
     }
 
     /// Function `id`'s raw reading kept from before the link that is up, while the device has not
@@ -344,6 +391,12 @@ impl Feed {
     /// ([`svolder_profiles::scene::raw_of`]).
     pub fn current_step(&self, id: FunctionId) -> Option<i64> {
         svolder_profiles::scene::raw_of(&self.readings)(id).filter(|_| !self.kept.contains(&id))
+    }
+
+    /// What the device, a DAC of `profile`, reports of its end of the path.
+    pub fn dac_facts(&self, profile: &Profile) -> svolder_ipc::DacFacts {
+        let raw = svolder_profiles::scene::raw_of(&self.readings);
+        svolder_ipc::DacFacts::of(profile, self.connected, raw)
     }
 }
 
@@ -612,6 +665,7 @@ fn spawn_reporting(
         ..Feed::default()
     });
     let udid = config.udid.clone();
+    let writer = Writer::spawn(commands.clone(), feed_rx.clone());
     let actor = Actor {
         name: config.name.clone(),
         unit,
@@ -627,6 +681,10 @@ fn spawn_reporting(
         session: None,
         last_state: DeviceState::default(),
         written: HashMap::new(),
+        handed: None,
+        awaited: Vec::new(),
+        climb: writer.climb(),
+        told: BTreeMap::new(),
         last_failure: None,
         note: None,
         failures: 0,
@@ -637,7 +695,6 @@ fn spawn_reporting(
     };
     let name = actor.name.clone();
     tokio::spawn(actor.run(rx));
-    let writer = Writer::spawn(commands.clone(), feed_rx.clone());
     tokio::spawn(forward(
         feed_rx.clone(),
         writer.recalled(),
@@ -661,7 +718,7 @@ fn spawn_reporting(
 async fn forward(
     feed: watch::Receiver<Feed>,
     mut recalled: watch::Receiver<Option<String>>,
-    mut climb: watch::Receiver<Option<crate::writer::ClimbView>>,
+    mut climb: watch::Receiver<Option<ClimbView>>,
     events: broadcast::Sender<Event>,
     ring: Arc<Mutex<ring::Ring>>,
 ) {
@@ -729,10 +786,18 @@ struct Actor {
     /// The readings as of the moment the session was handed to an attempt, so `state` and
     /// `get` still answer while the attempt runs.
     last_state: DeviceState,
-    /// The raw step last written to each level and when, until the device reports it or
-    /// [`ASKED_LIFETIME`](crate::writer::ASKED_LIFETIME) passes: a step goes from it while it is
-    /// below the reading, so a lowering whose answer is on its way, or lost, is never undone.
-    written: HashMap<FunctionId, (i64, tokio::time::Instant)>,
+    /// The raw step last written to each level, until the device reports it or has said where the
+    /// level is instead ([`Handed::counts`]): a step goes from it while it is below the reading, so
+    /// a lowering whose answer is on its way, or lost, is never undone.
+    written: HashMap<FunctionId, Handed>,
+    /// The write last handed to a device that takes its time, until who watches it has it.
+    handed: Option<Message>,
+    /// The writes to such a device that wait for their answer.
+    awaited: Vec<Awaited>,
+    /// The climb the writer has on.
+    climb: watch::Receiver<Option<ClimbView>>,
+    /// Where each level was on its way to as the events said last.
+    told: BTreeMap<FunctionId, i64>,
     /// The reason the last attempt failed, so a repeat of it is logged quietly.
     last_failure: Option<String>,
     /// How the configured passphrase last judged against the advertisement, which a change of
@@ -760,7 +825,9 @@ impl Actor {
     /// knows the radio has been released.
     async fn run(mut self, mut rx: Commands) {
         while self.ensure_connected(&mut rx).await {
-            if !self.serve_connected(&mut rx).await {
+            let goes_on = self.serve_connected(&mut rx).await;
+            self.drop_awaited();
+            if !goes_on {
                 break;
             }
         }

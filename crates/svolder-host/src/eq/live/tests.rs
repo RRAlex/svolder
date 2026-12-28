@@ -5,6 +5,7 @@ use std::path::Path;
 
 use super::*;
 use crate::eq::render_conf;
+use svolder_profiles::tone::apo::FilterKind;
 
 fn pk(f: f64, g: f64, q: f64) -> SourceFilter {
     SourceFilter {
@@ -130,24 +131,18 @@ fn a_point_sits_in_the_slot_it_was_given() {
 #[test]
 fn an_empty_slot_is_transparent() {
     let params = slot_params(5, None, 48_000);
-    match SHAPE {
-        SlotShape::Raw => {
-            let left: Vec<(&str, f64)> =
-                params[..6].iter().map(|(n, v)| (n.as_str(), *v)).collect();
-            assert_eq!(
-                left,
-                vec![
-                    ("l05:b0", 1.0),
-                    ("l05:b1", 0.0),
-                    ("l05:b2", 0.0),
-                    ("l05:a0", 1.0),
-                    ("l05:a1", 0.0),
-                    ("l05:a2", 0.0),
-                ]
-            );
-        }
-        SlotShape::Typed => assert!(params.contains(&("l05:Gain".to_string(), 0.0))),
-    }
+    let left: Vec<(&str, f64)> = params[..6].iter().map(|(n, v)| (n.as_str(), *v)).collect();
+    assert_eq!(
+        left,
+        vec![
+            ("l05:b0", 1.0),
+            ("l05:b1", 0.0),
+            ("l05:b2", 0.0),
+            ("l05:a0", 1.0),
+            ("l05:a1", 0.0),
+            ("l05:a2", 0.0),
+        ]
+    );
     assert_eq!(params.len(), 12);
     assert!(params[6..].iter().all(|(name, _)| name.starts_with("r05:")));
 }

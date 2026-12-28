@@ -479,14 +479,14 @@ M = [
     ),
     (
         'driver: the toasts are never shown',
-        'themes/ember/driver.js',
+        'core/driver-hands.js',
         '.filter((box) => !box.dataset.leaving)',
         '.filter(() => false)',
         CONTRACT
     ),
     (
         'driver: the page never rests',
-        'themes/ember/driver.js',
+        'core/driver-hands.js',
         "resting: core.model.state() === 'resting'",
         "resting: core.model.state() === 'xresting'",
         CONTRACT

@@ -22,7 +22,7 @@ use svolder_host::RouteFacts;
 use svolder_ipc::host::HostView;
 use svolder_ipc::{Client, DeviceInfo, Reply, Request, RequestLine, Response, ValueObject};
 
-use common::{TempDir, TempPath, WATCH_DEADLINE, Watcher};
+use common::{TempDir, WATCH_DEADLINE, Watcher};
 use svolder_ipc::{CODE_LINK, CODE_USAGE};
 
 /// How long the daemon-backed case may take before it is a failure rather than a hang. Longer
@@ -49,18 +49,10 @@ const CONFIG: &str = "schema = 1\n[[device]]\nname = \"fake\"\nudid = \"01020304
 #[test]
 fn auto_falls_back_to_a_direct_ble_session_when_no_daemon() {
     let home = config_home("schema = 1\n[daemon]\nautospawn = false\n");
-    let dead = home.0.join("no-daemon.sock");
-    let out = Command::new(env!("CARGO_BIN_EXE_svolder"))
-        .env("SVOLDER_HOST", "off")
-        .env("SVOLDER_ADAPTER", "hci-none")
-        .env("SVOLDER_AUTOEQ_URL", "http://127.0.0.1:9/")
+    let dead = home.join("no-daemon.sock");
+    let out = common::sealed(home.path())
+        .envs(common::NOWHERE)
         .env("SVOLDER_SOCKET", &dead)
-        .env("SVOLDER_SYSTEMCTL", home.0.join("no-systemctl"))
-        .env("SVOLDER_WIREPLUMBER", home.0.join("no-wireplumber"))
-        .env("SVOLDER_UNITDIR", home.0.join("units"))
-        .env("XDG_CONFIG_HOME", &home.0)
-        .env("XDG_STATE_HOME", &home.0)
-        .env_remove("SVOLDER_TRANSPORT")
         .args(["-v", "inspect"])
         .output()
         .expect("the binary runs");
@@ -77,17 +69,10 @@ fn auto_falls_back_to_a_direct_ble_session_when_no_daemon() {
 #[test]
 fn transport_daemon_with_no_daemon_to_reach_says_what_to_run() {
     let home = config_home("schema = 1\n[daemon]\nautospawn = false\n");
-    let dead = home.0.join("no-daemon.sock");
-    let out = Command::new(env!("CARGO_BIN_EXE_svolder"))
-        .env("SVOLDER_HOST", "off")
-        .env("SVOLDER_ADAPTER", "hci-none")
-        .env("SVOLDER_AUTOEQ_URL", "http://127.0.0.1:9/")
+    let dead = home.join("no-daemon.sock");
+    let out = common::sealed(home.path())
+        .envs(common::NOWHERE)
         .env("SVOLDER_SOCKET", &dead)
-        .env("SVOLDER_SYSTEMCTL", home.0.join("no-systemctl"))
-        .env("SVOLDER_WIREPLUMBER", home.0.join("no-wireplumber"))
-        .env("SVOLDER_UNITDIR", home.0.join("units"))
-        .env("XDG_CONFIG_HOME", &home.0)
-        .env("XDG_STATE_HOME", &home.0)
         .args(["--transport", "daemon", "status"])
         .output()
         .expect("the binary runs");
@@ -107,16 +92,10 @@ fn transport_daemon_with_no_daemon_to_reach_says_what_to_run() {
 #[test]
 fn daemon_status_without_systemd_reports_the_socket_and_the_log() {
     let home = config_home("schema = 1\n");
-    let dead = home.0.join("no-daemon.sock");
-    let out = Command::new(env!("CARGO_BIN_EXE_svolder"))
-        .env("SVOLDER_HOST", "off")
-        .env("PATH", home.0.join("no-programs"))
+    let dead = home.join("no-daemon.sock");
+    let out = common::sealed(home.path())
+        .env("PATH", home.join("no-programs"))
         .env("SVOLDER_SOCKET", &dead)
-        .env("SVOLDER_SYSTEMCTL", home.0.join("no-systemctl"))
-        .env("SVOLDER_WIREPLUMBER", home.0.join("no-wireplumber"))
-        .env("SVOLDER_UNITDIR", home.0.join("units"))
-        .env("XDG_CONFIG_HOME", &home.0)
-        .env("XDG_STATE_HOME", &home.0)
         .args(["daemon", "status"])
         .output()
         .expect("the binary runs");
@@ -136,7 +115,7 @@ fn daemon_status_without_systemd_reports_the_socket_and_the_log() {
     assert!(
         out_text.contains(&format!(
             "log: {}",
-            home.0.join("svolder").join("svolderd.log").display()
+            home.join("svolder").join("svolderd.log").display()
         )),
         "out={out_text}"
     );
@@ -164,20 +143,12 @@ fn the_chain_prints_nothing_of_its_own_when_a_daemon_will_not_come_up() {
         return;
     }
     let home = config_home("schema = 1\n");
-    let log = home.0.join("svolder").join("svolderd.log");
-    let no_folder = home.0.join("a-file");
+    let log = home.join("svolder").join("svolderd.log");
+    let no_folder = home.join("a-file");
     std::fs::write(&no_folder, "").expect("write the file in the folder's place");
-    let out = Command::new(env!("CARGO_BIN_EXE_svolder"))
-        .env("SVOLDER_HOST", "off")
-        .env("SVOLDER_ADAPTER", "hci-none")
-        .env("SVOLDER_AUTOEQ_URL", "http://127.0.0.1:9/")
-        .env("SVOLDER_SYSTEMCTL", home.0.join("no-systemctl"))
-        .env("SVOLDER_WIREPLUMBER", home.0.join("no-wireplumber"))
-        .env("SVOLDER_UNITDIR", home.0.join("units"))
+    let out = common::sealed(home.path())
+        .envs(common::NOWHERE)
         .env("SVOLDER_SOCKET", no_folder.join("no-daemon.sock"))
-        .env("XDG_CONFIG_HOME", &home.0)
-        .env("XDG_STATE_HOME", &home.0)
-        .env_remove("SVOLDER_TRANSPORT")
         .args(["inspect"])
         .output()
         .expect("the binary runs");
@@ -215,9 +186,9 @@ fn daemon_install_writes_where_it_is_told_and_runs_the_systemctl_it_is_given() {
         return;
     }
     let home = config_home("schema = 1\n");
-    let units = home.0.join("units");
-    let record = home.0.join("systemctl.log");
-    let fake = home.0.join("systemctl");
+    let units = home.join("units");
+    let record = home.join("systemctl.log");
+    let fake = home.join("systemctl");
     common::install_script(
         &fake,
         &format!(
@@ -226,14 +197,10 @@ fn daemon_install_writes_where_it_is_told_and_runs_the_systemctl_it_is_given() {
         ),
     );
 
-    let out = Command::new(env!("CARGO_BIN_EXE_svolder"))
-        .env("SVOLDER_HOST", "off")
+    let out = common::sealed(home.path())
         .env("SVOLDER_SYSTEMCTL", &fake)
-        .env("SVOLDER_WIREPLUMBER", home.0.join("no-wireplumber"))
         .env("SVOLDER_UNITDIR", &units)
-        .env("SVOLDER_SOCKET", home.0.join("svolder.sock"))
-        .env("XDG_CONFIG_HOME", &home.0)
-        .env("XDG_STATE_HOME", &home.0)
+        .env("SVOLDER_SOCKET", home.join("svolder.sock"))
         .args(["daemon", "install"])
         .output()
         .expect("the binary runs");
@@ -253,14 +220,10 @@ fn daemon_install_writes_where_it_is_told_and_runs_the_systemctl_it_is_given() {
     }
 
     // And taking them out again removes exactly those files, through the same two variables.
-    let out = Command::new(env!("CARGO_BIN_EXE_svolder"))
-        .env("SVOLDER_HOST", "off")
+    let out = common::sealed(home.path())
         .env("SVOLDER_SYSTEMCTL", &fake)
-        .env("SVOLDER_WIREPLUMBER", home.0.join("no-wireplumber"))
         .env("SVOLDER_UNITDIR", &units)
-        .env("SVOLDER_SOCKET", home.0.join("svolder.sock"))
-        .env("XDG_CONFIG_HOME", &home.0)
-        .env("XDG_STATE_HOME", &home.0)
+        .env("SVOLDER_SOCKET", home.join("svolder.sock"))
         .args(["daemon", "uninstall"])
         .output()
         .expect("the binary runs");
@@ -278,15 +241,10 @@ fn daemon_install_writes_where_it_is_told_and_runs_the_systemctl_it_is_given() {
 /// `--transport fake` runs a direct session over the in-process device, and `-v` says so.
 #[test]
 fn the_fake_transport_runs_a_direct_session() {
-    let empty = TempPath(temp_path(".empty-config"));
-    let out = Command::new(env!("CARGO_BIN_EXE_svolder"))
-        .env("SVOLDER_HOST", "off")
+    let empty = TempDir::short("svbe");
+    let out = common::sealed(empty.path())
         .env("SVOLDER_TRANSPORT", "fake")
-        .env("SVOLDER_SOCKET", empty.0.join("no-daemon.sock"))
-        .env("SVOLDER_SYSTEMCTL", empty.0.join("no-systemctl"))
-        .env("SVOLDER_WIREPLUMBER", empty.0.join("no-wireplumber"))
-        .env("SVOLDER_UNITDIR", empty.0.join("units"))
-        .env("XDG_CONFIG_HOME", &empty.0)
+        .env("SVOLDER_SOCKET", empty.join("no-daemon.sock"))
         .args(["-v", "status"])
         .output()
         .expect("the binary runs");
@@ -559,28 +517,12 @@ async fn watch_over_the_daemon_prints_the_snapshot() {
     let svolderd = common::daemon_binary();
     tokio::time::timeout(TEST_TIMEOUT, async {
         let daemon = start_daemon(&svolderd, &[]).await;
-        let empty = TempPath(temp_path(".empty-config"));
+        let empty = TempDir::short("svbe");
         // The directory holds no configuration, only the child's stderr, so that the `-v`
-        // line naming the path the run took can be read back once the wait has ended. Creating
-        // it rather than creating it if absent keeps a reused name loud.
-        std::fs::create_dir(&empty.0).expect("create the test directory");
-        let log = empty.0.join("watch.err");
-        let child = Command::new(env!("CARGO_BIN_EXE_svolder"))
-            .env("SVOLDER_HOST", "off")
-            .env("SVOLDER_ADAPTER", "hci-none")
-            .env("SVOLDER_AUTOEQ_URL", "http://127.0.0.1:9/")
-            .env("SVOLDER_SYSTEMCTL", empty.0.join("no-systemctl"))
-            .env("SVOLDER_WIREPLUMBER", empty.0.join("no-wireplumber"))
-            .env("SVOLDER_UNITDIR", empty.0.join("units"))
-            .env("XDG_CONFIG_HOME", &empty.0)
-            .env("XDG_STATE_HOME", &empty.0)
-            .env_remove("SVOLDER_TRANSPORT")
-            .env_remove("SVOLDER_SOCKET")
-            .env_remove("SVOLDER_WEB_ENABLED")
-            .env_remove("SVOLDER_MCP_ENABLED")
-            .env_remove("SVOLDER_WEB_LISTEN")
-            .env_remove("SVOLDER_MCP_LISTEN")
-            .env_remove("SVOLDER_WEB_URL")
+        // line naming the path the run took can be read back once the wait has ended.
+        let log = empty.join("watch.err");
+        let child = common::sealed(empty.path())
+            .envs(common::NOWHERE)
             .arg("-v")
             .arg("--socket")
             .arg(&daemon.socket)
@@ -617,27 +559,9 @@ async fn watch_over_the_daemon_leaves_with_zero_on_ctrl_c() {
     let svolderd = common::daemon_binary();
     tokio::time::timeout(TEST_TIMEOUT, async {
         let daemon = start_daemon(&svolderd, &[]).await;
-        let empty = TempPath(temp_path(".empty-config-ctrl-c"));
-        std::fs::create_dir(&empty.0).expect("create the test directory");
-        let child = Command::new(env!("CARGO_BIN_EXE_svolder"))
-            .env("SVOLDER_HOST", "off")
-            .env("SVOLDER_ADAPTER", "hci-none")
-            .env("SVOLDER_AUTOEQ_URL", "http://127.0.0.1:9/")
-            .env("SVOLDER_SYSTEMCTL", empty.0.join("no-systemctl"))
-            .env("SVOLDER_WIREPLUMBER", empty.0.join("no-wireplumber"))
-            .env("SVOLDER_UNITDIR", empty.0.join("units"))
-            .env("HOME", &empty.0)
-            .env("XDG_CONFIG_HOME", &empty.0)
-            .env("XDG_STATE_HOME", &empty.0)
-            .env("XDG_DATA_HOME", &empty.0)
-            .env("XDG_CACHE_HOME", &empty.0)
-            .env_remove("SVOLDER_TRANSPORT")
-            .env_remove("SVOLDER_SOCKET")
-            .env_remove("SVOLDER_WEB_ENABLED")
-            .env_remove("SVOLDER_MCP_ENABLED")
-            .env_remove("SVOLDER_WEB_LISTEN")
-            .env_remove("SVOLDER_MCP_LISTEN")
-            .env_remove("SVOLDER_WEB_URL")
+        let empty = TempDir::short("svbe");
+        let child = common::sealed(empty.path())
+            .envs(common::NOWHERE)
             .arg("--socket")
             .arg(&daemon.socket)
             .arg("watch")
@@ -679,14 +603,9 @@ fn an_unknown_default_device_is_a_usage_error() {
         "schema = 1\ndefault_device = \"nope\"\n\
          [[device]]\nname = \"fake\"\nudid = \"0102030405060708\"\n",
     );
-    let out = Command::new(env!("CARGO_BIN_EXE_svolder"))
-        .env("SVOLDER_HOST", "off")
+    let out = common::sealed(guard.path())
         .env("SVOLDER_TRANSPORT", "fake")
-        .env("SVOLDER_SOCKET", guard.0.join("no-daemon.sock"))
-        .env("SVOLDER_SYSTEMCTL", guard.0.join("no-systemctl"))
-        .env("SVOLDER_WIREPLUMBER", guard.0.join("no-wireplumber"))
-        .env("SVOLDER_UNITDIR", guard.0.join("units"))
-        .env("XDG_CONFIG_HOME", &guard.0)
+        .env("SVOLDER_SOCKET", guard.join("no-daemon.sock"))
         .args(["status"])
         .output()
         .expect("the binary runs");
@@ -711,29 +630,11 @@ async fn a_device_the_daemon_has_not_found_yet_says_so_and_what_to_check() {
         let config =
             format!("{CONFIG}[[device]]\nname = \"second\"\nudid = \"0908070605040302\"\n");
         let daemon = start_daemon_on(&svolderd, &config, &[]).await;
-        let home = TempPath(temp_path(".home"));
-        std::fs::create_dir(&home.0).expect("create the case's home");
+        let home = TempDir::short("svbe");
         let socket = daemon.socket.clone();
         let out = tokio::task::spawn_blocking(move || {
-            Command::new(env!("CARGO_BIN_EXE_svolder"))
-                .env("SVOLDER_HOST", "off")
-                .env("SVOLDER_TRANSPORT", "fake")
-                .env("SVOLDER_ADAPTER", "hci-none")
-                .env("SVOLDER_AUTOEQ_URL", "http://127.0.0.1:9/")
-                .env("SVOLDER_SYSTEMCTL", home.0.join("no-systemctl"))
-                .env("SVOLDER_WIREPLUMBER", home.0.join("no-wireplumber"))
-                .env("SVOLDER_UNITDIR", home.0.join("units"))
-                .env("XDG_CONFIG_HOME", &home.0)
-                .env("XDG_STATE_HOME", &home.0)
-                .env("XDG_DATA_HOME", &home.0)
-                .env("XDG_RUNTIME_DIR", &home.0)
-                .env_remove("SVOLDER_SOCKET")
-                .env_remove("SVOLDER_WEB_ENABLED")
-                .env_remove("SVOLDER_MCP_ENABLED")
-                .env_remove("SVOLDER_WEB_LISTEN")
-                .env_remove("SVOLDER_MCP_LISTEN")
-                .env_remove("SVOLDER_WEB_URL")
-                .env_remove("SVOLDER_TRANSPORT")
+            common::sealed(home.path())
+                .envs(common::NOWHERE)
                 .arg("--socket")
                 .arg(&socket)
                 .args(["-d", "second", "status"])
@@ -764,14 +665,9 @@ fn the_config_steers_a_direct_session() {
         "schema = 1\n[[device]]\nname = \"fake\"\nudid = \"0102030405060708\"\n\
          [device.inputs]\n1 = \"TV\"\n",
     );
-    let out = Command::new(env!("CARGO_BIN_EXE_svolder"))
-        .env("SVOLDER_HOST", "off")
+    let out = common::sealed(guard.path())
         .env("SVOLDER_TRANSPORT", "fake")
-        .env("SVOLDER_SOCKET", guard.0.join("no-daemon.sock"))
-        .env("SVOLDER_SYSTEMCTL", guard.0.join("no-systemctl"))
-        .env("SVOLDER_WIREPLUMBER", guard.0.join("no-wireplumber"))
-        .env("SVOLDER_UNITDIR", guard.0.join("units"))
-        .env("XDG_CONFIG_HOME", &guard.0)
+        .env("SVOLDER_SOCKET", guard.join("no-daemon.sock"))
         .args(["-d", "fake", "get", "input"])
         .output()
         .expect("the binary runs");
@@ -1050,19 +946,8 @@ fn a_profile_key_on_the_passphrase_function_does_not_load() {
         "schema = 1\nname = \"gungnir2-v2\"\n\
          [[control]]\nid = [250]\nkey = \"danger\"\nlabel = \"Danger\"\nkind = \"select\"\n",
     );
-    let out = Command::new(env!("CARGO_BIN_EXE_svolder"))
-        .env("SVOLDER_HOST", "off")
+    let out = common::sealed(guard.path())
         .env("SVOLDER_TRANSPORT", "fake")
-        .env("SVOLDER_SYSTEMCTL", guard.0.join("no-systemctl"))
-        .env("SVOLDER_WIREPLUMBER", guard.0.join("no-wireplumber"))
-        .env("SVOLDER_UNITDIR", guard.0.join("units"))
-        .env("XDG_CONFIG_HOME", &guard.0)
-        .env_remove("SVOLDER_SOCKET")
-        .env_remove("SVOLDER_WEB_ENABLED")
-        .env_remove("SVOLDER_MCP_ENABLED")
-        .env_remove("SVOLDER_WEB_LISTEN")
-        .env_remove("SVOLDER_MCP_LISTEN")
-        .env_remove("SVOLDER_WEB_URL")
         .args(["set", "danger", "1"])
         .output()
         .expect("the binary runs");
@@ -1086,19 +971,8 @@ fn a_write_the_passphrase_rejects_names_the_next_step() {
         "schema = 1\n[[device]]\nname = \"fake\"\nudid = \"0102030405060708\"\n\
          passphrase = \"9999\"\n",
     );
-    let out = Command::new(env!("CARGO_BIN_EXE_svolder"))
-        .env("SVOLDER_HOST", "off")
+    let out = common::sealed(guard.path())
         .env("SVOLDER_TRANSPORT", "fake")
-        .env("SVOLDER_SYSTEMCTL", guard.0.join("no-systemctl"))
-        .env("SVOLDER_WIREPLUMBER", guard.0.join("no-wireplumber"))
-        .env("SVOLDER_UNITDIR", guard.0.join("units"))
-        .env("XDG_CONFIG_HOME", &guard.0)
-        .env_remove("SVOLDER_SOCKET")
-        .env_remove("SVOLDER_WEB_ENABLED")
-        .env_remove("SVOLDER_MCP_ENABLED")
-        .env_remove("SVOLDER_WEB_LISTEN")
-        .env_remove("SVOLDER_MCP_LISTEN")
-        .env_remove("SVOLDER_WEB_URL")
         .args(["set", "input", "2"])
         .output()
         .expect("the binary runs");
@@ -1130,27 +1004,12 @@ fn a_configured_code_that_does_not_match_is_said_on_stderr() {
             "schema = 1\n[[device]]\nname = \"fake\"\nudid = \"0102030405060708\"\n\
              passphrase = \"{passphrase}\"\n"
         ));
-        let out = Command::new(env!("CARGO_BIN_EXE_svolder"))
-            .env("SVOLDER_HOST", "off")
+        let out = common::sealed(guard.path())
             .env("SVOLDER_TRANSPORT", "fake")
-            .env("SVOLDER_SYSTEMCTL", guard.0.join("no-systemctl"))
-            .env("SVOLDER_WIREPLUMBER", guard.0.join("no-wireplumber"))
-            .env("SVOLDER_UNITDIR", guard.0.join("units"))
-            .env("XDG_CONFIG_HOME", &guard.0)
-            .env_remove("SVOLDER_SOCKET")
-            .env_remove("SVOLDER_WEB_ENABLED")
-            .env_remove("SVOLDER_MCP_ENABLED")
-            .env_remove("SVOLDER_WEB_LISTEN")
-            .env_remove("SVOLDER_MCP_LISTEN")
-            .env_remove("SVOLDER_WEB_URL")
             .args(args)
             .output()
             .expect("the binary runs");
-        (
-            out.status.code(),
-            String::from_utf8_lossy(&out.stdout).into_owned(),
-            String::from_utf8_lossy(&out.stderr).into_owned(),
-        )
+        common::ran(out)
     };
 
     let (_, out, err) = run("9999", &["get", "input"]);
@@ -1205,7 +1064,7 @@ async fn devices_under_ble_reads_the_config_and_never_asks_a_daemon() {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         let home = config_home(CONFIG);
-        let socket = home.0.join("svolder.sock");
+        let socket = home.join("svolder.sock");
         let listener = tokio::net::UnixListener::bind(&socket).expect("bind the counting socket");
         let asked = Arc::new(AtomicUsize::new(0));
         let counter = Arc::clone(&asked);
@@ -1214,27 +1073,11 @@ async fn devices_under_ble_reads_the_config_and_never_asks_a_daemon() {
                 counter.fetch_add(1, Ordering::SeqCst);
             }
         });
-        let config_dir = home.0.clone();
+        let config_dir = home.path().to_path_buf();
         let socket_arg = socket.clone();
         let out = tokio::task::spawn_blocking(move || {
-            Command::new(env!("CARGO_BIN_EXE_svolder"))
-                .env("SVOLDER_HOST", "off")
-                .env("SVOLDER_ADAPTER", "hci-none")
-                .env("SVOLDER_AUTOEQ_URL", "http://127.0.0.1:9/")
-                .env("SVOLDER_SYSTEMCTL", config_dir.join("no-systemctl"))
-                .env("SVOLDER_WIREPLUMBER", config_dir.join("no-wireplumber"))
-                .env("SVOLDER_UNITDIR", config_dir.join("units"))
-                .env("XDG_CONFIG_HOME", &config_dir)
-                .env("XDG_STATE_HOME", &config_dir)
-                .env("XDG_DATA_HOME", &config_dir)
-                .env("XDG_RUNTIME_DIR", &config_dir)
-                .env_remove("SVOLDER_SOCKET")
-                .env_remove("SVOLDER_WEB_ENABLED")
-                .env_remove("SVOLDER_MCP_ENABLED")
-                .env_remove("SVOLDER_WEB_LISTEN")
-                .env_remove("SVOLDER_MCP_LISTEN")
-                .env_remove("SVOLDER_WEB_URL")
-                .env_remove("SVOLDER_TRANSPORT")
+            common::sealed(&config_dir)
+                .envs(common::NOWHERE)
                 .arg("--socket")
                 .arg(&socket_arg)
                 .args(["--transport", "ble", "devices"])
@@ -1267,26 +1110,10 @@ async fn devices_under_ble_reads_the_config_and_never_asks_a_daemon() {
 async fn devices_refuses_an_unknown_transport() {
     tokio::time::timeout(TEST_TIMEOUT, async {
         let home = config_home(CONFIG);
-        let config_dir = home.0.clone();
+        let config_dir = home.path().to_path_buf();
         let out = tokio::task::spawn_blocking(move || {
-            Command::new(env!("CARGO_BIN_EXE_svolder"))
-                .env("SVOLDER_HOST", "off")
-                .env("SVOLDER_ADAPTER", "hci-none")
-                .env("SVOLDER_AUTOEQ_URL", "http://127.0.0.1:9/")
-                .env("SVOLDER_SYSTEMCTL", config_dir.join("no-systemctl"))
-                .env("SVOLDER_WIREPLUMBER", config_dir.join("no-wireplumber"))
-                .env("SVOLDER_UNITDIR", config_dir.join("units"))
-                .env("XDG_CONFIG_HOME", &config_dir)
-                .env("XDG_STATE_HOME", &config_dir)
-                .env("XDG_DATA_HOME", &config_dir)
-                .env("XDG_RUNTIME_DIR", &config_dir)
-                .env_remove("SVOLDER_SOCKET")
-                .env_remove("SVOLDER_WEB_ENABLED")
-                .env_remove("SVOLDER_MCP_ENABLED")
-                .env_remove("SVOLDER_WEB_LISTEN")
-                .env_remove("SVOLDER_MCP_LISTEN")
-                .env_remove("SVOLDER_WEB_URL")
-                .env_remove("SVOLDER_TRANSPORT")
+            common::sealed(&config_dir)
+                .envs(common::NOWHERE)
                 .args(["--transport", "nope", "devices"])
                 .output()
                 .expect("the binary runs")
@@ -1321,18 +1148,8 @@ fn devices_says_this_computer_only_where_it_was_chosen() {
         ),
     ] {
         let home = config_home(config);
-        let out = Command::new(env!("CARGO_BIN_EXE_svolder"))
-            .env("SVOLDER_HOST", "off")
-            .env("SVOLDER_ADAPTER", "hci-none")
-            .env("SVOLDER_AUTOEQ_URL", "http://127.0.0.1:9/")
-            .env("SVOLDER_SYSTEMCTL", home.0.join("no-systemctl"))
-            .env("SVOLDER_WIREPLUMBER", home.0.join("no-wireplumber"))
-            .env("XDG_CONFIG_HOME", &home.0)
-            .env("XDG_STATE_HOME", &home.0)
-            .env("XDG_DATA_HOME", &home.0)
-            .env("XDG_RUNTIME_DIR", &home.0)
-            .env_remove("SVOLDER_SOCKET")
-            .env_remove("SVOLDER_TRANSPORT")
+        let out = common::sealed(home.path())
+            .envs(common::NOWHERE)
             .arg("devices")
             .output()
             .expect("run svolder");
@@ -1351,29 +1168,15 @@ fn devices_says_this_computer_only_where_it_was_chosen() {
 async fn devices_over_the_daemon_with_none_configured_prints_the_hint() {
     let svolderd = common::daemon_binary();
     tokio::time::timeout(TEST_TIMEOUT, async {
-        let dir = temp_path(".daemon-no-devices");
-        std::fs::create_dir(&dir).expect("create the daemon's directory");
+        let dir = TempDir::short("svbe");
         let socket = dir.join("svolder.sock");
         let config = dir.join("config.toml");
         std::fs::write(&config, "schema = 1\n").expect("write the test config");
-        let child = Command::new(&svolderd)
+        let mut command = Command::new(&svolderd);
+        common::seal(&mut command, dir.path());
+        let child = command
+            .envs(common::NOWHERE)
             .env("SVOLDER_TRANSPORT", "fake")
-            .env("SVOLDER_ADAPTER", "hci-none")
-            .env("SVOLDER_AUTOEQ_URL", "http://127.0.0.1:9/")
-            .env("SVOLDER_SYSTEMCTL", dir.join("no-systemctl"))
-            .env("SVOLDER_WIREPLUMBER", dir.join("no-wireplumber"))
-            .env("SVOLDER_HOST", "off")
-            .env("XDG_CONFIG_HOME", &dir)
-            .env("XDG_STATE_HOME", &dir)
-            .env("XDG_DATA_HOME", &dir)
-            .env("XDG_RUNTIME_DIR", &dir)
-            .env_remove("SVOLDER_MQTT_PASSWORD")
-            .env_remove("SVOLDER_SOCKET")
-            .env_remove("SVOLDER_WEB_ENABLED")
-            .env_remove("SVOLDER_MCP_ENABLED")
-            .env_remove("SVOLDER_WEB_LISTEN")
-            .env_remove("SVOLDER_MCP_LISTEN")
-            .env_remove("SVOLDER_WEB_URL")
             .arg("--socket")
             .arg(&socket)
             .arg("--config")
@@ -1414,22 +1217,8 @@ async fn removing_a_device_is_the_running_daemons_own_write() {
     tokio::time::timeout(TEST_TIMEOUT, async {
         let daemon = start_daemon(&svolderd, &[]).await;
         let home = config_home(CONFIG);
-        let out = Command::new(env!("CARGO_BIN_EXE_svolder"))
-            .env("SVOLDER_HOST", "off")
-            .env("SVOLDER_ADAPTER", "hci-none")
-            .env("SVOLDER_AUTOEQ_URL", "http://127.0.0.1:9/")
-            .env("SVOLDER_SYSTEMCTL", home.0.join("no-systemctl"))
-            .env("SVOLDER_WIREPLUMBER", home.0.join("no-wireplumber"))
-            .env("SVOLDER_UNITDIR", home.0.join("units"))
-            .env("XDG_CONFIG_HOME", &home.0)
-            .env("XDG_STATE_HOME", &home.0)
-            .env_remove("SVOLDER_TRANSPORT")
-            .env_remove("SVOLDER_SOCKET")
-            .env_remove("SVOLDER_WEB_ENABLED")
-            .env_remove("SVOLDER_MCP_ENABLED")
-            .env_remove("SVOLDER_WEB_LISTEN")
-            .env_remove("SVOLDER_MCP_LISTEN")
-            .env_remove("SVOLDER_WEB_URL")
+        let out = common::sealed(home.path())
+            .envs(common::NOWHERE)
             .arg("--socket")
             .arg(&daemon.socket)
             .args(["remove", "fake"])
@@ -1488,48 +1277,31 @@ fn passphrase_set_of_a_bad_code_exits_one() {
 /// Run the CLI over the in-process fake transport, with stdin closed (never a TTY) and no
 /// daemon or configuration in the way.
 fn svolder_fake(args: &[&str]) -> (Option<i32>, String, String) {
-    let empty = TempPath(temp_path(".empty-config"));
-    let out = Command::new(env!("CARGO_BIN_EXE_svolder"))
-        .env("SVOLDER_HOST", "off")
+    let empty = TempDir::short("svbe");
+    let out = common::sealed(empty.path())
         .env("SVOLDER_TRANSPORT", "fake")
-        .env("SVOLDER_SYSTEMCTL", empty.0.join("no-systemctl"))
-        .env("SVOLDER_WIREPLUMBER", empty.0.join("no-wireplumber"))
-        .env("SVOLDER_UNITDIR", empty.0.join("units"))
-        .env("XDG_CONFIG_HOME", &empty.0)
-        .env_remove("SVOLDER_SOCKET")
-        .env_remove("SVOLDER_WEB_ENABLED")
-        .env_remove("SVOLDER_MCP_ENABLED")
-        .env_remove("SVOLDER_WEB_LISTEN")
-        .env_remove("SVOLDER_MCP_LISTEN")
-        .env_remove("SVOLDER_WEB_URL")
         .args(args)
         .stdin(Stdio::null())
         .output()
         .expect("the binary runs");
-    (
-        out.status.code(),
-        String::from_utf8_lossy(&out.stdout).into_owned(),
-        String::from_utf8_lossy(&out.stderr).into_owned(),
-    )
+    common::ran(out)
 }
 
 /// A temporary `XDG_CONFIG_HOME` holding this `config.toml`, removed when the test ends.
-fn config_home(text: &str) -> TempPath {
-    let guard = TempPath(temp_path(".config"));
-    let dir = guard.0.join("svolder");
-    std::fs::create_dir_all(&dir).expect("create the config directory");
-    std::fs::write(dir.join("config.toml"), text).expect("write the test config");
-    guard
+fn config_home(text: &str) -> TempDir {
+    let home = TempDir::short("svbe");
+    common::write_config(home.path(), text);
+    home
 }
 
 /// A temporary `XDG_CONFIG_HOME` holding one user profile under `svolder/profiles`, the
 /// directory both front ends read their overrides from.
-fn profile_home(name: &str, text: &str) -> TempPath {
-    let guard = TempPath(temp_path(".config"));
-    let dir = guard.0.join("svolder").join("profiles");
+fn profile_home(name: &str, text: &str) -> TempDir {
+    let home = TempDir::short("svbe");
+    let dir = home.join("svolder").join("profiles");
     std::fs::create_dir_all(&dir).expect("create the profiles directory");
     std::fs::write(dir.join(format!("{name}.toml")), text).expect("write the test profile");
-    guard
+    home
 }
 
 /// Run the CLI against a daemon socket, and never against a radio.
@@ -1542,36 +1314,16 @@ fn profile_home(name: &str, text: &str) -> TempPath {
 /// `-v` is always passed, so the CLI names the path it took on stderr and a case can assert
 /// it with [`assert_over_the_daemon`].
 fn svolder(socket: &Path, args: &[&str]) -> (Option<i32>, String, String) {
-    let empty = TempPath(temp_path(".empty-config"));
-    let out = Command::new(env!("CARGO_BIN_EXE_svolder"))
-        .env("SVOLDER_HOST", "off")
-        .env("SVOLDER_ADAPTER", "hci-none")
-        .env("SVOLDER_AUTOEQ_URL", "http://127.0.0.1:9/")
-        .env("SVOLDER_SYSTEMCTL", empty.0.join("no-systemctl"))
-        .env("SVOLDER_WIREPLUMBER", empty.0.join("no-wireplumber"))
-        .env("SVOLDER_UNITDIR", empty.0.join("units"))
-        .env("XDG_CONFIG_HOME", &empty.0)
-        .env("XDG_STATE_HOME", &empty.0)
-        .env("XDG_DATA_HOME", &empty.0)
-        .env("XDG_RUNTIME_DIR", &empty.0)
-        .env_remove("SVOLDER_TRANSPORT")
-        .env_remove("SVOLDER_SOCKET")
-        .env_remove("SVOLDER_WEB_ENABLED")
-        .env_remove("SVOLDER_MCP_ENABLED")
-        .env_remove("SVOLDER_WEB_LISTEN")
-        .env_remove("SVOLDER_MCP_LISTEN")
-        .env_remove("SVOLDER_WEB_URL")
+    let empty = TempDir::short("svbe");
+    let out = common::sealed(empty.path())
+        .envs(common::NOWHERE)
         .arg("-v")
         .arg("--socket")
         .arg(socket)
         .args(args)
         .output()
         .expect("the binary runs");
-    (
-        out.status.code(),
-        String::from_utf8_lossy(&out.stdout).into_owned(),
-        String::from_utf8_lossy(&out.stderr).into_owned(),
-    )
+    common::ran(out)
 }
 
 /// Assert that a run whose stderr is `err` went to the daemon on `socket`, from the path `-v`
@@ -1690,6 +1442,7 @@ fn stub_response(request: &Request, stub: &Stub) -> Response {
             values: vec![ValueObject {
                 heard_at_ms: None,
                 kept: false,
+                on_way: None,
                 id: "10".into(),
                 key: Some("volume".into()),
                 label: "Volume".into(),
@@ -1755,7 +1508,7 @@ fn stub_response(request: &Request, stub: &Stub) -> Response {
 /// assertion never leaves a daemon or its files behind.
 struct ChildGuard {
     child: Child,
-    dir: PathBuf,
+    dir: TempDir,
     socket: PathBuf,
 }
 
@@ -1763,7 +1516,6 @@ impl Drop for ChildGuard {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
-        let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
 
@@ -1794,44 +1546,17 @@ async fn start_daemon_with(
     envs: &[(&str, &str)],
     file: &str,
 ) -> ChildGuard {
-    let dir = temp_path(".daemon");
-    // Creating the directory rather than creating it if absent keeps a reused name loud.
-    std::fs::create_dir(&dir).expect("create the daemon's directory");
+    let dir = TempDir::short("svbe");
     let socket = dir.join("svolder.sock");
     let config = dir.join(file);
     std::fs::create_dir_all(config.parent().expect("a parent")).expect("the config's directory");
     std::fs::write(&config, text).expect("write the test config");
     let mut command = Command::new(svolderd);
-    for key in [
-        "SVOLDER_FAKE_PROFILE",
-        "SVOLDER_FAKE_UNIT",
-        "SVOLDER_FAKE_FIRMWARE",
-        "SVOLDER_FAKE_PASSPHRASE",
-        "SVOLDER_FAKE_FAULTS",
-    ] {
-        command.env_remove(key);
-    }
-    for (key, value) in envs {
-        command.env(key, value);
-    }
+    common::seal(&mut command, dir.path());
     let child = command
+        .envs(envs.iter().copied())
+        .envs(common::NOWHERE)
         .env("SVOLDER_TRANSPORT", "fake")
-        .env("SVOLDER_ADAPTER", "hci-none")
-        .env("SVOLDER_AUTOEQ_URL", "http://127.0.0.1:9/")
-        .env("SVOLDER_SYSTEMCTL", dir.join("no-systemctl"))
-        .env("SVOLDER_WIREPLUMBER", dir.join("no-wireplumber"))
-        .env("SVOLDER_HOST", "off")
-        .env("XDG_CONFIG_HOME", &dir)
-        .env("XDG_STATE_HOME", &dir)
-        .env("XDG_DATA_HOME", &dir)
-        .env("XDG_RUNTIME_DIR", &dir)
-        .env_remove("SVOLDER_MQTT_PASSWORD")
-        .env_remove("SVOLDER_SOCKET")
-        .env_remove("SVOLDER_WEB_ENABLED")
-        .env_remove("SVOLDER_MCP_ENABLED")
-        .env_remove("SVOLDER_WEB_LISTEN")
-        .env_remove("SVOLDER_MCP_LISTEN")
-        .env_remove("SVOLDER_WEB_URL")
         .arg("--socket")
         .arg(&socket)
         .arg("--config")
@@ -1874,23 +1599,8 @@ async fn start_daemon_with(
 /// Run `svolder hops add --kind amp myhop` against `daemon`, sharing its directory, under
 /// `transport` (the default when `None`).
 fn hops_add_beside(daemon: &ChildGuard, transport: Option<&str>) -> std::process::Output {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_svolder"));
-    cmd.env("SVOLDER_HOST", "off")
-        .env("SVOLDER_ADAPTER", "hci-none")
-        .env("SVOLDER_SYSTEMCTL", daemon.dir.join("no-systemctl"))
-        .env("SVOLDER_WIREPLUMBER", daemon.dir.join("no-wireplumber"))
-        .env("SVOLDER_UNITDIR", daemon.dir.join("units"))
-        .env("XDG_CONFIG_HOME", &daemon.dir)
-        .env("XDG_STATE_HOME", &daemon.dir)
-        .env("XDG_DATA_HOME", &daemon.dir)
-        .env("XDG_RUNTIME_DIR", &daemon.dir)
-        .env_remove("SVOLDER_TRANSPORT")
-        .env_remove("SVOLDER_SOCKET")
-        .env_remove("SVOLDER_WEB_ENABLED")
-        .env_remove("SVOLDER_MCP_ENABLED")
-        .env_remove("SVOLDER_WEB_LISTEN")
-        .env_remove("SVOLDER_MCP_LISTEN")
-        .env_remove("SVOLDER_WEB_URL")
+    let mut cmd = common::sealed(daemon.dir.path());
+    cmd.env("SVOLDER_ADAPTER", "hci-none")
         .arg("--socket")
         .arg(&daemon.socket);
     if let Some(transport) = transport {
@@ -1954,16 +1664,6 @@ fn a_temp_dir_is_private_unique_and_removed_with_its_contents() {
     assert!(!gone.exists());
 }
 
-/// A temporary path of this test's own, under the short base: a daemon runs in some of them,
-/// and its socket path must be shorter than `SUN_LEN`.
-///
-/// The counter is what makes the name unique: the clock alone can read the same nanosecond
-/// twice for two of these tests running side by side, and a shared path would put two daemons
-/// on one socket — where the second refuses to start and the first answers for both.
-fn temp_path(suffix: &str) -> PathBuf {
-    common::short_join(&format!("{}{suffix}", common::short_unique("svbe")))
-}
-
 /// The config of a device whose entry is a code the fake device (code `1234`) refuses.
 const REFUSED_CONFIG: &str =
     "schema = 1\n[[device]]\nname = \"fake\"\nudid = \"0102030405060708\"\npassphrase = \"9999\"\n";
@@ -1983,25 +1683,13 @@ async fn a_read_verb_on_a_refused_device_reports_the_refusal_on_both_paths() {
 
         let home = config_home(REFUSED_CONFIG);
         let own = tokio::task::spawn_blocking(move || {
-            let run = Command::new(env!("CARGO_BIN_EXE_svolder"))
-                .env("SVOLDER_HOST", "off")
+            let run = common::sealed(home.path())
                 .env("SVOLDER_TRANSPORT", "fake")
-                .env("SVOLDER_SYSTEMCTL", home.0.join("no-systemctl"))
-                .env("SVOLDER_WIREPLUMBER", home.0.join("no-wireplumber"))
-                .env("SVOLDER_UNITDIR", home.0.join("units"))
-                .env("SVOLDER_SOCKET", home.0.join("no-daemon.sock"))
-                .env("XDG_CONFIG_HOME", &home.0)
-                .env("XDG_STATE_HOME", &home.0)
-                .env("XDG_DATA_HOME", &home.0)
-                .env_remove("SVOLDER_FAKE_PASSPHRASE")
+                .env("SVOLDER_SOCKET", home.join("no-daemon.sock"))
                 .arg("status")
                 .output()
                 .expect("the binary runs");
-            (
-                run.status.code(),
-                String::from_utf8_lossy(&run.stdout).into_owned(),
-                String::from_utf8_lossy(&run.stderr).into_owned(),
-            )
+            common::ran(run)
         })
         .await
         .expect("the run finished");

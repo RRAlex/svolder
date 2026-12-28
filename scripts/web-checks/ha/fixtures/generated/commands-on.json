@@ -197,6 +197,24 @@
         "platform": "mqtt",
         "unique_id": "svolder_0A1B2C3D4E5F6071_identify"
       },
+      "button.bifrost_3_volume_down": {
+        "device_id": "d1",
+        "entity_category": null,
+        "entity_id": "button.bifrost_3_volume_down",
+        "hidden": false,
+        "name": "Volume down",
+        "platform": "mqtt",
+        "unique_id": "svolder_0A1B2C3D4E5F6071_volume_down"
+      },
+      "button.bifrost_3_volume_up": {
+        "device_id": "d1",
+        "entity_category": null,
+        "entity_id": "button.bifrost_3_volume_up",
+        "hidden": false,
+        "name": "Volume up",
+        "platform": "mqtt",
+        "unique_id": "svolder_0A1B2C3D4E5F6071_volume_up"
+      },
       "button.gungnir_identify": {
         "device_id": "d3",
         "entity_category": "config",
@@ -206,6 +224,24 @@
         "platform": "mqtt",
         "unique_id": "svolder_2C3D4E5F6071A0B1_identify"
       },
+      "button.gungnir_volume_down": {
+        "device_id": "d3",
+        "entity_category": null,
+        "entity_id": "button.gungnir_volume_down",
+        "hidden": false,
+        "name": "Volume down",
+        "platform": "mqtt",
+        "unique_id": "svolder_2C3D4E5F6071A0B1_volume_down"
+      },
+      "button.gungnir_volume_up": {
+        "device_id": "d3",
+        "entity_category": null,
+        "entity_id": "button.gungnir_volume_up",
+        "hidden": false,
+        "name": "Volume up",
+        "platform": "mqtt",
+        "unique_id": "svolder_2C3D4E5F6071A0B1_volume_up"
+      },
       "button.lyr_5_identify": {
         "device_id": "d2",
         "entity_category": "config",
@@ -214,6 +250,24 @@
         "name": "Identify",
         "platform": "mqtt",
         "unique_id": "svolder_1B2C3D4E5F6071A0_identify"
+      },
+      "button.lyr_5_volume_down": {
+        "device_id": "d2",
+        "entity_category": null,
+        "entity_id": "button.lyr_5_volume_down",
+        "hidden": false,
+        "name": "Volume down",
+        "platform": "mqtt",
+        "unique_id": "svolder_1B2C3D4E5F6071A0_volume_down"
+      },
+      "button.lyr_5_volume_up": {
+        "device_id": "d2",
+        "entity_category": null,
+        "entity_id": "button.lyr_5_volume_up",
+        "hidden": false,
+        "name": "Volume up",
+        "platform": "mqtt",
+        "unique_id": "svolder_1B2C3D4E5F6071A0_volume_up"
       },
       "number.bifrost_3_balance": {
         "device_id": "d1",
@@ -1215,6 +1269,20 @@
         "entity_id": "button.bifrost_3_identify",
         "state": "unknown"
       },
+      "button.bifrost_3_volume_down": {
+        "attributes": {
+          "friendly_name": "Bifrost 3 Volume down"
+        },
+        "entity_id": "button.bifrost_3_volume_down",
+        "state": "unknown"
+      },
+      "button.bifrost_3_volume_up": {
+        "attributes": {
+          "friendly_name": "Bifrost 3 Volume up"
+        },
+        "entity_id": "button.bifrost_3_volume_up",
+        "state": "unknown"
+      },
       "button.gungnir_identify": {
         "attributes": {
           "friendly_name": "Gungnir Identify"
@@ -1222,11 +1290,39 @@
         "entity_id": "button.gungnir_identify",
         "state": "unknown"
       },
+      "button.gungnir_volume_down": {
+        "attributes": {
+          "friendly_name": "Gungnir Volume down"
+        },
+        "entity_id": "button.gungnir_volume_down",
+        "state": "unknown"
+      },
+      "button.gungnir_volume_up": {
+        "attributes": {
+          "friendly_name": "Gungnir Volume up"
+        },
+        "entity_id": "button.gungnir_volume_up",
+        "state": "unknown"
+      },
       "button.lyr_5_identify": {
         "attributes": {
           "friendly_name": "Lyr 5 Identify"
         },
         "entity_id": "button.lyr_5_identify",
+        "state": "unknown"
+      },
+      "button.lyr_5_volume_down": {
+        "attributes": {
+          "friendly_name": "Lyr 5 Volume down"
+        },
+        "entity_id": "button.lyr_5_volume_down",
+        "state": "unknown"
+      },
+      "button.lyr_5_volume_up": {
+        "attributes": {
+          "friendly_name": "Lyr 5 Volume up"
+        },
+        "entity_id": "button.lyr_5_volume_up",
         "state": "unknown"
       },
       "number.bifrost_3_balance": {

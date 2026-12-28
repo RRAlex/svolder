@@ -111,13 +111,7 @@ fn the_headers_loudness_bar_keeps_its_colours_while_it_stands_out() {
 #[test]
 fn the_header_s_mode_and_loudness_are_rows_of_the_frame() {
     let app = flat_app();
-    let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("a test terminal opens");
-    let mut hits = HitMap::default();
-    let mut areas = render::FrameAreas::default();
-    terminal
-        .draw(|f| areas = render::draw(f, &app, &Theme::new(false), &mut hits))
-        .expect("the frame draws");
-    let buffer = terminal.backend().buffer().clone();
+    let Drawn { buffer, areas, .. } = drawn_in(&app, (80, 24), &Theme::new(false));
     let eq = app
         .profile
         .eq

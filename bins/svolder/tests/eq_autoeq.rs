@@ -7,13 +7,14 @@
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
 mod common;
+
+use common::TempDir;
 
 const PEQ: &str = "Preamp: -6.1 dB\r\n\
     Filter 1: ON LSC Fc 105 Hz Gain 6.4 dB Q 0.70\r\n\
@@ -104,7 +105,7 @@ impl Drop for Server {
 }
 
 /// A scratch home and, once [`scratch_on`] started one, the daemon that serves AutoEq from it.
-struct Rig(PathBuf, Option<Child>);
+struct Rig(TempDir, Option<Child>);
 
 impl Drop for Rig {
     fn drop(&mut self) {
@@ -112,44 +113,24 @@ impl Drop for Rig {
             let _ = daemon.kill();
             let _ = daemon.wait();
         }
-        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
 /// A home with no daemon: whatever asks one finds nothing on its socket.
 fn scratch(what: &str) -> Rig {
-    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    let seq = NEXT.fetch_add(1, Ordering::Relaxed);
-    let dir = common::short_join(&format!("sveq-{what}-{}-{seq}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    // The runtime directory is private to its user, as the real one is.
-    std::fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
-    Rig(dir, None)
+    Rig(TempDir::short(&format!("sveq-{what}")), None)
 }
 
 /// A home with a `svolderd` on the fake transport that reads AutoEq's results from `url`.
 fn scratch_on(what: &str, url: &str) -> Rig {
     let mut rig = scratch(what);
     let socket = rig.0.join("svolder.sock");
-    let child = Command::new(common::daemon_binary())
-        .env("SVOLDER_HOST", "off")
-        .env("SVOLDER_ADAPTER", "hci-none")
+    let mut command = Command::new(common::daemon_binary());
+    common::seal(&mut command, rig.0.path());
+    let child = command
+        .envs(common::NOWHERE)
         .env("SVOLDER_AUTOEQ_URL", url)
         .env("SVOLDER_TRANSPORT", "fake")
-        .env("SVOLDER_SYSTEMCTL", rig.0.join("no-systemctl"))
-        .env("SVOLDER_WIREPLUMBER", rig.0.join("no-wireplumber"))
-        .env("XDG_CACHE_HOME", &rig.0)
-        .env("XDG_CONFIG_HOME", &rig.0)
-        .env("XDG_DATA_HOME", &rig.0)
-        .env("XDG_RUNTIME_DIR", &rig.0)
-        .env("XDG_STATE_HOME", &rig.0)
-        .env_remove("SVOLDER_SOCKET")
-        .env_remove("SVOLDER_WEB_ENABLED")
-        .env_remove("SVOLDER_MCP_ENABLED")
-        .env_remove("SVOLDER_WEB_LISTEN")
-        .env_remove("SVOLDER_MCP_LISTEN")
-        .env_remove("SVOLDER_WEB_URL")
         .env_remove("HTTP_PROXY")
         .env_remove("http_proxy")
         .env_remove("ALL_PROXY")
@@ -180,20 +161,10 @@ fn svolder(args: &[&str], rig: &Rig) -> (i32, String, String) {
 
 /// [`svolder`] with more of the environment set.
 fn svolder_with(args: &[&str], rig: &Rig, env: &[(&str, &str)]) -> (i32, String, String) {
-    let home = &rig.0;
-    let out = Command::new(env!("CARGO_BIN_EXE_svolder"))
-        .env("SVOLDER_HOST", "off")
-        .env("SVOLDER_ADAPTER", "hci-none")
-        .env("SVOLDER_AUTOEQ_URL", "http://127.0.0.1:9/")
-        .env_remove("SVOLDER_TRANSPORT")
+    let home = rig.0.path();
+    let out = common::sealed(home)
+        .envs(common::NOWHERE)
         .env("SVOLDER_SOCKET", home.join("svolder.sock"))
-        .env("SVOLDER_SYSTEMCTL", home.join("no-systemctl"))
-        .env("SVOLDER_WIREPLUMBER", home.join("no-wireplumber"))
-        .env("SVOLDER_UNITDIR", home.join("units"))
-        .env("XDG_CACHE_HOME", home)
-        .env("XDG_CONFIG_HOME", home)
-        .env("XDG_RUNTIME_DIR", home)
-        .env("XDG_STATE_HOME", home)
         .env_remove("HTTP_PROXY")
         .env_remove("http_proxy")
         .env_remove("ALL_PROXY")
@@ -201,11 +172,7 @@ fn svolder_with(args: &[&str], rig: &Rig, env: &[(&str, &str)]) -> (i32, String,
         .args(args)
         .output()
         .expect("the binary runs");
-    (
-        out.status.code().unwrap_or(-1),
-        String::from_utf8_lossy(&out.stdout).into_owned(),
-        String::from_utf8_lossy(&out.stderr).into_owned(),
-    )
+    common::ran_code(out)
 }
 
 fn config_text(home: &std::path::Path) -> String {
@@ -366,7 +333,7 @@ fn the_autoeq_verbs_need_a_daemon_and_say_so() {
             );
         }
     }
-    assert!(!config_text(&home.0).contains("[[preset]]"));
+    assert!(!config_text(home.0.path()).contains("[[preset]]"));
 }
 
 #[test]
@@ -380,7 +347,7 @@ fn import_autoeq_saves_the_one_match_with_its_origin() {
         err,
         "svolder: imported \"Phone 02\" (2 filters, preamp -6.1 dB, 1 skipped)\n"
     );
-    let config = config_text(&home.0);
+    let config = config_text(home.0.path());
     assert!(
         config.contains("name = \"Phone 02\"\norigin = \"AutoEq · oratory1990 · over-ear\"\n"),
         "{config}"
@@ -416,7 +383,7 @@ fn import_autoeq_lists_several_matches_and_saves_nothing() {
             "{err}"
         );
     }
-    assert!(!config_text(&home.0).contains("[[preset]]"));
+    assert!(!config_text(home.0.path()).contains("[[preset]]"));
     assert!(
         !server
             .paths()
@@ -446,9 +413,10 @@ fn import_autoeq_measured_by_picks_the_source() {
             .to_string()
     ));
     assert!(
-        config_text(&home.0).contains("origin = \"AutoEq · crinacle · over-ear · GRAS 43AG-7\""),
+        config_text(home.0.path())
+            .contains("origin = \"AutoEq · crinacle · over-ear · GRAS 43AG-7\""),
         "{}",
-        config_text(&home.0)
+        config_text(home.0.path())
     );
 
     let (code, _, err) = svolder(
@@ -476,7 +444,7 @@ fn import_autoeq_measured_by_picks_the_source() {
         &home,
     );
     assert_eq!(code, 0, "{err}");
-    assert!(config_text(&home.0).contains("origin = \"AutoEq · oratory1990 · over-ear\""));
+    assert!(config_text(home.0.path()).contains("origin = \"AutoEq · oratory1990 · over-ear\""));
 }
 
 #[test]
@@ -490,7 +458,7 @@ fn import_autoeq_names_a_missing_file() {
     assert_eq!((code, out.as_str()), (1, ""), "{err}");
     assert!(err.contains("listed but its file is not there"), "{err}");
     assert!(!err.contains("--measured-by"), "{err}");
-    assert!(!config_text(&home.0).contains("[[preset]]"));
+    assert!(!config_text(home.0.path()).contains("[[preset]]"));
 }
 
 #[test]
@@ -769,7 +737,7 @@ fn import_file_goes_through_the_daemon_and_falls_back_to_the_file() {
         err,
         "svolder: imported \"Mine\" (2 filters, preamp -6.1 dB, 1 skipped)\n"
     );
-    let config = config_text(&home.0);
+    let config = config_text(home.0.path());
     assert!(config.contains("name = \"Mine\""), "{config}");
     assert!(
         !config.contains("\norigin = "),
@@ -801,5 +769,5 @@ fn import_file_goes_through_the_daemon_and_falls_back_to_the_file() {
         err,
         "svolder: imported \"Loose\" (2 filters, preamp -6.1 dB, 1 skipped)\n"
     );
-    assert!(config_text(&alone.0).contains("name = \"Loose\""));
+    assert!(config_text(alone.0.path()).contains("name = \"Loose\""));
 }

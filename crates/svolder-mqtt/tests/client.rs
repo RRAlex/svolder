@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use svolder_mqtt::{Client, ClientEvent, Link, Settings};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::{TcpListener, TcpSocket, TcpStream};
 use tokio::sync::{mpsc, watch};
 
 use broker::{TestBroker, Watcher, free_port};
@@ -108,22 +108,21 @@ async fn a_connect_publishes_online_and_every_retained_topic_and_subscribes() {
     next_event(&mut events, |e| *e == ClientEvent::Connected).await;
     assert_eq!(client.link(), Link::Connected);
 
-    // A watcher that subscribes afterwards is given each one as the broker's retained copy.
+    // Once each has reached the broker, a watcher that subscribes afterwards is given its retained
+    // copy.
+    let all = [
+        (AVAILABILITY, "online"),
+        (
+            "homeassistant/sensor/svolder_U/volume/config",
+            "{\"name\":\"Volume\"}",
+        ),
+        ("svolder/U/state", "{\"volume\":-20.0}"),
+        ("svolder/U/availability", "online"),
+    ];
+    let mut early = Watcher::connect(broker.port, &["svolder/#", "homeassistant/#"]).await;
+    early.wait_for_each(&all, STEP).await;
     let mut watcher = Watcher::connect(broker.port, &["svolder/#", "homeassistant/#"]).await;
-    let given = watcher
-        .wait_for_each(
-            &[
-                (AVAILABILITY, "online"),
-                (
-                    "homeassistant/sensor/svolder_U/volume/config",
-                    "{\"name\":\"Volume\"}",
-                ),
-                ("svolder/U/state", "{\"volume\":-20.0}"),
-                ("svolder/U/availability", "online"),
-            ],
-            STEP,
-        )
-        .await;
+    let given = watcher.wait_for_each(&all, STEP).await;
     assert!(given.iter().all(|s| s.retained), "{given:#?}");
 
     watcher.publish("svolder/U/volume/set", "-30").await;
@@ -181,7 +180,10 @@ async fn a_publish_is_not_retained_and_a_clear_empties_the_topic() {
     client.retain("svolder/U/state", "{\"volume\":-20.0}");
     next_event(&mut events, |e| *e == ClientEvent::Connected).await;
     let mut watcher = Watcher::connect(broker.port, &["svolder/U/#"]).await;
-    watcher
+    // The state may reach the broker after this subscription, and comes as a live message then.
+    watcher.wait_for("svolder/U/state", STEP, |_| true).await;
+    let mut after = Watcher::connect(broker.port, &["svolder/U/#"]).await;
+    after
         .wait_for("svolder/U/state", STEP, |s| s.retained)
         .await;
 
@@ -308,7 +310,10 @@ async fn a_clear_is_sent_again_on_a_reconnect() {
 /// `the_wait_starts_at_two_seconds_and_doubles_to_a_minute`.
 #[tokio::test]
 async fn a_broker_that_is_not_there_is_tried_again_after_two_seconds() {
-    let port = free_port();
+    // The port is held from the start, so nothing else takes it; it refuses until it listens.
+    let held = TcpSocket::new_v4().expect("a socket");
+    held.bind(([127, 0, 0, 1], 0).into()).expect("a port");
+    let port = held.local_addr().expect("an address").port();
     let (client, mut events) = Client::start(settings(port));
     let lost = next_event(&mut events, |e| matches!(e, ClientEvent::Lost { .. })).await;
     let ClientEvent::Lost { retry_in, .. } = lost else {
@@ -325,7 +330,8 @@ async fn a_broker_that_is_not_there_is_tried_again_after_two_seconds() {
     assert!(retry_at > tokio::time::Instant::now());
 
     let broker = TestBroker::start();
-    let _proxy = Proxy::on(port, broker.port).await;
+    let listener = held.listen(16).expect("listen on the held port");
+    let _proxy = Proxy::serve(listener, broker.port);
     next_event(&mut events, |e| *e == ClientEvent::Connected).await;
     until_link(&client, |l| l == Link::Connected).await;
     client.stop(STEP).await;
@@ -401,14 +407,6 @@ impl Proxy {
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind the relay");
-        Proxy::serve(listener, upstream)
-    }
-
-    /// A relay on `port` to the broker on `upstream`.
-    async fn on(port: u16, upstream: u16) -> Proxy {
-        let listener = TcpListener::bind(("127.0.0.1", port))
-            .await
-            .expect("bind the relay on the port the client tries");
         Proxy::serve(listener, upstream)
     }
 

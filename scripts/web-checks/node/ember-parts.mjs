@@ -4,7 +4,8 @@
 // (draw/screen.js) and its shell (draw/shell.js): each drawn from the page's JSON model, held to
 // the golden copy of the DOM the server's askama templates drew for the same models,
 // fixtures/ember-parts.json (frozen: no test writes it), compared as the browser would
-// read the two (html-same.mjs). The harness checks its own comparison first: it must
+// read the two (html-same.mjs). The same harness holds the claims the Rust tests keep of the model to
+// the markup Ember draws (the cases named like those tests). The harness checks its own comparison first: it must
 // see a changed attribute, a missing space between tags and a number off by the last digit, and pass reordered attributes and the attributes htmx reads. Run: node ember-parts.mjs
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -20,7 +21,7 @@ import {
 } from '../../../bins/svolderd/web/themes/ember/draw/dial.js';
 import { curve } from '../../../bins/svolderd/web/themes/ember/draw/curve.js';
 import { POINTS, logFreqs, xOf, yOf } from '../../../bins/svolderd/web/core/tone-curve.js';
-import { attr, esc } from '../../../bins/svolderd/web/themes/ember/draw/html.js';
+import { attr, esc } from '../../../bins/svolderd/web/core/html.js';
 import { sameHtml } from './html-same.mjs';
 
 let n = 0;

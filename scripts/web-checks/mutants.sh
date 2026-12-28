@@ -54,7 +54,7 @@ report() {
   printf '%-24s %-8s %-12s %ss%s\n' "$label" "$kind" "$k of $n" "$secs" "$mark"
   { echo "=== $kind $label (exit $rc)"; cat "$out"; } >>"$log"
   if [ -n "$mark" ]; then
-    grep -E '^(SURVIVED|ERROR|survived)|not a kill' "$out" | head -n 20 | sed 's/^/    /'
+    grep -E '^(SURVIVED|BROKEN|ERROR|survived)|not a kill' "$out" | head -n 20 | sed 's/^/    /'
     if [ "$n" -eq 0 ]; then tail -n 5 "$out" | sed 's/^/    /'; fi
   fi
 }

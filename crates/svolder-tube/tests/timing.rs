@@ -24,18 +24,6 @@ fn alone() -> std::sync::MutexGuard<'static, ()> {
     CLOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn noise(n: usize, seed: u32, amp: f32) -> Vec<f32> {
-    let mut x = seed | 1;
-    (0..n)
-        .map(|_| {
-            x ^= x << 13;
-            x ^= x >> 17;
-            x ^= x << 5;
-            (x as f32 / u32::MAX as f32 * 2.0 - 1.0) * amp
-        })
-        .collect()
-}
-
 fn time_blocks(st: &mut Stage, input: &[f32], block: usize) -> f64 {
     let mut l = input.to_vec();
     let mut r = input.to_vec();

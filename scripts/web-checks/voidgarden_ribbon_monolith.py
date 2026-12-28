@@ -15,36 +15,19 @@ With WEB_CHECK_SHOTS=<dir>, a still per kind, world and engine is written there 
 Usage: python3 voidgarden_ribbon_monolith.py chromium|firefox [webgl2,webgpu]"""
 import os
 import sys
-import time
 
 import common
+import voidgarden_base as vb
+from voidgarden_base import BOOT, check, done, engine, make_cell as make
 
-engine = sys.argv[1] if len(sys.argv) > 1 else 'chromium'
 CELLS = (sys.argv[2] if len(sys.argv) > 2 else 'webgl2,webgpu').split(',')
-fails = []
-passed = 0
-t0 = time.time()
 SHOTS = os.environ.get('WEB_CHECK_SHOTS')
 
-CHROMIUM_WEBGPU = ['--enable-unsafe-webgpu', '--enable-features=Vulkan',
-                   '--use-webgpu-adapter=swiftshader', '--use-angle=swiftshader']
-FIREFOX_WEBGPU = ['user_pref("dom.webgpu.enabled", true);']
-
-HOOK = """window.__vg = { logs: [], csp: [] };
-for (const k of ['warn', 'error']) { const o = console[k].bind(console);
-  console[k] = (...a) => { window.__vg.logs.push(k + ': ' + a.map(String).join(' ').slice(0, 300)); o(...a); }; }
-addEventListener('securitypolicyviolation', (e) => window.__vg.csp.push(e.violatedDirective + ' ' + e.blockedURI));
-addEventListener('error', (e) => window.__vg.logs.push('error: ' + e.message));
-addEventListener('unhandledrejection', (e) => window.__vg.logs.push('rejection: ' + e.reason));"""
-BOOT = """import(new URL('assets/core/boot.js', document.baseURI)).then(async (m) => {
-  await m.mounted; window.__core = m.core; return m.core.theme.id; })"""
 
 # one gpu on a canvas of the page; the host's `FACTORIES` are wrapped so the kinds the host makes are kept (`made`), and a
 # node-build counter runs on the renderer's own node cache
-SETUP = """(async () => {
-  const base = new URL('assets/themes/voidgarden/', document.baseURI).href;
-  const { createGpu } = await import(base + 'gpu.js');
-  const { createLayers } = await import(base + 'layers.js');
+SETUP = vb.page_js("""(async () => {
+  __IMPORTS__
   const { createRig } = await import(base + 'motion.js');
   const { createDirector } = await import(base + 'director.js');
   const { fixtureView } = await import(base + 'scope-fixture.js');
@@ -106,26 +89,7 @@ SETUP = """(async () => {
   };
   window.__h = { gpu, made, counter, centreMod, hostMod, still, world, heroOf, createLayers, createRig, createDirector, hash, target };
   return { tier: gpu.tier };
-})()"""
-
-
-def check(name, cond, detail=''):
-    global passed
-    if cond:
-        passed += 1
-        print('ok  ', name)
-    else:
-        fails.append(name)
-        print('FAIL', name, detail)
-
-
-def make(cell):
-    if engine == 'chromium':
-        b = common.Chromium(size=(1280, 800), args=CHROMIUM_WEBGPU if cell == 'webgpu' else [])
-    else:
-        b = common.Firefox(size=(1280, 800), extra_prefs=FIREFOX_WEBGPU if cell == 'webgpu' else [])
-    b.preload(HOOK)
-    return b
+})()""")
 
 
 def js(b, body):
@@ -134,7 +98,7 @@ def js(b, body):
 
 
 def logs_of(b):
-    return (b.page('window.__vg.logs') or []) + [f'csp: {c}' for c in b.page('window.__vg.csp') or []]
+    return vb.page_logs(b)
 
 
 def open_page(cell):
@@ -146,15 +110,6 @@ def open_page(cell):
     want = 'webgpu' if cell == 'webgpu' else 'webgl2'
     check(f'[{cell}] the tier is {want}', info['tier'] == want, info)
     return d, b
-
-
-def close_page(d, b):
-    try:
-        b.goto(f'{d.url}assets/core/frame.css', settle=0.2)
-        b.page('localStorage.clear()')
-    finally:
-        b.close()
-        d.stop()
 
 
 def each_kind_draws(b, cell):
@@ -256,7 +211,7 @@ def made_ahead_is_taken(cell):
             try:
                 res[(name, mode)] = js(b, WARM.replace('MODE', f"'{mode}'").replace('NAME', f"'{name}'"))
             finally:
-                close_page(d, b)
+                vb.end_cell(b, d)
         w, c = res[(name, 'warm')], res[(name, 'cold')]
         print(f'     [{cell}] {name}: warm build of {w["warmBuilds"]} node builds; first swap frame: warmed {w["swapMs"] + w["drawMs"]:.0f} ms '
               f'({w["swapBuilds"]} node builds, {w["swapPrograms"]} programs), cold {c["swapMs"] + c["drawMs"]:.0f} ms ({c["swapBuilds"]} node builds, {c["swapPrograms"]} programs)')
@@ -328,11 +283,10 @@ def one_cell(cell):
         found = logs_of(b)
         check(f'[{cell}] no console error or warning, no CSP violation, no page error', found == [], found[:4])
     finally:
-        close_page(d, b)
+        vb.end_cell(b, d)
     made_ahead_is_taken(cell)
 
 
 for cell in CELLS:
     one_cell(cell)
-print(f'voidgarden_ribbon_monolith.py {engine}: {passed} passed, {len(fails)} failed in {time.time() - t0:.0f} s')
-sys.exit(1 if fails else 0)
+done(f'voidgarden_ribbon_monolith.py {engine}')

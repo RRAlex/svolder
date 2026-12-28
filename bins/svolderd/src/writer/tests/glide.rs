@@ -82,6 +82,41 @@ async fn a_slider_down_and_up_again_behind_a_write_ends_where_it_was_let_go() {
     }
 }
 
+/// A page lowers the volume from 118 to 50 and lets go at 99 while 117 is on its way: judged from
+/// the 50 it took the place of, 99 is a climb, whose first step waits in the line. What comes next
+/// drops that step with its climb. It asks for less than the volume is heading for, so it is
+/// written, and a press up goes on from the 99.
+#[tokio::test(start_paused = true)]
+async fn what_drops_a_first_step_that_waited_still_lowers_the_volume() {
+    for (raw, by, ends) in [
+        (119, Some(1), 100),
+        (117, Some(-1), 94),
+        (113, None, 113),
+        (90, None, 90),
+    ] {
+        for origin in [Origin::Mqtt, Origin::Web] {
+            let (writer, stand) = stand_in("gungnir2-v2", &[("volume", 118)]);
+            stand.gate.forget_permits(1000);
+            let first = writer.submit(Origin::Socket, set("volume", "117"), Mode::Ordered);
+            let _deep = writer.glide(Origin::Web, "volume".into(), 50, Mode::Latest);
+            let let_go = writer.glide(Origin::Web, "volume".into(), 99, Mode::Latest);
+            let last = match by {
+                Some(by) => writer.press(origin, "volume".into(), raw, by, Mode::Latest),
+                None => writer.glide(origin, "volume".into(), raw, Mode::Latest),
+            };
+            writer.view().await;
+            stand.gate.add_permits(1000);
+            let _ = first.await;
+            let let_go = let_go.await.expect("an answer");
+            assert!(matches!(let_go, Glided::Superseded), "{raw}: {let_go:?}");
+            last.await.expect("an answer");
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            let steps = volume_steps(&stand);
+            assert_eq!(volume(&stand), Some(ends), "{raw} {by:?}: {steps:?}");
+        }
+    }
+}
+
 /// A press of `by` steps that came to `raw`, asked behind a write the actor has not answered; the
 /// device is as `meanwhile` leaves it when that write is.
 async fn waiting_press(raw: i64, by: i64, meanwhile: impl FnOnce(&Stand)) -> (Glided, Stand) {

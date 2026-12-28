@@ -236,7 +236,7 @@ await ok('silence_calm_and_still_give_no_burst_and_no_glint', () => {
     assert.ok(lp.U.glint.value > 0.5 && lp.pub.glints === 1, 'a hat glints');
     for (let i = 0; i < 60; i++) live.feed();
     assert.equal(lp.U.glint.value, 0, 'and the glint dies away');
-    // calm, still and reduced motion are `light` under 1: no burst, no glint, no lean
+    // calm and still are `light` under 1: no burst, no glint, no lean
     for (const light of [0.5, 0]) {
       const c = kindOf({ seed: 9, ask: { form: 'pane', body: 'clear' }, light });
       c.feed({ dt: 0 });

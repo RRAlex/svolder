@@ -26,6 +26,7 @@
 //!   daemon.
 //! - [`host_speakers`]: `host speakers`, the virtual speakers on what the computer plays, and their
 //!   sets, through the daemon.
+//! - [`host_stage`]: what the commands of the computer's sound stages share.
 //! - [`identify`]: `identify`, a device asked to show itself.
 //! - [`interrupts`]: Ctrl-C, SIGTERM and SIGHUP counted, for a verb that must clean up before it
 //!   leaves.
@@ -52,6 +53,7 @@ pub(crate) mod host_crossfeed;
 pub(crate) mod host_eq;
 pub(crate) mod host_loudness;
 pub(crate) mod host_speakers;
+mod host_stage;
 pub(crate) mod host_tube;
 pub(crate) mod identify;
 pub(crate) mod interrupts;

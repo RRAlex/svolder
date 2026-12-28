@@ -7,6 +7,7 @@
 //! re-sent only when something it says changes ([`Facts::key`]); the ages are worked out on the
 //! page from the stamps and the clock the part carries.
 
+use serde::Serialize;
 use svolder_ipc::{SIGNAL_MINUS, Signal, SignalSource, describe_signal};
 use svolder_profiles::{ControlKind, describe};
 use svolder_proto::{FunctionClass, FunctionId};
@@ -23,13 +24,14 @@ const STAMP_GRAIN_MS: u64 = 60_000;
 pub(crate) const NONE: &str = "\u{2014}";
 
 /// The Device fold-out.
-#[derive(Debug)]
+#[derive(Debug, Clone, Serialize)]
 pub(crate) struct Facts {
     /// The product's name, when the daemon has one.
     pub(crate) product: Option<String>,
     /// The advertised product id.
     pub(crate) product_id: u16,
-    /// The unit id; empty for a guest, who is not shown it.
+    /// The unit id; empty for a guest, who is not shown it, and then left out.
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub(crate) unit: String,
     /// The main firmware build as the device read it, else the advertised build and
     /// ` (advertised)`, else a dash.
@@ -65,7 +67,7 @@ pub(crate) struct Facts {
 }
 
 /// The signal's words without its age, and what the age is counted from.
-#[derive(Debug)]
+#[derive(Debug, Clone, Serialize)]
 pub(crate) struct SignalAge {
     /// `−62 dBm advert` or `−58 dBm live`.
     pub(crate) head: String,
@@ -76,7 +78,7 @@ pub(crate) struct SignalAge {
 }
 
 /// One reading in the All readings table.
-#[derive(Debug)]
+#[derive(Debug, Clone, Serialize)]
 pub(crate) struct FactRow {
     /// Its function address, dotted.
     pub(crate) id: String,
@@ -88,6 +90,7 @@ pub(crate) struct FactRow {
     pub(crate) heard_at_ms: Option<u64>,
     /// Whether the profile calls it a meter: its value is on the meters already, and moves too
     /// often to be what the stream sends the part again for.
+    #[serde(skip)]
     pub(crate) meter: bool,
 }
 

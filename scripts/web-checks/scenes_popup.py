@@ -28,7 +28,6 @@ With WEB_CHECK_SHOTS=<folder> a picture of the popup, `<theme>-scenes-<wide|phon
 Usage: python3 scenes_popup.py chromium|firefox"""
 import json
 import os
-import sys
 import time
 import urllib.error
 import urllib.request
@@ -37,6 +36,7 @@ import common
 import modal
 from modal import THEMES, check, load, poll
 from popups import DESK, PHONE, by_the_menu, centre, close_popup, ready, rects
+from tally import done
 
 browser = modal.browser
 
@@ -51,7 +51,7 @@ OVER = "[document.documentElement.scrollWidth - document.documentElement.clientW
 POPUP_OVER = ("(() => { const p = document.querySelector('#popup-scenes .fp-page');"
               " return p ? p.scrollWidth - p.clientWidth : null; })()")
 # every button that shows on the popup's page (`.fp-page`), with its box. The frame's own close button is left
-# out: it belongs to the frame, and Signal draws it 38 px for a mouse on a wide window by design (0.36.9), 44 px on
+# out: it belongs to the frame, and Signal draws it 38 px for a mouse on a wide window by design, 44 px on
 # a coarse pointer and under 720 px.
 BUTTONS = ("[...document.querySelectorAll('#popup-scenes .fp-page button')].filter((b) => b.offsetParent !== null)"
            ".map((b) => { const r = b.getBoundingClientRect();"
@@ -366,8 +366,7 @@ def main():
                     b.close()
         finally:
             n.stop()
-    print(f'scenes_popup.py: {modal.passed} passed, {len(modal.fails)} failed')
-    sys.exit(1 if modal.fails else 0)
+    done('scenes_popup.py', timed=False)
 
 
 if __name__ == '__main__':

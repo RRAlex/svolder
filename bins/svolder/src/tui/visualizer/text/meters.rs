@@ -29,10 +29,10 @@ const OTHER_ROWS: u16 = 5;
 const GAP: u16 = 2;
 
 /// The reading marks on the scale, in VU.
-const MARKS: [i32; 11] = [-20, -10, -7, -5, -3, -2, -1, 0, 1, 2, 3];
+pub(in crate::tui::visualizer) const MARKS: [i32; 11] = [-20, -10, -7, -5, -3, -2, -1, 0, 1, 2, 3];
 
 /// The marks that are labelled and drawn with a long tick, with their labels.
-const LABELS: [(i32, &str); 7] = [
+pub(in crate::tui::visualizer) const LABELS: [(i32, &str); 7] = [
     (-20, "-20"),
     (-10, "-10"),
     (-7, "-7"),

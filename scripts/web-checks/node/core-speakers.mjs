@@ -9,25 +9,18 @@
 // choice and the switch, a fetch (progress-less, cancellable), the answer of a call and the stream's
 // update in either order, a set another front end removed (a 404, no retry loop), an import, the
 // chip remembered per browser, the keys. Run: node core-speakers.mjs
+import { cases, n } from './tally.mjs';
+import { framesAsTasks, popupRig } from './popup-rig.mjs';
 process.env.TZ = 'UTC';
 const { default: assert } = await import('node:assert/strict');
-const { page } = await import('./dom.mjs');
-const { createCore } = await import('../../../bins/svolderd/web/core/core.js');
-const { SOUND, SPEAKERS, CROSSFEED } = await import(
+const { SPEAKERS, CROSSFEED } = await import(
   '../../../bins/svolderd/web/core/popups/listed.js');
 const draw = await import('../../../bins/svolderd/web/core/popups/speakers/draw.js');
 const pics = await import('../../../bins/svolderd/web/core/popups/speakers/pictures.js');
 const { CHIP_KEY } = await import('../../../bins/svolderd/web/core/popups/speakers/wire.js');
 const sound = await import('../../../bins/svolderd/web/core/popups/sound/draw.js');
 
-let n = 0;
-const wanted = process.env.WEB_CHECK_CASE ?? '';
-const ok = async (name, fn) => {
-  if (!name.includes(wanted)) return;
-  await fn();
-  n++;
-  console.log('ok', name);
-};
+const { okLater: ok } = cases(process.env.WEB_CHECK_CASE);
 console.warn = () => {};
 const text = (html) => html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
 
@@ -146,7 +139,6 @@ await ok('a_null_timing_is_absent_and_fourteen_arrivals_and_a_floored_tail_draw'
   assert.equal((svg.match(/fps-reflect/g) ?? []).length, 24);
   assert.ok(!/NaN|Infinity/.test(svg));
 });
-
 
 /** The numbers of the path `d` of the first element of `cls` in `svg`. */
 const pathOf = (svg, cls) => {
@@ -291,35 +283,12 @@ await ok('what_is_asked_is_laid_over_the_view', async () => {
 
 // ---- part 2: the wire on the real core ----
 
-class FakeSource {
-  addEventListener() {}
-
-  close() {}
-}
-const BODY = '<div id="frame"><button id="fx-button">Menu</button></div>'
-  + '<div id="theme"><button id="knob">Volume</button></div><div id="toasts"></div>';
-const link = (on) => (on ? { word: 'connected', state: 'on' } : { word: 'not connected', state: 'off' });
-const FLAT = new Array(181).fill(0);
-const deviceModel = (name) => ({
-  name, url: encodeURIComponent(name), link: link(true), volume: null, controls: [], meters: null,
-  tone: { response: FLAT, mode: 'eq' },
-  presets: { status: { lead: '', name: null, tail: '' }, editable: true, recall: true, note: null, rows: [] },
-});
-
 /** The real core; the daemon is the page's `fetch`. `daemon.rows` is the catalogue, `daemon.view`
  * the speakers it holds; `daemon.answer(call)` may give `{ status, body }` (or a promise) in place
  * of the default for a call. */
 function rig({
   view = VIEW(), rows = ROWS(), fetching = true, crossfeedOn = null,
 } = {}) {
-  const p = page(BODY, { url: 'http://svolder.test/?device=A' });
-  globalThis.window = p.window;
-  globalThis.document = p.document;
-  globalThis.AbortController = p.window.AbortController;
-  Object.defineProperty(p.document, 'visibilityState', { value: 'visible' });
-  globalThis.requestAnimationFrame = (fn) => p.window.setTimeout(fn, 0);
-  p.window.EventSource = FakeSource;
-  p.window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
   const daemon = {
     calls: [], answer: null, view, rows, fetching, crossfeed: crossfeedOn === null ? null : XF(crossfeedOn),
   };
@@ -346,75 +315,40 @@ function rig({
       };
     }
   };
-  p.window.fetch = (path, init = {}) => new Promise((resolve, reject) => {
-    const reply = (status, body) => resolve({ status, ok: status < 400, json: async () => body });
-    const body = init.body && typeof init.body === 'string' ? JSON.parse(init.body) : undefined;
-    const call = { path, body, signal: init.signal };
-    daemon.calls.push(call);
+  const serve = (call, reply, init, reject) => {
+    call.signal = init.signal;
     if (init.signal) {
       init.signal.addEventListener('abort', () => reject(new Error('aborted')));
-    }
-    const model = /^api\/v1\/devices\/([^/]+)\/model/.exec(path);
-    if (model) {
-      reply(200, { device: deviceModel(decodeURIComponent(model[1])) });
-      return;
     }
     const given = daemon.answer?.(call);
     const finish = (got) => {
       if (init.signal?.aborted) return;
-      if (got.apply && got.status === 200) got.apply(body);
+      if (got.apply && got.status === 200) got.apply(call.body);
       reply(got.status, got.body);
     };
-    if (path === 'api/v1/host/speakers') {
+    if (call.path === 'api/v1/host/speakers') {
       Promise.resolve(given ?? { status: 200, body: {}, apply }).then((got) => finish({ apply, ...got }));
       return;
     }
-    if (path === 'api/v1/speakers/catalogue') {
+    if (call.path === 'api/v1/speakers/catalogue') {
       Promise.resolve(given ?? { status: 200, body: { sets: daemon.rows, fetching: daemon.fetching, max_sets: 32 } }).then(finish);
       return;
     }
-    if (path.startsWith('api/v1/speakers/')) {
+    if (call.path.startsWith('api/v1/speakers/')) {
       Promise.resolve(given ?? { status: 200, body: {} }).then(finish);
       return;
     }
-    if (path.startsWith('api/v1/host')) {
+    if (call.path.startsWith('api/v1/host')) {
       reply(200, { computer: computerNow() });
       return;
     }
     reply(200, {});
+  };
+  const r = popupRig({
+    daemon, serve, setup: framesAsTasks, computerNow, rounds: 12, home: SPEAKERS, path: 'api/v1/host/speakers',
   });
-  globalThis.fetch = (...args) => p.window.fetch(...args);
-  globalThis.location = { assign: () => {} };
-  const core = createCore({
-    page: {
-      v: 1, viewer: { signed_in: true, guest: false, writes: true, read_only: null },
-      fleet: { devices: [{ url: 'A', name: 'A', link: link(true) }], hops: [] },
-      shown: 'A', device: deviceModel('A'), followed: {}, card: null,
-      host: { track: null, route: null, computer: computerNow() }, strip: null,
-    },
-    themes: [],
-    window: p.window,
-  });
-  core.stream.open();
-  const $ = (id) => p.document.getElementById(id);
-  const calm = async () => { for (let i = 0; i < 12; i++) await p.settle(); };
-  const open = async (to = SPEAKERS) => {
-    $('knob').focus();
-    core.router.open(SOUND, to);
-    await calm();
-  };
-  const click = async (id) => { $(id).click(); await calm(); };
-  const stream = async () => {
-    core.model.emit('host', { ...core.model.page().host, computer: computerNow() });
-    await calm();
-  };
-  const calls = (path) => daemon.calls.filter((c) => c.path === path);
-  const sent = () => calls('api/v1/host/speakers').map((c) => c.body);
-  const rowOf = (id) => $(draw.rowId(id));
-  return {
-    ...p, core, daemon, $, calm, open, click, stream, sent, calls, rowOf, sync,
-    words: (id) => ($(id)?.textContent ?? '').replace(/\s+/g, ' ').trim(),
-  };
+  const rowOf = (id) => r.$(draw.rowId(id));
+  return { ...r, rowOf, sync };
 }
 // jsdom's File has no `arrayBuffer` (every browser the page supports has); this is its answer.
 const fileOf = (r, bytes, name) => {
@@ -786,7 +720,6 @@ await ok('a_view_with_no_speakers_says_none', async () => {
   assert.equal(r.$(draw.IDS.switch), null, 'no switch');
   r.window.close();
 });
-
 
 await ok('turning_the_speakers_on_moves_the_tab_dot_from_crossfeed_to_virtual_speakers', async () => {
   const r = rig({ view: VIEW({ on: false }), crossfeedOn: true });

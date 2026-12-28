@@ -5,7 +5,9 @@ use svolder_ipc::{SpeakersCatalogue, SpeakersRoom, SpeakersSet};
 
 use crate::tui::app::{App, Screen, ToneRow, Xf};
 use crate::tui::boxes::speakers::{Fetch, SpeakersDone};
-use crate::tui::test_support::{app_showing, computer_eq_with_speakers, frame, text};
+use crate::tui::test_support::{
+    Drawn, app_showing, computer_eq_with_speakers, drawn_in, frame, text,
+};
 
 const FETCHED: [(&str, &str, &str); 2] = [
     ("sadie-d2", "no", "SADIE II, D2"),
@@ -205,6 +207,28 @@ fn the_file_prompt_and_the_forget_question_are_boxes_of_their_own() {
     assert!(has(&rows, "Forget SADIE II, D2?"), "{}", rows.join("\n"));
 }
 
+/// The box before the daemon has answered, and with a catalogue of no sets: its border does not say
+/// that the empty list goes on.
+#[test]
+fn a_list_of_no_sets_does_not_say_that_it_goes_on() {
+    for answered in [false, true] {
+        let mut app = app_on(Screen::Tone, true);
+        app.host.computer.eq = Some(computer_eq_with_speakers(true, None, &[]));
+        app.open_sets();
+        if answered {
+            let none = SpeakersCatalogue {
+                sets: Vec::new(),
+                ..catalogue()
+            };
+            app.speakers_done(SpeakersDone::Catalogue(Ok(Box::new(none))));
+        }
+        assert!(app.sets_rows().is_empty());
+        let rows = text(&frame(&app, 80, 24));
+        assert!(has(&rows, " Filter  "), "{}", rows.join("\n"));
+        assert!(!has(&rows, "more \u{2191}"), "{}", rows.join("\n"));
+    }
+}
+
 #[test]
 fn with_no_daemon_the_status_says_fetching_needs_it() {
     let mut app = app_on(Screen::Tone, true);
@@ -255,19 +279,12 @@ fn the_pane_row_for_a_space_that_is_off_has_no_detail_lines() {
 
 #[test]
 fn a_click_on_the_pane_rows_arrow_steps_the_choice() {
-    use crate::tui::mouse::{HitMap, MouseAction, resolve};
+    use crate::tui::mouse::{MouseAction, resolve};
     use crate::tui::test_support::click;
-    use ratatui::{Terminal, backend::TestBackend};
     let app = app_on(Screen::Device, false);
     let theme = crate::tui::theme::Theme::new(false);
-    let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("a terminal");
-    let mut hits = HitMap::default();
-    terminal
-        .draw(|f| {
-            crate::tui::render::draw(f, &app, &theme, &mut hits);
-        })
-        .expect("the frame draws");
-    let rows = text(terminal.backend().buffer());
+    let Drawn { buffer, hits, .. } = drawn_in(&app, (80, 24), &theme);
+    let rows = text(&buffer);
     let y = rows
         .iter()
         .position(|r| r.contains("\u{2039} Off \u{203a}"))

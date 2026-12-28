@@ -2,15 +2,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
-use ratatui::Terminal;
-use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
 use ratatui::style::Modifier;
 
 use crate::tui::app::{App, Intent, Screen};
 use crate::tui::mouse::{self, Hit, HitMap, MouseAction};
-use crate::tui::render::{self, FrameAreas};
-use crate::tui::test_support::{app_showing, press, text, true_colour};
+use crate::tui::render::FrameAreas;
+use crate::tui::test_support::{
+    Drawn, app_showing, boxed_rows, drawn_in, press, text, true_colour,
+};
 use crate::tui::theme::Role;
 
 use super::*;
@@ -24,28 +24,20 @@ fn open() -> App {
 
 /// One frame of `app` at `width` by `height`.
 fn drawn(app: &App, width: u16, height: u16) -> (Buffer, FrameAreas, HitMap) {
-    let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("a test terminal");
-    let mut hits = HitMap::default();
-    let mut areas = FrameAreas::default();
-    terminal
-        .draw(|f| areas = render::draw(f, app, &true_colour(), &mut hits))
-        .expect("the frame draws");
-    (terminal.backend().buffer().clone(), areas, hits)
+    let Drawn {
+        buffer,
+        hits,
+        areas,
+        ..
+    } = drawn_in(app, (width, height), &true_colour());
+    (buffer, areas, hits)
 }
 
 /// The 11 rows of the box at 80×24, from its top border to its bottom one.
 fn box_rows(app: &App) -> Vec<String> {
     let (buffer, areas, _) = drawn(app, 80, 24);
     let area = areas.modal.expect("the menu is a modal box");
-    text(&buffer)[usize::from(area.top())..usize::from(area.bottom())]
-        .iter()
-        .map(|row| {
-            row.chars()
-                .skip(usize::from(area.x))
-                .take(usize::from(area.width))
-                .collect()
-        })
-        .collect()
+    boxed_rows(&buffer, area)
 }
 
 fn left_click(x: u16, y: u16) -> MouseEvent {

@@ -244,6 +244,7 @@ fn heard(name: &str) -> App {
     let reading = |id: &str, key: Option<&str>, raw: i64| ValueObject {
         heard_at_ms: None,
         kept: false,
+        on_way: None,
         id: id.into(),
         key: key.map(Into::into),
         label: "?".into(),
@@ -407,6 +408,7 @@ fn on_red_the_emphasis_draws_bars_selection_and_titles_and_the_accent_the_focus(
             Update::Status(ValueObject {
                 heard_at_ms: None,
                 kept: false,
+                on_way: None,
                 id: "12.50".into(),
                 key: None,
                 label: "?".into(),

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The `[[scene]]` blocks: a named set of sound settings, the computer's and each device's, as
-//! the file keeps it; the writers that add, update, rename and remove one; and [`on`], which
+//! the file keeps it; the writers that add, update, rename and remove one; and [`on()`], which
 //! says which scene the sound settings of the moment are.
 //!
 //! A scene is a snapshot of values: a preset renamed, edited or deleted later never changes it.

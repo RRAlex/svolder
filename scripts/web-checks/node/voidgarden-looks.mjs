@@ -1,6 +1,6 @@
 /* SPDX-FileCopyrightText: 2026 the svolder authors */
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-// Node harness for the retuned looks of Void Garden's abstract worlds and journeys (0.43.0 task L2.3): the underwater
+// Node harness for the retuned looks of Void Garden's abstract worlds and journeys: the underwater
 // moods, the tunnel styles, the grid schemes and horizons, the data world's streams, cubes and cursor, and the dissolve's
 // and glyph rise's own covers (worlds/looks.js, worlds/underwater.js, tunnel.js, grid.js, data.js, tsl/cover.js,
 // layers/journey-cover.js, vj/journey.js). Each case names what it guards; the module files are new, so each fails on the
@@ -8,6 +8,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { scanModule } from './fixtures/alloc-scan.mjs';
+import { cases, n } from './tally.mjs';
 
 const WEB = '../../../bins/svolderd/web/themes/voidgarden/';
 const LOOKS = await import(`${WEB}worlds/looks.js`);
@@ -23,17 +24,10 @@ const { debugOf } = await import(`${WEB}debug.js`);
 const { PALETTES } = await import(`${WEB}palette.js`);
 const { BACK_LAYER } = await import(`${WEB}tsl/post.js`);
 
-let n = 0;
-const only = process.argv[2];
-const ok = (name, fn) => {
-  if (only && !name.includes(only)) return;
-  fn();
-  n++;
-  console.log('ok', name);
-};
+const { ok } = cases(process.argv[2]);
 
 const fake = () => new Proxy(function stand() {}, {
-  // 0.44.0 4.4 hook (the fill kit does arithmetic on the fake)
+  // the fill kit does arithmetic on the fake
   get: (_, key) => (key === Symbol.toPrimitive ? () => 0 : key === 'then' || typeof key === 'symbol' ? undefined : fake()),
   apply: () => fake(),
   construct: () => fake(),

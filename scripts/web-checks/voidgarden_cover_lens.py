@@ -35,39 +35,13 @@ Usage: python3 voidgarden_cover_lens.py chromium|firefox [webgl2,webgpu]"""
 import base64
 import os
 import sys
-import time
 
 import common
+import voidgarden_base as vb
+from voidgarden_base import BOOT, check, done, engine, make_cell as make, poll_cases
 
-engine = sys.argv[1] if len(sys.argv) > 1 else 'chromium'
 CELLS = (sys.argv[2] if len(sys.argv) > 2 else 'webgl2,webgpu').split(',')
-fails = []
-passed = 0
-t0 = time.time()
 SHOTS = os.environ.get('WEB_CHECK_SHOTS')
-
-CHROMIUM_WEBGPU = ['--enable-unsafe-webgpu', '--enable-features=Vulkan',
-                   '--use-webgpu-adapter=swiftshader', '--use-angle=swiftshader']
-FIREFOX_WEBGPU = ['user_pref("dom.webgpu.enabled", true);']
-
-HOOK = """window.__vg = { logs: [], csp: [] };
-for (const k of ['warn', 'error']) { const o = console[k].bind(console);
-  console[k] = (...a) => { window.__vg.logs.push(k + ': ' + a.map(String).join(' ').slice(0, 300)); o(...a); }; }
-addEventListener('securitypolicyviolation', (e) => window.__vg.csp.push(e.violatedDirective + ' ' + e.blockedURI));
-addEventListener('error', (e) => window.__vg.logs.push('error: ' + e.message));
-addEventListener('unhandledrejection', (e) => window.__vg.logs.push('rejection: ' + e.reason));"""
-BOOT = """import(new URL('assets/core/boot.js', document.baseURI)).then(async (m) => {
-  await m.mounted; window.__core = m.core; return m.core.theme.id; })"""
-
-
-def check(name, cond, detail=''):
-    global passed
-    if cond:
-        passed += 1
-        print('ok  ', name)
-    else:
-        fails.append(name)
-        print('FAIL', name, detail)
 
 
 DECODE = """(async () => {
@@ -93,17 +67,14 @@ DECODE = """(async () => {
   return out;
 })()"""
 
-CASES = """(async (withShots) => {
-  const base = new URL('assets/themes/voidgarden/', document.baseURI).href;
-  const { createGpu } = await import(base + 'gpu.js');
-  const { createLayers } = await import(base + 'layers.js');
+CASES = vb.page_js("""(async (withShots) => {
+  __IMPORTS__
   const { SHAPES, shapeSdf } = await import(base + 'layers/lens.js');
   const { FORM_SHAPES, formOutline } = await import(base + 'layers/lens-forms.js');
   const { COVER_EFFECTS } = await import(base + 'layers/cover-effects.js');
   const W = 640, H = 400;
   const out = { effects: {}, shapes: {} };
-  const canvas = document.createElement('canvas'); canvas.width = W; canvas.height = H; document.body.append(canvas);
-  const gpu = await createGpu({ canvas }); gpu.size(W, H);
+  __GPU__
   const layers = createLayers(gpu, { seed: 7 });
   const { T } = layers.ctx;
   out.tier = gpu.tier;
@@ -117,7 +88,7 @@ CASES = """(async (withShots) => {
   const { createV } = await import(base + 'vj/state.js');
   const VJ = createV(); VJ.level = 1;
   const frame = (o = {}) => ({ t: 3, dt: 0.1, cam, u: { ...baseU, ...(o.u || {}) }, budget, palette: ['#7fe0ff', '#ff7a4d'], seed: 7, director, section: 'build', events: [], vj: VJ, ...o, u: { ...baseU, ...(o.u || {}) } });
-  const grab = () => { const c = document.createElement('canvas'); c.width = W; c.height = H; const x = c.getContext('2d'); x.drawImage(canvas, 0, 0); return [c, x.getImageData(0, 0, W, H).data]; };
+  __GRAB__
   const tick = () => new Promise((r) => setTimeout(r, 0));
   const diff = (a, b, ok = null) => { let s = 0, n = 0; for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { if (ok && !ok(x, y)) continue; const i = (y * W + x) * 4; s += Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]); n++; } return n ? s / (n * 3) : 0; };
   // the fixture cover: white above, black below, a red and a blue edge, 512 px square (colours kept as the picture's own)
@@ -329,17 +300,14 @@ CASES = """(async (withShots) => {
   post.setEffectsOff([]);
   out.csp = window.__vg.csp;
   return out;
-})"""
+})""")
 
 
-REFLECT = """(async () => {
+REFLECT = vb.page_js("""(async () => {
   const KIND = '__KIND__';
-  const base = new URL('assets/themes/voidgarden/', document.baseURI).href;
-  const { createGpu } = await import(base + 'gpu.js');
-  const { createLayers } = await import(base + 'layers.js');
+  __IMPORTS__
   const W = 480, H = 300;
-  const canvas = document.createElement('canvas'); canvas.width = W; canvas.height = H; document.body.append(canvas);
-  const gpu = await createGpu({ canvas }); gpu.size(W, H);
+  __GPU__
   const layers = createLayers(gpu, { seed: 7 });
   const { T } = layers.ctx;
   layers.build(7, KIND);
@@ -391,31 +359,7 @@ REFLECT = """(async () => {
   out.zeroAmt = R.amt.value;
   out.csp = window.__vg.csp;
   return out;
-})()"""
-
-
-def make(cell):
-    if engine == 'chromium':
-        b = common.Chromium(size=(1280, 800), args=CHROMIUM_WEBGPU if cell == 'webgpu' else [])
-    else:
-        b = common.Firefox(size=(1280, 800), extra_prefs=FIREFOX_WEBGPU if cell == 'webgpu' else [])
-    b.preload(HOOK)
-    return b
-
-
-def poll_cases(b, js, tag, limit=1500.0):
-    b.page(f"(() => {{ window.__{tag}Done = null; window.__{tag}Err = null; ({js}).then((r) => {{ window.__{tag}Done = r; }}, "
-           f"(e) => {{ window.__{tag}Err = String((e && e.stack) || e); }}); return 1; }})()")
-    end = time.time() + limit
-    while time.time() < end:
-        err = b.page(f'window.__{tag}Err')
-        if err:
-            raise RuntimeError(err)
-        got = b.page(f'window.__{tag}Done')
-        if got:
-            return got
-        time.sleep(1.0)
-    raise RuntimeError(f'the cases did not finish in {limit:.0f} s')
+})()""")
 
 
 def cases(b, cell):
@@ -531,26 +475,17 @@ def one_cell(cell):
         b.goto(f'{d.url}?theme=paper', settle=1.0)
         b.page(BOOT)
         cases(b, cell)
-        found = list(b.page('window.__vg.logs') or []) + [f'csp: {c}' for c in b.page('window.__vg.csp') or []]
-        errs = b.errors if engine == 'chromium' else b.collect_errors()
-        found += [e for e in errs if 'favicon' not in e]
-        check(f'[{cell}] no console error or warning, no CSP violation, no page error', found == [], found[:4])
+        vb.clean_log(b, cell)
         for words, label, kind in (('world:ground', 'ground', 'ground'), ('tube:land', 'tube:land', 'tunnel'), ('tube:sponge', 'tube:sponge', 'tunnel')):
             reflect_cases(b, d, cell, words, label, kind)
-        found = list(b.page('window.__vg.logs') or []) + [f'csp: {c}' for c in b.page('window.__vg.csp') or []]
+        found = vb.page_logs(b)
         errs = b.errors if engine == 'chromium' else b.collect_errors()
         found += [e for e in errs if 'favicon' not in e]
         check(f'[{cell}] no console error or warning in the reflection cases either', found == [], found[:4])
     finally:
-        try:
-            b.goto(f'{d.url}assets/core/frame.css', settle=0.2)
-            b.page('localStorage.clear()')
-        finally:
-            b.close()
-            d.stop()
+        vb.end_cell(b, d)
 
 
 for cell in CELLS:
     one_cell(cell)
-print(f'voidgarden_cover_lens.py {engine}: {passed} passed, {len(fails)} failed in {time.time() - t0:.0f} s')
-sys.exit(1 if fails else 0)
+done(f'voidgarden_cover_lens.py {engine}')

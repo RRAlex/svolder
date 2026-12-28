@@ -25,7 +25,7 @@ mod short_socket;
     unused_imports,
     reason = "each test binary uses the part of this it needs"
 )]
-pub use short_socket::{short_join, short_unique};
+pub use short_socket::short_join;
 
 /// Whether `stderr` says the system bus has no BlueZ to answer: the bus replies that the name
 /// `org.bluez` has no service behind it, which is what a machine with a system D-Bus and no
@@ -43,10 +43,68 @@ pub fn bluez_absent(stderr: &str) -> bool {
 
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
+use std::process::{Child, Command, Output};
 use std::sync::OnceLock;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
+
+/// The `svolder` under test, [`seal`]ed into `home`.
+pub fn sealed(home: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_svolder"));
+    seal(&mut command, home);
+    command
+}
+
+/// Cut `command` off from whoever runs the tests: no `SVOLDER_*` variable of their shell reaches
+/// it, `home` is its home and every XDG directory, there is no host, the programs it would ask
+/// about the daemon are not there, and the AutoEq and speaker sets' addresses are ones nothing
+/// listens on. A case then sets what is its own: the socket, the transport, [`NOWHERE`], a
+/// token.
+pub fn seal(command: &mut Command, home: &Path) {
+    for (name, _) in std::env::vars_os() {
+        if name.to_string_lossy().starts_with("SVOLDER_") {
+            command.env_remove(name);
+        }
+    }
+    command
+        .env("SVOLDER_HOST", "off")
+        .env("SVOLDER_AUTOEQ_URL", "http://127.0.0.1:9/")
+        .env("SVOLDER_SPEAKERS_URL", "http://127.0.0.1:9/")
+        .env("SVOLDER_SYSTEMCTL", home.join("no-systemctl"))
+        .env("SVOLDER_WIREPLUMBER", home.join("no-wireplumber"))
+        .env("SVOLDER_UNITDIR", home.join("units"))
+        .env("HOME", home)
+        .env("XDG_CONFIG_HOME", home)
+        .env("XDG_STATE_HOME", home)
+        .env("XDG_DATA_HOME", home)
+        .env("XDG_CACHE_HOME", home)
+        .env("XDG_RUNTIME_DIR", home);
+}
+
+/// An adapter that does not exist, for a case that could otherwise reach the machine's radio.
+pub const NOWHERE: [(&str, &str); 1] = [("SVOLDER_ADAPTER", "hci-none")];
+
+/// The exit code of a finished run (`None` for one a signal ended), its stdout and its stderr.
+pub fn ran(out: Output) -> (Option<i32>, String, String) {
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+/// [`ran`] with -1 for the exit code of a run a signal ended.
+pub fn ran_code(out: Output) -> (i32, String, String) {
+    let (code, stdout, stderr) = ran(out);
+    (code.unwrap_or(-1), stdout, stderr)
+}
+
+/// Write `text` as the `config.toml` of the XDG config home `home`.
+pub fn write_config(home: &Path, text: &str) {
+    let dir = home.join("svolder");
+    std::fs::create_dir_all(&dir).expect("create the config directory");
+    std::fs::write(dir.join("config.toml"), text).expect("write the config");
+}
 
 /// How long a watching case waits for the line it is looking for.
 ///
@@ -192,6 +250,13 @@ impl TempDir {
                 Err(e) => panic!("create {}: {e}", path.display()),
             }
         }
+    }
+
+    /// The same name with no directory there yet, for a case whose `svolder` has to make its own
+    /// home, as on a machine with no `~/.config`. What is made there is removed all the same.
+    pub fn unmade(self) -> TempDir {
+        std::fs::remove_dir(&self.0).expect("remove the empty directory");
+        self
     }
 
     pub fn path(&self) -> &Path {

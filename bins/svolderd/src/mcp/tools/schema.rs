@@ -8,7 +8,9 @@ use std::sync::Arc;
 use rmcp::model::{CallToolRequestParams, JsonObject, Tool, ToolAnnotations};
 use serde_json::{Value, json};
 
-use super::{host, scenes};
+use super::scenes;
+
+mod host;
 
 /// The tool names, each with whether it changes a device.
 pub(super) const TOOLS: [(&str, bool); 22] = [
@@ -102,43 +104,36 @@ impl<'a> Args<'a> {
     }
 }
 
+/// What a definition says of a tool: its description, its arguments and those a call must give.
+pub(super) type Parts = (String, Value, &'static [&'static str]);
+
+/// The argument by which a client that cannot ask says the user agreed to `agreed`.
+pub(super) fn confirm_arg(agreed: &str) -> Value {
+    json!({
+        "type": "boolean",
+        "description": format!("Only after the user agreed to {agreed}, and only for a client that cannot ask the user itself; ignored when it can")
+    })
+}
+
 /// A tool's definition: its name, its one-sentence description and its arguments.
 pub(super) fn definition(name: &'static str, write: bool) -> Tool {
-    if name.ends_with("_scene") || name == "list_scenes" {
-        return scenes::definition(name, write);
-    }
-    if name == "set_host_crossfeed" {
-        return host::crossfeed_definition();
-    }
-    if name == "set_host_loudness" {
-        return host::loudness_definition();
-    }
-    if name == "set_host_tube" {
-        return host::tube_definition();
-    }
-    if name == "set_host_bypass" {
-        return host::bypass_definition();
-    }
-    if name == "set_host_speakers" {
-        return host::speakers_definition();
-    }
     let device = json!({
         "type": "string",
         "description": "The device's name from list_devices; may be left out when there is one device"
     });
-    let (description, properties, required): (&str, Value, &[&str]) = match name {
+    let (description, properties, required): Parts = match name {
         "list_devices" => (
-            "List the configured devices with their product name and whether each is connected.",
+            "List the configured devices with their product name and whether each is connected.".to_string(),
             json!({}),
             &[],
         ),
         "get_state" => (
-            "Read every control of a device with its key, label, kind, current value, unit (the volume is in dB; a balance counts from its centre: 0 centred, below 0 to the left, above to the right) and the values or range it accepts; the keys are the ones set_control takes.",
+            "Read every control of a device with its key, label, kind, current value, unit (the volume is in dB; a balance counts from its centre: 0 centred, below 0 to the left, above to the right) and the values or range it accepts; the keys are the ones set_control takes.".to_string(),
             json!({ "device": device }),
             &[],
         ),
         "get_link_history" => (
-            "Show when a device's Bluetooth link came up and dropped over the last hours (at most 24).",
+            "Show when a device's Bluetooth link came up and dropped over the last hours (at most 24).".to_string(),
             json!({
                 "device": device,
                 "hours": { "type": "number", "description": "How far back to look, in hours; above 0, at most 24; 24 when left out" }
@@ -146,22 +141,22 @@ pub(super) fn definition(name: &'static str, write: bool) -> Tool {
             &[],
         ),
         "list_presets" => (
-            "List a device's presets, each with whether it is the one on (`on`): the tone-control presets, built in and saved, that fit its equalizer; or, on a Loki Max, its three device slots (`slot`, never marked on, since the device does not say which is current) and its five built-in settings.",
+            "List a device's presets, each with whether it is the one on (`on`): the tone-control presets, built in and saved, that fit its equalizer; or, on a Loki Max, its three device slots (`slot`, never marked on, since the device does not say which is current) and its five built-in settings.".to_string(),
             json!({ "device": device }),
             &[],
         ),
         "set_control" => (
-            "Set one control of a device by its key from get_state (a level in its unit, dB for the volume, a balance in steps from its centre: 0 centred, below 0 to the left, above to the right; a toggle as true or false; a select by name); a rise of more than 6 dB, a higher gain or mode, an unmute, or powering a device on (the power toggle set to true) asks the user first, and a volume above the owner's limit is refused; a volume above three quarters of its range climbs there, and the reply gives the level the device had reached when the tool answered, which is short of the target if the climb is still going; powering off never asks.",
+            "Set one control of a device by its key from get_state (a level in its unit, dB for the volume, a balance in steps from its centre: 0 centred, below 0 to the left, above to the right; a toggle as true or false; a select by name); a rise of more than 6 dB, a higher gain or mode, an unmute, or powering a device on (the power toggle set to true) asks the user first, and a volume above the owner's limit is refused; a volume above three quarters of its range climbs there, and the reply gives the level the device had reached when the tool answered, which is short of the target if the climb is still going; powering off never asks.".to_string(),
             json!({
                 "device": device,
                 "key": { "type": "string", "description": "The control's key from get_state" },
                 "value": { "type": ["number", "string", "boolean"], "description": "The new value; for a level the number in its unit (dB for the volume; a balance counts from its centre)" },
-                "confirm": { "type": "boolean", "description": "Only after the user agreed to the change, and only for a client that cannot ask the user itself; ignored when it can" }
+                "confirm": confirm_arg("the change")
             }),
             &["key", "value"],
         ),
         "load_preset" => (
-            "Apply a preset from list_presets: a tone-control preset to a device's equalizer, which does not touch the volume control, but each band boosts at most 6 dB and bands that overlap add up, so it can make some frequencies louder; or, on a Loki Max, a device slot (its recall always asks the user first, because the bands it sets are not known and any of them can be set as high as +12 dB) or a built-in setting (it asks the user first when a band would rise more than 6 dB above its lowest level of the last minute, naming each such band). Saving to a slot is not offered.",
+            "Apply a preset from list_presets: a tone-control preset to a device's equalizer, which does not touch the volume control, but each band boosts at most 6 dB and bands that overlap add up, so it can make some frequencies louder; or, on a Loki Max, a device slot (its recall always asks the user first, because the bands it sets are not known and any of them can be set as high as +12 dB) or a built-in setting (it asks the user first when a band would rise more than 6 dB above its lowest level of the last minute, naming each such band). Saving to a slot is not offered.".to_string(),
             json!({
                 "device": device,
                 "name": { "type": "string", "description": "The preset's name from list_presets" },
@@ -169,51 +164,53 @@ pub(super) fn definition(name: &'static str, write: bool) -> Tool {
             }),
             &["name"],
         ),
-        "get_host" => (
-            "", // the words come from `host::get_host_description`
-            json!({}),
-            &[],
-        ),
+        "get_host" => (host::get_host_description(), json!({}), &[]),
         "set_host_volume" => (
-            "Set the computer's volume in whole percent, 0 to 100 (never above 100); a rise of more than 6 dB over its lowest level in the last minute, on the scale the computer's mixer uses (the cube of the percent), asks the user first; lowering never asks.",
+            "Set the computer's volume in whole percent, 0 to 100 (never above 100); a rise of more than 6 dB over its lowest level in the last minute, on the scale the computer's mixer uses (the cube of the percent), asks the user first; lowering never asks.".to_string(),
             json!({
                 "percent": { "type": "integer", "minimum": 0, "maximum": 100, "description": "The new volume in percent, 0 to 100" },
-                "confirm": { "type": "boolean", "description": "Only after the user agreed to the rise, and only for a client that cannot ask the user itself; ignored when it can" }
+                "confirm": confirm_arg("the rise")
             }),
             &["percent"],
         ),
         "host_mute" => (
-            "Mute or unmute the computer's output; unmuting asks the user first.",
+            "Mute or unmute the computer's output; unmuting asks the user first.".to_string(),
             json!({
                 "muted": { "type": "boolean", "description": "true to mute, false to unmute; unmuting asks the user first" },
-                "confirm": { "type": "boolean", "description": "Only after the user agreed to unmute, and only for a client that cannot ask the user itself; ignored when it can" }
+                "confirm": confirm_arg("unmute")
             }),
             &["muted"],
         ),
         "set_host_eq" => (
-            "Recall a preset on the computer's EQ (`preset`, a saved preset or a built-in one, which is shaped to a device's tone control: name that device in `device`, or leave it out when there is one) or turn the EQ off (`off`: true); give exactly one of them. A preset a connected device plays too asks the user first, since the correction would play twice.",
+            "Recall a preset on the computer's EQ (`preset`, a saved preset or a built-in one, which is shaped to a device's tone control: name that device in `device`, or leave it out when there is one) or turn the EQ off (`off`: true); give exactly one of them. A preset a connected device plays too asks the user first, since the correction would play twice.".to_string(),
             json!({
                 "preset": { "type": "string", "description": "The preset's name from list_presets" },
                 "off": { "type": "boolean", "description": "true to turn the computer's EQ off" },
                 "device": device,
-                "confirm": { "type": "boolean", "description": "Only after the user agreed to the question the call raised, and only for a client that cannot ask the user itself; ignored when it can" }
+                "confirm": confirm_arg("the question the call raised")
             }),
             &[],
         ),
         "identify" => (
-            "Ask a device to show itself, so it can be told apart from the others; it changes nothing on the device, and a second call within two seconds of one that went out sends nothing and answers sent false.",
+            "Ask a device to show itself, so it can be told apart from the others; it changes nothing on the device, and a second call within two seconds of one that went out sends nothing and answers sent false.".to_string(),
             json!({ "device": device }),
             &[],
         ),
-        _ => (
-            "Mute or unmute a device's output; unmuting asks the user first.",
+        "set_host_crossfeed" => host::crossfeed_definition(),
+        "set_host_speakers" => host::speakers_definition(),
+        "set_host_loudness" => host::loudness_definition(),
+        "set_host_bypass" => host::bypass_definition(),
+        "set_host_tube" => host::tube_definition(),
+        "mute" => (
+            "Mute or unmute a device's output; unmuting asks the user first.".to_string(),
             json!({
                 "device": device,
                 "on": { "type": "boolean", "description": "true to mute, false to unmute; unmuting asks the user first" },
-                "confirm": { "type": "boolean", "description": "Only after the user agreed to unmute, and only for a client that cannot ask the user itself; ignored when it can" }
+                "confirm": confirm_arg("unmute")
             }),
             &["on"],
         ),
+        _ => scenes::definition(name),
     };
     let schema = json!({
         "type": "object",
@@ -223,10 +220,6 @@ pub(super) fn definition(name: &'static str, write: bool) -> Tool {
     });
     let Value::Object(schema) = schema else {
         unreachable!("an object literal");
-    };
-    let description = match name {
-        "get_host" => host::get_host_description(),
-        _ => description.to_string(),
     };
     let mut tool = Tool::new(name, description, Arc::new(schema));
     tool.annotations = Some(ToolAnnotations::new().read_only(!write));

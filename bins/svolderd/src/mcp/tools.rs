@@ -1,10 +1,9 @@
 // SPDX-FileCopyrightText: 2026 the svolder authors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The tools the MCP server offers: six that read (four a device, `get_host` the computer,
-//! `list_scenes` the scenes) and, with `[mcp] writes`, fourteen that act: three that change a
-//! device, `identify`, which asks it to show itself, six for the computer (see [`host`]) and four
-//! for the scenes (see [`scenes`]).
+//! The tools the MCP server offers: those that read (four a device, `get_host` the computer,
+//! `list_scenes` the scenes) and, with `[mcp] writes`, those that act on a device, on the computer
+//! (see [`host`]) and on the scenes (see [`scenes`]). docs/design/mcp-server.md has each of them.
 //!
 //! Every tool goes through the daemon's own request path ([`Fleet`]), the one the socket's
 //! clients use, so a value is validated and refused exactly as `svolder set` does. Results
@@ -19,11 +18,10 @@
 //! through when its retry carries the answer yes; any other client gets a tool error saying to
 //! repeat the call with `"confirm": true`. A level above `[mcp] max_volume_db` is refused
 //! whatever is answered. Every volume write, once the cap and the question allow it, goes
-//! through the device's writer, which judges on its own reading whether it lands at once or,
-//! above three quarters of the volume's range, climbs there a tenth of the range a second; the
-//! tool waits for a climb, up to five seconds, and answers with the level the device reached.
-//! The write tools are not listed while `writes` is off, and a call to
-//! one is refused naming the setting, since a client may hold an older list.
+//! through the device's writer, which judges on its own reading whether it lands at once or
+//! climbs; the tool waits for a climb, up to five seconds, and answers with the level the device
+//! reached. The write tools are not listed while `writes` is off, and a call to one is refused
+//! naming the setting, since a client may hold an older list.
 //!
 //! A Loki Max has presets of its own, which `list_presets` and `load_preset` offer in place of a
 //! tone control's: three slots the device saved and five built-in settings, never a save. A
@@ -31,6 +29,14 @@
 //! than [`MAX_RISE_DB`] above its floor asks, and one question names every such band. A slot's
 //! recall always asks, since the bands it sets are not known until the device reports them and
 //! any of them can reach the top of its range.
+//!
+//! - `describe`: how the tools describe a control and its reading.
+//! - `guard`: the volume and unmute guards: the floors, the questions and their answers.
+//! - `host`: the computer's tools.
+//! - `rise`: the question before a tube stage makes quiet passages louder.
+//! - `scenes`: the scenes' tools.
+//! - `schema`: the tool names, their definitions and the checked arguments of a call.
+//! - `untrusted`: what cleans and bounds other people's words in an answer.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -66,6 +72,7 @@ pub use svolder_profiles::safety::MAX_RISE_DB;
 mod describe;
 mod guard;
 mod host;
+mod rise;
 mod scenes;
 mod schema;
 mod untrusted;
@@ -131,6 +138,20 @@ impl From<String> for Stop {
 }
 
 type Done = Result<Value, Stop>;
+
+/// Where a control may be as a write asked for now is made ([`Tools::bounds`]), in raw steps: `None`
+/// where the device has reported none.
+struct Bounds {
+    /// The lowest, which a rise is measured from.
+    low: Option<i64>,
+    /// The highest, at which an unmute lets sound through.
+    high: Option<i64>,
+    /// The lowest it ends at if nothing more is asked for: unlike where it stands, that stays the same
+    /// while a volume walks, so a yes to a question asked meanwhile still counts.
+    ends: Option<i64>,
+    /// The highest step on its way, known also where the device has reported none.
+    on_way: Option<i64>,
+}
 
 impl Tools {
     /// Held by a call that judges what a change to the tube stage or the scenes would do and then
@@ -685,7 +706,9 @@ impl Tools {
             let Some(control) = profile.control_by_key(key) else {
                 continue;
             };
-            if let Some(raw) = self.current_raw(info, control).await? {
+            // One on its way to another step counts as not reported: it will not stay as it reads.
+            let bounds = self.bounds(info, control).await?;
+            if let Some(raw) = bounds.low.filter(|_| bounds.low == bounds.high) {
                 raws.insert(control.id, raw);
             }
         }
@@ -816,7 +839,7 @@ impl Tools {
                     _ => message.value.as_i64(),
                 };
                 let current = match control.output_gain {
-                    true => self.current_raw(info, control).await?,
+                    true => self.bounds(info, control).await?.low,
                     false => None,
                 };
                 let guard = match safety::lets_sound_through(control, new, current) {
@@ -883,7 +906,8 @@ impl Tools {
     ) -> Result<Option<Guard>, Stop> {
         let target = convert::raw_to_display(control, raw)
             .ok_or_else(|| format!("{} step {raw} has no level in dB", control.key))?;
-        let reading_raw = self.current_raw(info, control).await?;
+        let bounds = self.bounds(info, control).await?;
+        let reading_raw = bounds.low;
         // A level not reported yet counts as the lowest there is, so a rise from it is the
         // largest; the rule keeps negative infinity in its arithmetic.
         let reading = reading_raw.and_then(|raw| convert::raw_to_display(control, raw));
@@ -968,7 +992,7 @@ impl Tools {
             "level|{}|{}|{raw}|{}",
             info.name,
             control.key,
-            reading_raw.map_or("none".to_string(), |r| r.to_string())
+            bounds.ends.map_or("none".to_string(), |r| r.to_string())
         );
         Ok(Some(Guard {
             level: Some(target),
@@ -1012,10 +1036,14 @@ impl Tools {
                 }),
             }));
         };
-        let reading = self.read_level(info, volume).await?;
+        let bounds = self.bounds(info, volume).await?;
+        let shown = |raw: Option<i64>| raw.and_then(|raw| convert::raw_to_display(volume, raw));
+        let reading = shown(bounds.high);
+        // One asked for just now may be known where the device has reported none.
+        let loudest = reading.or(shown(bounds.on_way));
         // A volume not reported yet is no ground for a refusal: it is asked about.
         if let Some(cap) = self.max_volume_db
-            && let Some(level) = reading
+            && let Some(level) = loudest
             && level > cap
         {
             return Err(Stop::Say(format!(
@@ -1046,14 +1074,24 @@ impl Tools {
         }))
     }
 
-    /// A level's current value in dB, `None` when the device has reported none on the link that is
-    /// up ([`Tools::current_raw`]). Silence is a reading of its own: the lowest step reads
-    /// negative infinity.
-    async fn read_level(&self, info: &DeviceInfo, control: &Control) -> Result<Option<f64>, Stop> {
-        Ok(self
-            .current_raw(info, control)
-            .await?
-            .and_then(|raw| convert::raw_to_display(control, raw)))
+    /// Where `control` may be as a write asked for now is made: where it stands, where it is heading on
+    /// a device that takes its time ([`Tools::current_raw`]), and the steps on their way that the device
+    /// has yet to answer ([`Fleet::on_way`]).
+    async fn bounds(&self, info: &DeviceInfo, control: &Control) -> Result<Bounds, Stop> {
+        // Asked for before the reading, which shows what is answered in between.
+        let on_way = self.fleet.on_way(info, control.id).await;
+        let read = self.current_raw(info, control).await?;
+        let stands = self.fleet.watch(info);
+        let stands = stands.and_then(|watched| watched.feed.borrow().current(control.id));
+        let ends = read.map(|read| on_way.map_or(read, |(low, _)| low.min(read)));
+        let stands = stands.filter(|_| read.is_some());
+        let highest = on_way.map(|(_, high)| high);
+        Ok(Bounds {
+            low: ends.map(|ends| stands.map_or(ends, |stands| stands.min(ends))),
+            high: read.max(stands).max(highest.filter(|_| read.is_some())),
+            ends,
+            on_way: highest,
+        })
     }
 
     /// The raw reading a rise of `control` is measured from: `None` when the device has reported
@@ -1068,8 +1106,19 @@ impl Tools {
         Ok(raw.filter(|_| !kept))
     }
 
-    /// A control's last raw reading, or `None` when the device has reported none.
+    /// A control's last raw reading, or the step it is on its way to
+    /// ([`ValueObject::ends_at`](svolder_ipc::ValueObject::ends_at)): `None` when the device has
+    /// reported none. It is taken from what the daemon has heard, at once: a request waits for the
+    /// device's answer to the write before it, and what is asked for meanwhile would go first.
     async fn read_raw(&self, info: &DeviceInfo, key: &str) -> Result<Option<i64>, Stop> {
+        let heard = self.fleet.watch(info).and_then(|watched| {
+            let feed = watched.feed.borrow();
+            let control = feed.profile.as_deref()?.control_by_key(key)?;
+            feed.level(control.id).filter(|_| feed.connected)
+        });
+        if heard.is_some() {
+            return Ok(heard);
+        }
         match self
             .fleet
             .request(Request::Get {
@@ -1078,7 +1127,7 @@ impl Tools {
             })
             .await
         {
-            Response::Value(vo) => Ok(vo.raw.as_i64()),
+            Response::Value(vo) => Ok(vo.ends_at()),
             Response::Error {
                 code: CODE_TIMEOUT, ..
             } => Ok(None),

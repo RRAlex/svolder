@@ -11,7 +11,7 @@
 
 import { Scale } from '../../../core/vu-model.js';
 import { VU } from '../words.js';
-import { esc } from './esc.js';
+import { esc } from '../../../core/html.js';
 
 /** The face's geometry in its viewBox: size, pivot (`cx`, `py`), the scale's radius `r` and its half sweep `s`
  * in degrees, the unit's distance from the bottom `uy`. The CSS gives the needle's origin the same pivot. */

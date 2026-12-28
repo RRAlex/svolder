@@ -17,6 +17,7 @@ use svolder_ipc::socket::protocol::{PartOutcome, PartStatus, SceneOp, ScenesView
 use svolder_profiles::tone::preset::NAME_MAX;
 
 use crate::tui::app::{App, Intent, stepped};
+use crate::tui::boxes::typing;
 
 /// What `z` says where this session holds no daemon, which keeps the scenes.
 pub const NEEDS_DAEMON: &str = "scenes are kept by the daemon: svolder daemon install";
@@ -373,7 +374,6 @@ fn type_name(app: &mut App, code: KeyCode) -> Vec<Intent> {
     let Step::Naming(line) = &mut list.step else {
         return Vec::new();
     };
-    let len = line.text.chars().count();
     match code {
         KeyCode::Enter => {
             let op = match line.renaming.clone() {
@@ -392,44 +392,21 @@ fn type_name(app: &mut App, code: KeyCode) -> Vec<Intent> {
             return vec![Intent::Scene(op)];
         }
         KeyCode::Esc => list.step = Step::Choosing,
-        KeyCode::Left => line.caret = line.caret.saturating_sub(1),
-        KeyCode::Right => line.caret = (line.caret + 1).min(len),
-        KeyCode::Home => line.caret = 0,
-        KeyCode::End => line.caret = len,
-        KeyCode::Backspace if line.caret > 0 => {
-            let at = byte_at(&line.text, line.caret - 1);
-            line.text.remove(at);
-            line.caret -= 1;
-        }
-        KeyCode::Char(letter) if len < NAME_MAX => {
-            let at = byte_at(&line.text, line.caret);
-            line.text.insert(at, letter);
-            line.caret += 1;
-        }
-        _ => {}
+        code => typing::key(&mut line.text, &mut line.caret, code, NAME_MAX),
     }
     Vec::new()
-}
-
-/// Where character `at` of `text` starts, in bytes, and its end for a cursor past the last one.
-fn byte_at(text: &str, at: usize) -> usize {
-    text.char_indices()
-        .nth(at)
-        .map_or(text.len(), |(index, _)| index)
 }
 
 /// What a key does while a `[y/N]` question is open: `y` goes ahead, `n`, `Esc` and `Enter` (the
 /// default is no) go back to the scenes with nothing sent, and every other key is swallowed.
 fn answer(app: &mut App, code: KeyCode, question: Question) -> Vec<Intent> {
-    match code {
-        KeyCode::Char('y' | 'Y') => {}
-        KeyCode::Enter | KeyCode::Esc | KeyCode::Char('n' | 'N') => {
-            back_to_list(app);
-            return Vec::new();
-        }
-        _ => return Vec::new(),
-    }
+    let Some(yes) = typing::answer(code) else {
+        return Vec::new();
+    };
     back_to_list(app);
+    if !yes {
+        return Vec::new();
+    }
     let op = match question {
         Question::Update(name) => SceneOp::Save { name, force: true },
         Question::Delete(name) => SceneOp::Delete { name },

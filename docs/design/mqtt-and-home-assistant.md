@@ -92,12 +92,12 @@ once the link is gone, so its age is honest). The firmware builds are ordinary r
 `210.2.1` and `210.2.2`, read from the feed's readings when the device has reported them. Neither
 is the `sw_version` of the `device` block, which stays the advertised build.
 
-The eight keys the bridge's own entities take (`link`, `signal`, `firmware`, `dsp_firmware`,
-`identify`, and the tone control's `eq_mode`, `eq_preset` and `eq_loudness`) are `RESERVED_KEYS`
-in `svolder-profiles` (`registry.rs`): the loader refuses a profile control with one, naming the
-key, so a control can neither replace an entity, duplicate its unique id nor have its commands
-swallowed by the identify topic. A test in `discovery/tests.rs` holds the discovery constants and
-that list equal.
+The ten keys the bridge's own entities take (`link`, `signal`, `firmware`, `dsp_firmware`,
+`identify`, `volume_up`, `volume_down`, and the tone control's `eq_mode`, `eq_preset` and
+`eq_loudness`) are `RESERVED_KEYS` in `svolder-profiles` (`registry.rs`): the loader refuses a
+profile control with one, naming the key, so a control can neither replace an entity, duplicate its
+unique id nor have its commands swallowed by a button's topic. A test in `discovery/tests.rs` holds
+the discovery constants and that list equal.
 
 The identify button exists only with `commands` and a profile that offers identify, which makes
 identify a write wherever a write gate exists (the web page, MCP's `writes`, MQTT's `commands`): one
@@ -106,6 +106,13 @@ recognises the key before the profile lookup, since the button is not a control,
 else, and hands `Command::Identify` to the device's writer as `Origin::Mqtt`. The two-second gap
 between cues lives in the BLE session, so the bridge adds no limit of its own. A button has no
 state, so the answer (sent, or inside the gap) is only logged.
+
+### The volume's buttons
+
+`volume_buttons.rs` adds two buttons, `volume_up` and `volume_down`, with `commands` alone, for a
+profile that exposes a volume with more than one step. One function, `volume_buttons::volume`,
+decides that for the discovery entries and for a press, so no button is offered that a press could
+do nothing for. They carry no `entity_category`, so Home Assistant shows them among the controls.
 
 ### Retained topics and the client
 
@@ -170,6 +177,32 @@ With `commands = true` the bridge subscribes to each device's `B/U/+/set`. A com
    bridge asks about neither, as it asks about no band write (`custom`, a save and any name the
    device does not list are dropped, and an action has no command topic of its own).
 
+### A press of a volume button
+
+A press names no level, so the bridge hands each one to the writer as it comes (`Writer::step`),
+with the highest step `max_volume_db` lets a press up go to (`volume_buttons::top`). The writer
+counts it, by the rules of a press on the web page ([volume-change.md](volume-change.md), "A change
+worked out from a level says which"): from the reading of the link that is up, never a kept one, and
+from what is on its way.
+
+Two quick presses up judged one by one would come to one step, since the second is held to one step
+above the reading until the first is confirmed. So a press that comes while a volume write of Home
+Assistant's waits in the writer's line is added to that one (`Task::summed`). It is one write in the
+line, under the line's rules: a mute goes ahead of it, an unmute and a higher gain wait behind it,
+another front end's level takes its place, and it is counted again from where the volume stands as
+it goes out, to no more than it came to as it was asked for. A press of another front end takes its
+place too and is counted from the lower of the volume and where the sum goes, so it keeps the
+presses down and drops the ones up. The rest are in [volume-change.md](volume-change.md), "Presses
+that wait are one write".
+
+What becomes of presses that wait is what becomes of a slider's level that does. A bridge that
+stops, for a reload of `[mqtt]`, leaves them to the writer. A device that a reload removes or
+renames is stopped with its writer: they are not written, and the daemon's log says so while the
+bridge runs. One line in the log stands for a run of presses that are refused for the same reason
+(`BridgeTask::pressed`) or held at the cap.
+
+### Retained commands
+
 A retained command is never acted on (`BridgeTask::message`): a retained message on a command
 topic would be replayed on every subscribe, so a volume set once would be set again on every
 reconnect and every daemon restart. A command is acted on only as it is published, and a retained
@@ -191,7 +224,7 @@ model table and whose `Custom` is a state, not a command; while the controller h
 tube switch, a voicing select and a drive number (`computer::tube`: the voicings' labels from
 `svolder_host::eq::tube::voicing_label`, and the drive's range from the plugin's port table, step 1
 dB; the state is the number's shortest text), every command one per-field `HostEqOp::Tube` change
-through `EqSwitch::tube`, the amount as the loudness strength through `EqSwitch::slide`: each value
+through `EqSwitch::change`, the amount as the loudness strength through `EqSwitch::slide`: each value
 takes its place in the controller's line as it arrives, and leaves it when a newer value of the same
 slider arrives before its turn;
 while the view carries `bypass`, a
@@ -205,7 +238,7 @@ Home Assistant resolves that link when a device registers, so the computer is an
 view carries an EQ, and publishes `ON`/`OFF` and the preset name. The preset topic is cleared, not
 retained empty, while the EQ is off. A command goes through the host's own `Mode` request, never
 through a device's writer. ON with a flat, never edited curve (`computer::nothing_kept`) is not
-sent. The Bypass command goes through the host's `Bypass` op (`EqSwitch::bypass`), never a device
+sent. The Bypass command goes through the host's `Bypass` op (`EqSwitch::change`), never a device
 writer; a refusal is logged with the daemon's words and the switch keeps saying what the view
 says. An entity whose field the view lacks is not announced, and its discovery is swept at bridge
 start; a field that goes away mid-run takes its state topics with it. The level texts go out at
@@ -292,6 +325,10 @@ client.
   (tests in `discovery/tests.rs`), `signal_attributes` and `firmware_state` in `payload.rs`,
   `publish_diagnostics` in `bins/svolderd/src/mqtt_bridge/state.rs` and the press in
   `mqtt_bridge/commands.rs`, tested in `mqtt_bridge/tests.rs` and `bins/svolderd/tests/mqtt.rs`.
+- The volume's buttons: `crates/svolder-mqtt/src/volume_buttons.rs` (tests in
+  `volume_buttons/tests.rs`), and `press` and `pressed` in
+  `bins/svolderd/src/mqtt_bridge/commands.rs`, tested over the real writer and session in
+  `mqtt_bridge/tests/volume.rs`.
 - Topics, payloads, discovery, commands, tone-control entities: `crates/svolder-mqtt/src/topics.rs`,
   `payload.rs`, `discovery.rs`, `command.rs`, `eq.rs`; tests beside them (`discovery/tests.rs`,
   `eq/tests.rs`) and in `crates/svolder-mqtt/tests/discovery_goldens.rs`.

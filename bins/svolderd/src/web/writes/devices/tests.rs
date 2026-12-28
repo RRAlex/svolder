@@ -3,10 +3,9 @@
 
 use std::sync::Arc;
 
-use svolder_ipc::config::{WebConfig, WebGuest};
-
 use crate::web::test_support::{
-    Code, FakeDaemon, call, fake_daemon, get, open, post, web, web_with,
+    Code, FakeDaemon, call, fake_daemon, get, guest_page, json as said, open, post, read_only_page,
+    web,
 };
 
 const AMP: &str = "1112131415161718";
@@ -14,10 +13,6 @@ const AMP: &str = "1112131415161718";
 /// The fake's configuration file as it stands.
 fn config(dac: &FakeDaemon) -> svolder_ipc::Config {
     svolder_ipc::Config::load_from(&dac.dir.join("config.toml")).unwrap()
-}
-
-fn said(body: &str) -> serde_json::Value {
-    serde_json::from_str(body).unwrap_or_else(|e| panic!("{body}: {e}"))
 }
 
 /// The names in an answer's `devices`, in order.
@@ -289,22 +284,8 @@ async fn a_read_only_file_and_a_stopping_daemon_refuse_with_their_reasons() {
 #[tokio::test]
 async fn the_device_routes_obey_the_write_gate() {
     let dac = fake_daemon("gungnir2-v2", "dac").await;
-    let guests = web_with(
-        WebConfig {
-            enabled: true,
-            guest: WebGuest::Read,
-            ..WebConfig::default()
-        },
-        Arc::clone(&dac.fleet),
-        Some("a-test-token-0123456789abcdefghijklmn"),
-    );
-    let read_only = web(
-        WebConfig {
-            writes: false,
-            ..open()
-        },
-        Arc::clone(&dac.fleet),
-    );
+    let guests = guest_page(Arc::clone(&dac.fleet));
+    let read_only = read_only_page(Arc::clone(&dac.fleet));
     let body = format!(r#"{{"unit":"{AMP}","name":"amp"}}"#);
     for (page, status) in [(&guests, Code::UNAUTHORIZED), (&read_only, Code::FORBIDDEN)] {
         let reply = call(page, get("/api/v1/devices")).await;
@@ -647,4 +628,19 @@ async fn a_device_named_as_another_ones_unit_id_does_not_stand_in_for_it() {
     assert_eq!(reply.status, Code::OK, "{}", reply.body);
     refused_pin(&web, "saga", "freya").await;
     saga.stop().await;
+}
+
+/// The device a write names is the one in its path: a `device` in the body does not take its place.
+#[tokio::test]
+async fn an_update_writes_the_device_in_the_path_whatever_the_body_names() {
+    let dac = fake_daemon("gungnir2-v2", "dac").await;
+    let web = web(open(), Arc::clone(&dac.fleet));
+    let add = format!(r#"{{"unit":"{AMP}","name":"amp"}}"#);
+    let reply = call(&web, post("/api/v1/devices", &add)).await;
+    assert_eq!(reply.status, Code::OK, "{}", reply.body);
+    let edit = r#"{"device":"amp","name":"desk dac"}"#;
+    let reply = call(&web, post("/api/v1/devices/dac/edit", edit)).await;
+    assert_eq!(reply.status, Code::OK, "{}", reply.body);
+    assert_eq!(answered(&reply.body), ["desk dac", "amp"]);
+    dac.stop().await;
 }

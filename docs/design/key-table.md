@@ -110,8 +110,9 @@ Three checks hold a table to its page:
   (every way of adding a listener to the window or the document ends in it), each key listener on
   those two is filed under the script that added it while it is on, and through a theme's whole run
   no file of the theme has more of them on at once than `LISTENERS` gives it lines, `core/keys.js`
-  has the binding's one (none for a table with no `run`) and none is on whose adder is no script of
-  the page (added from a timer or through `bind`). A listener the pattern cannot see fails there; a
+  has the binding's one (none for a table with no `run`), `core/idle-fade.js` one in Night drive and
+  Void Garden (the key press that wakes what faded) and none elsewhere, and none is on whose adder is
+  no script of the page (added from a timer or through `bind`). A listener the pattern cannot see fails there; a
   handler property (`window.onkeydown`) is the pattern's. The count does not see a listener added
   with another realm's method (an iframe's `addEventListener` called on the window) nor one on
   `document.body` or the root element, which hear the page's keys too: only the window and the

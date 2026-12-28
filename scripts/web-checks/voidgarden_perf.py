@@ -11,38 +11,19 @@ or a GPU time. A cell is one engine at one tier (as voidgarden_fx.py).
 Usage: python3 voidgarden_perf.py chromium|firefox [webgl2,webgpu]"""
 import os
 import sys
-import time
 
 import common
+import voidgarden_base as vb
+from voidgarden_base import BOOT, check, done, engine
 
-engine = sys.argv[1] if len(sys.argv) > 1 else 'chromium'
 CELLS = (sys.argv[2] if len(sys.argv) > 2 else 'webgl2,webgpu').split(',')
-fails = []
-passed = 0
-t0 = time.time()
 
-CHROMIUM_WEBGPU = ['--enable-unsafe-webgpu', '--enable-features=Vulkan',
-                   '--use-webgpu-adapter=swiftshader', '--use-angle=swiftshader']
-FIREFOX_WEBGPU = ['user_pref("dom.webgpu.enabled", true);']
-
-HOOK = """window.__vg = { logs: [], csp: [] };
-for (const k of ['warn', 'error']) { const o = console[k].bind(console);
-  console[k] = (...a) => { window.__vg.logs.push(k + ': ' + a.map(String).join(' ').slice(0, 300)); o(...a); }; }
-addEventListener('securitypolicyviolation', (e) => window.__vg.csp.push(e.violatedDirective + ' ' + e.blockedURI));
-addEventListener('error', (e) => window.__vg.logs.push('error: ' + e.message));
-addEventListener('unhandledrejection', (e) => window.__vg.logs.push('rejection: ' + e.reason));"""
-BOOT = """import(new URL('assets/core/boot.js', document.baseURI)).then(async (m) => {
-  await m.mounted; window.__core = m.core; return m.core.theme.id; })"""
-
-CASES = """(async () => {
-  const base = new URL('assets/themes/voidgarden/', document.baseURI).href;
-  const { createGpu } = await import(base + 'gpu.js');
-  const { createLayers } = await import(base + 'layers.js');
+CASES = vb.page_js("""(async () => {
+  __IMPORTS__
   const { debugOf, withSwitches, LAYER_SWITCHES } = await import(base + 'debug.js');
   const { ORDER } = await import(base + 'layers.js');
   const W = 160, H = 100;
-  const canvas = document.createElement('canvas'); canvas.width = W; canvas.height = H; document.body.append(canvas);
-  const gpu = await createGpu({ canvas }); gpu.size(W, H);
+  __GPU__
   const out = { tier: gpu.tier };
   const baseU = { time: 3, gt: 3, bass: 0.5, mid: 0.4, high: 0.3, l: .4, r: .4, width: .6, loud: .6, flux: .2, cent: .4, flat: .2, peak: 0, shock: 1, morph: 0, frost: 0, haze: 0, cross: 0, grain: 0, static: 0, tear: 0, tearY: 0, fade: 1, seed: 7, calm: 0, colRate: 1, volume: .5 };
   const cam = { x: 0, y: 7, z: 0, lookX: 26, lookY: 4, lookZ: -34, fov: 55, roll: 0, aspect: W / H, dist: 1 };
@@ -123,46 +104,11 @@ CASES = """(async () => {
   layers.dispose();
   out.csp = window.__vg.csp;
   return out;
-})()"""
-
-
-def check(name, cond, detail=''):
-    global passed
-    if cond:
-        passed += 1
-        print('ok  ', name)
-    else:
-        fails.append(name)
-        print('FAIL', name, detail)
-
-
-def make(cell):
-    if engine == 'chromium':
-        b = common.Chromium(size=(640, 400), args=CHROMIUM_WEBGPU if cell == 'webgpu' else [])
-    else:
-        b = common.Firefox(size=(640, 400), extra_prefs=FIREFOX_WEBGPU if cell == 'webgpu' else [])
-    b.preload(HOOK)
-    return b
-
-
-def run_cases(b, limit=900.0):
-    """The page's cases, started in the page and polled (see voidgarden_fx.py)."""
-    b.page("(() => { window.__pfDone = null; window.__pfErr = null; (" + CASES + ").then("
-           "(r) => { window.__pfDone = r; }, (e) => { window.__pfErr = String((e && e.stack) || e); }); return 1; })()")
-    end = time.time() + limit
-    while time.time() < end:
-        err = b.page('window.__pfErr')
-        if err:
-            raise RuntimeError(err)
-        got = b.page('window.__pfDone')
-        if got:
-            return got
-        time.sleep(1.0)
-    raise RuntimeError(f'the cases did not finish in {limit:.0f} s')
+})()""")
 
 
 def cases(b, cell):
-    got = run_cases(b)
+    got = vb.poll_cases(b, CASES, 'pf', 900.0)
     want = 'webgpu' if cell == 'webgpu' else 'webgl2'
     check(f'[{cell}] the tier is {want}', got['tier'] == want, got['tier'])
     once, twice, live = got['once'], got['twice'], got['live']
@@ -196,26 +142,17 @@ def cases(b, cell):
 
 def one_cell(cell):
     d = common.Daemon('gungnir2-v2', host='fake')
-    b = make(cell)
+    b = vb.make_cell(cell, (640, 400))
     try:
         # the plain chain: an atmosphere with a post hook draws one more pass, and the scene's own address picks it
         b.goto(f'{d.url}?theme=paper&vg-debug=atmo:none', settle=1.0)
         b.page(BOOT)
         cases(b, cell)
-        found = list(b.page('window.__vg.logs') or []) + [f'csp: {c}' for c in b.page('window.__vg.csp') or []]
-        errs = b.errors if engine == 'chromium' else b.collect_errors()
-        found += [e for e in errs if 'favicon' not in e]
-        check(f'[{cell}] no console error or warning, no CSP violation, no page error', found == [], found[:4])
+        vb.clean_log(b, cell)
     finally:
-        try:
-            b.goto(f'{d.url}assets/core/frame.css', settle=0.2)
-            b.page('localStorage.clear()')
-        finally:
-            b.close()
-            d.stop()
+        vb.end_cell(b, d)
 
 
 for cell in CELLS:
     one_cell(cell)
-print(f'voidgarden_perf.py {engine}: {passed} passed, {len(fails)} failed in {time.time() - t0:.0f} s')
-sys.exit(1 if fails else 0)
+done(f'voidgarden_perf.py {engine}')

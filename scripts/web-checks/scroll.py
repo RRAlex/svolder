@@ -17,12 +17,12 @@ import sys
 
 import common
 import parts
+from tally import done
+from parts import check
 
 browser = sys.argv[1] if len(sys.argv) > 1 else 'chromium'
 # the sections to run (SCROLL_SECTIONS, comma-separated), for the mutation runner; default all
 SECTIONS = os.environ.get('SCROLL_SECTIONS', 'desktop,short,rest,smear,touch').split(',')
-fails = []
-passed = 0
 
 # The bounds. Velocities are the grid's own units (cells per second).
 SCROLL_RISE = 8.0  # the mean vertical velocity moves at least this much along five wheel steps of
@@ -40,18 +40,6 @@ KEEP_MIN = 0.4  # the least share of their earlier density that the ten rows abo
 STRIP_ROWS = 150  # the strip's rows read, from the top of the viewport (CSS px)
 REST_SECS = 12  # the length of the no-bias run (s)
 REST_SEEDS = (3,)  # the seeded draws of the no-bias run, one fresh page each
-
-
-def check(name, cond, detail='', timing=False):
-    global passed
-    if not parts.counts(timing):
-        return
-    if cond:
-        passed += 1
-        print('ok  ', name)
-    else:
-        fails.append(name)
-        print('FAIL', name, detail)
 
 
 def check_t(name, cond, detail=''):
@@ -423,5 +411,4 @@ if __name__ == '__main__':
         smear()
     if wanted('touch') and browser == 'chromium':
         touch_pan()
-    print(f'scroll.py {browser}{parts.part_tag()}: {passed} passed, {len(fails)} failed')
-    sys.exit(1 if fails else 0)
+    done(f'scroll.py {browser}{parts.part_tag()}', timed=False)

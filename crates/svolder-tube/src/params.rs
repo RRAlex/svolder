@@ -3,7 +3,7 @@
 
 //! The stage's settings, and their mapping to and from the plugin's control ports.
 
-use crate::ports::{CONTROL_INS, control, sanitize};
+use crate::ports::{self, CONTROL_INS, PORTS, control, sanitize};
 
 /// The four voicings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -120,40 +120,6 @@ pub struct Params {
     pub offset_db: f32,
 }
 
-/// The control port index of each field, relative to the first control input; each is derived
-/// from the port table's own index constants.
-mod slot {
-    use crate::ports;
-
-    #[allow(
-        clippy::eq_op,
-        reason = "the first port is the offset base: its own index is 0 by construction"
-    )]
-    pub const ON: usize = ports::ON - ports::ON;
-    pub const VOICING: usize = ports::VOICING - ports::ON;
-    pub const TUBE: usize = ports::TUBE - ports::ON;
-    pub const NUMBER: usize = ports::NUMBER - ports::ON;
-    pub const AMOUNT: usize = ports::AMOUNT - ports::ON;
-    pub const EVEN: usize = ports::EVEN - ports::ON;
-    pub const WARMTH: usize = ports::WARMTH - ports::ON;
-    pub const SAG: usize = ports::SAG - ports::ON;
-    pub const ZOUT: usize = ports::ZOUT - ports::ON;
-    pub const ZLOAD: usize = ports::ZLOAD - ports::ON;
-    pub const RES_HZ: usize = ports::RES_HZ - ports::ON;
-    pub const PEAK: usize = ports::PEAK - ports::ON;
-    pub const GRID: usize = ports::GRID - ports::ON;
-    pub const HEAT: usize = ports::HEAT - ports::ON;
-    pub const MISMATCH: usize = ports::MISMATCH - ports::ON;
-    pub const DRIFT: usize = ports::DRIFT - ports::ON;
-    pub const NOISE: usize = ports::NOISE - ports::ON;
-    pub const OFFSET: usize = ports::OFFSET - ports::ON;
-    pub const T_SAG_ATT: usize = ports::T_SAG_ATT - ports::ON;
-    pub const T_SAG_REL: usize = ports::T_SAG_REL - ports::ON;
-    pub const T_GRID: usize = ports::T_GRID - ports::ON;
-    pub const T_HEAT: usize = ports::T_HEAT - ports::ON;
-    pub const T_BIAS: usize = ports::T_BIAS - ports::ON;
-}
-
 impl Params {
     /// The settings as given, unchecked (use [`Params::from_ports`] for untrusted values).
     pub fn new(
@@ -178,69 +144,83 @@ impl Params {
     /// first: a non-finite one takes the port's default, the rest are clamped into the port's
     /// range, and whole-number ports are rounded.
     pub fn from_ports(v: &[f32; CONTROL_INS]) -> Params {
-        let g = |i: usize| sanitize(control(i), v[i]);
+        Params::read(|port| sanitize(&PORTS[port], v[port - ports::ON]))
+    }
+
+    /// The settings whose control port `port` (its index in the table) holds `g(port)`, taken as
+    /// they are.
+    fn read(g: impl Fn(usize) -> f32) -> Params {
         Params {
-            on: g(slot::ON) >= 0.5,
-            voicing: Voicing::from_index(g(slot::VOICING) as u32),
+            on: g(ports::ON) >= 0.5,
+            voicing: Voicing::from_index(g(ports::VOICING) as u32),
             knobs: VoicingKnobs {
-                tube: g(slot::TUBE) as u8,
-                amount_db: g(slot::AMOUNT),
-                even: g(slot::EVEN),
-                warmth: g(slot::WARMTH),
-                sag: g(slot::SAG),
-                zout: g(slot::ZOUT),
-                number: g(slot::NUMBER) as u32,
+                tube: g(ports::TUBE) as u8,
+                amount_db: g(ports::AMOUNT),
+                even: g(ports::EVEN),
+                warmth: g(ports::WARMTH),
+                sag: g(ports::SAG),
+                zout: g(ports::ZOUT),
+                number: g(ports::NUMBER) as u32,
                 tuning: Tuning {
-                    sag_att_ms: g(slot::T_SAG_ATT),
-                    sag_rel_ms: g(slot::T_SAG_REL),
-                    grid_ms: g(slot::T_GRID),
-                    heat_s: g(slot::T_HEAT),
-                    bias_offset: g(slot::T_BIAS),
+                    sag_att_ms: g(ports::T_SAG_ATT),
+                    sag_rel_ms: g(ports::T_SAG_REL),
+                    grid_ms: g(ports::T_GRID),
+                    heat_s: g(ports::T_HEAT),
+                    bias_offset: g(ports::T_BIAS),
                 },
             },
             load: Load {
-                rating_ohm: g(slot::ZLOAD),
-                res_hz: g(slot::RES_HZ),
-                peak: g(slot::PEAK),
+                rating_ohm: g(ports::ZLOAD),
+                res_hz: g(ports::RES_HZ),
+                peak: g(ports::PEAK),
             },
             imperfections: Imperfections {
-                grid: g(slot::GRID),
-                heat: g(slot::HEAT),
-                mismatch: g(slot::MISMATCH),
-                drift: g(slot::DRIFT),
-                noise: g(slot::NOISE),
+                grid: g(ports::GRID),
+                heat: g(ports::HEAT),
+                mismatch: g(ports::MISMATCH),
+                drift: g(ports::DRIFT),
+                noise: g(ports::NOISE),
             },
-            offset_db: g(slot::OFFSET),
+            offset_db: g(ports::OFFSET),
         }
     }
 
     /// The control port values of these settings, the inverse of [`Params::from_ports`].
     pub fn to_ports(&self) -> [f32; CONTROL_INS] {
         let mut v = [0.0; CONTROL_INS];
-        v[slot::ON] = if self.on { 1.0 } else { 0.0 };
-        v[slot::VOICING] = self.voicing.index() as f32;
-        v[slot::TUBE] = f32::from(self.knobs.tube);
-        v[slot::NUMBER] = self.knobs.number as f32;
-        v[slot::AMOUNT] = self.knobs.amount_db;
-        v[slot::EVEN] = self.knobs.even;
-        v[slot::WARMTH] = self.knobs.warmth;
-        v[slot::SAG] = self.knobs.sag;
-        v[slot::ZOUT] = self.knobs.zout;
-        v[slot::ZLOAD] = self.load.rating_ohm;
-        v[slot::RES_HZ] = self.load.res_hz;
-        v[slot::PEAK] = self.load.peak;
-        v[slot::GRID] = self.imperfections.grid;
-        v[slot::HEAT] = self.imperfections.heat;
-        v[slot::MISMATCH] = self.imperfections.mismatch;
-        v[slot::DRIFT] = self.imperfections.drift;
-        v[slot::NOISE] = self.imperfections.noise;
-        v[slot::OFFSET] = self.offset_db;
-        v[slot::T_SAG_ATT] = self.knobs.tuning.sag_att_ms;
-        v[slot::T_SAG_REL] = self.knobs.tuning.sag_rel_ms;
-        v[slot::T_GRID] = self.knobs.tuning.grid_ms;
-        v[slot::T_HEAT] = self.knobs.tuning.heat_s;
-        v[slot::T_BIAS] = self.knobs.tuning.bias_offset;
+        let mut set = |port: usize, value: f32| v[port - ports::ON] = value;
+        set(ports::ON, if self.on { 1.0 } else { 0.0 });
+        set(ports::VOICING, self.voicing.index() as f32);
+        set(ports::TUBE, f32::from(self.knobs.tube));
+        set(ports::NUMBER, self.knobs.number as f32);
+        set(ports::AMOUNT, self.knobs.amount_db);
+        set(ports::EVEN, self.knobs.even);
+        set(ports::WARMTH, self.knobs.warmth);
+        set(ports::SAG, self.knobs.sag);
+        set(ports::ZOUT, self.knobs.zout);
+        set(ports::ZLOAD, self.load.rating_ohm);
+        set(ports::RES_HZ, self.load.res_hz);
+        set(ports::PEAK, self.load.peak);
+        set(ports::GRID, self.imperfections.grid);
+        set(ports::HEAT, self.imperfections.heat);
+        set(ports::MISMATCH, self.imperfections.mismatch);
+        set(ports::DRIFT, self.imperfections.drift);
+        set(ports::NOISE, self.imperfections.noise);
+        set(ports::OFFSET, self.offset_db);
+        set(ports::T_SAG_ATT, self.knobs.tuning.sag_att_ms);
+        set(ports::T_SAG_REL, self.knobs.tuning.sag_rel_ms);
+        set(ports::T_GRID, self.knobs.tuning.grid_ms);
+        set(ports::T_HEAT, self.knobs.tuning.heat_s);
+        set(ports::T_BIAS, self.knobs.tuning.bias_offset);
         v
+    }
+
+    /// These settings with control port `port` (its index in the table) holding `value`, taken as
+    /// it is; every other value stays.
+    pub fn with_port(&self, port: usize, value: f32) -> Params {
+        let mut v = self.to_ports();
+        v[port - ports::ON] = value;
+        Params::read(|port| v[port - ports::ON])
     }
 }
 

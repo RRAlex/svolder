@@ -1100,7 +1100,7 @@ export function createLens() {
       // a swap changes what runs and when the next pick comes: the plan is made again
       if (swapped) predict(energy, vj, !calm && !mute, Math.max(0, barS - run.since));
       const live = !calm && !mute;
-      // the motion: Full 1, Calm 0.5, Still and reduced motion 0 (the V's level)
+      // the motion: Full 1, Calm 0.5, Still 0 (the V's level)
       const k = vj ? clamp(vj.level ?? 1) : 1;
       // the glitch family follows the snare: its burst rises on a hit and falls away, and the lens is on only with it
       let snare = 0;

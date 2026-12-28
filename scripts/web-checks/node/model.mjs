@@ -1,6 +1,7 @@
 /* SPDX-FileCopyrightText: 2026 the svolder authors */
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-// Node harness for smoke-model.js: the rules without a GPU. Run: node model.mjs
+// Node harness for smoke-model.js, the smoke's rules without a GPU: the rhythm, the sources' strength,
+// the palette, the haze, the scroll push and bad input. Run: node model.mjs
 import assert from 'node:assert/strict';
 import {
   Haze, HazeClock, TUNING, drawShade, ease, frameDt, gridSize, hazeTarget, pointerSplat, restSplat,

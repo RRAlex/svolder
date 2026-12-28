@@ -135,6 +135,7 @@ pub(crate) fn vo(id: &str, key: &str) -> ValueObject {
     ValueObject {
         heard_at_ms: None,
         kept: false,
+        on_way: None,
         id: id.into(),
         key: Some(key.into()),
         label: key.into(),

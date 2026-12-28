@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use serde_json::{Value as Json, json};
 use svolder_ipc::config::MqttConfig;
-use svolder_mqtt::topics;
+use svolder_mqtt::{Client, DiscoveryEntry, topics};
 use svolder_profiles::Profile;
 use svolder_profiles::tone::preset::{self, Preset};
 
@@ -114,6 +114,7 @@ impl BridgeTask {
                 state: None,
                 diagnostics: BTreeMap::new(),
                 meters: None,
+                refused: None,
             },
         );
     }
@@ -128,8 +129,7 @@ impl BridgeTask {
         };
         published.watcher.abort();
         // The computer's path is judged against the DACs that are published.
-        let me = self.me.unit().to_string();
-        self.changed(&me);
+        self.computer_changed();
         for topic in published
             .configs
             .keys()
@@ -162,6 +162,34 @@ pub(super) fn config_body(mut payload: Json, commands_off: Option<&str>) -> Stri
         payload["availability_mode"] = "all".into();
     }
     payload.to_string()
+}
+
+/// The payloads of `entries` as they are announced ([`config_body`]), by topic.
+pub(super) fn config_bodies(
+    entries: Vec<DiscoveryEntry>,
+    commands_off: Option<&str>,
+) -> BTreeMap<String, String> {
+    let body = |entry: DiscoveryEntry| (entry.topic, config_body(entry.payload, commands_off));
+    entries.into_iter().map(body).collect()
+}
+
+/// Announce entities of the computer's own as `next` holds them, from `configs`, which holds them
+/// as they were: a config that changed goes out ahead of every device's, one that is gone is
+/// cleared.
+pub(super) fn announce_computer(
+    client: &Client,
+    configs: &mut BTreeMap<String, String>,
+    next: BTreeMap<String, String>,
+) {
+    for (topic, body) in &next {
+        if configs.get(topic) != Some(body) {
+            client.announce_parent(topic.clone(), body.clone());
+        }
+    }
+    for topic in configs.keys().filter(|topic| !next.contains_key(*topic)) {
+        client.clear(topic.clone());
+    }
+    *configs = next;
 }
 
 /// Every filter the bridge subscribes to for one device: the one that matches every discovery

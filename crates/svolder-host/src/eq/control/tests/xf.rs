@@ -7,22 +7,13 @@ use super::*;
 use crate::eq::crossfeed::{
     CrossfeedSettings, Model, Stage as CrossfeedStage, stage_worst_db, worst_gain_db,
 };
-use crate::eq::live::OutputSink;
 
 fn on() -> CrossfeedEdit {
-    CrossfeedEdit {
-        on: Some(true),
-        done: true,
-        ..CrossfeedEdit::default()
-    }
+    xf(true)
 }
 
 fn off() -> CrossfeedEdit {
-    CrossfeedEdit {
-        on: Some(false),
-        done: true,
-        ..CrossfeedEdit::default()
-    }
+    xf(false)
 }
 
 fn model(word: &str) -> CrossfeedEdit {
@@ -33,31 +24,13 @@ fn model(word: &str) -> CrossfeedEdit {
     }
 }
 
-fn sink(name: &str) -> OutputSink {
-    OutputSink {
-        name: name.to_string(),
-        description: Some(format!("{name} (description)")),
-        rate_hz: Some(48_000),
-    }
-}
-
 /// A controller over the state file `dir` holds, with a chain that says what the file says (a run
 /// that left the chain behind).
 fn setup_over(path: &Path) -> (EqControl, FakeChain, FakeParams) {
     let chain = FakeChain::with_state(HostEqState::load(path).unwrap().unwrap());
     let params = FakeParams::new();
-    let control = EqControl::new(
-        Arc::new(chain.clone()),
-        Box::new(params.clone()),
-        Keep::File(path.to_path_buf()),
-    );
+    let control = over(&chain, &params, Keep::File(path.to_path_buf()));
     (control, chain, params)
-}
-
-async fn looks(control: &mut EqControl, seconds: u64) {
-    for _ in 0..seconds * WATCH_EVERY {
-        control.tick().await;
-    }
 }
 
 /// A controller with the stage on over a flat chain (the EQ off), the output `a` seen.
@@ -77,31 +50,8 @@ async fn both_on() -> (EqControl, FakeChain, FakeParams) {
     (control, chain, params)
 }
 
-fn applies(chain: &FakeChain) -> Vec<ApplyRequest> {
-    chain
-        .calls()
-        .into_iter()
-        .filter_map(|call| match call {
-            ChainCall::Apply(request) => Some(request),
-            _ => None,
-        })
-        .collect()
-}
-
-fn removes(chain: &FakeChain) -> usize {
-    chain
-        .calls()
-        .iter()
-        .filter(|call| **call == ChainCall::Remove)
-        .count()
-}
-
 fn mix_of(sent: &[(String, f64)]) -> Option<f64> {
     value(sent, "lmix:Gain 2")
-}
-
-fn pre_db(sent: &[(String, f64)]) -> Option<f64> {
-    value(sent, "lpre:Mult").map(|mult| 20.0 * mult.log10())
 }
 
 /// The sends of `params` since `from`, each as the list of its values in order.
@@ -218,12 +168,6 @@ async fn both_off_removes_the_chain_and_one_off_keeps_it() {
     assert_eq!(removes(&chain), 1);
 }
 
-async fn ticks(control: &mut EqControl, count: u64) {
-    for _ in 0..count {
-        control.tick().await;
-    }
-}
-
 #[tokio::test]
 async fn the_preamp_goes_down_before_the_stage_and_after_it_turns_off_climbs_without_it() {
     let (mut control, _, params) = setup_curve(Keep::Memory);
@@ -311,7 +255,7 @@ async fn no_update_plays_above_unity_through_every_change() {
 /// a rate change between two looks plays it at another rate until it is sent again.
 fn worst_at_any_rate(settings: &CrossfeedSettings, rate: u32) -> f64 {
     let stage = CrossfeedStage::of(settings, rate).unwrap();
-    crate::eq::manage::CONFIG_STAGE_RATES
+    crate::eq::headroom::CONFIG_STAGE_RATES
         .into_iter()
         .chain([rate])
         .map(|play| stage_worst_db(&stage, play))
@@ -340,7 +284,7 @@ impl Chain for FailsOneApply {
         self.inner.remove().await
     }
 
-    async fn status(&self) -> crate::eq::manage::Status {
+    async fn status(&self) -> crate::eq::status::Status {
         self.inner.status().await
     }
 
@@ -429,7 +373,7 @@ async fn a_live_stage_is_paid_for_at_every_rate_it_may_play_at() {
 #[test]
 fn the_stage_is_paid_for_up_to_384_khz() {
     use crate::eq::crossfeed::CrossfeedChange;
-    use crate::eq::manage::{CONFIG_STAGE_RATES, config_stage_cost_db};
+    use crate::eq::headroom::{CONFIG_STAGE_RATES, config_stage_cost_db};
     assert!(CONFIG_STAGE_RATES.contains(&352_800) && CONFIG_STAGE_RATES.contains(&384_000));
     for rate in CONFIG_STAGE_RATES {
         let settings = CrossfeedSettings::for_model(Model::Meier)
@@ -464,7 +408,7 @@ async fn a_stage_with_no_delay_costs_what_its_own_rate_needs() {
         control.set_on(true).await.unwrap();
         control.crossfeed(model(word)).await.unwrap();
         control.crossfeed(on()).await.unwrap();
-        let cost = crate::eq::manage::stage_cost_db(&control.xf, 48_000);
+        let cost = crate::eq::headroom::stage_cost_db(&control.xf, 48_000);
         assert_eq!(control.view().preamp_db, -cost, "{word}");
     }
 }
@@ -573,26 +517,12 @@ async fn the_owner_start_turns_a_crossfeed_found_on_off() {
     HostEqState {
         on: true,
         name: "Saved".into(),
-        origin: None,
         target: "sink".into(),
-        route: crate::eq::Route::Smart,
-        manager: crate::eq::Manager::Child,
-        previous_default: None,
-        preamp_db: 0.0,
         filters: vec![pk(1000.0, 3.0, 1.0)],
         slots: vec![1],
         crossfeed: Some(CrossfeedSettings::for_model(Model::Bauer)),
         crossfeed_on: true,
-        flat: false,
-        speakers: None,
-        speakers_on: false,
-        speakers_loaded: None,
-        crossfeed_loaded: None,
-        tube: None,
-        tube_on: false,
-        tube_loaded: false,
-        loudness: None,
-        bypass: None,
+        ..HostEqState::blank()
     }
     .save(&dir.state())
     .unwrap();
@@ -622,26 +552,13 @@ async fn the_owner_start_removes_a_chain_that_ran_for_crossfeed_alone() {
     HostEqState {
         on: true,
         name: "Saved".into(),
-        origin: None,
         target: "sink".into(),
-        route: crate::eq::Route::Smart,
-        manager: crate::eq::Manager::Child,
-        previous_default: None,
-        preamp_db: 0.0,
         filters: vec![pk(1000.0, 3.0, 1.0)],
         slots: vec![1],
         crossfeed: Some(CrossfeedSettings::for_model(Model::Meier)),
         crossfeed_on: true,
         flat: true,
-        speakers: None,
-        speakers_on: false,
-        speakers_loaded: None,
-        crossfeed_loaded: None,
-        tube: None,
-        tube_on: false,
-        tube_loaded: false,
-        loudness: None,
-        bypass: None,
+        ..HostEqState::blank()
     }
     .save(&dir.state())
     .unwrap();
@@ -1144,45 +1061,25 @@ async fn settings_are_kept_while_off_and_a_model_switch_loads_its_default() {
     assert!(xf.preset.is_some(), "its default preset");
 }
 
-// ----- review fixes (2.1 fix 1) -----
-
 #[tokio::test]
 async fn a_container_restart_with_crossfeed_found_on_applies_the_eq_again_with_it_off() {
     let dir = Dir::new();
     let mut state = HostEqState {
         on: true,
         name: "Saved".into(),
-        origin: None,
         target: "sink".into(),
-        route: crate::eq::Route::Smart,
-        manager: crate::eq::Manager::Child,
-        previous_default: None,
-        preamp_db: 0.0,
         filters: vec![pk(1000.0, 3.0, 1.0)],
         slots: vec![1],
         crossfeed: Some(CrossfeedSettings::for_model(Model::Bauer)),
         crossfeed_on: true,
-        flat: false,
-        speakers: None,
-        speakers_on: false,
-        speakers_loaded: None,
-        crossfeed_loaded: None,
-        tube: None,
-        tube_on: false,
-        tube_loaded: false,
-        loudness: None,
-        bypass: None,
+        ..HostEqState::blank()
     };
     state.save(&dir.state()).unwrap();
     // The container's chain died with the crash: the chain says it does not run.
     state.on = false;
     let chain = FakeChain::with_state(state);
     let params = FakeParams::new();
-    let mut control = EqControl::new(
-        Arc::new(chain.clone()),
-        Box::new(params),
-        Keep::File(dir.state()),
-    );
+    let mut control = over(&chain, &params, Keep::File(dir.state()));
     assert!(
         control.reapply_if_on().await.unwrap(),
         "the EQ is applied again"
@@ -1265,26 +1162,10 @@ async fn a_chain_replaced_from_outside_after_the_stage_was_sent_to_it_gets_the_s
     control.adopt(HostEqState {
         on: true,
         name: "Cli".into(),
-        origin: None,
         target: "sink".into(),
-        route: crate::eq::Route::Smart,
-        manager: crate::eq::Manager::Child,
-        previous_default: None,
-        preamp_db: 0.0,
         filters: vec![pk(1000.0, 0.0, 1.0)],
         slots: vec![1],
-        crossfeed: None,
-        crossfeed_on: false,
-        flat: false,
-        speakers: None,
-        speakers_on: false,
-        speakers_loaded: None,
-        crossfeed_loaded: None,
-        tube: None,
-        tube_on: false,
-        tube_loaded: false,
-        loudness: None,
-        bypass: None,
+        ..HostEqState::blank()
     });
     looks(&mut control, 1).await;
     assert!(!control.view().crossfeed.unwrap().on);
@@ -1355,31 +1236,18 @@ async fn a_stage_the_running_config_holds_with_crossfeed_off_is_paid_for_and_tak
     HostEqState {
         on: true,
         name: "Saved".into(),
-        origin: None,
         target: "sink".into(),
-        route: crate::eq::Route::Smart,
-        manager: crate::eq::Manager::Child,
-        previous_default: None,
         preamp_db: -2.0,
         filters: vec![pk(1000.0, 2.0, 1.0)],
         slots: vec![1],
         crossfeed: Some(settings.clone()),
-        crossfeed_on: false,
         crossfeed_loaded: Some(settings.clone()),
-        tube: None,
-        tube_on: false,
-        tube_loaded: false,
-        flat: false,
-        speakers: None,
-        speakers_on: false,
-        speakers_loaded: None,
-        loudness: None,
-        bypass: None,
+        ..HostEqState::blank()
     }
     .save(&dir.state())
     .unwrap();
     let (mut control, chain, params) = setup_over(&dir.state());
-    let worst = crate::eq::manage::CONFIG_STAGE_RATES
+    let worst = crate::eq::headroom::CONFIG_STAGE_RATES
         .into_iter()
         .map(|worked| worst_at_any_rate(&settings, worked))
         .fold(0.0, f64::max);
@@ -1406,7 +1274,7 @@ async fn a_stage_the_running_config_holds_with_crossfeed_off_is_paid_for_and_tak
 #[tokio::test]
 async fn an_adopted_config_stage_is_paid_for_at_any_rate_it_was_worked_out_at() {
     use crate::eq::crossfeed::CrossfeedChange;
-    use crate::eq::manage::CONFIG_STAGE_RATES;
+    use crate::eq::headroom::CONFIG_STAGE_RATES;
     let settings = CrossfeedSettings::for_model(Model::Meier)
         .change(
             &CrossfeedChange {
@@ -1421,26 +1289,12 @@ async fn an_adopted_config_stage_is_paid_for_at_any_rate_it_was_worked_out_at() 
     HostEqState {
         on: true,
         name: "Saved".into(),
-        origin: None,
         target: "sink".into(),
-        route: crate::eq::Route::Smart,
-        manager: crate::eq::Manager::Child,
-        previous_default: None,
-        preamp_db: 0.0,
         filters: vec![pk(1000.0, 0.0, 1.0)],
         slots: vec![1],
         crossfeed: Some(settings.clone()),
         crossfeed_on: true,
-        flat: false,
-        speakers: None,
-        speakers_on: false,
-        speakers_loaded: None,
-        crossfeed_loaded: None,
-        tube: None,
-        tube_on: false,
-        tube_loaded: false,
-        loudness: None,
-        bypass: None,
+        ..HostEqState::blank()
     }
     .save(&dir.state())
     .unwrap();
@@ -1585,26 +1439,10 @@ async fn a_state_adopted_over_a_stage_sent_to_the_node_says_the_stage_may_still_
     control.adopt(HostEqState {
         on: true,
         name: "Cli".into(),
-        origin: None,
         target: "sink".into(),
-        route: crate::eq::Route::Smart,
-        manager: crate::eq::Manager::Child,
-        previous_default: None,
-        preamp_db: 0.0,
         filters: vec![pk(1000.0, 0.0, 1.0)],
         slots: vec![1],
-        crossfeed: None,
-        crossfeed_on: false,
-        flat: false,
-        speakers: None,
-        speakers_on: false,
-        speakers_loaded: None,
-        crossfeed_loaded: None,
-        tube: None,
-        tube_on: false,
-        tube_loaded: false,
-        loudness: None,
-        bypass: None,
+        ..HostEqState::blank()
     });
     assert!(
         control.owed.as_ref().is_some_and(|owed| owed.plays),
@@ -1617,7 +1455,7 @@ async fn a_state_adopted_over_a_stage_sent_to_the_node_says_the_stage_may_still_
 #[test]
 fn the_stage_cost_is_never_below_its_worst_gain() {
     use crate::eq::crossfeed::Model;
-    use crate::eq::manage::stage_cost_db;
+    use crate::eq::headroom::stage_cost_db;
     let mut cases = vec![("meier", 14.0, 500.0, 192_000)];
     for model in ["bauer", "mid-side", "meier", "linkwitz"] {
         for amount in [10.0, 14.0, 25.0, 37.0, 50.0] {
@@ -1655,9 +1493,7 @@ async fn a_stage_send_is_repeated_once_a_second_later_and_no_more() {
     let turned_on = params.sent().last().cloned().expect("the stage went out");
     assert_eq!(mix_of(&turned_on), Some(1.0));
     // Nothing goes before the second is up.
-    for _ in 0..WATCH_EVERY - 2 {
-        control.tick().await;
-    }
+    ticks(&mut control, WATCH_EVERY - 2).await;
     assert_eq!(params.sent().len(), first, "no repeat before a second");
     // Then the same values go once more.
     looks(&mut control, 1).await;
@@ -1676,9 +1512,7 @@ async fn a_stage_send_is_repeated_once_a_second_later_and_no_more() {
 async fn a_line_without_the_stage_keeps_a_repeat_a_second_after_it() {
     let (mut control, _, params) = both_on().await;
     // Part of the way to the stage's repeat, a line without the stage goes out.
-    for _ in 0..WATCH_EVERY / 2 {
-        control.tick().await;
-    }
+    ticks(&mut control, WATCH_EVERY / 2).await;
     control.edit(gain(0, 3.0, true)).await.unwrap();
     let line_at = control.ticks;
     // The stage's repeat falls due on its own deadline, under a second after that line.
@@ -1695,9 +1529,7 @@ async fn a_line_without_the_stage_keeps_a_repeat_a_second_after_it() {
         "no repeat a second after the line"
     );
     let settled = params.sent().len();
-    for _ in 0..3 * WATCH_EVERY {
-        control.tick().await;
-    }
+    ticks(&mut control, 3 * WATCH_EVERY).await;
     assert_eq!(params.sent().len(), settled, "no endless repeats");
 }
 
@@ -1763,9 +1595,7 @@ async fn a_value_waiting_when_the_repeat_falls_due_gets_a_repeat_of_its_own() {
     control.set_on(true).await.unwrap();
     control.edit(gain(0, 4.0, true)).await.unwrap();
     // The repeat of that send falls due on tick 20; a drag value waits for that very tick.
-    for _ in 0..WATCH_EVERY - 1 {
-        control.tick().await;
-    }
+    ticks(&mut control, WATCH_EVERY - 1).await;
     control.edit(gain(0, 2.0, false)).await.unwrap();
     control.tick().await;
     let after = params.sent().len();
@@ -1845,9 +1675,7 @@ async fn a_revert_that_a_gated_look_sees_first_is_still_counted_at_the_next_look
     }
     // The edit's repeat falls 20 ticks later, in the 4 ticks before a look.
     control.edit(gain(0, -2.0, false)).await.unwrap();
-    for _ in 0..21 {
-        control.tick().await;
-    }
+    ticks(&mut control, 21).await;
     let (port, wanted) = slot_port(&control);
     let sends = params.sent().len();
     params.set_ports(&[(port.as_str(), wanted + 1.0), ("lpre:Mult", 0.5)]);
@@ -1946,9 +1774,7 @@ async fn a_cut_that_goes_back_twice_before_a_look_saw_it_is_sent_again() {
     // The line lands and the graph is rebuilt before the next look; the repeat puts it right
     // after that look, and a second rebuild comes before the one after.
     put_back(&params, &before);
-    for _ in 0..WATCH_EVERY {
-        control.tick().await;
-    }
+    ticks(&mut control, WATCH_EVERY).await;
     put_back(&params, &before);
     let sends = params.sent().len();
     looks(&mut control, 5).await;

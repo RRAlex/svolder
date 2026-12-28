@@ -64,7 +64,8 @@ naming the device the popup is about (`make theme-css-check`, rule 6, holds the 
   carries that one's steps (`core/volume-actions.js`), so `raw - from` is the presses the daemon has
   not had: after a lowering the page has not read, or has read late, it goes that far from there and
   no further. A slider's ask ends when its reading arrives or is not one on the way to it, when the
-  stream changes, and after `ASK_MS`. A held raise ends when the stream is not open.
+  stream changes, and after `ASK_MS`. A held raise ends when the stream is not open, and before a
+  device that walks its volume it stays at most two steps ahead ([volume-change.md](volume-change.md)).
 - A point's field is sent on Enter (the core rounds it and holds it to the hand range, or to
   where the point is when a preset put it beyond); Escape puts back what was typed and leaves the
   popup standing; leaving the field puts back what was not sent.

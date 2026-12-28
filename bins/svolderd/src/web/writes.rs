@@ -18,6 +18,7 @@
 //!   built-in setting.
 //! - `devices`: the configured devices from the page: list, add, edit, remove, make default.
 //! - `hops`: the hops after the DAC from the page: add, edit, remove and move.
+//! - `jobs`: a route that starts a job in the daemon and waits for its end.
 //! - `presets`: the user's presets from the page: save, rename and delete.
 //! - `scenes`: the scenes from the page: the list, save, recall, rename and delete.
 //! - `speakers`: virtual speakers' sets from the page: list, fetch, import and forget, through the
@@ -30,6 +31,7 @@ mod config_edit;
 mod device_presets;
 mod devices;
 mod hops;
+mod jobs;
 mod presets;
 mod scenes;
 mod speakers;
@@ -42,6 +44,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use hyper::{HeaderMap, StatusCode};
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use svolder_ipc::{Reason, Request, Response as Answer, ValueObject};
 use svolder_profiles::safety::{self, Rules, Situation};
 use svolder_profiles::units::{self, Outside, Refusal};
@@ -49,7 +52,7 @@ use svolder_profiles::{Control, ControlKind, roles};
 
 use super::api::{Loaded, access, load_live, load_off_thread};
 use super::model::{self, Part};
-use super::router::{bare, error, parse};
+use super::router::{Answered, bad_body, bare, error, parse};
 use super::view::{self, minus};
 use super::{Viewer, Web, viewer};
 use crate::device::Command;
@@ -90,10 +93,6 @@ pub(crate) const READ_ONLY: &str = "Read-only: [web] writes is off";
 /// Whether the request may write: signed in, with `[web] writes` on. A guest is told to sign in
 /// (401), a page with writes off that it is read-only (403); no sign-in at all is a 401 with
 /// nothing said. Only [`Viewer::Signed`] passes: a guest is inside the `Option` too.
-#[allow(
-    clippy::result_large_err,
-    reason = "the refusal is the answer the handler returns as it is"
-)]
 pub(crate) fn writer(web: &Web, headers: &HeaderMap) -> Result<(), Response> {
     match viewer(web, headers) {
         Some(Viewer::Signed) if web.config.writes => Ok(()),
@@ -105,13 +104,49 @@ pub(crate) fn writer(web: &Web, headers: &HeaderMap) -> Result<(), Response> {
 
 /// The device `name`, for a request that may write: its row, feed and climb, with no presets
 /// and the configuration file not read (a drag streams writes).
-#[allow(
-    clippy::result_large_err,
-    reason = "the refusal is the answer the handler returns as it is"
-)]
 pub(crate) fn writable(web: &Web, headers: &HeaderMap, name: &str) -> Result<Loaded, Response> {
     writer(web, headers)?;
     load_live(web, name)
+}
+
+/// A 413 for a body of more than `most` bytes.
+fn at_most(body: &[u8], most: usize) -> Result<(), Response> {
+    match body.len() > most {
+        true => Err(error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            format!("this request's body is at most {} KiB", most / 1024),
+        )),
+        false => Ok(()),
+    }
+}
+
+/// The keys of a body, which is empty or a JSON object, or what the body is not.
+fn keys_of(body: &[u8]) -> Result<serde_json::Map<String, serde_json::Value>, &'static str> {
+    if body.is_empty() {
+        return Ok(serde_json::Map::new());
+    }
+    match serde_json::from_slice(body) {
+        Ok(serde_json::Value::Object(keys)) => Ok(keys),
+        Ok(_) => Err("must be a JSON object"),
+        Err(_) => Err("is not JSON"),
+    }
+}
+
+/// The op of `kind` a body asks for: the body's keys as the op's own, under `op` and, for an op on
+/// one device, the device the path names. An empty body is an op with no keys. A body that is not
+/// what the op takes is a 400 in the words of [`keys_of`] or of the op's own parser, which name the
+/// key at fault; the parser of an op that may hold a passphrase quotes no value.
+fn op_of<T: DeserializeOwned>(
+    kind: &str,
+    device: Option<String>,
+    body: &[u8],
+) -> Result<T, Response> {
+    let mut keys = keys_of(body).map_err(|why| bad_body(format!("it {why}")))?;
+    keys.insert("op".into(), kind.into());
+    if let Some(device) = device {
+        keys.insert("device".into(), device.into());
+    }
+    serde_json::from_value(keys.into()).map_err(bad_body)
 }
 
 /// What `controls` takes: a select's value by name, a toggle as a bool, a level as a number in
@@ -128,38 +163,20 @@ async fn control(
     headers: HeaderMap,
     Path((name, key)): Path<(String, String)>,
     body: axum::body::Bytes,
-) -> Response {
-    let device = match writable(&web, &headers, &name) {
-        Ok(device) => device,
-        Err(refused) => return refused,
-    };
-    let asked = match parse::<ControlWrite>(&body) {
-        Ok(asked) => asked,
-        Err(refused) => return *refused,
-    };
-    let Some(profile) = device.feed.profile.clone() else {
-        return error(
-            StatusCode::CONFLICT,
-            svolder_ipc::not_found_yet(&device.info.name),
-        );
-    };
-    let Some(control) = profile.control_by_key(&key).cloned() else {
-        return error(
+) -> Answered {
+    let device = writable(&web, &headers, &name)?;
+    let asked = parse::<ControlWrite>(&body)?;
+    let Some(control) = device.profile()?.control_by_key(&key).cloned() else {
+        return Err(error(
             StatusCode::NOT_FOUND,
             format!("{} has no control named {key}", device.info.name),
-        );
+        ));
     };
     if roles::is_volume(&control) {
-        let raw = match level_raw(&control, &asked) {
-            Ok(raw) => raw,
-            Err(refused) => return refused,
-        };
-        return glide(&web, &device, &control, raw, Hand::Value).await;
+        let raw = level_raw(&control, &asked)?;
+        return Ok(glide(&web, &device, &control, raw, Hand::Value).await);
     }
-    let value = match text_of(&control, &asked) {
-        Ok(value) => value,
-        Err(refused) => return refused,
-    };
+    let value = text_of(&control, &asked)?;
     let command = Command::Set {
         key: control.key.clone(),
         value,
@@ -170,21 +187,11 @@ async fn control(
         .fleet
         .submit(&device.info, command, Options::from(Mode::Latest))
         .await;
-    outcome(
-        &web,
-        &name,
-        ended,
-        &[Part::Controls, Part::Power],
-        |value| echo(&control, value),
-    )
-    .await
+    let parts = [Part::Controls, Part::Power];
+    Ok(outcome(&web, &name, ended, &parts, |value| echo(&control, value)).await)
 }
 
 /// The value a `set` carries for `asked` on `control`, or a 422 saying why there is none.
-#[allow(
-    clippy::result_large_err,
-    reason = "the refusal is the answer the handler returns as it is"
-)]
 fn text_of(control: &Control, asked: &ControlWrite) -> Result<String, Response> {
     let wrong = |why: String| error(StatusCode::UNPROCESSABLE_ENTITY, why);
     match control.kind {
@@ -219,10 +226,6 @@ fn text_of(control: &Control, asked: &ControlWrite) -> Result<String, Response> 
 
 /// A level's raw step from `asked`: its raw step as given, or its value in its own units through
 /// the core's codec ([`units::raw_for`]), refused past its ends.
-#[allow(
-    clippy::result_large_err,
-    reason = "the refusal is the answer the handler returns as it is"
-)]
 fn level_raw(control: &Control, asked: &ControlWrite) -> Result<i64, Response> {
     if let Some(raw) = asked.raw {
         return in_range(control, raw);
@@ -248,10 +251,6 @@ fn level_raw(control: &Control, asked: &ControlWrite) -> Result<i64, Response> {
 }
 
 /// `raw`, when `control` has a step there.
-#[allow(
-    clippy::result_large_err,
-    reason = "the refusal is the answer the handler returns as it is"
-)]
 fn in_range(control: &Control, raw: i64) -> Result<i64, Response> {
     let (lo, hi) = control.range.unwrap_or((0, 0));
     match (lo..=hi).contains(&raw) {
@@ -286,35 +285,23 @@ async fn volume(
     headers: HeaderMap,
     Path(name): Path<String>,
     body: axum::body::Bytes,
-) -> Response {
-    let device = match writable(&web, &headers, &name) {
-        Ok(device) => device,
-        Err(refused) => return refused,
-    };
-    let asked = match parse::<VolumeWrite>(&body) {
-        Ok(asked) => asked,
-        Err(refused) => return *refused,
-    };
-    let control = match volume_of(&device) {
-        Ok(control) => control,
-        Err(refused) => return refused,
-    };
-    let raw = match in_range(control, asked.raw) {
-        Ok(raw) => raw,
-        Err(refused) => return refused,
-    };
+) -> Answered {
+    let device = writable(&web, &headers, &name)?;
+    let asked = parse::<VolumeWrite>(&body)?;
+    let control = volume_of(&device)?;
+    let raw = in_range(control, asked.raw)?;
     if asked.hold {
         if let Some(drag) = asked.drag {
             web.fleet.hold(&device.info, &control.key, raw, drag);
         }
-        return bare(StatusCode::NO_CONTENT);
+        return Ok(bare(StatusCode::NO_CONTENT));
     }
     let Some(from) = asked.from else {
         let hand = asked.drag.map_or(Hand::Value, Hand::Drag);
-        return glide(&web, &device, control, raw, hand).await;
+        return Ok(glide(&web, &device, control, raw, hand).await);
     };
     let by = raw.saturating_sub(from);
-    match device.feed.current(control.id) {
+    Ok(match device.feed.level(control.id) {
         Some(now) => {
             let lowest = control.range.map_or(raw, |(lo, _)| lo);
             let climb = device.climb.as_ref();
@@ -324,7 +311,7 @@ async fn volume(
             glide(&web, &device, control, raw, Hand::Press(by)).await
         }
         None => ask_reading(&web, &device, control, by).await,
-    }
+    })
 }
 
 /// A press of `delta` steps on a volume the device has not reported on this link: handed to the
@@ -343,9 +330,7 @@ async fn ask_reading(web: &Web, device: &Loaded, control: &Control, delta: i64) 
     match web.fleet.submit(&device.info, command, options).await {
         Outcome::Superseded => bare(StatusCode::NO_CONTENT),
         Outcome::Cancelled(why) => error(StatusCode::CONFLICT, why),
-        Outcome::Done(Answer::Value(value)) => {
-            landed(control, value.raw.as_i64().unwrap_or_default())
-        }
+        Outcome::Done(Answer::Value(value)) => landed(control, &value, 0),
         Outcome::Done(other) => match load_live(web, &device.info.name) {
             Ok(now) if now.feed.connected && now.feed.current(control.id).is_none() => {
                 error(StatusCode::CONFLICT, UNREPORTED)
@@ -355,26 +340,23 @@ async fn ask_reading(web: &Web, device: &Loaded, control: &Control, delta: i64) 
     }
 }
 
-/// The answer to a volume write the device confirmed at step `raw`.
-fn landed(control: &Control, raw: i64) -> Response {
+/// The answer to a volume write the device confirmed with `value`, or at step `asked` where that has
+/// none. From a device that takes its time the write has landed as soon as it is on its way: `raw` is
+/// the step it ends at, and `reads` the one it is at by now.
+fn landed(control: &Control, value: &ValueObject, asked: i64) -> Response {
+    let raw = value.ends_at().unwrap_or(asked);
     let text = minus(&units::text(control, raw).unwrap_or_else(|| raw.to_string()));
-    axum::Json(serde_json::json!({ "landed": { "raw": raw, "text": text } })).into_response()
+    let mut landed = serde_json::json!({ "raw": raw, "text": text });
+    if value.on_way.is_some() {
+        landed["reads"] = value.raw.clone();
+    }
+    axum::Json(serde_json::json!({ "landed": landed })).into_response()
 }
 
 /// The device's volume control: 409 while the device has not been found, 404 for a profile
 /// without one.
-#[allow(
-    clippy::result_large_err,
-    reason = "the refusal is the answer the handler returns as it is"
-)]
 fn volume_of(device: &Loaded) -> Result<&Control, Response> {
-    let Some(profile) = device.feed.profile.as_deref() else {
-        return Err(error(
-            StatusCode::CONFLICT,
-            svolder_ipc::not_found_yet(&device.info.name),
-        ));
-    };
-    roles::volume(profile).ok_or_else(|| {
+    roles::volume(device.profile()?).ok_or_else(|| {
         error(
             StatusCode::NOT_FOUND,
             format!("{} has no volume", device.info.name),
@@ -383,13 +365,13 @@ fn volume_of(device: &Loaded) -> Result<&Control, Response> {
 }
 
 /// Judge setting the volume to `raw` by the web's rules (the cap clamps) and glide the capped step
-/// through the writer: `{"landed": {"raw","text"}}`, `{"climbing": {"target", "text"}}`,
+/// through the writer: `{"landed": {"raw","text"}}` ([`landed`]), `{"climbing": {"target", "text"}}`,
 /// `{"waiting": {"raw","text"}}` for a step of a drag that is written once the device has said
 /// where the volume stands, 204 when a newer write took its place, 409 with the words of a refusal.
 /// A press the writer holds to where the volume is heading
 /// ([`Fleet::press`](crate::fleet::Fleet::press)): a page reads no write on its way.
 async fn glide(web: &Web, device: &Loaded, control: &Control, raw: i64, hand: Hand) -> Response {
-    let reading = device.feed.current(control.id);
+    let reading = device.feed.level(control.id);
     let situation = Situation {
         reading,
         kept: device.feed.kept_reading(control.id),
@@ -420,9 +402,7 @@ async fn glide(web: &Web, device: &Loaded, control: &Control, raw: i64, hand: Ha
         Hand::Value => web.fleet.glide(&device.info, key, target).await,
     };
     match glided {
-        Glided::Landed(Answer::Value(value)) => {
-            landed(control, value.raw.as_i64().unwrap_or(judged.target))
-        }
+        Glided::Landed(Answer::Value(value)) => landed(control, &value, judged.target),
         Glided::Climbing { target, .. } => axum::Json(serde_json::json!({
             "climbing": { "target": target, "text": words(target) }
         }))
@@ -439,34 +419,25 @@ async fn glide(web: &Web, device: &Loaded, control: &Control, raw: i64, hand: Ha
 /// A touch on the dial: glide to the live reading, which ends the climb on, whoever owns it, and is
 /// held to a lowering on its way as a press of no steps is. 409 while the device has not reported
 /// its volume on this link: nothing is written, since the one kept from before may be a raise.
-async fn stop(State(web): State<Web>, headers: HeaderMap, Path(name): Path<String>) -> Response {
-    let device = match writable(&web, &headers, &name) {
-        Ok(device) => device,
-        Err(refused) => return refused,
-    };
-    let control = match volume_of(&device) {
-        Ok(control) => control,
-        Err(refused) => return refused,
-    };
+async fn stop(State(web): State<Web>, headers: HeaderMap, Path(name): Path<String>) -> Answered {
+    let device = writable(&web, &headers, &name)?;
+    let control = volume_of(&device)?;
     let Some(reading) = device.feed.current(control.id) else {
         let why = match device.feed.connected {
             true => UNREPORTED,
             false => svolder_ipc::NOT_CONNECTED,
         };
-        return error(StatusCode::CONFLICT, why);
+        return Err(error(StatusCode::CONFLICT, why));
     };
-    glide(&web, &device, control, reading, Hand::Press(0)).await
+    Ok(glide(&web, &device, control, reading, Hand::Press(0)).await)
 }
 
 /// Try now: end the device's wait between connect attempts.
-async fn connect(State(web): State<Web>, headers: HeaderMap, Path(name): Path<String>) -> Response {
-    let device = match writable(&web, &headers, &name) {
-        Ok(device) => device,
-        Err(refused) => return refused,
-    };
+async fn connect(State(web): State<Web>, headers: HeaderMap, Path(name): Path<String>) -> Answered {
+    let device = writable(&web, &headers, &name)?;
     match web.fleet.wake(&device.info).await {
-        Answer::Error { message, .. } => error(StatusCode::CONFLICT, message),
-        _ => axum::Json(serde_json::json!({})).into_response(),
+        Answer::Error { message, .. } => Err(error(StatusCode::CONFLICT, message)),
+        _ => Ok(axum::Json(serde_json::json!({})).into_response()),
     }
 }
 
@@ -477,17 +448,14 @@ async fn identify(
     State(web): State<Web>,
     headers: HeaderMap,
     Path(name): Path<String>,
-) -> Response {
-    let device = match writable(&web, &headers, &name) {
-        Ok(device) => device,
-        Err(refused) => return refused,
-    };
+) -> Answered {
+    let device = writable(&web, &headers, &name)?;
     let asked = Request::Identify {
         device: Some(device.info.name.clone()),
     };
     match web.fleet.request(asked).await {
         Answer::Identify { sent, .. } => {
-            axum::Json(serde_json::json!({ "sent": sent })).into_response()
+            Ok(axum::Json(serde_json::json!({ "sent": sent })).into_response())
         }
         Answer::Error {
             message,
@@ -499,9 +467,9 @@ async fn identify(
                 .retry_in_secs
                 .map(|secs| format!(", next attempt in {secs} s"))
                 .unwrap_or_default();
-            error(StatusCode::CONFLICT, format!("{message}{wait}"))
+            Err(error(StatusCode::CONFLICT, format!("{message}{wait}")))
         }
-        other => refused(other),
+        other => Err(refused(other)),
     }
 }
 
@@ -566,11 +534,10 @@ pub(super) async fn with_parts(
 }
 
 /// A control's echo as a component reads it: `{"raw","text"}` in the core's words, a switch's
-/// raw as 1 or 0.
+/// raw as 1 or 0. A level on its way is said as the step it ends at.
 fn echo(control: &Control, value: &ValueObject) -> serde_json::Value {
     let raw = value
-        .raw
-        .as_i64()
+        .ends_at()
         .or_else(|| value.raw.as_bool().map(i64::from));
     let text = raw
         .and_then(|raw| units::text(control, raw))

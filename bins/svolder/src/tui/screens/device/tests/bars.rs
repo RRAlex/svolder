@@ -453,14 +453,8 @@ fn drawn_at(width: u16, split: f64) -> (HitMap, Buffer) {
     let mut app = mockup_app();
     app.tui.device_split = split;
     let theme = Theme::new(false);
-    let mut terminal = Terminal::new(TestBackend::new(width, 24)).expect("a test terminal opens");
-    let mut hits = HitMap::default();
-    terminal
-        .draw(|f| {
-            render::draw(f, &app, &theme, &mut hits);
-        })
-        .expect("the frame draws");
-    (hits, terminal.backend().buffer().clone())
+    let Drawn { buffer, hits, .. } = drawn_in(&app, (width, 24), &theme);
+    (hits, buffer)
 }
 
 /// The Controls pane's bars grow with the pane: at 120 and 200 columns, and with the divider
@@ -544,18 +538,7 @@ fn the_bars_width_does_not_follow_the_reading() {
         let mut app = mockup_app();
         hear(&mut app, vec![vo("10", Some("volume"), json!(raw), "")]);
         app.settle();
-        let (hits, _) = {
-            let theme = Theme::new(false);
-            let mut terminal =
-                Terminal::new(TestBackend::new(120, 24)).expect("a test terminal opens");
-            let mut hits = HitMap::default();
-            terminal
-                .draw(|f| {
-                    render::draw(f, &app, &theme, &mut hits);
-                })
-                .expect("the frame draws");
-            (hits, ())
-        };
+        let hits = drawn_in(&app, (120, 24), &Theme::new(false)).hits;
         (
             hits.bar_area(Hit::LevelBar(4))
                 .expect("the volume bar")

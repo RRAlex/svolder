@@ -71,25 +71,11 @@ import sys
 import time
 
 import common
+from tally import BOOT, check, done, poller
 
 browser = sys.argv[1] if len(sys.argv) > 1 else 'chromium'
-fails = []
-passed = 0
-t0 = time.time()
 
 
-def check(name, cond, detail=''):
-    global passed
-    if cond:
-        passed += 1
-        print('ok  ', name)
-    else:
-        fails.append(name)
-        print('FAIL', name, detail)
-
-
-BOOT = """import(new URL('assets/core/boot.js', document.baseURI)).then(async (m) => {
-  await m.mounted; window.__core = m.core; return m.core.theme.id; })"""
 PICKER_CARDS = "[...document.querySelectorAll('#picker .tcard')].map((c) => c.dataset.theme)"
 HIDE = """(() => { Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
   Object.defineProperty(document, 'visibilityState', { configurable: true,
@@ -122,13 +108,7 @@ def errors(b):
     return [e for e in found if 'favicon.ico' not in e]
 
 
-def poll(read, secs=5.0):
-    got = read()
-    end = time.time() + secs
-    while not got and time.time() < end:
-        time.sleep(0.1)
-        got = read()
-    return got
+poll = poller(5.0)
 
 
 def load(b, d, query='?theme=signal', route=False):
@@ -492,7 +472,7 @@ def contrast():
         b.close()
         red.stop()
 
-# the palettes' names and the colours that carry a meaning, as the mockup the user chose set them
+# the palettes' names and the colours that carry a meaning
 PALETTES = [
     ('blueprint', 'Blueprint', {'ground': '#08121f', 'player': '#72e0a0', 'computer': '#f0df7c', 'device': '#4fd6f0',
                                 'accent': '#4fd6f0'}),
@@ -2430,7 +2410,7 @@ def guest_hops():
             d.stop()
 
 
-# ---- the player, the computer and the states (Task 7) ----
+# ---- the player, the computer and the states ----
 
 NOW_HIDDEN = "document.getElementById('sg-now').hidden"
 PLAYER_BUTTONS = ("[...document.querySelectorAll('#sg-player [data-act=transport]')]"
@@ -3741,5 +3721,4 @@ the_cap()
 guest_tap()
 palettes()
 contrast()
-print(f'signal_theme.py {browser}: {passed} passed, {len(fails)} failed in {time.time() - t0:.0f} s')
-sys.exit(1 if fails else 0)
+done(f'signal_theme.py {browser}')

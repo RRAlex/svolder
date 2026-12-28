@@ -8,6 +8,50 @@ SPDX-License-Identifier: GPL-3.0-or-later
 Each version below becomes the top of its release notes. 0.25.4 is the first version with
 downloads; the versions before it were source only.
 
+## 0.49.0
+
+Home Assistant gets volume buttons, a Kara's volume ends where you asked, and svolder's own code is
+tidied up.
+
+- **Volume buttons in Home Assistant.** Every device with a volume gets Volume up and Volume down
+  buttons (with `commands = true`): each press is one step from where the volume is heading, quick
+  presses add up, and a press up never goes past `max_volume_db`. `volume_up` and `volume_down` are
+  svolder's own names now: a control with such a name in a profile of your own needs another.
+- **A Kara's volume ends where you asked.** It moves a step at a time: a mute or a lower level goes
+  out at once in the middle of a change and is written again where the Kara missed it, a louder
+  level waits for the volume to stop, quick presses all count, and a turn of its knob takes over.
+  Where about a second of its reports is lost, the volume may end lower than you asked, and a press
+  right after a turn of the knob that svolder never heard of counts from the level before that turn.
+  While the volume is still moving, svolder says where it is going instead of reporting an error, and
+  asking for the volume it already has no longer waits two seconds and fails. Thanks to synfinatic
+  for the Kara's volume, for Home Assistant's volume buttons and for Ember's dial.
+- **A held + stops soon.** Holding + on the web page or in the terminal, on a device that walks its
+  volume, such as the Kara, stops within two steps of letting go. So does `svolder set volume up` on
+  a key.
+- **Ember keeps its volume dial and meters** when the device refuses a change.
+- **A mute goes ahead of every change that still waits**, whichever front end asks, except a power
+  or gain change asked before it, and an unmute that waits is dropped. A power-off lets a waiting
+  unmute or gain change and the last lower volume go first, and drops the raises that wait.
+- **A volume step whose confirmation was lost still counts** until the device reports again, so the
+  next press up no longer jumps back to the old level.
+- **Void Garden and Night drive start on Full motion** in every browser, also where the system asks
+  for reduced motion. *Motion* in the menu still sets Full, Calm or Still, and a level you picked stays.
+- **Tone steps in the terminal** count from what you asked for until the device answers or the link
+  is lost; a step it never confirms is given up 10 s after the last press.
+- **A wrong value in `config.toml` is explained** in plain words: which key, what it must be, what is
+  there, and the line. A number too long for a key is refused the same way.
+- **Fixed on the web page:** the question whether to use a preset on both the device and the computer
+  always shows; in Paper the focus goes back to the preset after it; in Void Garden and Night drive
+  `Try now` keeps the focus while the seconds count down; and a reading that arrives while the page
+  reloads the device is no longer overwritten by older values.
+- **Fixed:** in the terminal, an empty list no longer says that there is more above.
+- **Fixed:** with host audio off at start, svolder clears the last leftover topic of the computer
+  from the MQTT broker.
+- **The clean-up took out about 17,500 lines.** What was written several times, in the programs, the
+  web page and the tests, is written once, and the longest files are split up.
+- **Smaller changes**: lint and release builds use Rust 1.101.0, and the release binaries no
+  longer carry the source and build folders of the machine that built them.
+
 ## 0.48.0
 
 svolder now shows what you really hear, also when it comes from a program that is no media player.
@@ -74,10 +118,11 @@ Bluetooth.
   web page, Home Assistant, an assistant or `svolder set`. The volume then ends at the lower of the
   two: the level you asked for or the one the device has. A drag that had to wait does not take it
   above that on its way down. An unmute, a higher gain or a power-on asked for meanwhile goes out
-  behind that volume, so nothing plays above the level you asked for. A mute or a power-off does not
-  wait for any of this. If the device says nothing for two seconds, the level you asked for is
-  written, three quarters of the range at most, and `svolder set` says that nothing has confirmed
-  it. Switched off meanwhile, the device keeps the level it has.
+  behind that volume, so nothing plays above the level you asked for. A power-off does not wait for
+  any of this, nor does a mute, but for a power-on asked for before it. If the device says nothing
+  for two seconds, the level you asked for is written, three quarters of the range at most, and
+  `svolder set` says that nothing has confirmed it. Switched off meanwhile, the device keeps the
+  level it has.
 - **Quick presses on the web page add up.** `+`, `+`, `−` pressed before the volume is read back
   ends one step up, not one step down, as long as they stay within three quarters of the volume's
   range. Above that a raise climbs in steps, and `−` goes one step down from the volume the device

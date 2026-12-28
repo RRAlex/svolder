@@ -13,7 +13,7 @@
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{Query, State};
-use axum::response::{IntoResponse, Response};
+use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use hyper::header::{self, HeaderValue};
 use hyper::{HeaderMap, StatusCode};
@@ -22,7 +22,7 @@ use svolder_ipc::{Request, Response as Answer};
 
 use super::Web;
 use super::api::reader;
-use super::router::{bare, error, parse};
+use super::router::{Answered, bare, error, parse};
 use super::writes::writer;
 
 mod computer;
@@ -48,15 +48,13 @@ struct Asked {
 
 /// The current cover when `v` is its hash; the picture's address changes with it, so the
 /// browser may keep it, and an ETag lets it ask whether it still stands.
-async fn cover(State(web): State<Web>, headers: HeaderMap, Query(asked): Query<Asked>) -> Response {
-    if let Err(refused) = reader(&web, &headers) {
-        return refused;
-    }
+async fn cover(State(web): State<Web>, headers: HeaderMap, Query(asked): Query<Asked>) -> Answered {
+    reader(&web, &headers)?;
     let Some((hash, cover)) = asked
         .v
         .and_then(|hash| web.fleet.host_cover(&hash).map(|cover| (hash, cover)))
     else {
-        return bare(StatusCode::NOT_FOUND);
+        return Err(bare(StatusCode::NOT_FOUND));
     };
     let etag = format!("\"{hash}\"");
     let fresh = headers
@@ -81,7 +79,7 @@ async fn cover(State(web): State<Web>, headers: HeaderMap, Query(asked): Query<A
     if let Ok(tag) = HeaderValue::from_str(&etag) {
         out.insert(header::ETAG, tag);
     }
-    response
+    Ok(response)
 }
 
 /// Whether an `If-None-Match` value names `etag`: `*`, or any of a comma list of validators, each
@@ -101,22 +99,17 @@ struct Press {
 
 /// Press a button on the followed player, through the daemon: `{"ok": true}` when the player
 /// took it, 409 with the daemon's words when there is no player or it did not.
-async fn press(State(web): State<Web>, headers: HeaderMap, body: axum::body::Bytes) -> Response {
-    if let Err(refused) = writer(&web, &headers) {
-        return refused;
-    }
-    let asked = match parse::<Press>(&body) {
-        Ok(asked) => asked,
-        Err(refused) => return *refused,
-    };
+async fn press(State(web): State<Web>, headers: HeaderMap, body: axum::body::Bytes) -> Answered {
+    writer(&web, &headers)?;
+    let asked = parse::<Press>(&body)?;
     if !BUTTONS.contains(&asked.button.as_str()) {
-        return error(
+        return Err(error(
             StatusCode::UNPROCESSABLE_ENTITY,
             format!(
                 "no button {:?}; use previous, play, pause or next",
                 asked.button
             ),
-        );
+        ));
     }
     match web
         .fleet
@@ -125,9 +118,9 @@ async fn press(State(web): State<Web>, headers: HeaderMap, body: axum::body::Byt
         })
         .await
     {
-        Answer::Ack => axum::Json(serde_json::json!({ "ok": true })).into_response(),
-        Answer::Error { message, .. } => error(StatusCode::CONFLICT, message),
-        _ => error(StatusCode::BAD_GATEWAY, "the daemon gave no answer"),
+        Answer::Ack => Ok(axum::Json(serde_json::json!({ "ok": true })).into_response()),
+        Answer::Error { message, .. } => Err(error(StatusCode::CONFLICT, message)),
+        _ => Err(error(StatusCode::BAD_GATEWAY, "the daemon gave no answer")),
     }
 }
 

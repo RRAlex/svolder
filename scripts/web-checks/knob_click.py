@@ -11,20 +11,9 @@ import math
 import sys
 
 import common
+from tally import check, done
 
 browser = sys.argv[1] if len(sys.argv) > 1 else 'chromium'
-fails = []
-passed = 0
-
-
-def check(name, cond, detail=''):
-    global passed
-    if cond:
-        passed += 1
-        print('ok  ', name)
-    else:
-        fails.append(name)
-        print('FAIL', name, detail)
 
 
 HOOK = """(() => { window.__posts = []; const f = window.fetch;
@@ -269,5 +258,4 @@ if browser == 'chromium':
     finally:
         b.close()
         tap.stop()
-print(f'knob_click.py: {passed} passed, {len(fails)} failed')
-sys.exit(1 if fails else 0)
+done('knob_click.py', timed=False)

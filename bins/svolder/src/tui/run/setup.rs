@@ -110,15 +110,6 @@ pub(super) fn answered(watching: &mut Watching, found: Read) {
     }
 }
 
-/// Wait for the read on `rx`, while one is in flight; the `select!` arm reading this is guarded
-/// to never poll it with none.
-pub(super) async fn recv(rx: &mut Option<oneshot::Receiver<Read>>) -> Option<Read> {
-    match rx {
-        Some(receiver) => receiver.await.ok(),
-        None => std::future::pending().await,
-    }
-}
-
 /// Wait for the read in flight and take its answer in (tests, and nothing else, wait).
 #[cfg(test)]
 pub(super) async fn settle(watching: &mut Watching) {

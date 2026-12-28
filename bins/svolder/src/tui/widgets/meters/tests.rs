@@ -25,6 +25,7 @@ fn a_narrow_bar_keeps_its_block_its_tick_and_a_live_cell() {
         value: svolder_ipc::ValueObject {
             heard_at_ms: None,
             kept: false,
+            on_way: None,
             id: "20.1".into(),
             key: Some("meter_1".into()),
             label: "Meter L".into(),
@@ -128,6 +129,7 @@ fn aegir_meter_spans(
         value: svolder_ipc::ValueObject {
             heard_at_ms: None,
             kept: false,
+            on_way: None,
             id: "20.1".into(),
             key: Some("meter_1".into()),
             label: "Meter L".into(),

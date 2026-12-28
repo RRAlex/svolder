@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 the svolder authors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use svolder_ipc::socket::daemon_version::RESTART_COMMAND;
 use svolder_ipc::{AutoEqOp, AutoEqTarget, AutoEqVariant, Reason};
 
 use crate::test_support::stub_daemon::stub_daemon;
@@ -51,11 +52,11 @@ async fn a_search_is_the_daemons_grouped_answer() {
 /// it, rather than serde's.
 #[test]
 fn a_daemon_without_autoeq_is_asked_to_restart() {
-    let old = Refused::of(Ok(Response::unknown_request("auto_eq")));
+    let old = AUTOEQ.refused(Ok(Response::unknown_request("auto_eq")));
     assert!(old.line().contains(RESTART_COMMAND), "{}", old.line());
     assert_eq!(old.reason, None);
     // A 0.32.x daemon answers code 1 with serde's own words.
-    let old = Refused::of(Ok(Response::error(
+    let old = AUTOEQ.refused(Ok(Response::error(
         svolder_ipc::CODE_USAGE,
         "bad request: unknown variant `auto_eq`, expected one of `get`, `set`, `state`",
     )));
@@ -67,7 +68,7 @@ fn a_daemon_without_autoeq_is_asked_to_restart() {
         old.line(),
         format!("{}; run {RESTART_COMMAND}", old.message)
     );
-    let other = Refused::of(Ok(Response::error(1, "a query of 61 characters")));
+    let other = AUTOEQ.refused(Ok(Response::error(1, "a query of 61 characters")));
     assert!(!other.too_old);
     assert_eq!(other.message, "a query of 61 characters");
 }

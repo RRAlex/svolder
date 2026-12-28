@@ -4,6 +4,7 @@
 //! `daemon reload` against the stub daemon, a refusing one, and none.
 
 use super::*;
+use crate::test_support::serve_answers;
 use crate::test_support::stub_daemon::{fresh_socket, stub_daemon};
 
 /// A daemon that reloads is told so once, and the devices it now holds are what is printed.
@@ -73,46 +74,18 @@ async fn a_daemon_that_closes_before_it_answers_is_said_to_have_stopped() {
 /// a file.
 #[tokio::test]
 async fn a_stopping_daemons_refusal_does_not_send_the_person_to_the_file() {
-    use svolder_ipc::{Handler, Reason, Request, Response};
+    use svolder_ipc::{Reason, Response};
 
-    struct Stopping;
-    #[async_trait::async_trait]
-    impl Handler for Stopping {
-        async fn handle(&self, _request: Request) -> Response {
-            Response::error(1, "the daemon is stopping").with_reason(Reason::Stopping)
-        }
-
-        async fn subscribe(
-            &self,
-            _device: Option<String>,
-        ) -> futures::stream::BoxStream<'static, svolder_ipc::Event> {
-            futures::stream::pending().boxed()
-        }
-    }
-    use futures::StreamExt;
     let socket = fresh_socket();
-    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let served = tokio::spawn({
-        let socket = socket.clone();
-        async move {
-            let _ = svolder_ipc::serve(&socket, std::sync::Arc::new(Stopping), async {
-                let _ = stopped.await;
-            })
-            .await;
-        }
-    });
-    for _ in 0..500 {
-        if svolder_ipc::is_running(&socket).await {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
+    let served = serve_answers(&socket, |_| async {
+        Response::error(1, "the daemon is stopping").with_reason(Reason::Stopping)
+    })
+    .await;
     let failure = reload_on(&socket).await.expect_err("refused");
     assert!(failure.next.contains("daemon restart"), "{}", failure.next);
     assert!(!failure.next.contains("Fix the file"), "{}", failure.next);
     assert_eq!(failure.reason, Some(Reason::Stopping));
-    let _ = stop.send(());
-    let _ = served.await;
+    served.stop().await;
     let _ = std::fs::remove_file(&socket);
 }
 

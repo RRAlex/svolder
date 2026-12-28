@@ -19,6 +19,8 @@ pub(crate) struct Knob {
     pub(crate) lo: i64,
     pub(crate) hi: i64,
     pub(crate) raw: Option<i64>,
+    /// The step the level goes to while it is not there: a climb's, or the one that a device that
+    /// takes its time is on its way to, which may be below the level.
     pub(crate) target: Option<i64>,
     pub(crate) muted: bool,
     /// Whether the bottom step is silence: the detent sits between it and the next.
@@ -27,6 +29,9 @@ pub(crate) struct Knob {
     pub(crate) risk: Option<i64>,
     /// The highest step `[web] max_volume_db` allows.
     pub(crate) cap: Option<i64>,
+    /// How long the device takes for each step on its way to the level written, in milliseconds; 0
+    /// for one that is there at once (`Pace::walk_step_ms`).
+    pub(crate) walk_step_ms: u16,
     /// The candidate marks before any spacing: the fractional step and the words, bottom first.
     pub(crate) marks: Vec<(f64, String)>,
     /// The words of every step from `lo` to `hi`.
@@ -38,7 +43,7 @@ pub(crate) struct Knob {
     pub(crate) readout: String,
     /// Its unit, beside a number.
     pub(crate) unit: Option<String>,
-    /// The line under it: `to −1.0 dB` while climbing, `muted`.
+    /// The line under it: `to −1.0 dB` while climbing or on the way, `muted`.
     pub(crate) sub: Option<String>,
     /// The notes, the climb's first: the lasting ones go under the buttons, the climb's is a popup.
     pub(crate) notes: Vec<Note>,
@@ -99,11 +104,16 @@ pub(crate) fn knob(s: &Snapshot, profile: &Profile) -> Option<Knob> {
         .filter(|first| *first <= hi);
     let cap_db = roles::volume_cap(control, s.cap_db);
     let cap = cap_db.and_then(|cap| roles::capped_step(control, cap));
-    let target = s
+    let takes_time = profile.takes_time(control.id);
+    let climb = s
         .climb
         .filter(|c| c.key.eq_ignore_ascii_case(&control.key))
-        .map(|c| c.target);
-    let climbing = target.zip(raw).is_some_and(|(t, r)| t > r);
+        .map(|c| c.target)
+        .filter(|target| !takes_time || raw.is_none_or(|raw| *target >= raw));
+    let climbing = climb.zip(raw).is_some_and(|(t, r)| t > r);
+    let target = climb.or(s.on_way);
+    let goes =
+        target.filter(|target| climbing || (takes_time && raw.is_some_and(|raw| *target != raw)));
     let (readout, unit) = match raw.and_then(|r| units::amount(control, r)) {
         None => ("–".to_string(), None),
         Some(units::Amount::Silence) => (units::SILENCE.to_string(), None),
@@ -112,10 +122,9 @@ pub(crate) fn knob(s: &Snapshot, profile: &Profile) -> Option<Knob> {
             control.unit.clone(),
         ),
     };
-    let sub = match (climbing, muted) {
-        (true, _) => target.map(|t| format!("to {}", words(t))),
-        (false, true) => Some("muted".to_string()),
-        (false, false) => None,
+    let sub = match goes {
+        Some(target) if climbing || !muted => Some(format!("to {}", words(target))),
+        _ => muted.then(|| "muted".to_string()),
     };
     let mut notes = Vec::new();
     if climbing && let Some(t) = target {
@@ -160,8 +169,9 @@ pub(crate) fn knob(s: &Snapshot, profile: &Profile) -> Option<Knob> {
         Some(unit) => format!("{readout} {unit}"),
         None => readout.clone(),
     };
-    if climbing && let Some(t) = target {
-        aria.push_str(&format!(", climbing to {}", words(t)));
+    if let Some(target) = goes {
+        let how = if climbing { "climbing" } else { "on its way" };
+        aria.push_str(&format!(", {how} to {}", words(target)));
     }
     if muted {
         aria.push_str(", muted");
@@ -177,6 +187,7 @@ pub(crate) fn knob(s: &Snapshot, profile: &Profile) -> Option<Knob> {
         silence,
         risk,
         cap,
+        walk_step_ms: profile.pace.walk_step_ms,
         marks,
         words: texts,
         levels: db,
@@ -209,7 +220,7 @@ fn marks(control: &Control, lo: i64, hi: i64, silence: bool) -> Vec<(f64, String
         // The fractional step whose value is `db`, between the two steps either side of it.
         let found = (first..hi).find_map(|raw| {
             let (a, b) = (value(raw)?, value(raw + 1)?);
-            (a <= db && db <= b && b > a).then(|| raw as f64 + (db - a) / (b - a))
+            (a <= db && db <= b && b > a).then_some(raw as f64 + (db - a) / (b - a))
         });
         if let Some(found) = found {
             wanted.push((found, number(db)));

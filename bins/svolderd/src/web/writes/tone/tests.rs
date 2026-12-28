@@ -4,14 +4,13 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use svolder_ipc::config::{WebConfig, WebGuest};
 use svolder_ipc::{Request, Response};
 use svolder_profiles::{EqMode, EqParam, EqSpec, units};
 use svolder_proto::FunctionId;
 
 use crate::web::test_support::{
-    Code, FakeDaemon, call, fake_daemon, fake_daemon_and_device, open, post, relinked, web,
-    web_with,
+    Code, FakeDaemon, call, fake_daemon, fake_daemon_and_device, guest_page, open, post,
+    read_only_page, relinked, web,
 };
 use crate::writer::Origin;
 
@@ -448,22 +447,8 @@ async fn a_recall_from_the_page_lands_and_is_remembered() {
 #[tokio::test]
 async fn a_guest_and_a_read_only_page_cannot_touch_the_tone_control() {
     let dac = fake_daemon("gungnir2-v2", "dac").await;
-    let guests = web_with(
-        WebConfig {
-            enabled: true,
-            guest: WebGuest::Read,
-            ..WebConfig::default()
-        },
-        Arc::clone(&dac.fleet),
-        Some("a-test-token-0123456789abcdefghijklmn"),
-    );
-    let read_only = web(
-        WebConfig {
-            writes: false,
-            ..open()
-        },
-        Arc::clone(&dac.fleet),
-    );
+    let guests = guest_page(Arc::clone(&dac.fleet));
+    let read_only = read_only_page(Arc::clone(&dac.fleet));
     for (path, body) in [
         ("eq/mode", r#"{"mode":"flat"}"#),
         ("eq/bands/1", r#"{"param":"g","step":1}"#),
@@ -486,10 +471,6 @@ async fn a_guest_and_a_read_only_page_cannot_touch_the_tone_control() {
 /// as 1 or 0; a raw value needs no reading.
 #[test]
 fn a_loudness_step_needs_a_reading() {
-    #[allow(
-        clippy::result_large_err,
-        reason = "the refusal is the answer the handler returns as it is"
-    )]
     let step = |read, step, raw| super::loudness_target(read, &super::LoudnessWrite { step, raw });
     assert_eq!(step(Some(10), Some(1), None).ok(), Some(11));
     assert_eq!(step(Some(0), Some(-1), None).ok(), Some(0));
@@ -504,10 +485,6 @@ fn a_loudness_step_needs_a_reading() {
 async fn a_raw_step_without_a_value_is_a_conflict_not_out_of_range() {
     let dac = fake_daemon("gungnir2-v2", "dac").await;
     let eq = eq(&dac);
-    #[allow(
-        clippy::result_large_err,
-        reason = "the refusal is the answer the handler returns as it is"
-    )]
     let answer = |index, raw| super::raw_value(&eq, index, EqParam::Frequency, raw);
     assert!(answer(0, 64).is_ok());
     // a band the tone control does not have has no frequency at any step

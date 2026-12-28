@@ -1,6 +1,7 @@
 /* SPDX-FileCopyrightText: 2026 the svolder authors */
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-// Node harness for core/title.js: the browser tab's title every theme gets from the core.
+// Node harness for core/title.js: the browser tab's title every theme gets from the core: the device,
+// the status words and the parts a theme adds.
 // Run: node core-title.mjs
 import assert from 'node:assert/strict';
 import { createStore } from '../../../bins/svolderd/web/core/store.js';

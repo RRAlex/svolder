@@ -1,12 +1,12 @@
 /* SPDX-FileCopyrightText: 2026 the svolder authors */
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 // Node harness for Void Garden's dash, rows, prefs, keys and states (themes/voidgarden/
-// dash-wire.js, draw/dash.js, draw/card.js, states.js, voidgarden.js menuRows, key-table.js,
+// dash-wire.js, draw/dash.js, core/page-mood.js, states.js, voidgarden.js menuRows, key-table.js,
 // debug.js): the `−` `MUTE` `+` order and the figure (muted reads `−∞ dB`), the core's repeat of a
 // held key (380 ms, then every 70 ms, at most 10 s) for the pointer and for `↑` `↓`, the fade
 // (opacity only, wakes, trouble and the focus keep it up, a first tap only wakes), the page's
 // states and the card, the menu's rows with their prefs across a reload and without storage,
-// reduced motion starting on Calm, `A` cycling the panel, the bisect switches, and the driver's
+// reduced motion changing nothing, `A` cycling the panel, the bisect switches, and the driver's
 // delegation of a target the dash does not draw. The real wire over a jsdom page and a fake core
 // with a clock moved by hand. A jsdom page (apt `node-jsdom`). Run: node voidgarden-dash.mjs
 import assert from 'node:assert/strict';
@@ -14,19 +14,24 @@ import { page as domPage } from './dom.mjs';
 import * as freeze from '../../../bins/svolderd/web/core/freeze.js';
 import { wireDebug } from '../../../bins/svolderd/web/themes/voidgarden/debug-wire.js';
 import { readFileSync } from 'node:fs';
+import { createIdleFade } from '../../../bins/svolderd/web/core/idle-fade.js';
 import { createKeys } from '../../../bins/svolderd/web/core/keys.js';
 import { createPrefs } from '../../../bins/svolderd/web/core/prefs.js';
 import { repeat } from '../../../bins/svolderd/web/core/repeat.js';
 import { KEYS } from '../../../bins/svolderd/web/themes/voidgarden/key-table.js';
-import { drawCard } from '../../../bins/svolderd/web/themes/voidgarden/draw/card.js';
+import { drawCard as cardOf, moodOf, quietOf } from '../../../bins/svolderd/web/core/page-mood.js';
 import { drawDash, volumeWords } from '../../../bins/svolderd/web/themes/voidgarden/draw/dash.js';
 import { wireDash } from '../../../bins/svolderd/web/themes/voidgarden/dash-wire.js';
 import { debugOf, readoutLines, shedOf, withSwitches } from '../../../bins/svolderd/web/themes/voidgarden/debug.js';
 import { motionOf } from '../../../bins/svolderd/web/themes/voidgarden/motion.js';
 import {
-  CHOICES, createDashFade, fadeAfter, slowStartOn, moodOf, nextPanel, panelFades, quietOf, withMemory,
+  CHOICES, fadeAfter, slowStartOn, nextPanel, panelFades, withMemory,
 } from '../../../bins/svolderd/web/themes/voidgarden/states.js';
 import { menuRows, theme, wireVolumeKeys } from '../../../bins/svolderd/web/themes/voidgarden/voidgarden.js';
+
+const drawCard = (held, how) => cardOf('vg', 'vg-cardbox', held, how);
+
+const createDashFade = (how) => createIdleFade({ cls: 'vg-dim', ...how });
 
 let n = 0;
 const ok = async (name, fn) => { await fn(); n++; console.log('ok', name); };
@@ -262,6 +267,37 @@ await ok('the_states_name_their_words_and_the_lost_stream_outranks_a_card', () =
   assert.match(quietOf('wait', 'resting'), /^Paused while the page is hidden/);
   assert.equal(quietOf('nocap', 'open', { why: 'no sink' }), 'no music analysis: no sink');
   assert.equal(quietOf('ok'), '');
+});
+
+await ok('the_card_stays_the_same_while_its_seconds_change_and_try_now_keeps_the_focus', () => {
+  const s = stage();
+  const unreachable = (secs, over = {}) => {
+    s.state.page = pageOf(device({
+      card: {
+        kind: 'warn', title: 'D is out of reach', detail: `Not connected. Next attempt in ${secs} s.`, spans: [], try_now: true, retry_in: secs, ...over,
+      },
+    }));
+    s.emit('model');
+  };
+  unreachable(9);
+  const key = s.card.querySelector('#vg-try');
+  key.focus();
+  for (const secs of [8, 1, 15]) {
+    unreachable(secs);
+    assert.equal(s.card.querySelector('#vg-try'), key, `${secs} s: the key is the same one`);
+    assert.equal(s.document.activeElement, key);
+    assert.equal(s.card.querySelector('.vg-detail').textContent, `Not connected. Next attempt in ${secs} s.`);
+    assert.equal(s.card.querySelector('.vg-retry').textContent, `next try in ${secs} s`);
+  }
+  unreachable(15, { detail: '', spans: [{ text: 'run <b> & ' }, { text: 'svolder doctor', code: true }] });
+  assert.equal(s.card.querySelector('.vg-detail').textContent, 'run <b> & svolder doctor');
+  // another card is drawn anew
+  unreachable(15, { title: 'Looking for D…' });
+  assert.equal(s.card.querySelector('h2').textContent, 'Looking for D…');
+  unreachable(null, { title: 'Looking for D…', detail: 'Not connected. Trying now.', try_now: false });
+  assert.equal(s.card.querySelector('#vg-try'), null);
+  assert.equal(s.card.querySelector('.vg-detail').textContent, 'Not connected. Trying now.');
+  s.stop();
 });
 
 await ok('the_wire_draws_the_mood_the_line_and_the_card_and_puts_the_dash_out_of_reach', () => {
@@ -575,6 +611,49 @@ await ok('a_held_enter_writes_nothing_to_the_device_once_the_side_is_no_longer_t
   s.stop();
 });
 
+await ok('a_plus_kept_down_stops_2_steps_ahead_of_a_device_that_walks', () => {
+  const HOLD = 380 + 70 * 6;
+  const hands = {
+    button(s, held) {
+      const plus = s.dash.querySelector('#vg-vup');
+      for (let i = 0; i < (held ? 1 : 7); i++) {
+        pointer(s.window, 'pointerdown', plus);
+        if (held) advance(HOLD);
+        pointer(s.window, 'pointerup', s.window.document);
+      }
+    },
+    arrow(s, held) {
+      const keys = keysOf(s);
+      for (let i = 0; i < (held ? 1 : 7); i++) {
+        keys.key(new s.window.KeyboardEvent('keydown', { key: 'ArrowUp', cancelable: true }));
+        if (held) advance(HOLD);
+        s.window.dispatchEvent(new s.window.KeyboardEvent('keyup', { key: 'ArrowUp' }));
+      }
+    },
+    enter(s, held) {
+      const plus = s.dash.querySelector('#vg-vup');
+      for (let i = 0; i < 7; i++) {
+        plus.dispatchEvent(new s.window.KeyboardEvent('keydown', { key: 'Enter', repeat: held && i > 0, bubbles: true, cancelable: true }));
+        plus.dispatchEvent(new s.window.MouseEvent('click', { bubbles: true, detail: 0 }));
+      }
+    },
+  };
+  for (const [hand, press] of Object.entries(hands)) {
+    const steps = (more, held) => {
+      const s = stage({ page: pageOf(device({ volume: volume(more) })) });
+      const sent = [];
+      s.core.actions.setVolume = (value) => { sent.push(value); return new Promise(() => {}); };
+      press(s, held);
+      s.stop();
+      return sent;
+    };
+    const every = [41, 42, 43, 44, 45, 46, 47];
+    assert.deepEqual(steps({ walk_step_ms: 300 }, true), [41, 42], hand);
+    assert.deepEqual(steps({ walk_step_ms: 300 }, false), every, `${hand}: taps`);
+    assert.deepEqual(steps({}, true), every, `${hand}: a device that does not walk`);
+  }
+});
+
 // ---- the fade ----
 function fadeRig({ after = 3, kept = () => false } = {}) {
   const p = domPage('<div id="root"></div>');
@@ -678,7 +757,7 @@ const store = (refuse = false) => {
     removeItem: (k) => map.delete(k),
   };
 };
-const rowsOf = (prefs, { reduced = false, panel = null } = {}) => {
+const rowsOf = (prefs, { panel = null } = {}) => {
   const set = new AbortController();
   const calls = [];
   const fake = panel ?? {
@@ -687,7 +766,7 @@ const rowsOf = (prefs, { reduced = false, panel = null } = {}) => {
     fades: () => panelFades(prefs),
     setFades(on) { calls.push(['setFades', on]); prefs.set('panel-fades', on); },
   };
-  return { rows: menuRows({ prefs, reduced: () => reduced, panel: fake, signal: set.signal }), calls, set };
+  return { rows: menuRows({ prefs, panel: fake, signal: set.signal }), calls, set };
 };
 const row = (rows, id) => rows.find((r) => r.id === id);
 const checked = (rows) => rows.filter((r) => (r.kind === 'radio' || r.kind === 'check') && r.checked()).map((r) => r.id);
@@ -770,16 +849,17 @@ await ok('a_browser_that_keeps_nothing_still_shows_and_uses_the_choice_for_the_s
   // and a storage that is not there at all
   const none = withMemory(null);
   none.set('motion', 'still');
-  assert.equal(motionOf(none, false), 'still');
+  assert.equal(motionOf(none), 'still');
 });
 
-await ok('reduced_motion_starts_on_calm_and_a_choice_of_full_is_kept', () => {
+await ok('nothing_chosen_is_full_and_a_choice_is_kept', () => {
   const prefs = withMemory(createPrefs('voidgarden', store()));
-  const { rows } = rowsOf(prefs, { reduced: true });
-  assert.deepEqual(checked(rows)[0], 'vg-motion-calm');
-  row(rows, 'vg-motion-full').choose();
+  const { rows } = rowsOf(prefs);
   assert.deepEqual(checked(rows)[0], 'vg-motion-full');
-  assert.equal(motionOf(prefs, true), 'full');
+  assert.equal(motionOf(prefs), 'full');
+  row(rows, 'vg-motion-calm').choose();
+  assert.deepEqual(checked(rows)[0], 'vg-motion-calm');
+  assert.equal(motionOf(prefs), 'calm');
 });
 
 await ok('a_row_does_nothing_once_the_mount_has_gone', () => {

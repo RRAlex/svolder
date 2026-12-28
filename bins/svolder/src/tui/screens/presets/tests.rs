@@ -1,18 +1,17 @@
 // SPDX-FileCopyrightText: 2026 the svolder authors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use crossterm::event::{KeyCode, KeyEvent};
-use ratatui::Terminal;
-use ratatui::backend::TestBackend;
+use crossterm::event::KeyCode;
 use ratatui::buffer::Buffer;
 use svolder_profiles::EqMode;
 
 use crate::tui::app::{App, Screen};
-use crate::tui::mouse::HitMap;
-use crate::tui::render::{self, FrameAreas};
+use crate::tui::render::FrameAreas;
 use crate::tui::test_support::presets::{own, resting};
-use crate::tui::test_support::{assert_drawn_in_focus, greyed, modal_themes};
-use crate::tui::test_support::{assert_rows, text};
+use crate::tui::test_support::{
+    Drawn, assert_drawn_in_focus, assert_rows, boxed_rows, drawn_in, greyed, modal_themes, press,
+    text,
+};
 use crate::tui::theme::{Role, Theme};
 
 use super::*;
@@ -20,30 +19,8 @@ use super::*;
 /// One frame of `app` in a terminal `width` by `height` drawn with `theme`, and where it
 /// put its pieces.
 fn frame(app: &App, (width, height): (u16, u16), theme: &Theme) -> (Buffer, FrameAreas) {
-    let mut terminal =
-        Terminal::new(TestBackend::new(width, height)).expect("a test terminal opens");
-    let mut hits = HitMap::default();
-    let mut areas = FrameAreas::default();
-    terminal
-        .draw(|f| areas = render::draw(f, app, theme, &mut hits))
-        .expect("the frame draws");
-    (terminal.backend().buffer().clone(), areas)
-}
-
-/// The box's own rows, as text.
-fn boxed_rows(buffer: &Buffer, area: Rect) -> Vec<String> {
-    (area.top()..area.bottom())
-        .map(|y| {
-            (area.left()..area.right())
-                .filter_map(|x| buffer.cell((x, y)).map(|cell| cell.symbol()))
-                .collect()
-        })
-        .collect()
-}
-
-/// Press one key.
-fn press(app: &mut App, code: KeyCode) {
-    app.key(KeyEvent::from(code));
+    let Drawn { buffer, areas, .. } = drawn_in(app, (width, height), theme);
+    (buffer, areas)
 }
 
 /// A Gungnir 2 on its tone-control screen, resting flat in EQ mode, with one preset of the
@@ -199,15 +176,9 @@ fn the_name_prompt_puts_the_cursor_where_the_next_letter_goes() {
     let mut app = listing();
     press(&mut app, KeyCode::Char('n'));
     press(&mut app, KeyCode::Left);
-    let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("a test terminal");
-    let mut hits = HitMap::default();
-    let mut areas = FrameAreas::default();
     let theme = Theme::new(false);
-    terminal
-        .draw(|f| areas = render::draw(f, &app, &theme, &mut hits))
-        .expect("the frame draws");
+    let Drawn { areas, cursor, .. } = drawn_in(&app, (80, 24), &theme);
     let area = areas.modal.expect("the prompt is a modal box");
-    let cursor = terminal.get_cursor_position().expect("the cursor");
     // Border, the space the line opens with, "Name  ", then "custom " is seven letters in.
     assert_eq!(
         (cursor.x, cursor.y),
@@ -371,15 +342,15 @@ fn a_long_name_is_cut_and_scrolled_inside_the_boxes() {
     }
 
     press(&mut app, KeyCode::Char('c'));
-    let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("a test terminal");
-    let mut hits = HitMap::default();
-    let mut areas = FrameAreas::default();
     let theme = Theme::new(false);
-    terminal
-        .draw(|f| areas = render::draw(f, &app, &theme, &mut hits))
-        .expect("the frame draws");
+    let Drawn {
+        buffer,
+        areas,
+        cursor,
+        ..
+    } = drawn_in(&app, (80, 24), &theme);
     let area = areas.modal.expect("the prompt is a modal box");
-    let rows = boxed_rows(terminal.backend().buffer(), area);
+    let rows = boxed_rows(&buffer, area);
     assert!(
         rows[1].contains("Name  …") && rows[1].ends_with("ni │"),
         "the prompt does not show the end of the name it scrolled to: |{}|",
@@ -390,7 +361,6 @@ fn a_long_name_is_cut_and_scrolled_inside_the_boxes() {
         "the title did not cut the name: |{}|",
         rows[0]
     );
-    let cursor = terminal.get_cursor_position().expect("the cursor");
     assert!(
         cursor.x < area.right() - 1 && cursor.y == area.y + 1,
         "the cursor is outside the field: {cursor:?} in {area:?}"

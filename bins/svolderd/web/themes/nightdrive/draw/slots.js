@@ -4,7 +4,7 @@
 // settings it has built in. Pure: the model in, markup out.
 
 import { SHEET } from '../words.js';
-import { esc } from './esc.js';
+import { esc } from '../../../core/html.js';
 import { button, chip } from './modes.js';
 
 /** The slots and built-in settings of `device`; nothing for a device with none. `view.inert` (a guest, a

@@ -22,38 +22,26 @@
 // the computer to the core's driver of the Device controls popup.
 
 import {
+  flip, later, q, stepTo, taken, tap, toastsIn,
+} from '../../core/driver-hands.js';
+import { createIdleFade, wireDeafPress } from '../../core/idle-fade.js';
+import {
   closeList, closeOf, listen, openList,
 } from '../../core/list.js';
+import {
+  drawCard, heldCard, inertOf, moodOf, quietOf, wireCard,
+} from '../../core/page-mood.js';
+import { keyClicks } from '../../core/repeat.js';
 import { createVolumeAsker, noteReading } from '../../core/volume-ask.js';
 import { drawDash, markCoverFailed, volumeWords } from './draw/dash.js';
 import { PHONE_QUERY } from './hud.js';
-import { drawCard } from './draw/card.js';
-import {
-  STATES, createDashFade, fadeAfter, heldCard, inertOf, moodOf, quietOf,
-} from './states.js';
-
-/** How long after the release of a press that only woke the dash its click may still come, ms. */
-const CLICK_MS = 100;
-
-/** How often the seconds on the card are counted down, ms. */
-const TICK_MS = 1000;
+import { fadeAfter } from './states.js';
 
 /** The keys that work whatever the device: they reach the computer, the scene and the page. */
 const FREE = ['side', 'explore', 'features', 'more', 'sheet-close'];
 
 /** How far a swipe down on the sheet goes before it closes it, px. */
 const SWIPE_PX = 40;
-
-/** The attribute-selector form of `text`. */
-const q = (text) => globalThis.CSS.escape(String(text));
-
-/** Whether `element` takes room on the page. */
-function taken(element) {
-  if (!element?.isConnected) return false;
-  if (typeof element.checkVisibility === 'function' && !element.checkVisibility()) return false;
-  const box = element.getBoundingClientRect();
-  return box.width > 0 && box.height > 0;
-}
 
 /**
  * Wire the dash and the page's states in `vg.page` (`#vg-dash`, `#vg-card`) to `vg.core` until
@@ -82,7 +70,6 @@ export function wireDash(vg, { now, schedule } = {}) {
   let mood = 'ok';
   let out = false;
   let sigBar = null;
-  let sigCard = '';
   let hold = null;
   let shown = store.shown();
   let fade = null;
@@ -96,33 +83,16 @@ export function wireDash(vg, { now, schedule } = {}) {
   const onComputer = () => core.computer.side() === 'computer';
 
   // ---- the page's state ----
-  const sigOf = (html) => html.replace(/ data-secs="[^"]*" data-drawn="[^"]*"/, '');
-
-  function count() {
-    for (const el of slot.querySelectorAll('.vg-retry[data-secs]')) {
-      const gone = (now() - Number(el.dataset.drawn)) / 1000;
-      const left = Math.max(0, Math.ceil(Number(el.dataset.secs) - gone));
-      const text = STATES.retryIn(left);
-      if (el.textContent !== text) el.textContent = text;
-    }
-  }
+  const held = wireCard({
+    box: slot, core, signal, now, retry: 'vg-retry', connect: (device) => core.actions.connect({ device }),
+  });
 
   function drawScene(model) {
     mood = moodOf(model, view.state, view.capture);
     page.dataset.mood = mood;
-    const held = mood === 'unreachable' ? heldCard(model) : null;
-    const html = held ? drawCard(held, { quiet: inertOf(model), now: now() }) : '';
-    if (sigOf(html) !== sigCard) {
-      sigCard = sigOf(html);
-      slot.innerHTML = html;
-    } else if (held && typeof held.retry_in === 'number') {
-      const el = slot.querySelector('.vg-retry');
-      if (el) {
-        el.dataset.secs = String(held.retry_in);
-        el.dataset.drawn = String(now());
-        count();
-      }
-    }
+    const down = mood === 'unreachable' ? heldCard(model) : null;
+    const html = drawCard('vg', 'vg-cardbox', down, { quiet: inertOf(model), now: now() });
+    held.put(down, html);
     const said = quietOf(mood, view.state, view.capture);
     if (line.textContent !== said) line.textContent = said;
     line.hidden = said === '';
@@ -161,7 +131,7 @@ export function wireDash(vg, { now, schedule } = {}) {
     bar.innerHTML = html;
     putInert();
     putHeight();
-    if (focus) bar.querySelector(`#${q(focus)}`)?.focus({ preventScroll: true });
+    if (focus) bar.querySelector(`#${CSS.escape(focus)}`)?.focus({ preventScroll: true });
   }
 
   /** The volume's figure follows every reading, a held key's too: it is put right in place. */
@@ -222,15 +192,6 @@ export function wireDash(vg, { now, schedule } = {}) {
     markCoverFailed(new URL(event.target.src).searchParams.get('v'));
   }, { capture: true, signal });
 
-  card.addEventListener('click', (event) => {
-    if (!event.target.closest?.('[data-act="try"]')) return;
-    Promise.resolve(core.actions.connect({ device: store.shown() })).catch(() => {});
-  }, { signal });
-  const timer = setInterval(() => {
-    if (!doc.hidden) count();
-  }, TICK_MS);
-  signal.addEventListener('abort', () => clearInterval(timer), { once: true });
-
   // ---- the fade ----
   /** Something keeps the dash up: the keyboard focus on a key, a mouse resting over it, a hold. */
   let over = false;
@@ -241,7 +202,8 @@ export function wireDash(vg, { now, schedule } = {}) {
       return bar.contains(doc.activeElement);
     }
   };
-  fade = createDashFade({
+  fade = createIdleFade({
+    cls: 'vg-dim',
     after: () => fadeAfter(core.prefs, phone()),
     root: page,
     doc,
@@ -256,38 +218,14 @@ export function wireDash(vg, { now, schedule } = {}) {
   phoneQuery?.addEventListener?.('change', fadeButton, { signal });
   signal.addEventListener('abort', () => core.frame.fade?.(false), { once: true });
 
-  // The press that woke a faded dash goes no further, and neither does its click, whenever it
-  // comes: the press is deaf from its start until just after its release.
-  let deaf = false;
-  let letGo = null;
-  doc.addEventListener('pointerdown', () => { deaf = false; }, { capture: true, signal });
-  dash.addEventListener('pointerdown', (event) => {
-    if (!fade.woke(event)) return;
-    deaf = true;
-    event.stopPropagation();
-    event.preventDefault();
-  }, { capture: true, signal });
+  const press = wireDeafPress({ dash, woke: (event) => fade.woke(event), signal });
   fade.watch((kind, event) => {
-    // a key press is no press of a pointer: it ends the deaf time
-    if (kind === 'wake' && event && 'key' in event) deaf = false;
+    if (kind === 'wake' && event && 'key' in event) press.end();
   });
-  const released = () => {
-    if (!deaf) return;
-    clearTimeout(letGo);
-    letGo = setTimeout(() => { deaf = false; }, CLICK_MS);
-  };
-  doc.addEventListener('pointerup', released, { capture: true, signal });
-  doc.addEventListener('pointercancel', released, { capture: true, signal });
-  dash.addEventListener('click', (event) => {
-    if (!deaf) return;
-    event.stopPropagation();
-    event.preventDefault();
-  }, { capture: true, signal });
   dash.addEventListener('pointerenter', (event) => {
     over = event.pointerType === 'mouse';
   }, { signal });
   dash.addEventListener('pointerleave', () => { over = false; }, { signal });
-  signal.addEventListener('abort', () => clearTimeout(letGo), { once: true });
 
   // ---- the phone's sheet and features chip ----
   function setSheet(on) {
@@ -353,7 +291,7 @@ export function wireDash(vg, { now, schedule } = {}) {
 
   /** One volume step of the shown side: the computer's, or the shown device's. A viewer who may
    * not write is told so by the core, which turns the call away before it looks at the step. */
-  function nudge(delta, target = store.shown()) {
+  function nudge(delta, target = store.shown(), held = false) {
     if (onComputer()) {
       core.actions.computer.step(delta)?.catch?.(() => {});
       return;
@@ -362,7 +300,7 @@ export function wireDash(vg, { now, schedule } = {}) {
       core.actions.setVolume(0, { device: target })?.catch?.(() => {});
       return;
     }
-    asker.nudge(delta, target);
+    asker.nudge(delta, target, held);
   }
 
   // A reading that is not the answer to the step asked is another hand's: the next step starts
@@ -397,7 +335,7 @@ export function wireDash(vg, { now, schedule } = {}) {
     hold = core.repeat(event, {
       root: dash,
       el,
-      step: (at) => nudge(at.dataset.act === 'volume-up' ? 1 : -1, target),
+      step: (at, held) => nudge(at.dataset.act === 'volume-up' ? 1 : -1, target, held),
       live: () => writable() && core.computer.side() === side,
       leave: true,
       onStart: () => keep.take(),
@@ -415,6 +353,8 @@ export function wireDash(vg, { now, schedule } = {}) {
   // Enter held on a key clicks it again at each of the system's repeats: those stop once the side
   // shown is no longer the first press's, and a raise also once the page may not repeat it.
   let enterSide = null;
+  const clicks = keyClicks();
+  dash.addEventListener('keydown', clicks.note, { signal });
   dash.addEventListener('keydown', (event) => {
     const el = event.key === 'Enter' ? event.target.closest?.(STEPS) : null;
     if (!el) return;
@@ -462,7 +402,7 @@ export function wireDash(vg, { now, schedule } = {}) {
     const what = el.dataset.act;
     if (el.matches(STEPS)) {
       // a press of the pointer stepped already; a click with no pointer is a key: one step
-      if (event.detail === 0) nudge(what === 'volume-up' ? 1 : -1);
+      if (event.detail === 0) nudge(what === 'volume-up' ? 1 : -1, undefined, clicks.held(event));
       return;
     }
     if (what === 'explore') {
@@ -560,20 +500,10 @@ export function wireDash(vg, { now, schedule } = {}) {
     }
   }
 
-  const tap = (el) => el.click();
-  const later = (ms) => new Promise((resolve) => { win.setTimeout(resolve, ms); });
   const pct = () => core.computer.volumeOf(store.page())?.pct ?? null;
 
-  async function volumeTo(read, raw) {
-    for (let n = 0; n < 120; n++) {
-      const at = read();
-      if (at === raw || typeof at !== 'number') return;
-      tap(dash.querySelector(`[data-act="volume-${raw > at ? 'up' : 'down'}"]`));
-      for (let wait = 0; wait < 40 && read() === at; wait++) await later(25);
-      // a step that cannot move it (the cap) is a quiet stop: the check judges by what was sent
-      if (read() === at) return;
-    }
-  }
+  /** A tap on the dash's `+` or `−`. */
+  const louder = (up) => tap(dash.querySelector(`[data-act="volume-${up ? 'up' : 'down'}"]`));
 
   const driver = {
     async reach(target) {
@@ -601,17 +531,14 @@ export function wireDash(vg, { now, schedule } = {}) {
           tap(dash.querySelector(`#vg-side-${change.side === 'computer' ? 'computer' : 'dac'}`));
         }
         else if (target.computer === 'volume') {
-          if ('raw' in change) await volumeTo(pct, change.raw);
-          else tap(dash.querySelector(`[data-act="volume-${change.step < 0 ? 'down' : 'up'}"]`));
-        } else if (!('on' in change)
-          || (el.getAttribute('aria-pressed') === 'true') !== change.on) {
-          tap(el);
-        }
+          if ('raw' in change) await stepTo(pct, change.raw, louder);
+          else louder(!(change.step < 0));
+        } else flip(el, change);
       } else if ('transport' in target) {
         tap(el);
       } else if (el.dataset.act === 'volume-up') {
-        if ('raw' in change) await volumeTo(() => store.device()?.volume?.raw, change.raw);
-        else tap(dash.querySelector(`[data-act="volume-${change.step < 0 ? 'down' : 'up'}"]`));
+        if ('raw' in change) await stepTo(() => store.device()?.volume?.raw, change.raw, louder);
+        else louder(!(change.step < 0));
       } else if (el.dataset.act === 'mute') {
         if (!('on' in change) || Boolean(store.device()?.volume?.muted) !== change.on) tap(el);
       } else if (el.dataset.act === 'input') {
@@ -654,8 +581,7 @@ export function wireDash(vg, { now, schedule } = {}) {
         || store.state() === 'lost',
       waiting: store.state() === 'waiting',
       resting: store.state() === 'resting',
-      toasts: [...doc.querySelectorAll('#toasts .toast')]
-        .filter((box) => !box.dataset.leaving).map((box) => box.dataset.text),
+      toasts: toastsIn(doc),
     }),
   };
 

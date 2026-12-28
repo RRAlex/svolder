@@ -74,15 +74,20 @@ impl Points {
         }
     }
 
-    /// The points a saved state holds. A state without slots (saved before the live chain), or
-    /// whose slots are not one each of 1 to 16, has its filters in slots 1 to n; a state with
-    /// no filters is the lone point. More than 16 filters keep the first 16.
+    /// The points a saved state holds.
     pub fn from_state(state: &HostEqState) -> Points {
-        let filters: Vec<SourceFilter> = state.filters.iter().take(SLOTS).cloned().collect();
+        Points::from_filters(&state.filters, &state.slots)
+    }
+
+    /// The points `filters` make in `slots`. With no slots (a state saved before the live
+    /// chain), or slots that are not one each of 1 to 16, the filters sit in slots 1 to n; no
+    /// filter is the lone point. More than 16 filters keep the first 16.
+    pub fn from_filters(filters: &[SourceFilter], slots: &[u8]) -> Points {
+        let filters: Vec<SourceFilter> = filters.iter().take(SLOTS).cloned().collect();
         if filters.is_empty() {
             return Points::lone();
         }
-        let kept = &state.slots[..state.slots.len().min(filters.len())];
+        let kept = &slots[..slots.len().min(filters.len())];
         let valid = kept.len() == filters.len()
             && kept.iter().all(|slot| (1..=SLOTS as u8).contains(slot))
             && (1..kept.len()).all(|i| !kept[..i].contains(&kept[i]));

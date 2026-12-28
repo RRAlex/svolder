@@ -786,7 +786,7 @@ export const floraLayer = (ctx) => {
     },
     update(frame) {
       sh.sync(frame);
-      // nothing but a hat event raises the grove's glint: none in silence, pause or mute, none at Still or in reduced motion
+      // nothing but a hat event raises the grove's glint: none in silence, pause or mute, none at Still
       glint = glintStep(glint, frame.dt ?? 0, frame.events ?? [], clamp(frame.u?.light ?? 1));
       glintU.value = glint;
       terrain = ctx.land?.mirror ?? terrain;

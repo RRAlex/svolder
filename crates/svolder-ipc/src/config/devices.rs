@@ -7,14 +7,13 @@
 use std::path::Path;
 
 use svolder_profiles::tone::preset::{NAME_MAX, NameError, checked_name};
-use toml_edit::{ArrayOfTables, DocumentMut, Item, Table, Value};
+use toml_edit::{DocumentMut, Item, Table, Value};
 
 use super::edit::{
-    blocks_mut, clear_key_at, detached, edit_file, edit_file_private, hand_on, prefix_of,
-    push_block, set_key, set_key_at,
+    Blocks, clear_key_at, edit_file, edit_file_private, set_block_key, set_key_at, set_or_remove,
 };
 use super::template::UNSET;
-use super::{Config, ConfigError, DeviceConfig, missing, vanished};
+use super::{Config, ConfigError, DeviceConfig};
 
 impl Config {
     /// The configured device whose unit id is `unit`, spelled however its block spells it.
@@ -50,12 +49,10 @@ impl Config {
         let device = &named_as_written(device)?;
         edit_file_private(path, |doc| {
             refuse_a_unit_twice(doc)?;
-            if let Some((_, clash)) = named(doc, &device.name) {
-                return Err(taken(&clash));
-            }
+            DEVICES.refuse_taken(doc, &device.name, None)?;
             let mut table = Table::new();
             write_device(&mut table, device);
-            push_block(doc, DEVICE, table)?;
+            DEVICES.push(doc, table)?;
             Config::parse_strict(&doc.to_string())?;
             Ok(holds_a_code(&device.passphrase))
         })
@@ -188,24 +185,13 @@ impl Config {
     }
 }
 
-/// The key the `[[device]]` blocks sit under.
-const DEVICE: &str = "device";
-
-/// The `[[device]]` block of `doc` that carries `name` — where it sits and how the file spells
-/// it — matching case aside, the same way every other device selector matches a name.
-fn named(doc: &DocumentMut, name: &str) -> Option<(usize, String)> {
-    doc.as_table()
-        .get(DEVICE)?
-        .as_array_of_tables()?
-        .iter()
-        .enumerate()
-        .find_map(|(at, table)| {
-            let carried = table.get("name")?.as_str()?;
-            carried
-                .eq_ignore_ascii_case(name)
-                .then(|| (at, carried.to_string()))
-        })
-}
+/// The `[[device]]` blocks, found as every other device selector finds one: by the name as the
+/// file spells it, blanks and all, case aside.
+const DEVICES: Blocks = Blocks {
+    kind: "device",
+    name_of: |table| table.get("name")?.as_str(),
+    same: str::eq_ignore_ascii_case,
+};
 
 /// Whether the file's `default_device` names the device called `name`, whichever way the two are
 /// spelled: a selector matches a device by name without regard to case, and so does this.
@@ -226,22 +212,16 @@ fn selected(doc: &DocumentMut, selector: &str) -> Result<DeviceConfig, ConfigErr
         .find(|device| device.name.eq_ignore_ascii_case(selector))
         .or_else(|| unit.and_then(|unit| Config::device_for_unit_in(&devices, &unit)))
         .cloned()
-        .ok_or_else(|| missing("device", selector))
+        .ok_or_else(|| DEVICES.missing(selector))
 }
 
 /// Take the block named `name` out of `doc`, a default naming it with it
 /// ([`Config::remove_device`]).
 fn remove_in(doc: &mut DocumentMut, name: &str) -> Result<(), ConfigError> {
-    let at = device_at(doc, name)?;
     if defaults_to(doc, name) {
         clear_key_at(doc, &[], "default_device", UNSET)?;
     }
-    let taken = devices_mut(doc)?.remove(at);
-    let carried = detached(prefix_of(&taken));
-    if !carried.is_empty() {
-        hand_on(doc, DEVICE, at, carried)?;
-    }
-    Ok(())
+    DEVICES.remove(doc, name)
 }
 
 /// Whether the `passphrase` value `text` is a code rather than a word (`auto`, `none`) or nothing.
@@ -265,16 +245,10 @@ fn update_in(
         }
     };
     let before = refuse_a_unit_twice(doc);
-    let at = device_at(doc, name)?;
-    if let Some((clash_at, clash)) = named(doc, &device.name)
-        && clash_at != at
-    {
-        return Err(taken(&clash));
-    }
+    let (at, _) = DEVICES.named(doc, name)?;
+    DEVICES.refuse_taken(doc, &device.name, Some(at))?;
     let renamed = defaults_to(doc, name);
-    let table = devices_mut(doc)?
-        .get_mut(at)
-        .ok_or_else(|| vanished("device", name))?;
+    let table = DEVICES.at_mut(doc, at, name)?;
     let held = table.get("passphrase").and_then(Item::as_str);
     let new_code = holds_a_code(&device.passphrase) && held != Some(device.passphrase.as_str());
     write_device(table, device);
@@ -292,13 +266,6 @@ fn update_in(
     }
     Config::parse_strict(&doc.to_string())?;
     Ok(new_code)
-}
-
-/// Which `[[device]]` block of `doc` is named `name`, or the error that names none is.
-fn device_at(doc: &DocumentMut, name: &str) -> Result<usize, ConfigError> {
-    named(doc, name)
-        .map(|(at, _)| at)
-        .ok_or_else(|| missing("device", name))
 }
 
 /// Refuse a device write on a file that already configures one unit twice (written before the
@@ -345,57 +312,15 @@ fn name_words(why: NameError) -> String {
     }
 }
 
-/// What a writer refuses a name another block already carries with.
-fn taken(name: &str) -> ConfigError {
-    ConfigError::Taken {
-        kind: "device",
-        name: name.to_string(),
-    }
-}
-
-/// The `[[device]]` array of `doc`, for a writer that has already found a block in it.
-fn devices_mut(doc: &mut DocumentMut) -> Result<&mut ArrayOfTables, ConfigError> {
-    blocks_mut(doc, DEVICE)
-}
-
 /// Write the four keys a device is configured by into `table`, taking out the two that say
 /// nothing.
 ///
 /// Everything else the block carries — its `[device.inputs]` table, the comments around each
-/// key — is left where it is by [`set_key`].
+/// key — is left where it is by [`set_block_key`].
 fn write_device(table: &mut Table, device: &DeviceConfig) {
-    // No run of comments is offered to the setter: the template's commented `[[device]]` is an
-    // example of what a block looks like rather than this block's own defaults, and a device
-    // is never written over it.
-    let mut nothing = String::new();
-    set_key(
-        table,
-        &mut nothing,
-        "name",
-        Value::from(device.name.as_str()),
-    );
-    set_key(
-        table,
-        &mut nothing,
-        "udid",
-        Value::from(device.udid.as_str()),
-    );
-    match device.profile.as_deref() {
-        Some(profile) => {
-            set_key(table, &mut nothing, "profile", Value::from(profile));
-        }
-        None => {
-            table.remove("profile");
-        }
-    }
-    if device.passphrase.is_empty() {
-        table.remove("passphrase");
-    } else {
-        set_key(
-            table,
-            &mut nothing,
-            "passphrase",
-            Value::from(device.passphrase.as_str()),
-        );
-    }
+    set_block_key(table, "name", device.name.as_str());
+    set_block_key(table, "udid", device.udid.as_str());
+    set_or_remove(table, "profile", device.profile.as_deref());
+    let passphrase = Some(device.passphrase.as_str()).filter(|text| !text.is_empty());
+    set_or_remove(table, "passphrase", passphrase);
 }

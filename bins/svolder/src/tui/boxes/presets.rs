@@ -29,6 +29,7 @@ use svolder_profiles::tone::preset::{self, BothSides, EqCommand, Plan, Preset};
 use svolder_proto::FunctionId;
 
 use crate::tui::app::{ANSWER_LIFETIME, App, Intent, stepped};
+use crate::tui::boxes::typing;
 
 pub(crate) mod computer;
 mod import;
@@ -624,33 +625,11 @@ fn type_name(app: &mut App, code: KeyCode) -> Vec<Intent> {
     let Step::Naming(line) = &mut list.step else {
         return Vec::new();
     };
-    let len = line.text.chars().count();
     match code {
         KeyCode::Esc => list.step = Step::Choosing,
-        KeyCode::Left => line.caret = line.caret.saturating_sub(1),
-        KeyCode::Right => line.caret = (line.caret + 1).min(len),
-        KeyCode::Home => line.caret = 0,
-        KeyCode::End => line.caret = len,
-        KeyCode::Backspace if line.caret > 0 => {
-            let at = byte_at(&line.text, line.caret - 1);
-            line.text.remove(at);
-            line.caret -= 1;
-        }
-        KeyCode::Char(letter) if len < preset::NAME_MAX => {
-            let at = byte_at(&line.text, line.caret);
-            line.text.insert(at, letter);
-            line.caret += 1;
-        }
-        _ => {}
+        code => typing::key(&mut line.text, &mut line.caret, code, preset::NAME_MAX),
     }
     Vec::new()
-}
-
-/// Where character `at` of `text` starts, in bytes, and its end for a cursor past the last one.
-fn byte_at(text: &str, at: usize) -> usize {
-    text.char_indices()
-        .nth(at)
-        .map_or(text.len(), |(index, _)| index)
 }
 
 /// Save the device's curve under the name typed, keep the import the prompt is for, or rename the
@@ -748,15 +727,13 @@ fn refused_name<'a>(
 /// `Enter` — the question's default is no — go back to the list with nothing written, and every
 /// other key is swallowed.
 fn answer(app: &mut App, code: KeyCode, question: Question) -> Vec<Intent> {
-    match code {
-        KeyCode::Char('y' | 'Y') => {}
-        KeyCode::Enter | KeyCode::Esc | KeyCode::Char('n' | 'N') => {
-            back_to_list(app);
-            return Vec::new();
-        }
-        _ => return Vec::new(),
-    }
+    let Some(yes) = typing::answer(code) else {
+        return Vec::new();
+    };
     back_to_list(app);
+    if !yes {
+        return Vec::new();
+    }
     match question {
         Question::Update(name) => {
             let Some(eq) = app.profile.eq.clone() else {

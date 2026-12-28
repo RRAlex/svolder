@@ -5,7 +5,7 @@
 
 use crossterm::event::KeyCode;
 use ratatui::Frame;
-use ratatui::layout::{Position, Rect};
+use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use svolder_profiles::EqSpec;
@@ -166,12 +166,7 @@ pub(crate) fn draw_edit_line(
     let (text, caret) = edit_line_text(line, usize::from(row.width), theme);
     widgets::surfaces::modal_ground(frame, row, theme);
     frame.render_widget(Paragraph::new(text), row);
-    let x = row
-        .x
-        .saturating_add(u16::try_from(caret).unwrap_or(u16::MAX));
-    if x < row.right() && row.height > 0 {
-        frame.set_cursor_position(Position { x, y: row.y });
-    }
+    widgets::surfaces::put_cursor(frame, row, caret, 0);
     Some(row)
 }
 

@@ -362,29 +362,16 @@ mod tests {
 
     fn level(range: (i64, i64), convert: Convert) -> Control {
         Control {
-            id: FunctionId::one(10),
-            key: "volume".into(),
-            label: "Volume".into(),
-            kind: ControlKind::Level,
-            value_type: ValueType::U8,
-            values: vec![],
             range: Some(range),
-            center: None,
             unit: Some("dB".into()),
             convert: Some(convert),
-            channel: None,
-            floor: None,
-            tick: None,
-            log_scale: None,
-            advice: None,
-            only_while: None,
-            auto_off: false,
-            output_gain: false,
-            mutes_output: false,
-            powers_output: false,
-            asks_on_change: false,
-            key_reading: false,
-            reads: Vec::new(),
+            ..Control::new(
+                FunctionId::one(10),
+                "volume",
+                "Volume",
+                ControlKind::Level,
+                ValueType::U8,
+            )
         }
     }
 

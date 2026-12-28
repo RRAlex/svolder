@@ -10,7 +10,6 @@
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Paragraph};
 
 use crate::tui::app::App;
 use crate::tui::theme::Theme;
@@ -26,7 +25,7 @@ const TITLE: &str = " Quit ";
 const KEYS: [(&str, &str); 2] = [("Enter/y/q", "quits"), ("Esc/n", "stays")];
 /// Blank cells the box keeps inside its right border after its longest line, as the one space
 /// every line opens with keeps off its left.
-const TRAIL: u16 = 1;
+const TRAIL: usize = 1;
 
 /// Draw the question over `area`, and answer the box it drew in.
 pub fn draw(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) -> Rect {
@@ -37,68 +36,27 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) -> Rect {
     }
     lines.push(Line::default());
     lines.push(widgets::surfaces::modal_keys(&KEYS, theme));
-    let widest = lines.iter().map(Line::width).max().unwrap_or(0);
-    let width = u16::try_from(widest)
-        .unwrap_or(area.width)
-        .saturating_add(2 + TRAIL)
-        .min(area.width);
-    let height = u16::try_from(lines.len() + 2)
-        .unwrap_or(area.height)
-        .min(area.height);
-    let box_area = Rect {
-        x: area.x + (area.width - width) / 2,
-        y: area.y + (area.height - height) / 2,
-        width,
-        height,
-    };
-    widgets::surfaces::modal_ground(frame, box_area, theme);
-    frame.render_widget(
-        Paragraph::new(lines).block(widgets::surfaces::modal_block(
-            Block::bordered(),
-            TITLE,
-            app,
-            theme,
-        )),
-        box_area,
-    );
-    box_area
+    let block = widgets::surfaces::modal_block(TITLE, app, theme);
+    widgets::surfaces::draw_fitted(frame, area, block, (lines, TRAIL), theme)
 }
 
 #[cfg(test)]
 mod tests {
     use crossterm::event::{KeyCode, KeyEvent};
-    use ratatui::Terminal;
-    use ratatui::backend::TestBackend;
     use ratatui::buffer::Buffer;
 
     use crate::tui::app::{Holding, Screen};
-    use crate::tui::mouse::HitMap;
-    use crate::tui::render::{self, FrameAreas};
-    use crate::tui::test_support::app_showing;
-    use crate::tui::test_support::{assert_drawn_in_focus, modal_themes};
+    use crate::tui::render::FrameAreas;
+    use crate::tui::test_support::{
+        Drawn, app_showing, assert_drawn_in_focus, boxed_rows, drawn_in, modal_themes,
+    };
 
     use super::*;
 
     /// One frame of `app` at 80×24 drawn with `theme`, and where it put the modal box.
     fn frame(app: &App, theme: &Theme) -> (Buffer, FrameAreas) {
-        let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("a test terminal opens");
-        let mut hits = HitMap::default();
-        let mut areas = FrameAreas::default();
-        terminal
-            .draw(|f| areas = render::draw(f, app, theme, &mut hits))
-            .expect("the frame draws");
-        (terminal.backend().buffer().clone(), areas)
-    }
-
-    /// The box's rows as text.
-    fn boxed(buffer: &Buffer, area: Rect) -> Vec<String> {
-        (area.top()..area.bottom())
-            .map(|y| {
-                (area.left()..area.right())
-                    .filter_map(|x| buffer.cell((x, y)).map(|cell| cell.symbol()))
-                    .collect()
-            })
-            .collect()
+        let Drawn { buffer, areas, .. } = drawn_in(app, (80, 24), theme);
+        (buffer, areas)
     }
 
     /// `q` asks, in a box of its own over the screen it was pressed on, with the keys that
@@ -110,7 +68,7 @@ mod tests {
         let (buffer, areas) = frame(&app, &Theme::new(false));
         let area = areas.modal.expect("the question is a modal box");
         assert_eq!(
-            boxed(&buffer, area),
+            boxed_rows(&buffer, area),
             [
                 "┌ Quit ─────────────────────────┐",
                 "│ Quit svolder? [Y/n]           │",
@@ -124,7 +82,7 @@ mod tests {
         let (buffer, areas) = frame(&app, &Theme::new(false));
         let area = areas.modal.expect("the question is a modal box");
         assert_eq!(
-            boxed(&buffer, area),
+            boxed_rows(&buffer, area),
             [
                 "┌ Quit ─────────────────────────────────┐",
                 "│ Quit svolder? [Y/n]                   │",
@@ -157,7 +115,7 @@ mod tests {
             app.key(KeyEvent::from(KeyCode::Char('q')));
             let (buffer, areas) = frame(&app, &Theme::new(false));
             let area = areas.modal.expect("the question is a modal box");
-            let words = boxed(&buffer, area).join("\n");
+            let words = boxed_rows(&buffer, area).join("\n");
             assert!(words.contains("Quit svolder?"), "{words}");
             assert!(!words.contains("daemon"), "{words}");
         }

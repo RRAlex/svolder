@@ -1,31 +1,17 @@
 // SPDX-FileCopyrightText: 2026 the svolder authors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use std::path::PathBuf;
-use std::sync::Arc;
-
 use svolder_ipc::{
-    CODE_USAGE, Config, Handler, McpStatus, Reason, Request, Response, Server, WebGuest, WebStatus,
+    Config, Handler, McpStatus, Reason, Request, Response, Server, VersionInfo, WebGuest, WebStatus,
 };
 
 use crate::handler::Daemon;
-use crate::handler::tests::daemon_over;
+use crate::handler::tests::{daemon_on, daemon_over, refused};
 
 /// Both servers off, each on a loopback port the system picks and with no token to make, so a
 /// switch binds a real listener and touches nothing outside the scratch folder.
 const BOTH_OFF: &str = "schema = 1\n\n[web]\nlisten = \"127.0.0.1:0\"\nauth = \"none\"\n\n\
                         [mcp]\nlisten = \"127.0.0.1:0\"\nauth = \"none\"\n";
-
-/// A scratch folder with a configuration file holding `text`, and a shared daemon reading it.
-fn daemon_on(tag: &str, text: &str) -> (PathBuf, PathBuf, Arc<Daemon>) {
-    let dir = std::env::temp_dir().join(format!("svolderd-ss-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join("profiles")).unwrap();
-    let path = dir.join("config.toml");
-    std::fs::write(&path, text).unwrap();
-    let daemon = daemon_over(path.clone(), dir.join("profiles")).shared();
-    (dir, path, daemon)
-}
 
 async fn switch(daemon: &Daemon, server: Server, enabled: bool) -> Response {
     daemon
@@ -38,18 +24,6 @@ fn stands(answer: Response) -> (WebStatus, McpStatus) {
     match answer {
         Response::ServerSwitch { web, mcp } => (web, mcp),
         other => panic!("not the servers: {other:?}"),
-    }
-}
-
-/// The reason of an answer that refuses, which is always code 1.
-fn refused(answer: Response) -> Reason {
-    match answer {
-        Response::Error {
-            code: CODE_USAGE,
-            reason: Some(reason),
-            ..
-        } => reason,
-        other => panic!("not a refusal with a reason: {other:?}"),
     }
 }
 
@@ -70,7 +44,8 @@ async fn web_on_writes_the_key_and_the_reload_binds_the_listener() {
         text.contains("auth = \"none\""),
         "the other keys stay: {text}"
     );
-    let Response::Version { web: said, .. } = daemon.handle(Request::Version).await else {
+    let Response::Version(VersionInfo { web: said, .. }) = daemon.handle(Request::Version).await
+    else {
         panic!("a version");
     };
     assert_eq!(said, Some(web), "version says the same");
@@ -380,10 +355,10 @@ async fn the_guest_switch_is_refused_for_each_reason() {
 /// The `activity` a `version` reply carries.
 async fn activity_of(daemon: &Daemon) -> svolder_ipc::Activity {
     match daemon.handle(Request::Version).await {
-        Response::Version {
+        Response::Version(VersionInfo {
             activity: Some(activity),
             ..
-        } => activity,
+        }) => activity,
         other => panic!("no activity in {other:?}"),
     }
 }

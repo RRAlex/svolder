@@ -6,7 +6,7 @@
 // in a drop, never in a break; the cadence and the action are the song's (seed and music), never a fixed
 // bar clock; a cue is a quick move that then holds and the next starts from where the last left off;
 // the same seed and music give the same cues at any step rate (the stills, which have no beats, stay at
-// rest); Calm softens and slows it, Still and reduced motion turn it off; `?vg-debug=light:<action>`.
+// rest); Calm softens and slows it, Still turns it off; `?vg-debug=light:<action>`.
 // Run: node voidgarden-light.mjs
 import assert from 'node:assert/strict';
 import {
@@ -275,11 +275,9 @@ ok('turning_the_light_off_after_a_long_drop_sweeps_no_hue_round_the_circle', () 
 });
 
 ok('the_motion_level_maps_to_the_lights_level', () => {
-  assert.equal(levelOf('full', false), 1);
-  assert.equal(levelOf('calm', false), 0.5);
-  assert.equal(levelOf('still', false), 0);
-  for (const m of ['full', 'calm', 'still']) assert.equal(levelOf(m, true), 0, `reduced ${m}`);
   assert.equal(levelOf('full'), 1);
+  assert.equal(levelOf('calm'), 0.5);
+  assert.equal(levelOf('still'), 0);
 });
 
 ok('the_sun_pair_is_written_into_the_callers_array', () => {

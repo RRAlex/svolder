@@ -9,7 +9,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use futures::StreamExt;
-use svolder_ipc::{DeviceInfo, Event, Handler, McpStatus, MqttStatus, Request, Response};
+use svolder_ipc::{
+    DeviceInfo, Event, Handler, McpStatus, MqttStatus, Request, Response, VersionInfo,
+};
 
 use super::*;
 use crate::test_support::{TempDir, install_script, temp_dir};
@@ -116,22 +118,10 @@ impl Handler for StoppingDaemon {
                 self.0.notify_one();
                 Response::Stopping
             }
-            Request::Version => Response::Version {
+            Request::Version => Response::Version(VersionInfo {
                 version: VERSION.to_string(),
-                mqtt: None,
-                mcp: None,
-                config: None,
-                log: None,
-                mcp_token: None,
-                web: None,
-                web_token: None,
-                features: Vec::new(),
-                config_changed: false,
-                config_missing: false,
-                adapter: None,
-                adapter_pinned: false,
-                activity: None,
-            },
+                ..VersionInfo::default()
+            }),
             _ => Response::Ack,
         }
     }
@@ -191,105 +181,72 @@ pub(super) fn installed_units(listen: &str) -> String {
     )
 }
 
+/// The log file [`fake_daemon`] says it writes.
+pub(super) const FAKE_LOG: &str = "/home/user/.local/state/svolder/svolderd.log";
+
 /// A daemon that answers a version and two devices, one held and one it is waiting to try
 /// again for, for the verbs that ask it something.
 ///
 /// It answers a stop request the way a daemon does and then keeps serving, which is the one
 /// thing a real daemon never does: that is what gives the wait for the socket to close
 /// something to give up on.
-pub(super) struct FakeDaemon;
-
-/// The log file [`FakeDaemon`] says it writes.
-pub(super) const FAKE_LOG: &str = "/home/user/.local/state/svolder/svolderd.log";
-
-#[async_trait::async_trait]
-impl Handler for FakeDaemon {
-    async fn handle(&self, request: Request) -> Response {
-        match request {
-            Request::Stop => Response::Stopping,
-            Request::Version => Response::Version {
-                version: VERSION.to_string(),
-                mqtt: Some(MqttStatus::Connected {
-                    host: "192.168.1.10".into(),
-                    port: 1883,
-                    commands: false,
-                    commands_off: None,
-                }),
-                mcp: Some(McpStatus::Listening {
-                    listen: "127.0.0.1:8737".parse().unwrap(),
-                    auth: svolder_ipc::config::McpAuth::Token,
-                    writes: false,
-                }),
-                config: None,
-                log: Some(FAKE_LOG.to_string()),
-                mcp_token: Some(svolder_ipc::TokenInfo {
-                    kind: svolder_ipc::TokenKind::State,
-                    path: Some("/home/user/.local/state/svolder/mcp-token".into()),
-                    tail: "zQ9".into(),
-                }),
-                web: Some(svolder_ipc::WebStatus::Listening {
-                    listen: "127.0.0.1:8738".parse().unwrap(),
-                    auth: svolder_ipc::config::WebAuth::Token,
-                    writes: true,
-                    guest: svolder_ipc::config::WebGuest::None,
-                }),
-                web_token: None,
-                features: Vec::new(),
-                config_changed: false,
-                config_missing: false,
-                adapter: None,
-                adapter_pinned: false,
-                activity: None,
-            },
-            Request::Devices => Response::Devices {
-                devices: vec![
-                    DeviceInfo {
-                        signal: None,
-                        name: "fake".into(),
-                        unit: "0102030405060708".into(),
-                        product_id: 2,
-                        product: Some("Gungnir 2".into()),
-                        firmware: 1,
-                        profile: "gungnir-2".into(),
-                        connected: true,
-                        stale: false,
-                        retry_in_secs: None,
-                        passphrase_note: None,
-                        refused: false,
-                        recalled: None,
-                        key_readings: Vec::new(),
-                        adapter_hint: None,
-                        unreachable: None,
-                    },
-                    DeviceInfo {
-                        signal: None,
-                        name: "away".into(),
-                        unit: "0807060504030201".into(),
-                        product_id: 3,
-                        product: Some("Bifrost 3".into()),
-                        firmware: 1,
-                        profile: "bifrost-3".into(),
-                        connected: false,
-                        stale: true,
-                        retry_in_secs: Some(15),
-                        passphrase_note: None,
-                        refused: false,
-                        recalled: None,
-                        key_readings: Vec::new(),
-                        adapter_hint: None,
-                        unreachable: None,
-                    },
-                ],
-            },
-            _ => Response::Ack,
-        }
-    }
-
-    async fn subscribe(
-        &self,
-        _device: Option<String>,
-    ) -> futures::stream::BoxStream<'static, Event> {
-        futures::stream::pending().boxed()
+pub(super) async fn fake_daemon(request: Request) -> Response {
+    match request {
+        Request::Stop => Response::Stopping,
+        Request::Version => Response::Version(VersionInfo {
+            version: VERSION.to_string(),
+            mqtt: Some(MqttStatus::Connected {
+                host: "192.168.1.10".into(),
+                port: 1883,
+                commands: false,
+                commands_off: None,
+            }),
+            mcp: Some(McpStatus::Listening {
+                listen: "127.0.0.1:8737".parse().unwrap(),
+                auth: svolder_ipc::config::McpAuth::Token,
+                writes: false,
+            }),
+            log: Some(FAKE_LOG.to_string()),
+            mcp_token: Some(svolder_ipc::TokenInfo {
+                kind: svolder_ipc::TokenKind::State,
+                path: Some("/home/user/.local/state/svolder/mcp-token".into()),
+                tail: "zQ9".into(),
+            }),
+            web: Some(svolder_ipc::WebStatus::Listening {
+                listen: "127.0.0.1:8738".parse().unwrap(),
+                auth: svolder_ipc::config::WebAuth::Token,
+                writes: true,
+                guest: svolder_ipc::config::WebGuest::None,
+            }),
+            ..VersionInfo::default()
+        }),
+        Request::Devices => Response::Devices {
+            devices: vec![
+                DeviceInfo {
+                    name: "fake".into(),
+                    unit: "0102030405060708".into(),
+                    product_id: 2,
+                    product: Some("Gungnir 2".into()),
+                    firmware: 1,
+                    profile: "gungnir-2".into(),
+                    connected: true,
+                    ..DeviceInfo::default()
+                },
+                DeviceInfo {
+                    name: "away".into(),
+                    unit: "0807060504030201".into(),
+                    product_id: 3,
+                    product: Some("Bifrost 3".into()),
+                    firmware: 1,
+                    profile: "bifrost-3".into(),
+                    connected: false,
+                    stale: true,
+                    retry_in_secs: Some(15),
+                    ..DeviceInfo::default()
+                },
+            ],
+        },
+        _ => Response::Ack,
     }
 }
 

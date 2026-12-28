@@ -17,7 +17,7 @@
 //                  `gridOf`, layers/ground-mix.js) over the land's own surface, mostly lattice or mostly ground by visit
 //   the morph      each kick (a beat event of the director) sends a ring out from the camera along the ground: the
 //                  lines brighten in it and the ground swells, the downbeat the more; a slow swell of the bass
-//                  rolls under the flight. Calm halves it, Still and prefers-reduced-motion stop it
+//                  rolls under the flight. Calm halves it, Still stops it
 //   the dissolve   `dissolveMix(J)` eases the look in over the journey's second half (the land loses its own
 //                  colour and relief as the lines come); a still or a warp shows the finished grid
 //   the flight     a long gentle S over the flat ground (`gridLine`), at its usual height
@@ -350,7 +350,7 @@ export const createGrid = () => {
       if (!U) return;
       fx ??= frame.wfx !== false;
       const level = frameLevel(frame);
-      // the scene's seconds (the rig's time: mute stops it, pause slows it); Still and reduced motion stop here
+      // the scene's seconds (the rig's time: mute stops it, pause slows it); Still stops here
       const now = frame.u?.time ?? 0;
       const dt = level > 0 && lastTime !== null ? clamp(now - lastTime, 0, 0.25) : 0;
       lastTime = now;

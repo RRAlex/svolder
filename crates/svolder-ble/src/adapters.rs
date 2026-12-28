@@ -311,17 +311,9 @@ pub fn better_than(failing: &str, unit: &str, hearings: &[Hearing]) -> Option<Be
     })
 }
 
-/// What to tell a user whose connects keep failing on the adapter `failing`, when another adapter
-/// hears the device: which adapters hear it and the address to name in the config. `None` when
-/// no other adapter hears it, so the message that was going to be shown is left as it is.
-///
-/// `device` is what the config calls it and `unit` its unit id.
-pub fn pointer(failing: &str, device: &str, unit: &str, hearings: &[Hearing]) -> Option<String> {
-    let better = better_than(failing, unit, hearings)?;
-    Some(pointer_words(failing, device, &better))
-}
-
-/// The words of [`pointer()`] for the adapter `better` names.
+/// What to tell a user whose connects keep failing on the adapter `failing`, when `better`
+/// hears the device: which adapters hear it and the address to name in the config. `device` is
+/// what the config calls it.
 pub fn pointer_words(failing: &str, device: &str, better: &Better) -> String {
     let other_hears = match better.rssi {
         Some(rssi) => format!("{} hears it at {}", better.name, dbm(rssi)),
@@ -379,12 +371,6 @@ pub async fn better_for(failing: &str, unit: &str) -> Option<Better> {
     }
     let hearings = hear_all(&present, POINTER_WINDOW).await;
     better_than(failing, unit, &hearings)
-}
-
-/// [`pointer()`] for a real machine, made of what [`better_for`] heard.
-pub async fn pointer_for(failing: &str, device: &str, unit: &str) -> Option<String> {
-    let better = better_for(failing, unit).await?;
-    Some(pointer_words(failing, device, &better))
 }
 
 #[cfg(test)]

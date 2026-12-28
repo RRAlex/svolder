@@ -7,6 +7,10 @@ display = "Kara"
 product_id = 1
 min_firmware = 0
 extends = "freya"
+# Measured by an owner on one Kara (docs/protocol.md, "The Kara's pace"); not known of a Freya.
+write_settle_ms = 250
+walk_step_ms = 300
+echoes_unchanged = false
 
 [[control]]
 id = [2]

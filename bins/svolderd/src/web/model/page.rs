@@ -17,7 +17,7 @@ use svolder_profiles::Family;
 use svolder_profiles::tone::preset::same_name;
 
 use super::computer::{ComputerModel, computer_model};
-use super::{CardModel, DeviceModel, LinkModel, PlayingModel, device_model};
+use super::{DeviceModel, device_model};
 use crate::web::api::{self, Loaded};
 use crate::web::view::{self, Access};
 use crate::web::writes::READ_ONLY;
@@ -36,7 +36,7 @@ pub(crate) struct PageModel {
     /// The other devices the page follows, by URL segment.
     pub(crate) followed: BTreeMap<String, DeviceModel>,
     /// The card for a page with no device to show: none listed, or one that cannot be read.
-    pub(crate) card: Option<CardModel>,
+    pub(crate) card: Option<view::Card>,
     /// The computer's player, when the daemon watches it.
     pub(crate) host: Option<HostModel>,
     pub(crate) strip: Option<view::Strip>,
@@ -91,7 +91,7 @@ pub(crate) struct EntryModel {
     pub(crate) key: String,
     pub(crate) family: &'static str,
     pub(crate) family_word: &'static str,
-    pub(crate) link: LinkModel,
+    pub(crate) link: view::LinkView,
 }
 
 /// One declared hop after a DAC.
@@ -172,7 +172,7 @@ pub(crate) fn fleet_model_of(web: &Web, devices: &[DeviceInfo], config: &Config)
                     key: view::key(&info.unit),
                     family,
                     family_word,
-                    link: (&view::link_of(info)).into(),
+                    link: view::link_of(info),
                 }
             })
             .collect(),
@@ -184,7 +184,7 @@ pub(crate) fn fleet_model_of(web: &Web, devices: &[DeviceInfo], config: &Config)
 #[derive(Debug, Serialize)]
 pub(crate) struct HostModel {
     #[serde(flatten)]
-    pub(crate) playing: PlayingModel,
+    pub(crate) playing: view::Playing,
     /// What the last read of the audio graph says of the route to the sink; `None` while it is
     /// not read.
     pub(crate) route: Option<RouteModel>,
@@ -304,7 +304,7 @@ impl HostModel {
         computer: Option<ComputerModel>,
     ) -> HostModel {
         HostModel {
-            playing: card.into(),
+            playing: card.clone(),
             route,
             computer,
         }
@@ -374,7 +374,7 @@ pub(crate) async fn page_model(
         shown: shown.map(|info| view::segment(&info.name)),
         device,
         followed: BTreeMap::new(),
-        card: card.as_ref().map(Into::into),
+        card,
         host: host_model(web, access, shown).await,
         strip,
         scenes: scenes_model(web, access),

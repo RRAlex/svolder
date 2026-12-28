@@ -5,6 +5,7 @@
 //! that says why there are no readings, and the power button with the amp's switches and
 //! readouts. Faults are not here: the card above the screen lists every active one.
 
+use serde::Serialize;
 use svolder_profiles::{ControlKind, Profile};
 
 use super::controls::{self, ControlView};
@@ -14,11 +15,14 @@ use super::{Snapshot, knob_controls};
 pub(crate) const RED_FROM: f64 = 0.93;
 
 /// The meters.
-#[derive(Debug)]
+#[derive(Debug, Clone, Serialize)]
 pub(crate) struct Meters {
-    pub(crate) arches: Vec<Arch>,
+    /// Whether the meters read: there is no `state`.
+    pub(crate) live: bool,
     /// Why there are no readings: standby, warming up, meters off, no link.
     pub(crate) state: Option<&'static str>,
+    #[serde(rename = "meters")]
+    pub(crate) arches: Vec<Arch>,
 }
 
 impl Meters {
@@ -32,7 +36,7 @@ impl Meters {
 }
 
 /// One meter's arch.
-#[derive(Debug)]
+#[derive(Debug, Clone, Serialize)]
 pub(crate) struct Arch {
     pub(crate) key: String,
     /// The channel's name: `L`, `R`, or the meter's label.
@@ -83,11 +87,15 @@ pub(crate) fn meters(s: &Snapshot, profile: &Profile) -> Option<Meters> {
         _ if on("power_meters") == Some(false) => Some("Power meters are off"),
         _ => None,
     };
-    Some(Meters { arches, state })
+    Some(Meters {
+        live: state.is_none(),
+        state,
+        arches,
+    })
 }
 
 /// The power part.
-#[derive(Debug)]
+#[derive(Debug, Clone, Serialize)]
 pub(crate) struct PowerView {
     pub(crate) key: String,
     pub(crate) on: Option<bool>,

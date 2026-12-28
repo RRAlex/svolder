@@ -343,6 +343,15 @@ def run_checks(script, web, cases=None, gate='argv'):
     return checks(r.stdout), r.returncode, r.stderr
 
 
+def run_edited(script, edits, cases=None, gate='argv', label=''):
+    """`run_checks` on a web copy with `edits` made (none: the unchanged tree), removed afterwards."""
+    web = scratch_web(edits, label)
+    try:
+        return run_checks(script, web, cases, gate)
+    finally:
+        shutil.rmtree(web, ignore_errors=True)
+
+
 class Baselines:
     """The unmutated run of a script's cases, once per key (whichever thread asks first runs it, the
     others wait): `problem(key, run)` is `run()`'s problem string or None. Only a pass is kept; a

@@ -87,15 +87,21 @@ fn named(path: &Path) -> Vec<String> {
 }
 /// Carry out one intent and hand back what the loop is watching, for the cases about the
 /// writes the device list makes.
-async fn taken<O: Open>(intent: Intent, opener: &Opener<O>, watching: Watching) -> Flow {
+async fn taken<O: Open>(
+    intent: Intent,
+    opener: &Opener<O>,
+    mut watching: Watching,
+) -> (Flow, Watching) {
     let mut mouse = SpyMouse::default();
-    take_intent(intent, opener, watching, &mut mouse, &mut look(), &mut ()).await
+    let watched = &mut watching;
+    let flow = take_intent(intent, opener, watched, &mut mouse, &mut look(), &mut ()).await;
+    (flow, watching)
 }
 /// What the loop is watching after an intent that does not end it or ask for a walk.
-fn carried_on(flow: Flow) -> Watching {
+fn carried_on((flow, watching): (Flow, Watching)) -> Watching {
     match flow {
-        Flow::Continue(watching) => watching,
-        Flow::Adding(_) => panic!("the intent asked for a walk"),
+        Flow::Continue => watching,
+        Flow::Adding => panic!("the intent asked for a walk"),
         Flow::Ended(_) => panic!("the intent ended the loop"),
     }
 }

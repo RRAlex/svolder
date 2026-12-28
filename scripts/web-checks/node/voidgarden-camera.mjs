@@ -681,9 +681,9 @@ await ok('no_vj_input_is_todays_behaviour', async () => {
   const b = run(21, 900, (i) => ({ ...feed(i), vj: null })).rig;
   assert.deepEqual({ ...a.cam }, { ...b.cam });
   assert.equal(a.shotName(), b.shotName());
-  // a part that is not build, break or swapped changes nothing for a VJ that is not live (reduced motion: level 0);
+  // a part that is not build, break or swapped changes nothing for a VJ that is not live (level 0);
   // a running conductor does whip on the downbeat (5.6), so it is the one difference
-  // (no build in the feed: a seeded build's dolly zoom is the music's move, which reduced motion does not show)
+  // (no build in the feed: a seeded build's dolly zoom is the music's move, which level 0 does not show)
   const calmFeed = (i) => partsInput(['intro', 'drop', 'break', 'intro'][Math.floor(i / 90) % 4], Math.floor(i / 90) + 1);
   const a2 = run(21, 900, calmFeed).rig;
   const c = run(21, 900, (i) => ({ ...calmFeed(i), vj: vOf({ part: 'groove', tension: 1, level: 0 }) })).rig;

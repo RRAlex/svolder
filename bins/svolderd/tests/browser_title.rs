@@ -18,7 +18,7 @@ use std::time::Duration;
 use futures::StreamExt;
 use serde_json::{Value, json};
 use svolder_ipc::host::HostView;
-use svolder_ipc::{Client, Event, HostEqOp, McpStatus, Request, Response, WebStatus};
+use svolder_ipc::{Client, Event, HostEqOp, McpStatus, Request, Response, VersionInfo, WebStatus};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
@@ -51,11 +51,11 @@ async fn http(addr: SocketAddr, line: &str, headers: &str, body: &str) -> String
 /// Where the web page and the MCP server listen, once both do.
 async fn servers(client: &mut Client) -> (SocketAddr, SocketAddr) {
     for _ in 0..POLLS {
-        if let Ok(Response::Version {
+        if let Ok(Response::Version(VersionInfo {
             web: Some(WebStatus::Listening { listen: web, .. }),
             mcp: Some(McpStatus::Listening { listen: mcp, .. }),
             ..
-        }) = client.request(Request::Version).await
+        })) = client.request(Request::Version).await
         {
             return (web, mcp);
         }

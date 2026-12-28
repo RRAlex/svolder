@@ -12,12 +12,11 @@
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use ureq::Agent;
-use ureq::tls::{Certificate, RootCerts, TlsConfig, TlsProvider};
+use svolder_autoeq::http;
 
 use crate::catalogue::{Container, Entry, find};
 use crate::convert::{MAX_SOURCE_BYTES, convert};
@@ -165,14 +164,7 @@ impl Client {
 
     /// Whether fetching is off: the base is the address nothing listens on.
     pub fn is_off(&self) -> bool {
-        let Some(base) = &self.base else { return false };
-        let rest = base
-            .split_once("://")
-            .map_or(base.as_str(), |(_, rest)| rest);
-        matches!(
-            rest.split('/').next().unwrap_or_default(),
-            "127.0.0.1:9" | "localhost:9" | "[::1]:9"
-        )
+        self.base.as_deref().is_some_and(http::is_off)
     }
 
     /// The URL `entry` is fetched from.
@@ -252,12 +244,15 @@ impl Client {
         progress: &mut dyn FnMut(u64, u64),
     ) -> Result<(), FetchError> {
         use std::io::Write;
+        static ROOTS: http::Roots = http::Roots::new();
         let url = self.url_for(entry);
         let unreachable = |reason: String| FetchError::Unreachable {
             url: url.clone(),
             reason,
         };
-        let agent = self.agent();
+        // Without a base the listed URLs are asked, and nothing but HTTPS.
+        let base = self.base.as_deref().unwrap_or("https://");
+        let agent = http::agent(base, self.limits.connect, self.limits.total, &ROOTS);
         let mut target = url.clone();
         let mut hops = 0;
         let mut response = loop {
@@ -362,38 +357,6 @@ impl Client {
         }
         Ok(bytes)
     }
-
-    fn agent(&self) -> Agent {
-        let https = self
-            .base
-            .as_ref()
-            .is_none_or(|base| base.starts_with("https://"));
-        let roots = match https {
-            true => system_roots(),
-            false => Arc::new(Vec::new()),
-        };
-        let provider = tls_provider();
-        let tls = TlsConfig::builder()
-            .provider(TlsProvider::Rustls)
-            .root_certs(RootCerts::Specific(roots))
-            .unversioned_rustls_crypto_provider(Arc::new(provider))
-            .build();
-        let mut config = Agent::config_builder()
-            .tls_config(tls)
-            // Redirects are followed by hand, each hop checked against the listed hosts.
-            .max_redirects(0)
-            .max_redirects_will_error(false)
-            .user_agent(concat!("svolder/", env!("CARGO_PKG_VERSION")))
-            .timeout_connect(Some(self.limits.connect))
-            .timeout_global(Some(self.limits.total));
-        if https {
-            config = config.https_only(true);
-        }
-        if self.base.as_deref().is_some_and(is_loopback) {
-            config = config.proxy(None);
-        }
-        config.build().new_agent()
-    }
 }
 
 /// The `host[:port]` of `url`, without a user name.
@@ -428,36 +391,6 @@ impl Drop for Part {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.0);
     }
-}
-
-fn system_roots() -> Arc<Vec<Certificate<'static>>> {
-    static ROOTS: OnceLock<Arc<Vec<Certificate<'static>>>> = OnceLock::new();
-    ROOTS
-        .get_or_init(|| {
-            let loaded = rustls_native_certs::load_native_certs();
-            Arc::new(
-                loaded
-                    .certs
-                    .iter()
-                    .map(|der| Certificate::from_der(der.as_ref()).to_owned())
-                    .collect(),
-            )
-        })
-        .clone()
-}
-
-fn is_loopback(url: &str) -> bool {
-    let Some(rest) = url.strip_prefix("http://") else {
-        return false;
-    };
-    let host = rest.split(['/', ':']).next().unwrap_or_default();
-    host == "localhost" || host.starts_with("127.") || rest.starts_with("[::1]")
-}
-
-/// The TLS crypto provider of the fetch: aws-lc-rs, which prefers the hybrid post-quantum key
-/// exchange (X25519MLKEM768).
-fn tls_provider() -> rustls::crypto::CryptoProvider {
-    rustls::crypto::aws_lc_rs::default_provider()
 }
 
 #[cfg(test)]

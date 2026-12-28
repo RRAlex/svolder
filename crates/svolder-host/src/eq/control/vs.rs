@@ -42,9 +42,7 @@ use svolder_speakers::{Health, SetMeta, Store, StoreError};
 
 use super::*;
 use crate::eq::manage::SpeakersConf;
-use crate::eq::speakers::{
-    CurveCache, Irs, OffReason as SpeakersOff, Room, SetInfo, SpeakersView, missing_note,
-};
+use crate::eq::speakers::{CurveCache, Irs, Room, SetInfo, SpeakersView, missing_note};
 
 /// What the view says when the stage was found on at the owner's start.
 const RESTART_NOTE: &str = "virtual speakers turned off: they are off after a restart";
@@ -68,7 +66,7 @@ pub(super) struct Speakers {
     /// What the view says: a reset's sentence, or a rebuild's.
     pub note: Option<String>,
     /// Why they turned themselves off, with `note`.
-    pub reason: Option<SpeakersOff>,
+    pub reason: Option<OffReason>,
     /// The config the chain was last applied or kept with holds the stage ON (the live path
     /// cannot carry it).
     pub conf_on: bool,
@@ -149,6 +147,14 @@ fn rebuilt_note(label: &str) -> String {
 
 fn not_rebuilt_note(label: &str, failure: &EqFailure) -> String {
     format!("{NOT_REBUILT} {label}: {failure}; trying again")
+}
+
+/// What the note says when the set called `label` cannot be played.
+fn set_missing(label: &str, error: &StoreError) -> String {
+    match error {
+        StoreError::Damaged { .. } => missing_note(label),
+        other => format!("virtual speakers off: {other}"),
+    }
 }
 
 /// What the note begins with while a rebuild without a missing set is owed.
@@ -311,11 +317,11 @@ impl EqControl {
             .or_else(|| self.sp.kept.clone());
         self.pin();
         if state.speakers_on {
-            self.reset_sp(SpeakersOff::Restart, RESTART_NOTE.to_string(), true);
+            self.reset_sp(OffReason::Restart, RESTART_NOTE.to_string(), true);
         } else if was_on {
             let plays = self.stage_on_node || self.sp.conf_on;
             self.reset_sp(
-                SpeakersOff::ChainRestarted,
+                OffReason::ChainRestarted,
                 "virtual speakers turned off: the computer EQ was applied again from outside"
                     .to_string(),
                 plays,
@@ -325,7 +331,7 @@ impl EqControl {
 
     /// Set the speakers off in the state and the view, with `why` and `note`, and owe the chain
     /// the rest ([`EqControl::finish_reset`]); `plays` says whether the stage may be on it.
-    pub(super) fn reset_sp(&mut self, why: SpeakersOff, note: String, plays: bool) {
+    pub(super) fn reset_sp(&mut self, why: OffReason, note: String, plays: bool) {
         // The stage goes off by itself: the sound climbs back as it does for a hand's off.
         self.arm_climb();
         self.sp.on = false;
@@ -349,17 +355,12 @@ impl EqControl {
         if !self.sp.on {
             return;
         }
-        match self.sp.for_output.as_deref() {
-            Some(was) if was != now.name => {
-                let name = now.description.clone().unwrap_or_else(|| now.name.clone());
-                self.reset_sp(
-                    SpeakersOff::OutputChanged,
-                    format!("virtual speakers turned off: the output changed to {name}"),
-                    true,
-                );
-            }
-            Some(_) => {}
-            None => self.sp.for_output = Some(now.name.clone()),
+        if let Some(name) = changed_from(&mut self.sp.for_output, now) {
+            self.reset_sp(
+                OffReason::OutputChanged,
+                format!("virtual speakers turned off: the output changed to {name}"),
+                true,
+            );
         }
     }
 
@@ -391,15 +392,11 @@ impl EqControl {
         self.pin_also(Some(&id));
         let failed = store.check(&id).err();
         if let Some(error) = &failed {
-            let label = self.set_label(&id);
-            let why = match &error {
-                StoreError::Damaged { .. } => missing_note(&label),
-                other => format!("virtual speakers off: {other}"),
-            };
+            let why = set_missing(&self.set_label(&id), error);
             self.sp.on = false;
             self.sp.for_output = None;
             self.sp.note = Some(why);
-            self.sp.reason = Some(SpeakersOff::SetMissing);
+            self.sp.reason = Some(OffReason::SetMissing);
             self.pin();
             self.refresh_sets();
         }
@@ -454,10 +451,8 @@ impl EqControl {
 
     /// Whether the running chain has the stage's controls, from a fresh look at the graph.
     pub(super) async fn has_speakers_ports(&mut self) -> bool {
-        self.params.forget_node();
         let ports = self
-            .params
-            .node()
+            .fresh_node()
             .await
             .is_some_and(|node| node.has_speakers_controls());
         self.sp.ports = ports;
@@ -503,15 +498,12 @@ impl EqControl {
             return false;
         };
         let label = self.set_label(&id);
-        let why = match &error {
-            StoreError::Damaged { .. } => missing_note(&label),
-            other => format!("virtual speakers off: {other}"),
-        };
+        let why = set_missing(&label, &error);
         let was_on = self.sp.on;
         if was_on {
             self.sp.on = false;
             self.sp.for_output = None;
-            self.sp.reason = Some(SpeakersOff::SetMissing);
+            self.sp.reason = Some(OffReason::SetMissing);
             self.sp.note = Some(why);
         }
         // The set's files are gone, so there is nothing to pin: the chain is applied again
@@ -608,11 +600,8 @@ impl EqControl {
         view.off_reason = self.sp.reason.map(|why| why.word().to_string());
         view.timing = chosen.as_ref().and(timing);
         view.unavailable = self
-            .chain
-            .unavailable()
-            .map(|failure| format!("computer controls unavailable: {}", failure.what))
-            .or_else(|| self.legacy.then(|| LEGACY_NOTE.to_string()))
-            .or_else(|| self.held.then(|| HELD_NOTE.to_string()));
+            .chain_unavailable()
+            .or_else(|| self.chain_joins_nothing());
         Some(view)
     }
 
@@ -643,20 +632,8 @@ impl EqControl {
                 "Leave them off",
             ));
         };
-        if let Some(failure) = self.chain.unavailable() {
+        if let Some(failure) = self.cannot_join("virtual speakers") {
             return Err(failure);
-        }
-        if self.legacy {
-            return Err(refusal(
-                "an older svolder's computer EQ is playing, and virtual speakers cannot join it",
-                "Turn the computer EQ off and on, which replaces it",
-            ));
-        }
-        if self.held {
-            return Err(refusal(
-                HELD_NOTE,
-                "Turn the computer EQ off, or change the output",
-            ));
         }
         let target = match &edit.set {
             Some(id) => {
@@ -755,12 +732,7 @@ impl EqControl {
                 // A flat chain applied for this start goes again.
                 self.runs = true;
                 self.flat = true;
-                if self.turn_off().await.is_err() {
-                    self.owe(true);
-                    if let Some(owed) = self.owed.as_mut() {
-                        owed.tried = Some(self.ticks);
-                    }
-                }
+                self.take_chain_back(true).await;
             } else if crossfeed_was_on && self.runs {
                 // The crossfeed plays still, unless the chain was applied: it is sent again.
                 self.stage_dirty = true;
@@ -794,14 +766,9 @@ impl EqControl {
             return self.save().await;
         }
         self.look_output().await;
-        self.sp.for_output = self.output.as_ref().map(|out| out.name.clone());
+        self.sp.for_output = self.output_name();
         self.stage_dirty = !self.sp.conf_on || crossfeed_was_on;
-        if self.stage_dirty && self.stage_by_live() && !self.send_dirty().await {
-            // The send did not take: the chain holds the stage in its config instead.
-            self.stage_dirty = false;
-            self.force_conf = true;
-            self.apply().await?;
-        }
+        self.send_stage_or_apply().await?;
         self.save().await
     }
 
@@ -841,16 +808,10 @@ impl EqControl {
         if self.flat && !self.ld_keeps_chain() {
             let was_for = self.sp.for_output.take();
             self.sp.on = false;
-            match self.keep_passthrough().await {
-                Ok(true) => return Ok(()),
-                Ok(false) => {}
-                Err(failure) => {
-                    self.sp.on = true;
-                    self.sp.for_output = was_for;
-                    return Err(failure);
-                }
-            }
-            let removed = self.turn_off().await;
+            let removed = match self.keep_passthrough().await {
+                Ok(false) => self.turn_off().await,
+                kept => kept.map(|_| ()),
+            };
             if removed.is_err() {
                 self.sp.on = true;
                 self.sp.for_output = was_for;
@@ -864,12 +825,9 @@ impl EqControl {
                 // No convolver is in the graph: nothing plays, only the config is left to write.
                 return self.save().await;
             }
-            self.stage_dirty = true;
-            self.look_first = true;
-            if self.send_dirty().await {
+            if self.send_stage().await {
                 return self.save().await;
             }
-            self.stage_dirty = false;
         }
         match self.apply().await {
             Ok(()) => self.save().await,

@@ -6,10 +6,19 @@ use svolder_host::eq::EqView;
 use svolder_host::eq::tube::TubeSettings;
 
 use super::*;
-use crate::computer::{entries_of, topics_of as every_topic};
+use crate::computer::{Computer, entries_of, topics_of as every_topic};
 
 fn desk() -> Computer {
     Computer::new("Reframe")
+}
+
+fn announced(commands: bool) -> [DiscoveryEntry; 3] {
+    entries(&Place {
+        computer: &desk(),
+        base_topic: "svolder",
+        discovery_prefix: "homeassistant",
+        commands,
+    })
 }
 
 fn view(on: bool, voicing: TubeVoicing, amount: f32) -> TubeView {
@@ -27,7 +36,7 @@ fn view(on: bool, voicing: TubeVoicing, amount: f32) -> TubeView {
 
 #[test]
 fn commands_on_give_a_switch_a_voicing_select_and_a_drive_number() {
-    let all = entries(&desk(), "svolder", "homeassistant", true);
+    let all = announced(true);
     let topics: Vec<&str> = all.iter().map(|e| e.topic.as_str()).collect();
     assert_eq!(
         topics,
@@ -59,7 +68,7 @@ fn commands_on_give_a_switch_a_voicing_select_and_a_drive_number() {
 
 #[test]
 fn read_only_gives_a_binary_sensor_and_two_sensors() {
-    let all = entries(&desk(), "svolder", "homeassistant", false);
+    let all = announced(false);
     let topics: Vec<&str> = all.iter().map(|e| e.topic.as_str()).collect();
     assert_eq!(
         topics,
@@ -102,7 +111,7 @@ fn a_controller_announces_the_tube_and_an_empty_prefix_nothing() {
     // The sweep knows the tube's topics for either mode.
     for commands in [true, false] {
         let every = every_topic(&desk(), "homeassistant", commands);
-        for entry in entries(&desk(), "svolder", "homeassistant", commands) {
+        for entry in announced(commands) {
             assert!(every.contains(&entry.topic), "{}", entry.topic);
         }
     }

@@ -16,9 +16,10 @@ use svolder_ipc::config::{
 
 use crate::cli::ConfigCommand;
 use crate::output::printable;
+use crate::recovery::Failure;
 
 /// Carry out one of the `config` sub-commands.
-pub(crate) fn run(command: ConfigCommand) -> Result<ExitCode, String> {
+pub(crate) fn run(command: ConfigCommand) -> Result<ExitCode, Failure> {
     match command {
         ConfigCommand::Path => {
             println!("{}", crate::config_dir().display());
@@ -35,7 +36,7 @@ pub(crate) fn run(command: ConfigCommand) -> Result<ExitCode, String> {
 /// Print the config file's path, then either `no config file` or a readable rendering of
 /// what `Config::load` parsed. `--json` prints the loaded `Config` as one JSON object
 /// instead of the path and the rendering.
-fn show(json: bool) -> Result<ExitCode, String> {
+fn show(json: bool) -> Result<ExitCode, Failure> {
     if json {
         let config = Config::load().map_err(|e| e.to_string())?;
         crate::backend::print_warnings(&config);
@@ -73,23 +74,14 @@ fn print_readable(config: &Config) {
     if config.computer_only {
         println!("computer_only = true");
     }
-    if config.mqtt != MqttConfig::default() {
+    let changed = [
+        (config.mqtt != MqttConfig::default()).then(|| mqtt_lines(&config.mqtt)),
+        (config.mcp != McpConfig::default()).then(|| mcp_lines(&config.mcp)),
+        (config.web != WebConfig::default()).then(|| web_lines(&config.web)),
+    ];
+    for block in changed.iter().flatten() {
         println!();
-        for line in mqtt_lines(&config.mqtt) {
-            println!("{line}");
-        }
-    }
-    if config.mcp != McpConfig::default() {
-        println!();
-        for line in mcp_lines(&config.mcp) {
-            println!("{line}");
-        }
-    }
-    if config.web != WebConfig::default() {
-        println!();
-        for line in web_lines(&config.web) {
-            println!("{line}");
-        }
+        block.iter().for_each(|line| println!("{line}"));
     }
     for device in &config.devices {
         println!();

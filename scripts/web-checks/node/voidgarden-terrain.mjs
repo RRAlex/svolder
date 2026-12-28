@@ -830,7 +830,7 @@ ok('a drift step while flying (12 to 21 u/s) never draws a level at once: stale 
   }
 });
 
-// ---------------------------------------------------------------- the ground's forms (0.43.0 task 2.2a)
+// ---------------------------------------------------------------- the ground's forms
 const waterWidth = (t, z) => {
   let w = 0;
   for (let dx = -150; dx <= 150; dx += 5) if (t.height(t.riverX(z) + dx, z, 5) < 0) w += 5;

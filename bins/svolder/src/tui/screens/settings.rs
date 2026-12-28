@@ -20,7 +20,7 @@ use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
 use ratatui::Frame;
-use ratatui::layout::{Position, Rect};
+use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph};
@@ -49,8 +49,7 @@ use crate::tui::mouse::{Hit, HitMap, Selected};
 use crate::tui::screens::switch;
 use crate::tui::theme::{Role, Surface, Theme};
 use crate::tui::widgets;
-
-use super::devices::boxed;
+use crate::tui::widgets::surfaces::{self, boxed, draw_fitted, modal_block, put_cursor};
 
 mod adapter_box;
 mod token_box;
@@ -671,14 +670,9 @@ fn draw_modal(
                 widgets::surfaces::modal_keys(keys, theme),
             ];
             let title = format!(" {} ", line.field.title());
-            let block = widgets::surfaces::modal_block(Block::bordered(), &title, app, theme);
-            let inner = block.inner(box_area);
-            widgets::surfaces::modal_ground(frame, box_area, theme);
-            frame.render_widget(Paragraph::new(lines).block(block), box_area);
-            let x = inner.x + u16::try_from(1 + PROMPT_LABEL + column).unwrap_or(u16::MAX);
-            if x < inner.right() && inner.height > 0 {
-                frame.set_cursor_position(Position { x, y: inner.y });
-            }
+            let block = modal_block(&title, app, theme);
+            let inner = surfaces::draw_modal(frame, box_area, block, lines, theme);
+            put_cursor(frame, inner, 1 + PROMPT_LABEL + column, 0);
             box_area
         }
         Modal::Web(web) => draw_web_box(frame, area, app, web, theme, live_hits),
@@ -694,21 +688,27 @@ fn draw_modal(
                     theme,
                 ),
             ];
-            let widest = lines.iter().map(Line::width).max().unwrap_or(0);
-            let width = u16::try_from(widest + 2).unwrap_or(u16::MAX);
-            let height = u16::try_from(lines.len() + 2).unwrap_or(u16::MAX);
-            let box_area = boxed(area, width, height);
-            widgets::surfaces::modal_ground(frame, box_area, theme);
-            frame.render_widget(
-                Paragraph::new(lines).block(widgets::surfaces::modal_block(
-                    Block::bordered(),
-                    " MCP token ",
-                    app,
-                    theme,
-                )),
-                box_area,
-            );
-            box_area
+            let block = modal_block(" MCP token ", app, theme);
+            draw_fitted(frame, area, block, (lines, 0), theme)
+        }
+    }
+}
+
+/// Record the text a box shows over several lines of `inner`, a cell in from the left, as one
+/// target: `lines` names each line and the cells its text fills.
+fn push_wrapped_hit(hits: &mut HitMap, inner: Rect, lines: Vec<(usize, u16)>, hit: Hit) {
+    for (at, cells) in lines {
+        let text = Rect {
+            x: inner.x + 1,
+            y: inner
+                .y
+                .saturating_add(u16::try_from(at).unwrap_or(u16::MAX)),
+            width: cells,
+            height: 1,
+        };
+        let seen = text.intersection(inner);
+        if !seen.is_empty() {
+            hits.push(seen, hit);
         }
     }
 }

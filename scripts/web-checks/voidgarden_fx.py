@@ -24,50 +24,21 @@ Usage: python3 voidgarden_fx.py chromium|firefox [webgl2,webgpu]"""
 import json
 import os
 import sys
-import time
 
 import common
+import voidgarden_base as vb
+from voidgarden_base import BOOT, check, done, engine, make_cell as make
 
-engine = sys.argv[1] if len(sys.argv) > 1 else 'chromium'
 CELLS = (sys.argv[2] if len(sys.argv) > 2 else 'webgl2,webgpu').split(',')
-fails = []
-passed = 0
-t0 = time.time()
 SHOTS = os.environ.get('WEB_CHECK_SHOTS')
 
-CHROMIUM_WEBGPU = ['--enable-unsafe-webgpu', '--enable-features=Vulkan',
-                   '--use-webgpu-adapter=swiftshader', '--use-angle=swiftshader']
-FIREFOX_WEBGPU = ['user_pref("dom.webgpu.enabled", true);']
 
-HOOK = """window.__vg = { logs: [], csp: [] };
-for (const k of ['warn', 'error']) { const o = console[k].bind(console);
-  console[k] = (...a) => { window.__vg.logs.push(k + ': ' + a.map(String).join(' ').slice(0, 300)); o(...a); }; }
-addEventListener('securitypolicyviolation', (e) => window.__vg.csp.push(e.violatedDirective + ' ' + e.blockedURI));
-addEventListener('error', (e) => window.__vg.logs.push('error: ' + e.message));
-addEventListener('unhandledrejection', (e) => window.__vg.logs.push('rejection: ' + e.reason));"""
-BOOT = """import(new URL('assets/core/boot.js', document.baseURI)).then(async (m) => {
-  await m.mounted; window.__core = m.core; return m.core.theme.id; })"""
-
-
-def check(name, cond, detail=''):
-    global passed
-    if cond:
-        passed += 1
-        print('ok  ', name)
-    else:
-        fails.append(name)
-        print('FAIL', name, detail)
-
-
-CASES = """(async (shotNames) => {
-  const base = new URL('assets/themes/voidgarden/', document.baseURI).href;
-  const { createGpu } = await import(base + 'gpu.js');
-  const { createLayers } = await import(base + 'layers.js');
+CASES = vb.page_js("""(async (shotNames) => {
+  __IMPORTS__
   const { EFFECTS } = await import(base + 'tsl/post.js');
   const W = 640, H = 400;
   const out = {};
-  const canvas = document.createElement('canvas'); canvas.width = W; canvas.height = H; document.body.append(canvas);
-  const gpu = await createGpu({ canvas }); gpu.size(W, H);
+  __GPU__
   const layers = createLayers(gpu, { seed: 7 });
   // the air (haze and shafts) has its own check (voidgarden_atmosphere.py): the pixel counts here are the beacons' own
   const air = layers.list.find((l) => l.name === 'shafts'); air.force('off'); air.forceHaze('off');
@@ -81,7 +52,7 @@ CASES = """(async (shotNames) => {
   const budget = { grit: true, bloom2: true, q: 1 };
   const director = (kick) => ({ groove: { kick, snare: 0.2, hat: 0.1, energy: 0.7, bar: 0.2, down: 0.1 }, beat: 9, bpm: 120, hits: [3, 1, 0], section: 'build' });
   const frame = (o = {}) => ({ t: 3, dt: 0.05, cam: cam(), u: { ...baseU, ...(o.u || {}) }, budget, palette: ['#7fe0ff', '#ff7a4d'], seed: 7, director: director(0.5), section: 'build', ...o, u: { ...baseU, ...(o.u || {}) } });
-  const grab = () => { const c = document.createElement('canvas'); c.width = W; c.height = H; const x = c.getContext('2d'); x.drawImage(canvas, 0, 0); return [c, x.getImageData(0, 0, W, H).data]; };
+  __GRAB__
   const lit = (px, x0 = 0, x1 = W) => { let n = 0; for (let y = 0; y < H; y++) for (let x = x0; x < x1; x++) { const i = (y * W + x) * 4; if (px[i] + px[i + 1] + px[i + 2] > 120) n++; } return n; };
   const diff = (a, b) => { let s = 0; for (let i = 0; i < a.length; i += 4) s += Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]); return s / (W * H * 3); };
   // a render of one frame with `set` applied to the chain's strengths after the frame's update
@@ -390,15 +361,12 @@ CASES = """(async (shotNames) => {
   out.csp = window.__vg.csp;
   for (const n of shotNames) { /* stills */ }
   return out;
-})"""
+})""")
 
-STILLS = """(async () => {
-  const base = new URL('assets/themes/voidgarden/', document.baseURI).href;
-  const { createGpu } = await import(base + 'gpu.js');
-  const { createLayers } = await import(base + 'layers.js');
+STILLS = vb.page_js("""(async () => {
+  __IMPORTS__
   const W = 1280, H = 800;
-  const canvas = document.createElement('canvas'); canvas.width = W; canvas.height = H; document.body.append(canvas);
-  const gpu = await createGpu({ canvas }); gpu.size(W, H);
+  __GPU__
   const layers = createLayers(gpu, { seed: 7 });
   const terrain = { height: (x, z) => Math.max(0, 3 + 0.08 * x + 1.5 * Math.sin(z / 6) + 0.8 * Math.cos(x / 5) - 2), riverX: (z) => 4 * Math.sin(z / 40) };
   layers.ctx.terrain = terrain; layers.build(7);
@@ -419,16 +387,13 @@ STILLS = """(async () => {
     out[section] = c.toDataURL('image/png');
   }
   return out;
-})()"""
+})()""")
 
 # the same page set up, then only the new kinds (a page call of its own keeps each within the timeout)
-STILLS_KINDS = """(async () => {
-  const base = new URL('assets/themes/voidgarden/', document.baseURI).href;
-  const { createGpu } = await import(base + 'gpu.js');
-  const { createLayers } = await import(base + 'layers.js');
+STILLS_KINDS = vb.page_js("""(async () => {
+  __IMPORTS__
   const W = 1280, H = 800;
-  const canvas = document.createElement('canvas'); canvas.width = W; canvas.height = H; document.body.append(canvas);
-  const gpu = await createGpu({ canvas }); gpu.size(W, H);
+  __GPU__
   const layers = createLayers(gpu, { seed: 7 });
   const terrain = { height: (x, z) => Math.max(0, 3 + 0.08 * x + 1.5 * Math.sin(z / 6) + 0.8 * Math.cos(x / 5) - 2), riverX: (z) => 4 * Math.sin(z / 40) };
   layers.ctx.terrain = terrain; layers.build(7);
@@ -451,34 +416,11 @@ STILLS_KINDS = """(async () => {
   }
   bl.force(null);
   return out;
-})()"""
+})()""")
 
 
-def make(cell):
-    if engine == 'chromium':
-        b = common.Chromium(size=(1280, 800), args=CHROMIUM_WEBGPU if cell == 'webgpu' else [])
-    else:
-        b = common.Firefox(size=(1280, 800), extra_prefs=FIREFOX_WEBGPU if cell == 'webgpu' else [])
-    b.preload(HOOK)
-    return b
-
-
-def run_cases(b, limit=900.0):
-    """The page's cases, started in the page and polled: a software renderer draws the merged scene
-    in seconds a frame, and one page call is cut off by the harness after 60 s (each shot gives the
-    page's task queue a turn, so the polls are answered)."""
-    b.page("(() => { window.__fxDone = null; window.__fxErr = null; (" + CASES + ")([]).then("
-           "(r) => { window.__fxDone = r; }, (e) => { window.__fxErr = String((e && e.stack) || e); }); return 1; })()")
-    end = time.time() + limit
-    while time.time() < end:
-        err = b.page('window.__fxErr')
-        if err:
-            raise RuntimeError(err)
-        got = b.page('window.__fxDone')
-        if got:
-            return got
-        time.sleep(1.0)
-    raise RuntimeError(f'the cases did not finish in {limit:.0f} s')
+def run_cases(b):
+    return vb.poll_cases(b, f'({CASES})([])', 'fx', 900.0)
 
 
 def cases(b, cell):
@@ -574,20 +516,11 @@ def one_cell(cell):
         cases(b, cell)
         if SHOTS:
             stills(b, cell)
-        found = list(b.page('window.__vg.logs') or []) + [f'csp: {c}' for c in b.page('window.__vg.csp') or []]
-        errs = b.errors if engine == 'chromium' else b.collect_errors()
-        found += [e for e in errs if 'favicon' not in e]
-        check(f'[{cell}] no console error or warning, no CSP violation, no page error', found == [], found[:4])
+        vb.clean_log(b, cell)
     finally:
-        try:
-            b.goto(f'{d.url}assets/core/frame.css', settle=0.2)
-            b.page('localStorage.clear()')
-        finally:
-            b.close()
-            d.stop()
+        vb.end_cell(b, d)
 
 
 for cell in CELLS:
     one_cell(cell)
-print(f'voidgarden_fx.py {engine}: {passed} passed, {len(fails)} failed in {time.time() - t0:.0f} s')
-sys.exit(1 if fails else 0)
+done(f'voidgarden_fx.py {engine}')

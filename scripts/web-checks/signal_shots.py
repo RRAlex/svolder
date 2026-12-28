@@ -12,10 +12,9 @@ import sys
 import time
 
 import common
+from tally import BOOT
 
 OUT = f'{common.REPO}/target/web-shots/signal'
-BOOT = """import(new URL('assets/core/boot.js', document.baseURI)).then(async (m) => {
-  await m.mounted; window.__core = m.core; return m.core.theme.id; })"""
 ROUTE = """(() => { const w = document.querySelector('[data-hop=computer] .sg-w');
   return !!w && w.textContent !== 'route not read'; })()"""
 # a declared pair of hops after the DAC: a linked amp and headphones with a note

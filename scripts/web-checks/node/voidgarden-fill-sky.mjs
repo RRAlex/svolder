@@ -19,6 +19,7 @@ import {
   CANYON, FAR, SURFACES, canyonWallAt, flashOf,
 } from '../../../bins/svolderd/web/themes/voidgarden/tsl/sky.js';
 import { debugOf } from '../../../bins/svolderd/web/themes/voidgarden/debug.js';
+import { cases, n } from './tally.mjs';
 
 const WEB = '../../../bins/svolderd/web/themes/voidgarden/';
 const T = await import(`${WEB}vendor/three.webgpu.js`);
@@ -26,20 +27,7 @@ const S = await import(`${WEB}vendor/three.tsl.js`);
 const { createLib } = await import(`${WEB}tsl/lib.js`);
 const { shading } = await import(`${WEB}layers/sky.js`);
 
-let n = 0;
-const only = process.argv[2];
-const ok = (name, fn) => {
-  if (only && !name.includes(only)) return;
-  fn();
-  n++;
-  console.log('ok', name);
-};
-const okLater = async (name, fn) => {
-  if (only && !name.includes(only)) return;
-  await fn();
-  n++;
-  console.log('ok', name);
-};
+const { ok, okLater } = cases(process.argv[2]);
 const settle = () => new Promise((resolve) => { setImmediate(resolve); });
 const src = (f) => readFileSync(new URL(WEB + f, import.meta.url), 'utf8');
 

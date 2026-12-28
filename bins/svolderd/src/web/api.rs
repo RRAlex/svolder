@@ -5,6 +5,8 @@
 //! device's, the fleet's and the computer's player), a device's strip and its series.
 //! Scripts use the CLI, the socket, MQTT or MCP; nothing here is promised to stay.
 
+use std::sync::Arc;
+
 use axum::Router;
 use axum::extract::{Path, Query, State};
 use axum::response::IntoResponse;
@@ -14,9 +16,10 @@ use hyper::{HeaderMap, StatusCode};
 use svolder_ipc::host::HostView;
 use svolder_ipc::{Config, DeviceInfo, Request, Response as Answer};
 use svolder_profiles::tone::preset::Preset;
+use svolder_profiles::{Profile, roles};
 
 use super::model::{self, HostModel};
-use super::router::{bare, devices, error, refusal};
+use super::router::{Answered, bare, devices, error, refusal};
 use super::view::{self, Access, Snapshot};
 use super::{Viewer, Web, viewer};
 use crate::device::Feed;
@@ -34,10 +37,6 @@ pub(crate) fn routes() -> Router<Web> {
 
 /// The viewer a read may be answered for: signed in, or a guest; 401 with nothing said
 /// otherwise.
-#[allow(
-    clippy::result_large_err,
-    reason = "the refusal is the answer the handler returns as it is"
-)]
 pub(crate) fn reader(web: &Web, headers: &HeaderMap) -> Result<Viewer, Response> {
     viewer(web, headers).ok_or_else(|| bare(StatusCode::UNAUTHORIZED))
 }
@@ -71,10 +70,6 @@ pub(crate) fn named(web: &Web, viewer: Viewer, selector: &str) -> Result<DeviceI
 }
 
 /// The configured name of the device `selector` names for `viewer` ([`named`]), or the 404.
-#[allow(
-    clippy::result_large_err,
-    reason = "the refusal is the answer the handler returns as it is"
-)]
 fn name_for(web: &Web, viewer: Viewer, selector: &str) -> Result<String, Response> {
     named(web, viewer, selector)
         .map(|info| info.name)
@@ -95,6 +90,23 @@ pub(crate) struct Loaded {
 }
 
 impl Loaded {
+    /// The device's profile, or the 409 of a device that has not been found yet.
+    pub(super) fn profile(&self) -> Result<&Arc<Profile>, Response> {
+        self.feed.profile.as_ref().ok_or_else(|| {
+            error(
+                StatusCode::CONFLICT,
+                svolder_ipc::not_found_yet(&self.info.name),
+            )
+        })
+    }
+
+    /// The step the volume is on its way to, on a device that takes its time.
+    fn volume_heads_to(&self) -> Option<i64> {
+        let volume = roles::volume(self.feed.profile.as_ref()?)?;
+        let to = self.feed.on_way(volume.id)?;
+        Some(to.raw)
+    }
+
     /// The view models' input, for a viewer with `access`.
     pub(crate) fn snapshot<'a>(&'a self, web: &Web, access: Access) -> Snapshot<'a> {
         Snapshot {
@@ -104,6 +116,7 @@ impl Loaded {
             heard_at: &self.feed.heard_at,
             now_ms: crate::device::wall_ms(),
             climb: self.climb.as_ref(),
+            on_way: self.volume_heads_to(),
             cap_db: web.config.max_volume_db,
             access,
             presets: &self.presets,
@@ -117,10 +130,6 @@ impl Loaded {
 /// The device `name` names for the components' turn of the stream: its row, feed and climb,
 /// with no presets and the configuration not read (only the parts show those); 404 saying so
 /// when there is none.
-#[allow(
-    clippy::result_large_err,
-    reason = "the refusal is the answer the handler returns as it is"
-)]
 pub(crate) fn load_live(web: &Web, name: &str) -> Result<Loaded, Response> {
     let info = web
         .fleet
@@ -144,10 +153,6 @@ pub(crate) fn load_live(web: &Web, name: &str) -> Result<Loaded, Response> {
 
 /// The device `name` names, as it stands now, with the presets that fit its tone control and
 /// whether the configuration can be written: one read of the configuration file.
-#[allow(
-    clippy::result_large_err,
-    reason = "the refusal is the answer the handler returns as it is"
-)]
 pub(crate) fn load(web: &Web, name: &str) -> Result<Loaded, Response> {
     let mut device = load_live(web, name)?;
     if let Some(profile) = device.feed.profile.clone() {
@@ -164,22 +169,17 @@ pub(crate) fn load(web: &Web, name: &str) -> Result<Loaded, Response> {
 
 /// [`load`] on a blocking thread: it reads the configuration file, which a slow file system
 /// must not make an async worker wait for.
-#[allow(
-    clippy::result_large_err,
-    reason = "the refusal is the answer the handler returns as it is"
-)]
 pub(crate) async fn load_off_thread(web: &Web, name: &str) -> Result<Loaded, Response> {
     let web = web.clone();
     let name = name.to_string();
-    let loaded = match tokio::task::spawn_blocking(move || load(&web, &name)).await {
-        Ok(loaded) => loaded,
-        Err(_) => {
-            return Err(error(
+    let loaded = tokio::task::spawn_blocking(move || load(&web, &name))
+        .await
+        .map_err(|_| {
+            error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "the device could not be read",
-            ));
-        }
-    }?;
+            )
+        })??;
     // The page model reads which preset is on, which fits the imported ones: made here, off the
     // runtime's threads, so that reading only finds them kept.
     if let Some(eq) = loaded
@@ -207,33 +207,22 @@ async fn device_model(
     headers: HeaderMap,
     Path(name): Path<String>,
     Query(asked): Query<Asked>,
-) -> Response {
-    let viewer = match reader(&web, &headers) {
-        Ok(viewer) => viewer,
-        Err(refused) => return refused,
-    };
-    let name = match name_for(&web, viewer, &name) {
-        Ok(name) => name,
-        Err(refused) => return refused,
-    };
-    let device = match load_off_thread(&web, &name).await {
-        Ok(device) => device,
-        Err(refused) => return refused,
-    };
+) -> Answered {
+    let viewer = reader(&web, &headers)?;
+    let name = name_for(&web, viewer, &name)?;
+    let device = load_off_thread(&web, &name).await?;
     let model = model::device_model(&view::screen(&device.snapshot(&web, access(&web, viewer))));
     let strip = match asked.strip.as_deref() {
         Some("1") => strip_of(&web, &device, 300).await,
         _ => None,
     };
-    axum::Json(serde_json::json!({ "device": model, "strip": strip })).into_response()
+    Ok(axum::Json(serde_json::json!({ "device": model, "strip": strip })).into_response())
 }
 
 /// The fleet's model: the devices and the hops after them.
-async fn fleet(State(web): State<Web>, headers: HeaderMap) -> Response {
-    if let Err(refused) = reader(&web, &headers) {
-        return refused;
-    }
-    axum::Json(model::fleet_model(&web, &devices(&web).await).await).into_response()
+async fn fleet(State(web): State<Web>, headers: HeaderMap) -> Answered {
+    reader(&web, &headers)?;
+    Ok(axum::Json(model::fleet_model(&web, &devices(&web).await).await).into_response())
 }
 
 /// What `host` takes: the device whose tone control gives the computer's built-in presets.
@@ -245,17 +234,14 @@ struct Shown {
 /// The computer's player, route and controls as a model, or `null` while the daemon does not
 /// watch it. `?device=<url>` names the shown device, whose own built-in presets the computer
 /// lists.
-async fn host(State(web): State<Web>, headers: HeaderMap, Query(shown): Query<Shown>) -> Response {
-    let viewer = match reader(&web, &headers) {
-        Ok(viewer) => viewer,
-        Err(refused) => return refused,
-    };
+async fn host(State(web): State<Web>, headers: HeaderMap, Query(shown): Query<Shown>) -> Answered {
+    let viewer = reader(&web, &headers)?;
     let shown = shown
         .device
         .and_then(|name| named(&web, viewer, &name).ok());
     let host: Option<HostModel> =
         model::host_model(&web, access(&web, viewer), shown.as_ref()).await;
-    axum::Json(host).into_response()
+    Ok(axum::Json(host).into_response())
 }
 
 /// What `strip` takes.
@@ -271,25 +257,20 @@ async fn strip(
     headers: HeaderMap,
     Path(name): Path<String>,
     Query(span): Query<Span>,
-) -> Response {
-    let name = match reader(&web, &headers).and_then(|viewer| name_for(&web, viewer, &name)) {
-        Ok(name) => name,
-        Err(refused) => return refused,
-    };
-    let device = match load_live(&web, &name) {
-        Ok(device) => device,
-        Err(refused) => return refused,
-    };
+) -> Answered {
+    let viewer = reader(&web, &headers)?;
+    let name = name_for(&web, viewer, &name)?;
+    let device = load_live(&web, &name)?;
     let secs = span
         .secs
         .unwrap_or(300)
         .clamp(1, svolder_ipc::READINGS_SPAN_SECS);
     match strip_of(&web, &device, secs).await {
-        Some(strip) => axum::Json(strip).into_response(),
-        None => error(
+        Some(strip) => Ok(axum::Json(strip).into_response()),
+        None => Err(error(
             StatusCode::CONFLICT,
             "the daemon kept no readings for this device",
-        ),
+        )),
     }
 }
 
@@ -335,15 +316,10 @@ async fn series(
     headers: HeaderMap,
     Path(name): Path<String>,
     Query(asked): Query<SeriesAsked>,
-) -> Response {
-    let name = match reader(&web, &headers).and_then(|viewer| name_for(&web, viewer, &name)) {
-        Ok(name) => name,
-        Err(refused) => return refused,
-    };
-    let device = match load_live(&web, &name) {
-        Ok(device) => device,
-        Err(refused) => return refused,
-    };
+) -> Answered {
+    let viewer = reader(&web, &headers)?;
+    let name = name_for(&web, viewer, &name)?;
+    let device = load_live(&web, &name)?;
     let secs = asked
         .secs
         .unwrap_or(svolder_ipc::READINGS_SPAN_SECS)
@@ -360,10 +336,10 @@ async fn series(
             continue;
         }
         if ids.len() == SERIES_IDS_MAX {
-            return error(
+            return Err(error(
                 StatusCode::BAD_REQUEST,
                 format!("one request names at most {SERIES_IDS_MAX} ids"),
-            );
+            ));
         }
         ids.push(id);
     }
@@ -384,7 +360,7 @@ async fn series(
             ..
         } => (now_ms, bin_ms, series, link, signal),
         // The device went since it was loaded, or the daemon is stopping: its own words.
-        other => return refusal(other),
+        other => return Err(refusal(other)),
     };
     let profile = device.feed.profile.as_deref();
     let (mut series, mut refused) = (Vec::new(), Vec::new());
@@ -419,7 +395,7 @@ async fn series(
                 .unwrap_or_default(),
         });
     }
-    axum::Json(serde_json::json!({
+    Ok(axum::Json(serde_json::json!({
         "now_ms": now_ms,
         "bin_ms": bin_ms,
         "secs": secs,
@@ -427,7 +403,7 @@ async fn series(
         "refused": refused,
         "link": link,
     }))
-    .into_response()
+    .into_response())
 }
 
 /// The strip of `device` over `secs` seconds, from the daemon's ring; `None` while it has no

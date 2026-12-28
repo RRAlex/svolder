@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 the svolder authors
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Snippet check for the mutation runners (mutate_*.py and the node runners named in SHELL_RUNNERS): every mutation's `old` text must occur
-exactly once in the file it names under bins/svolderd/web/. A runner whose snippet has moved or
+"""Snippet check for the mutation runners (mutate_*.py and node/mutate_*.sh): every mutation's `old`
+text must occur exactly once in the file it names under bins/svolderd/web/. A runner whose snippet has moved or
 changed fails with a traceback or a NO-MATCH line only when someone runs it by hand (they are
 slow), so a stale entry can rot unseen; this finds it in a second, with no browser and no build.
 
-The runners run their suites when they are imported, so each is loaded the way its own top level
+A node runner's table is read as node/mutate_run.py reads it. The browser runners run their suites
+when they are imported, so each is loaded the way its own top level
 reads: only its imports, assignments and function definitions run (the constants, the `+`
 expressions and the tables are then the runner's own), never the loop at its end. Its `common`
 import is a stub, so nothing starts a browser or touches the repo. Both table shapes are read as
@@ -23,10 +24,11 @@ import os
 import sys
 import types
 
+sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'node'))
+import mutate_run
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 WEB = os.path.join(os.path.dirname(os.path.dirname(HERE)), 'bins', 'svolderd', 'web')
-# The node runners whose LIST files are named from the web dir (computer and signal name theirs from a subdirectory).
-SHELL_RUNNERS = ('ember_parts', 'paper')
 KEEP = (ast.Import, ast.ImportFrom, ast.Assign, ast.AnnAssign, ast.FunctionDef)
 
 
@@ -62,21 +64,15 @@ def entries(space):
 
 
 def shell_entries(path):
-    """`(mutant name, file, from)` for every `name|file|from|to` line of a node runner's LIST heredoc."""
-    inside = False
-    for line in open(path).read().splitlines():
-        if line.startswith("done <<'LIST'"):
-            inside = True
-        elif line == 'LIST':
-            inside = False
-        elif inside:
-            name, file, old, _new = line.split('|', 3)
+    """`(mutation name, file, old)` for every entry of a node runner's table."""
+    for name, edits in mutate_run.runner(path):
+        for file, old, _new in edits:
             yield name, file, old
 
 
 def main():
     total, failures = 0, []
-    runners = glob.glob(os.path.join(HERE, 'mutate_*.py')) + [os.path.join(HERE, 'node', f'mutate_{n}.sh') for n in SHELL_RUNNERS]
+    runners = glob.glob(os.path.join(HERE, 'mutate_*.py')) + glob.glob(os.path.join(HERE, 'node', 'mutate_*.sh'))
     for path in sorted(runners):
         runner = os.path.basename(path)
         found = list(shell_entries(path) if path.endswith('.sh') else entries(load(path)))

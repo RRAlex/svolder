@@ -9,7 +9,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use toml_edit::{ArrayOfTables, Decor, DocumentMut, Item, Key, Table, TableLike, Value};
+use toml_edit::{
+    Array, ArrayOfTables, Decor, DocumentMut, InlineTable, Item, Key, Table, TableLike, Value,
+};
 
 use super::flock::{self, Wait};
 use super::template::commented_line;
@@ -131,8 +133,7 @@ fn refuse_read_only(path: &Path) -> Result<(), ConfigError> {
     }
 }
 
-/// Make the directory `path` sits in, at 0700, as [`write_atomically`] would: the lock file goes
-/// there before anything is read.
+/// Make the directory `path` sits in, at 0700, for the lock file and the file itself.
 pub(super) fn make_parent(path: &Path) -> Result<(), ConfigError> {
     use std::os::unix::fs::DirBuilderExt;
     let Some(parent) = path
@@ -180,18 +181,9 @@ pub(super) fn write_atomically(path: &Path, text: &str) -> Result<(), ConfigErro
 /// [`write_atomically`], with the mode narrowed to the owner's bits when `private`.
 fn write_atomically_as(path: &Path, text: &str, private: bool) -> Result<(), ConfigError> {
     use std::io::Write;
-    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    use std::os::unix::fs::PermissionsExt;
 
-    let parent = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty());
-    if let Some(parent) = parent {
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(parent)
-            .map_err(|e| ConfigError::Io(parent.to_path_buf(), e))?;
-    }
+    make_parent(path)?;
     // A file already there can carry a mode of its own, and it is read before the temporary
     // file is made rather than set on it afterwards: between the two there would be a window
     // where a config the user locked down is readable by anyone.
@@ -217,9 +209,11 @@ fn write_atomically_as(path: &Path, text: &str, private: bool) -> Result<(), Con
         let _ = std::fs::remove_file(&tmp);
         return Err(io_error(e));
     }
-    if let Some(parent) = parent.or(Some(Path::new("."))) {
-        let _ = std::fs::File::open(parent).and_then(|dir| dir.sync_all());
-    }
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let _ = std::fs::File::open(parent).and_then(|dir| dir.sync_all());
     Ok(())
 }
 
@@ -267,64 +261,199 @@ fn open_tmp(tmp: &Path, mode: Option<u32>) -> std::io::Result<std::fs::File> {
     Ok(file)
 }
 
-/// The array of tables `key` of `doc` (`device`, `preset`, `hop`), for a writer that has already
-/// found a block in it.
-pub(super) fn blocks_mut<'d>(
-    doc: &'d mut DocumentMut,
-    key: &str,
-) -> Result<&'d mut ArrayOfTables, ConfigError> {
-    doc.as_table_mut()
-        .get_mut(key)
-        .and_then(Item::as_array_of_tables_mut)
-        .ok_or_else(|| ConfigError::Parse(format!("{key} is not an array of tables")))
+/// One kind of named block, such as `[[preset]]`: how a writer finds, adds and removes them,
+/// and the refusals that name the kind.
+pub(super) struct Blocks {
+    /// The key the blocks sit under, which is also what a refusal calls the kind.
+    pub(super) kind: &'static str,
+    /// The name of a block, as the loaded configuration spells it.
+    pub(super) name_of: fn(&Table) -> Option<&str>,
+    /// Whether two names are the same block's.
+    pub(super) same: fn(&str, &str) -> bool,
 }
 
-/// Add `table`, already filled in, to `doc` as the last `[[key]]` block.
-///
-/// A file with no such block yet gets the array made by this write, so its table is the last one
-/// the document prints. Whatever the file ended with — the comments under its last table — is
-/// taken along as the block's own leading decoration, rather than being left to print after it
-/// and read as the new block's own.
-pub(super) fn push_block(
-    doc: &mut DocumentMut,
-    key: &str,
-    mut table: Table,
-) -> Result<(), ConfigError> {
-    let root = doc.as_table_mut();
-    if !root.contains_key(key) {
-        root.insert(key, Item::ArrayOfTables(ArrayOfTables::new()));
+impl Blocks {
+    /// The blocks of `doc`, in file order.
+    fn all<'d>(&self, doc: &'d DocumentMut) -> impl Iterator<Item = &'d Table> + use<'d> {
+        doc.as_table()
+            .get(self.kind)
+            .and_then(Item::as_array_of_tables)
+            .into_iter()
+            .flatten()
+    }
+
+    /// The names of the blocks of `doc`.
+    pub(super) fn names(&self, doc: &DocumentMut) -> Vec<String> {
+        self.all(doc)
+            .filter_map(|block| (self.name_of)(block).map(str::to_string))
+            .collect()
+    }
+
+    /// The first block of `doc` that carries `name`: where it sits, and its own name.
+    fn find(&self, doc: &DocumentMut, name: &str) -> Option<(usize, String)> {
+        self.all(doc).enumerate().find_map(|(at, block)| {
+            let carried = (self.name_of)(block)?;
+            (self.same)(carried, name).then(|| (at, carried.to_string()))
+        })
+    }
+
+    /// The block of `doc` that carries `name`, as where it sits and its own name, or the
+    /// refusal that says none does.
+    pub(super) fn named(
+        &self,
+        doc: &DocumentMut,
+        name: &str,
+    ) -> Result<(usize, String), ConfigError> {
+        self.find(doc, name).ok_or_else(|| self.missing(name))
+    }
+
+    /// Refuse `name` where a block of `doc` carries it already; `own` is where the block being
+    /// written sits, which may keep its name in another spelling.
+    pub(super) fn refuse_taken(
+        &self,
+        doc: &DocumentMut,
+        name: &str,
+        own: Option<usize>,
+    ) -> Result<(), ConfigError> {
+        match self.find(doc, name) {
+            Some((at, clash)) if own != Some(at) => Err(self.taken(&clash)),
+            _ => Ok(()),
+        }
+    }
+
+    /// The block at `at` of `doc`, which the writer found by `name`, to write into.
+    pub(super) fn at_mut<'d>(
+        &self,
+        doc: &'d mut DocumentMut,
+        at: usize,
+        name: &str,
+    ) -> Result<&'d mut Table, ConfigError> {
+        self.array_mut(doc)?
+            .get_mut(at)
+            .ok_or_else(|| ConfigError::Vanished {
+                kind: self.kind,
+                name: name.to_string(),
+            })
+    }
+
+    /// The array of the blocks of `doc`, for a writer that has already found one in it.
+    pub(super) fn array_mut<'d>(
+        &self,
+        doc: &'d mut DocumentMut,
+    ) -> Result<&'d mut ArrayOfTables, ConfigError> {
+        doc.as_table_mut()
+            .get_mut(self.kind)
+            .and_then(Item::as_array_of_tables_mut)
+            .ok_or_else(|| ConfigError::Parse(format!("{} is not an array of tables", self.kind)))
+    }
+
+    /// Add `table`, already filled in, to `doc` as the last block.
+    ///
+    /// A file with no such block yet gets the array made by this write, so its table is the last
+    /// one the document prints. Whatever the file ended with — the comments under its last table —
+    /// is taken along as the block's own leading decoration, rather than being left to print
+    /// after it and read as the new block's own.
+    pub(super) fn push(&self, doc: &mut DocumentMut, mut table: Table) -> Result<(), ConfigError> {
+        let root = doc.as_table_mut();
+        if !root.contains_key(self.kind) {
+            root.insert(self.kind, Item::ArrayOfTables(ArrayOfTables::new()));
+            let trailing = doc.trailing().as_str().unwrap_or_default().to_string();
+            doc.set_trailing("");
+            table.decor_mut().set_prefix(format!("{trailing}\n"));
+        }
+        self.array_mut(doc)?.push(table);
+        Ok(())
+    }
+
+    /// Take the block that carries `name` out of `doc`, or refuse where none does.
+    ///
+    /// The comments written right above the block go with it; comments a blank line sets apart
+    /// from it are the file's, and are handed to whatever the document prints next.
+    pub(super) fn remove(&self, doc: &mut DocumentMut, name: &str) -> Result<(), ConfigError> {
+        let (at, _) = self.named(doc, name)?;
+        let taken = self.array_mut(doc)?.remove(at);
+        let carried = detached(prefix_of(&taken));
+        if !carried.is_empty() {
+            self.hand_on(doc, at, carried)?;
+        }
+        Ok(())
+    }
+
+    /// Put `carried`, the comments a removed block left to the file, in front of whatever the
+    /// document prints where the block at `at` was: the block that follows it, the table that
+    /// follows the whole array, or the end of the file.
+    fn hand_on(
+        &self,
+        doc: &mut DocumentMut,
+        at: usize,
+        carried: String,
+    ) -> Result<(), ConfigError> {
+        if let Some(next) = self.array_mut(doc)?.get_mut(at) {
+            let own = leading(next.decor());
+            next.decor_mut().set_prefix(format!("{carried}{own}"));
+            return Ok(());
+        }
+        if let Some(step) = nested(doc.as_table(), Some(self.kind))
+            && let Some(decor) = decor_at_mut(doc.as_table_mut(), &[step])
+        {
+            let own = leading(decor);
+            decor.set_prefix(format!("{carried}{own}"));
+            return Ok(());
+        }
         let trailing = doc.trailing().as_str().unwrap_or_default().to_string();
-        doc.set_trailing("");
-        table.decor_mut().set_prefix(format!("{trailing}\n"));
+        doc.set_trailing(format!("{carried}{trailing}"));
+        Ok(())
     }
-    blocks_mut(doc, key)?.push(table);
-    Ok(())
+
+    /// The refusal for a name no block carries.
+    pub(super) fn missing(&self, name: &str) -> ConfigError {
+        ConfigError::Missing {
+            kind: self.kind,
+            name: name.to_string(),
+        }
+    }
+
+    /// The refusal for a name another block already carries.
+    pub(super) fn taken(&self, name: &str) -> ConfigError {
+        ConfigError::Taken {
+            kind: self.kind,
+            name: name.to_string(),
+        }
+    }
 }
 
-/// Put `carried`, the comments a removed `[[key]]` block left to the file, in front of whatever
-/// the document prints where the block at `at` was: the block that follows it, the table that
-/// follows the whole array, or the end of the file.
-pub(super) fn hand_on(
-    doc: &mut DocumentMut,
-    key: &str,
-    at: usize,
-    carried: String,
-) -> Result<(), ConfigError> {
-    if let Some(next) = blocks_mut(doc, key)?.get_mut(at) {
-        let own = leading(next.decor());
-        next.decor_mut().set_prefix(format!("{carried}{own}"));
-        return Ok(());
+/// Set `key` in `table`, a block's, to `new` where it already sits, or at the table's end, with the
+/// comments around it kept as [`set_key`] keeps them.
+///
+/// No run of comments is offered to [`set_key`]: the template's commented block is an example of
+/// what a block looks like rather than this block's own defaults, and a block is never written
+/// over it.
+pub(super) fn set_block_key(table: &mut Table, key: &str, new: impl Into<Value>) {
+    set_key(table, &mut String::new(), key, new.into());
+}
+
+/// [`set_block_key`] for a key that may say nothing, and is then taken out.
+pub(super) fn set_or_remove(table: &mut Table, key: &str, text: Option<&str>) {
+    match text {
+        Some(text) => set_block_key(table, key, text),
+        None => {
+            table.remove(key);
+        }
     }
-    if let Some(step) = nested(doc.as_table(), Some(key))
-        && let Some(decor) = decor_at_mut(doc.as_table_mut(), &[step])
-    {
-        let own = leading(decor);
-        decor.set_prefix(format!("{carried}{own}"));
-        return Ok(());
+}
+
+/// `rows` as svolder writes a list of tables in a block: an inline array of inline tables, one per
+/// line, with a trailing comma on the last one and the closing bracket on a line of its own.
+pub(super) fn rows(rows: impl Iterator<Item = InlineTable>) -> Value {
+    let mut array = Array::new();
+    for row in rows {
+        let mut value = Value::InlineTable(row);
+        value.decor_mut().set_prefix("\n  ");
+        array.push_formatted(value);
     }
-    let trailing = doc.trailing().as_str().unwrap_or_default().to_string();
-    doc.set_trailing(format!("{carried}{trailing}"));
-    Ok(())
+    array.set_trailing_comma(true);
+    array.set_trailing("\n");
+    Value::Array(array)
 }
 
 /// The leading decoration of `table`, as the file wrote it.
@@ -340,25 +469,31 @@ pub(super) fn prefix_of(table: &Table) -> &str {
 /// line sets apart from its header, which explain the file rather than the block.
 ///
 /// A run of nothing but whitespace is nobody's, and goes with the block.
-pub(super) fn detached(prefix: &str) -> String {
-    let mut at = 0;
-    let mut above = 0;
-    for line in prefix.split_inclusive('\n') {
-        at += line.len();
-        if line.trim().is_empty() {
-            above = at;
-        }
-    }
-    let above = &prefix[..above];
+fn detached(prefix: &str) -> String {
+    let above = &prefix[..own_from(prefix)];
     if !above.contains('#') {
         return String::new();
     }
     format!("{}\n", above.trim_end_matches('\n'))
 }
 
+/// Where in `prefix`, the text above a block, the block's own part starts: after the last line
+/// that is blank, or at the start where there is none.
+pub(super) fn own_from(prefix: &str) -> usize {
+    let mut at = 0;
+    let mut from = 0;
+    for line in prefix.split_inclusive('\n') {
+        at += line.len();
+        if line.trim().is_empty() {
+            from = at;
+        }
+    }
+    from
+}
+
 /// What `decor` leads its table with, or the blank line `toml_edit` writes for a table that
 /// says nothing about it.
-pub(super) fn leading(decor: &Decor) -> String {
+fn leading(decor: &Decor) -> String {
     decor
         .prefix()
         .and_then(toml_edit::RawString::as_str)
@@ -639,7 +774,7 @@ enum After {
 
 /// One step of the path to a table: the key that names it and, for a `[[table]]` array, which
 /// of its blocks.
-pub(super) struct Step {
+struct Step {
     /// The key the table sits under.
     key: String,
     /// Which block of the array, for a key that names an array of tables.
@@ -690,7 +825,7 @@ fn steps(path: &[&str], last: Step) -> Vec<Step> {
 ///
 /// A dotted table is passed over: its keys are printed among this table's own rather than
 /// under a header of their own.
-pub(super) fn nested(table: &Table, from: Option<&str>) -> Option<Step> {
+fn nested(table: &Table, from: Option<&str>) -> Option<Step> {
     let mut reached = from.is_none();
     for (name, item) in table.iter() {
         if !reached {
@@ -739,7 +874,7 @@ pub(super) fn table_at_mut<'a>(
 }
 
 /// The leading decoration of the table `path` names under `table`.
-pub(super) fn decor_at_mut<'a>(table: &'a mut Table, path: &[Step]) -> Option<&'a mut Decor> {
+fn decor_at_mut<'a>(table: &'a mut Table, path: &[Step]) -> Option<&'a mut Decor> {
     let (step, rest) = path.split_first()?;
     let item = table.get_mut(&step.key)?;
     let next = match step.index {

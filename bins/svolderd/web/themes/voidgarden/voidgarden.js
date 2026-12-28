@@ -11,8 +11,8 @@
 //   driver.js      what the checks reach into; the parts' drivers are bound there while mounted
 //   key-table.js   the keys the theme answers to (`↑` `↓` the volume, `A` the audio panel, `S` `N` `E`
 //                  the explore keys)
-//   states.js      how the page stands and the values the menu's rows keep; debug.js, debug-wire.js
-//                  the readout and the bisect switches the address asks for (`?vg-debug`)
+//   states.js      the values the menu's rows keep and the idle time before the dash fades; debug.js,
+//                  debug-wire.js the readout and the bisect switches the address asks for (`?vg-debug`)
 //   #vg-slot       where the frame's menu button sits: the page's top right
 //   preview.js     the picture of the theme in the frame's menu and picker
 
@@ -46,7 +46,7 @@ const ARROWS = { ArrowUp: 1, ArrowDown: -1 };
 
 /**
  * The page's volume keys `↑` and `↓` on `doc`: a press steps once through `nudge(delta)` and a key
- * held steps again after the core's pause at the core's pace, for the core's longest. `writable()`
+ * held steps again (`nudge(delta, undefined, true)`) after the core's pause at the core's pace, for the core's longest. `writable()`
  * says whether a held key may go on and `side()` whose volume is stepped (a key held ends when it changes); `covered()` is the frame's (something stands over the page).
  * Nothing steps while a control has the focus or the page is covered. Returns
  * `{ key(event), end() }`:
@@ -87,7 +87,7 @@ export function wireVolumeKeys({
       const began = now();
       every = setInterval(() => {
         if (!writable() || side() !== at || doc.hidden || busy() || now() - began > REPEAT_CAP_MS) end();
-        else nudge(delta);
+        else nudge(delta, undefined, true);
       }, REPEAT_EVERY_MS);
     }, REPEAT_AFTER_MS);
   }
@@ -106,13 +106,12 @@ export function wireVolumeKeys({
  * them, the Audio panel's modes, whether the panel is pinned, the Detail levels and the Renderer, after `Device controls…`.
  * Choosing a Renderer value restarts the scene on it through `restart()` (the page's remount of the theme).
  * `prefs` is the mount's (kept
- * in the browser and, where it refuses, for the session), `reduced()` whether the system asks for
- * less motion (the Motion level then starts on Calm), `panel` the mount's panel setting
+ * in the browser and, where it refuses, for the session), `panel` the mount's panel setting
  * (`{ mode(), set(mode), fades(), setFades(on) }`) and `signal` the mount's: a row does nothing
  * once the mount has gone.
  */
 export function menuRows({
-  prefs, reduced = () => false, panel, signal, controls = () => {}, restart = () => {},
+  prefs, panel, signal, controls = () => {}, restart = () => {},
 }) {
   const radios = (group, current, choose) => CHOICES[group].map((id) => ({
     kind: 'radio',
@@ -139,7 +138,7 @@ export function menuRows({
     },
     { kind: 'sep' },
     { kind: 'heading', text: ROW_WORDS.motion },
-    ...radios('motion', () => motionOf(prefs, reduced()), keep('motion')),
+    ...radios('motion', () => motionOf(prefs), keep('motion')),
     {
       kind: 'check',
       id: 'vg-slow-start',
@@ -239,7 +238,6 @@ function mount(root, core, { signal: outer } = {}) {
   });
   core.frame.anchor(root.querySelector('#vg-slot'), { fixed: true });
   const win = root.ownerDocument.defaultView;
-  const reduced = () => Boolean(win?.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
   const keys = KEYS.map((entry) => {
     if (entry.id === 'volume') return { ...entry, run: (event) => volumeKeys.key(event) };
     if (entry.id === 'panel') return { ...entry, run: () => panel.set(nextPanel(panel.mode())) };
@@ -257,7 +255,6 @@ function mount(root, core, { signal: outer } = {}) {
   return {
     menuRows: () => menuRows({
       prefs,
-      reduced,
       panel,
       signal: vg.signal,
       controls: () => core.router.open('controls'),

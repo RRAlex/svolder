@@ -24,18 +24,6 @@ const ALL: [Voicing; 4] = [
     Voicing::PushPull,
 ];
 
-fn noise(n: usize, seed: u32, amp: f32) -> Vec<f32> {
-    let mut x = seed | 1;
-    (0..n)
-        .map(|_| {
-            x ^= x << 13;
-            x ^= x >> 17;
-            x ^= x << 5;
-            (x as f32 / u32::MAX as f32 * 2.0 - 1.0) * amp
-        })
-        .collect()
-}
-
 #[test]
 fn process_and_set_allocate_nothing_even_through_structural_changes() {
     let rate = 48_000;

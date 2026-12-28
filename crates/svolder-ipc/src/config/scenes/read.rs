@@ -3,6 +3,7 @@
 
 //! Reading the `[[scene]]` blocks: each key checked, every error naming the scene.
 
+use serde::de::DeserializeOwned;
 use svolder_host::eq::{ComputerPart, CrossfeedSettings, LoudnessSettings, TubeSettings};
 use svolder_profiles::EqMode;
 use svolder_profiles::scene::DevicePart;
@@ -12,6 +13,7 @@ use svolder_profiles::tone::preset::{
 };
 
 use super::super::ConfigError;
+use super::super::parse::shape::wrong_shape;
 use super::Scene;
 
 /// The keys one `[[scene]]` block may carry.
@@ -72,7 +74,7 @@ pub(in crate::config) fn read_scenes(raw: &[toml::Value]) -> Result<Vec<Scene>, 
             .iter()
             .any(|other| same_name(&other.name, &scene.name))
         {
-            return Err(super::write::scene_taken(&scene.name));
+            return Err(super::write::SCENES.taken(&scene.name));
         }
         scenes.push(scene);
     }
@@ -322,15 +324,24 @@ fn read_crossfeed(
     for key in ["amount", "crossover_hz", "delay_ms"] {
         number(err, table, key, at)?;
     }
-    value
-        .clone()
-        .try_into::<CrossfeedSettings>()
-        .map_err(|why| {
-            err(format!(
-                "{at}{}",
-                crate::error::without_value(why.message())
-            ))
-        })
+    typed(err, value, at)
+}
+
+/// `value`, a table whose keys are known, as the `T` it holds. A value in it that does not fit is
+/// named by its key ([`wrong_shape`]).
+fn typed<T: DeserializeOwned>(
+    err: &dyn Fn(String) -> ConfigError,
+    value: &toml::Value,
+    at: &str,
+) -> Result<T, ConfigError> {
+    value.clone().try_into::<T>().map_err(|why| {
+        let text = toml::to_string(value).unwrap_or_default();
+        let words = toml::from_str::<T>(&text)
+            .err()
+            .and_then(|placed| wrong_shape::<T>(&placed, &text))
+            .unwrap_or_else(|| crate::error::without_value(why.message()));
+        err(format!("{at}{words}"))
+    })
 }
 
 /// The computer's `tube` table: read as the state file reads it, then held to the plugin's ranges.
@@ -359,12 +370,7 @@ fn read_tube(
             unknown_key(err, sub, known, &format!("{what}: "))?;
         }
     }
-    let settings = value.clone().try_into::<TubeSettings>().map_err(|why| {
-        err(format!(
-            "{at}{}",
-            crate::error::without_value(why.message())
-        ))
-    })?;
+    let settings: TubeSettings = typed(err, value, at)?;
     if settings.voicing_unreadable {
         return Err(err(format!("{at}voicing must be a number from 0 to 3")));
     }

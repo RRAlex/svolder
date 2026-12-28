@@ -1312,7 +1312,7 @@ await ok('a_drops_world_change_stays_on_the_drop_with_a_world_prepared_ahead', a
   try {
     for (const [seed, songKind] of [1, 2, 3, 4, 5, 6].flatMap((x) => ['edm', 'dense'].map((k) => [x, k]))) {
       const feed = createFeed({ force: null });
-      const level = levelOf('full', false);
+      const level = levelOf('full');
       const song = songOf(songKind, { seed, bars: songKind === 'edm' ? null : 64 });
       let first = true;
       let now = 0;
@@ -1578,7 +1578,7 @@ await ok('a_song_sim_of_the_real_director_and_vj_takes_the_twins_pick_at_every_w
     counts[songKind] = { switches: 0, cold: 0 };
     for (let seed = 1; seed <= 8; seed++) {
       const feed = createFeed({ force: null });
-      const level = levelOf('full', false);
+      const level = levelOf('full');
       const song = songOf(songKind, { seed, bars: songKind === 'edm' ? null : 256 });
       let first = true;
       for (const step of song.steps(30)) {

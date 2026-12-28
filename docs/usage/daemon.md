@@ -1226,7 +1226,10 @@ One round trip, a `get` request for `volume` and its reply:
 
 `display` is for a person: a volume at silence reads `0 (silence)`. A balance reads its distance
 from the centre (`0`). A program reads `raw` and `value`; `value` is `null` at silence, which JSON
-has no number for.
+has no number for. A level that is still on its way, as the volume of a Kara is for some seconds, also
+has `on_way`, the `raw`, `display` and `value` it ends at. With `"climbs":true` in it svolder is
+raising the level there in steps, and a press ends that where the level is. Where the device stops
+before the end and says nothing more, watchers get the last reading once more, without `on_way`.
 
 ## daemon
 
@@ -1361,7 +1364,7 @@ $ svolder daemon status
 svolderd.socket: installed, enabled, active
 svolderd.socket listens on /run/user/1000/svolder.sock
 svolderd.service: installed, enabled, active
-daemon: 0.48.0 on /run/user/1000/svolder.sock
+daemon: 0.49.0 on /run/user/1000/svolder.sock
 mqtt: connected to 192.168.1.10:1883 (read-only)
 mcp: listening on 127.0.0.1:8737 (token, read-only)
 mcp clients: 0 connections open; 2 clients in the past hour, 3 in the past day

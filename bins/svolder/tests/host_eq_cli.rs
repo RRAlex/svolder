@@ -190,33 +190,22 @@ impl Home {
 
     fn command(&self, args: &[&str]) -> Command {
         let home = self.path();
-        let mut command = Command::new(env!("CARGO_BIN_EXE_svolder"));
+        let mut command = common::sealed(home);
         command
+            // The host is the fake programs below, not switched off.
             .env_remove("SVOLDER_HOST")
             .env("SVHE_TEST_PID", std::process::id().to_string())
-            .env("SVOLDER_ADAPTER", "hci-none")
-            .env("SVOLDER_AUTOEQ_URL", "http://127.0.0.1:9/")
+            .envs(common::NOWHERE)
             .env("SVOLDER_SYSTEMCTL", home.join("systemctl"))
             .env("SVOLDER_PIPEWIRE", home.join("pipewire"))
             .env("SVOLDER_WPCTL", home.join("wpctl"))
             .env("SVOLDER_WIREPLUMBER", home.join("wireplumber"))
-            .env("SVOLDER_HOST_EQ_MANAGER", "systemd")
-            .env("SVOLDER_UNITDIR", home.join("units"))
-            .env("XDG_CACHE_HOME", home)
-            .env("XDG_CONFIG_HOME", home)
-            .env("XDG_RUNTIME_DIR", home)
-            .env("XDG_STATE_HOME", home);
+            .env("SVOLDER_HOST_EQ_MANAGER", "systemd");
         match self.daemon {
             Some(_) => command
                 .env("SVOLDER_TRANSPORT", "daemon")
                 .arg("--socket")
-                .arg(home.join("svolder.sock"))
-                .env_remove("SVOLDER_SOCKET")
-                .env_remove("SVOLDER_WEB_ENABLED")
-                .env_remove("SVOLDER_MCP_ENABLED")
-                .env_remove("SVOLDER_WEB_LISTEN")
-                .env_remove("SVOLDER_MCP_LISTEN")
-                .env_remove("SVOLDER_WEB_URL"),
+                .arg(home.join("svolder.sock")),
             None => command
                 .env("SVOLDER_TRANSPORT", "fake")
                 .env("SVOLDER_SOCKET", home.join("no-daemon.sock")),
@@ -235,11 +224,7 @@ impl Home {
         let mut command = self.command(args);
         command.envs(env.iter().copied());
         let out = command.output().expect("the binary runs");
-        (
-            out.status.code().unwrap_or(-1),
-            String::from_utf8_lossy(&out.stdout).into_owned(),
-            String::from_utf8_lossy(&out.stderr).into_owned(),
-        )
+        common::ran_code(out)
     }
 
     /// Run the CLI with a terminal on its input, and `answer` typed on it.
@@ -277,11 +262,7 @@ impl Home {
             .expect("the answer is typed");
         let out = child.wait_with_output().expect("the binary ends");
         drop(master);
-        (
-            out.status.code().unwrap_or(-1),
-            String::from_utf8_lossy(&out.stdout).into_owned(),
-            String::from_utf8_lossy(&out.stderr).into_owned(),
-        )
+        common::ran_code(out)
     }
 
     fn exists(&self, relative: &str) -> bool {
@@ -313,31 +294,12 @@ impl Home {
         self.write_config("schema = 1\n[[device]]\nname = \"fake\"\nudid = \"0102030405060708\"\n");
         let socket = self.path().join("svolder.sock");
         let mut command = Command::new(svolderd);
-        for key in [
-            "SVOLDER_FAKE_PROFILE",
-            "SVOLDER_FAKE_UNIT",
-            "SVOLDER_FAKE_FIRMWARE",
-            "SVOLDER_FAKE_PASSPHRASE",
-            "SVOLDER_FAKE_FAULTS",
-        ] {
-            command.env_remove(key);
-        }
+        common::seal(&mut command, self.path());
         let child = command
             .env("SVOLDER_HOST", host)
             .envs(env.iter().copied())
             .env("SVOLDER_ADAPTER", "hci-none")
             .env("SVOLDER_TRANSPORT", "fake")
-            .env("XDG_CACHE_HOME", self.path())
-            .env("XDG_CONFIG_HOME", self.path())
-            .env("XDG_DATA_HOME", self.path())
-            .env("XDG_RUNTIME_DIR", self.path())
-            .env("XDG_STATE_HOME", self.path())
-            .env_remove("SVOLDER_SOCKET")
-            .env_remove("SVOLDER_WEB_ENABLED")
-            .env_remove("SVOLDER_MCP_ENABLED")
-            .env_remove("SVOLDER_WEB_LISTEN")
-            .env_remove("SVOLDER_MCP_LISTEN")
-            .env_remove("SVOLDER_WEB_URL")
             .arg("--socket")
             .arg(&socket)
             .arg("--config")

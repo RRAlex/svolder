@@ -11,6 +11,7 @@ mod common;
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -23,7 +24,9 @@ use dbus::message::{MatchRule, SignalArgs};
 use dbus::nonblock::SyncConnection;
 use dbus::nonblock::stdintf::org_freedesktop_dbus::PropertiesPropertiesChanged;
 use futures::StreamExt;
-use svolder_host::players::{Button, Changes, Mpris, NoBus, NowPlaying, Players, Status};
+use svolder_host::players::{
+    Button, Changes, Mpris, NoBus, NowPlaying, PidLookup, Players, Status,
+};
 use tokio::task::JoinHandle;
 
 /// How long a case waits for the client to see what a fake did.
@@ -395,6 +398,25 @@ fn state(identity: &str, status: &'static str, title: &str, artist: &str) -> Sta
     }
 }
 
+/// The player most cases start, playing one track.
+fn so_what() -> State {
+    state("Fake Player", "Playing", "So What", "Miles Davis")
+}
+
+/// [`so_what`], 30 seconds in, at the normal rate.
+fn at_thirty_seconds() -> State {
+    State {
+        position: Some(30_000_000),
+        rate: Some(1.0),
+        ..so_what()
+    }
+}
+
+/// What a client that follows [`so_what`] reads.
+fn playing_so_what() -> Option<NowPlaying> {
+    playing("Fake Player", Status::Playing, "So What", "Miles Davis")
+}
+
 fn playing(identity: &str, status: Status, title: &str, artist: &str) -> Option<NowPlaying> {
     Some(NowPlaying {
         title: title.to_string(),
@@ -462,6 +484,69 @@ async fn client(bus: &PrivateBus) -> (Mpris, Changes) {
     (mpris, changes)
 }
 
+/// The one player on `bus`, saying `state`, and a client beside it.
+async fn alone(bus: &PrivateBus, state: State) -> (FakePlayer, Mpris, Changes) {
+    let player = FakePlayer::start(bus, "org.mpris.MediaPlayer2.fake", state).await;
+    let (mpris, changes) = client(bus).await;
+    (player, mpris, changes)
+}
+
+/// Two players on `bus`, Alpha paused and Beta playing, and a client that follows Beta, though
+/// Alpha is first by name.
+async fn pair(bus: &PrivateBus) -> (FakePlayer, FakePlayer, Mpris, Changes) {
+    let alpha = FakePlayer::start(
+        bus,
+        "org.mpris.MediaPlayer2.alpha",
+        state("Alpha", "Paused", "One", "A"),
+    )
+    .await;
+    let beta = FakePlayer::start(
+        bus,
+        "org.mpris.MediaPlayer2.beta",
+        state("Beta", "Playing", "Two", "B"),
+    )
+    .await;
+    let (mpris, mut changes) = client(bus).await;
+    until(
+        &mpris,
+        &mut changes,
+        &playing("Beta", Status::Playing, "Two", "B"),
+    )
+    .await;
+    (alpha, beta, mpris, changes)
+}
+
+/// A process id lookup that answers from its `first` try on, and how often it was asked.
+fn pids_from_try(first: usize) -> (Arc<Mutex<usize>>, PidLookup) {
+    let asked = Arc::new(Mutex::new(0usize));
+    let counted = asked.clone();
+    let pids: PidLookup = Arc::new(move |_owner| {
+        let tries = {
+            let mut asked = counted.lock().unwrap();
+            *asked += 1;
+            *asked
+        };
+        Box::pin(async move { (tries >= first).then_some(4242) })
+    });
+    (asked, pids)
+}
+
+/// A bus that takes connections and never says a word: its directory, its address and the
+/// connections it took.
+fn silent_bus(label: &str) -> (TempDir, String, Arc<Mutex<Vec<UnixStream>>>) {
+    let dir = TempDir::short(label);
+    let socket = dir.join("bus");
+    let silent = UnixListener::bind(&socket).expect("the silent bus binds");
+    let accepted = Arc::new(Mutex::new(Vec::new()));
+    let keeping = accepted.clone();
+    std::thread::spawn(move || {
+        while let Ok((stream, _)) = silent.accept() {
+            keeping.lock().unwrap().push(stream);
+        }
+    });
+    (dir, format!("unix:path={}", socket.display()), accepted)
+}
+
 #[tokio::test]
 async fn a_bus_without_a_player_follows_none_and_presses_reach_nothing() {
     let Some(bus) = PrivateBus::start("mpris-empty") else {
@@ -501,7 +586,7 @@ fn a_bus_that_never_answers_is_given_up_on_without_holding_anything_up() {
     // A socket that takes connections and never says a word, as a stuck bus does.
     let dir = TempDir::short("mpris-silent");
     let socket = dir.join("bus");
-    let silent = std::os::unix::net::UnixListener::bind(&socket).expect("the silent bus binds");
+    let silent = UnixListener::bind(&socket).expect("the silent bus binds");
     let live = PrivateBus::start("mpris-silent-live");
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -565,14 +650,8 @@ async fn a_player_already_playing_is_followed_with_what_it_plays() {
     let Some(bus) = PrivateBus::start("mpris-already") else {
         return;
     };
-    let _player = FakePlayer::start(
-        &bus,
-        "org.mpris.MediaPlayer2.fake",
-        state("Fake Player", "Playing", "So What", "Miles Davis"),
-    )
-    .await;
-    let (mpris, mut changes) = client(&bus).await;
-    let want = playing("Fake Player", Status::Playing, "So What", "Miles Davis");
+    let (_player, mpris, mut changes) = alone(&bus, so_what()).await;
+    let want = playing_so_what();
     until(&mpris, &mut changes, &want).await;
 }
 
@@ -581,19 +660,17 @@ async fn a_players_genre_array_is_read_into_now_playing() {
     let Some(bus) = PrivateBus::start("mpris-genre") else {
         return;
     };
-    let _player = FakePlayer::start(
+    let (_player, mpris, mut changes) = alone(
         &bus,
-        "org.mpris.MediaPlayer2.fake",
         State {
             genre: vec!["Jazz".to_string()],
-            ..state("Fake Player", "Playing", "So What", "Miles Davis")
+            ..so_what()
         },
     )
     .await;
-    let (mpris, mut changes) = client(&bus).await;
     let want = Some(NowPlaying {
         genre: vec!["Jazz".to_string()],
-        ..playing("Fake Player", Status::Playing, "So What", "Miles Davis").unwrap()
+        ..playing_so_what().unwrap()
     });
     until(&mpris, &mut changes, &want).await;
     assert_eq!(mpris.now_playing().unwrap().genre, ["Jazz"]);
@@ -628,19 +705,8 @@ async fn a_new_track_and_a_pause_update_what_is_playing() {
     let Some(bus) = PrivateBus::start("mpris-track") else {
         return;
     };
-    let player = FakePlayer::start(
-        &bus,
-        "org.mpris.MediaPlayer2.fake",
-        state("Fake Player", "Playing", "So What", "Miles Davis"),
-    )
-    .await;
-    let (mpris, mut changes) = client(&bus).await;
-    until(
-        &mpris,
-        &mut changes,
-        &playing("Fake Player", Status::Playing, "So What", "Miles Davis"),
-    )
-    .await;
+    let (player, mpris, mut changes) = alone(&bus, so_what()).await;
+    until(&mpris, &mut changes, &playing_so_what()).await;
     player.set_track("Freddie Freeloader", "Miles Davis");
     until(
         &mpris,
@@ -672,26 +738,7 @@ async fn the_playing_player_is_followed_then_the_one_that_played_last() {
     let Some(bus) = PrivateBus::start("mpris-choice") else {
         return;
     };
-    let alpha = FakePlayer::start(
-        &bus,
-        "org.mpris.MediaPlayer2.alpha",
-        state("Alpha", "Paused", "One", "A"),
-    )
-    .await;
-    let beta = FakePlayer::start(
-        &bus,
-        "org.mpris.MediaPlayer2.beta",
-        state("Beta", "Playing", "Two", "B"),
-    )
-    .await;
-    let (mpris, mut changes) = client(&bus).await;
-    // Beta plays and Alpha is paused: Beta, though Alpha is first by name.
-    until(
-        &mpris,
-        &mut changes,
-        &playing("Beta", Status::Playing, "Two", "B"),
-    )
-    .await;
+    let (alpha, beta, mpris, mut changes) = pair(&bus).await;
     // Alpha starts too, after Beta: the one that started last.
     alpha.set_status("Playing");
     until(
@@ -755,25 +802,7 @@ async fn a_press_reaches_the_followed_player_and_no_other() {
     let Some(bus) = PrivateBus::start("mpris-press") else {
         return;
     };
-    let alpha = FakePlayer::start(
-        &bus,
-        "org.mpris.MediaPlayer2.alpha",
-        state("Alpha", "Paused", "One", "A"),
-    )
-    .await;
-    let beta = FakePlayer::start(
-        &bus,
-        "org.mpris.MediaPlayer2.beta",
-        state("Beta", "Playing", "Two", "B"),
-    )
-    .await;
-    let (mpris, mut changes) = client(&bus).await;
-    until(
-        &mpris,
-        &mut changes,
-        &playing("Beta", Status::Playing, "Two", "B"),
-    )
-    .await;
+    let (alpha, beta, mpris, _changes) = pair(&bus).await;
     assert!(alpha.calls().is_empty() && beta.calls().is_empty());
     for button in Button::ALL {
         assert!(mpris.press(button).await, "{button:?}");
@@ -788,25 +817,7 @@ async fn a_status_only_named_as_changed_is_asked_for_again() {
     let Some(bus) = PrivateBus::start("mpris-invalidated") else {
         return;
     };
-    let alpha = FakePlayer::start(
-        &bus,
-        "org.mpris.MediaPlayer2.alpha",
-        state("Alpha", "Paused", "One", "A"),
-    )
-    .await;
-    let _beta = FakePlayer::start(
-        &bus,
-        "org.mpris.MediaPlayer2.beta",
-        state("Beta", "Playing", "Two", "B"),
-    )
-    .await;
-    let (mpris, mut changes) = client(&bus).await;
-    until(
-        &mpris,
-        &mut changes,
-        &playing("Beta", Status::Playing, "Two", "B"),
-    )
-    .await;
+    let (alpha, _beta, mpris, mut changes) = pair(&bus).await;
     // Alpha starts after Beta: once asked, it is the one that started last.
     alpha.invalidate_status("Playing");
     until(
@@ -822,25 +833,7 @@ async fn a_player_that_misses_a_re_ask_keeps_its_answer_and_its_place() {
     let Some(bus) = PrivateBus::start("mpris-missed") else {
         return;
     };
-    let _alpha = FakePlayer::start(
-        &bus,
-        "org.mpris.MediaPlayer2.alpha",
-        state("Alpha", "Paused", "One", "A"),
-    )
-    .await;
-    let beta = FakePlayer::start(
-        &bus,
-        "org.mpris.MediaPlayer2.beta",
-        state("Beta", "Playing", "Two", "B"),
-    )
-    .await;
-    let (mpris, mut changes) = client(&bus).await;
-    until(
-        &mpris,
-        &mut changes,
-        &playing("Beta", Status::Playing, "Two", "B"),
-    )
-    .await;
+    let (_alpha, beta, mpris, mut changes) = pair(&bus).await;
     // Beta stops: it played last, so it is still the one followed.
     beta.set_status("Paused");
     until(
@@ -895,19 +888,8 @@ async fn a_bus_that_goes_away_lets_the_player_go_and_ends_the_changes() {
     let Some(mut bus) = PrivateBus::start("mpris-lost") else {
         return;
     };
-    let _player = FakePlayer::start(
-        &bus,
-        "org.mpris.MediaPlayer2.fake",
-        state("Fake Player", "Playing", "So What", "Miles Davis"),
-    )
-    .await;
-    let (mpris, mut changes) = client(&bus).await;
-    until(
-        &mpris,
-        &mut changes,
-        &playing("Fake Player", Status::Playing, "So What", "Miles Davis"),
-    )
-    .await;
+    let (_player, mpris, mut changes) = alone(&bus, so_what()).await;
+    until(&mpris, &mut changes, &playing_so_what()).await;
     bus.end();
     let ended = tokio::time::timeout(WAIT, async { while changes.next().await.is_some() {} }).await;
     assert!(ended.is_ok(), "the changes did not end");
@@ -920,23 +902,21 @@ async fn the_albums_cover_address_and_length_are_read_with_the_track() {
     let Some(bus) = PrivateBus::start("mpris-album") else {
         return;
     };
-    let _player = FakePlayer::start(
+    let (_player, mpris, mut changes) = alone(
         &bus,
-        "org.mpris.MediaPlayer2.fake",
         State {
             album: "Kind of Blue".to_string(),
             art_url: Some("file:///tmp/cover.jpg".to_string()),
             length: Some(562_000_000),
-            ..state("Fake Player", "Playing", "So What", "Miles Davis")
+            ..so_what()
         },
     )
     .await;
-    let (mpris, mut changes) = client(&bus).await;
     let want = Some(NowPlaying {
         album: "Kind of Blue".to_string(),
         art_url: Some("file:///tmp/cover.jpg".to_string()),
         length_us: Some(562_000_000),
-        ..playing("Fake Player", Status::Playing, "So What", "Miles Davis").unwrap()
+        ..playing_so_what().unwrap()
     });
     until(&mpris, &mut changes, &want).await;
 }
@@ -952,7 +932,7 @@ async fn position_and_rate_are_read_on_follow() {
         State {
             position: Some(30_000_000),
             rate: Some(1.5),
-            ..state("Fake Player", "Playing", "So What", "Miles Davis")
+            ..so_what()
         },
     )
     .await;
@@ -976,14 +956,8 @@ async fn a_player_that_does_not_answer_the_position_has_no_progress() {
     let Some(bus) = PrivateBus::start("mpris-no-progress") else {
         return;
     };
-    let _player = FakePlayer::start(
-        &bus,
-        "org.mpris.MediaPlayer2.fake",
-        state("Fake Player", "Playing", "So What", "Miles Davis"),
-    )
-    .await;
-    let (mpris, mut changes) = client(&bus).await;
-    let want = playing("Fake Player", Status::Playing, "So What", "Miles Davis");
+    let (_player, mpris, mut changes) = alone(&bus, so_what()).await;
+    let want = playing_so_what();
     until(&mpris, &mut changes, &want).await;
     assert_eq!(mpris.now_playing().unwrap().progress, None);
 }
@@ -993,16 +967,14 @@ async fn a_player_without_a_rate_plays_at_the_normal_one() {
     let Some(bus) = PrivateBus::start("mpris-no-rate") else {
         return;
     };
-    let _player = FakePlayer::start(
+    let (_player, mpris, mut changes) = alone(
         &bus,
-        "org.mpris.MediaPlayer2.fake",
         State {
             position: Some(5_000_000),
-            ..state("Fake Player", "Playing", "So What", "Miles Davis")
+            ..so_what()
         },
     )
     .await;
-    let (mpris, mut changes) = client(&bus).await;
     let now = until_matching(&mpris, &mut changes, "a progress", |n| n.progress.is_some()).await;
     let progress = now.progress.unwrap();
     assert_eq!(
@@ -1016,17 +988,7 @@ async fn a_seeked_signal_rereads_the_position() {
     let Some(bus) = PrivateBus::start("mpris-seeked") else {
         return;
     };
-    let player = FakePlayer::start(
-        &bus,
-        "org.mpris.MediaPlayer2.fake",
-        State {
-            position: Some(30_000_000),
-            rate: Some(1.0),
-            ..state("Fake Player", "Playing", "So What", "Miles Davis")
-        },
-    )
-    .await;
-    let (mpris, mut changes) = client(&bus).await;
+    let (player, mpris, mut changes) = alone(&bus, at_thirty_seconds()).await;
     until_matching(&mpris, &mut changes, "a progress", |n| n.progress.is_some()).await;
     player.seek(120_000_000);
     let now = until_matching(&mpris, &mut changes, "the seeked position", |n| {
@@ -1041,17 +1003,7 @@ async fn a_rate_change_rereads_the_progress() {
     let Some(bus) = PrivateBus::start("mpris-rate") else {
         return;
     };
-    let player = FakePlayer::start(
-        &bus,
-        "org.mpris.MediaPlayer2.fake",
-        State {
-            position: Some(30_000_000),
-            rate: Some(1.0),
-            ..state("Fake Player", "Playing", "So What", "Miles Davis")
-        },
-    )
-    .await;
-    let (mpris, mut changes) = client(&bus).await;
+    let (player, mpris, mut changes) = alone(&bus, at_thirty_seconds()).await;
     until_matching(&mpris, &mut changes, "a progress", |n| n.progress.is_some()).await;
     player.set_rate(2.0, 31_000_000);
     let now = until_matching(&mpris, &mut changes, "the new rate", |n| {
@@ -1066,13 +1018,7 @@ async fn the_followed_players_pid_is_known() {
     let Some(bus) = PrivateBus::start("mpris-pid") else {
         return;
     };
-    let _player = FakePlayer::start(
-        &bus,
-        "org.mpris.MediaPlayer2.fake",
-        state("Fake Player", "Playing", "So What", "Miles Davis"),
-    )
-    .await;
-    let (mpris, mut changes) = client(&bus).await;
+    let (_player, mpris, mut changes) = alone(&bus, so_what()).await;
     let now = until_matching(&mpris, &mut changes, "a pid", |n| n.pid.is_some()).await;
     assert_eq!(now.pid, Some(std::process::id()));
 }
@@ -1082,17 +1028,7 @@ async fn a_track_change_resets_progress() {
     let Some(bus) = PrivateBus::start("mpris-reset") else {
         return;
     };
-    let player = FakePlayer::start(
-        &bus,
-        "org.mpris.MediaPlayer2.fake",
-        State {
-            position: Some(30_000_000),
-            rate: Some(1.0),
-            ..state("Fake Player", "Playing", "So What", "Miles Davis")
-        },
-    )
-    .await;
-    let (mpris, mut changes) = client(&bus).await;
+    let (player, mpris, mut changes) = alone(&bus, at_thirty_seconds()).await;
     until_matching(&mpris, &mut changes, "a progress", |n| n.progress.is_some()).await;
     player.set_track("Freddie Freeloader", "Miles Davis");
     let now = until_matching(&mpris, &mut changes, "the new track at its start", |n| {
@@ -1107,17 +1043,7 @@ async fn a_pause_rereads_the_position_where_it_stopped() {
     let Some(bus) = PrivateBus::start("mpris-pause-position") else {
         return;
     };
-    let player = FakePlayer::start(
-        &bus,
-        "org.mpris.MediaPlayer2.fake",
-        State {
-            position: Some(30_000_000),
-            rate: Some(1.0),
-            ..state("Fake Player", "Playing", "So What", "Miles Davis")
-        },
-    )
-    .await;
-    let (mpris, mut changes) = client(&bus).await;
+    let (player, mpris, mut changes) = alone(&bus, at_thirty_seconds()).await;
     until_matching(&mpris, &mut changes, "a progress", |n| n.progress.is_some()).await;
     player.state.lock().unwrap().position = Some(41_000_000);
     player.set_status("Paused");
@@ -1134,17 +1060,7 @@ async fn a_position_that_moves_just_after_the_new_track_is_read_again() {
     let Some(bus) = PrivateBus::start("mpris-late-position") else {
         return;
     };
-    let player = FakePlayer::start(
-        &bus,
-        "org.mpris.MediaPlayer2.fake",
-        State {
-            position: Some(30_000_000),
-            rate: Some(1.0),
-            ..state("Fake Player", "Playing", "So What", "Miles Davis")
-        },
-    )
-    .await;
-    let (mpris, mut changes) = client(&bus).await;
+    let (player, mpris, mut changes) = alone(&bus, at_thirty_seconds()).await;
     until_matching(&mpris, &mut changes, "a progress", |n| n.progress.is_some()).await;
     player.set_track_then_position(
         "Freddie Freeloader",
@@ -1166,22 +1082,8 @@ async fn a_failed_pid_lookup_is_asked_again() {
     let Some(bus) = PrivateBus::start("mpris-pid-retry") else {
         return;
     };
-    let _player = FakePlayer::start(
-        &bus,
-        "org.mpris.MediaPlayer2.fake",
-        state("Fake Player", "Playing", "So What", "Miles Davis"),
-    )
-    .await;
-    let asked = Arc::new(Mutex::new(0usize));
-    let counted = asked.clone();
-    let pids: svolder_host::players::PidLookup = Arc::new(move |_owner| {
-        let tries = {
-            let mut asked = counted.lock().unwrap();
-            *asked += 1;
-            *asked
-        };
-        Box::pin(async move { (tries >= 2).then_some(4242) })
-    });
+    let _player = FakePlayer::start(&bus, "org.mpris.MediaPlayer2.fake", so_what()).await;
+    let (asked, pids) = pids_from_try(2);
     let started = Instant::now();
     let mpris = Mpris::at_with_pids(&bus.address, Some(pids))
         .await
@@ -1204,22 +1106,8 @@ async fn a_failed_pid_lookup_is_asked_again_on_the_next_signal() {
     let Some(bus) = PrivateBus::start("mpris-pid-signal") else {
         return;
     };
-    let player = FakePlayer::start(
-        &bus,
-        "org.mpris.MediaPlayer2.fake",
-        state("Fake Player", "Playing", "So What", "Miles Davis"),
-    )
-    .await;
-    let asked = Arc::new(Mutex::new(0usize));
-    let counted = asked.clone();
-    let pids: svolder_host::players::PidLookup = Arc::new(move |_owner| {
-        let tries = {
-            let mut asked = counted.lock().unwrap();
-            *asked += 1;
-            *asked
-        };
-        Box::pin(async move { (tries >= 2).then_some(4242) })
-    });
+    let player = FakePlayer::start(&bus, "org.mpris.MediaPlayer2.fake", so_what()).await;
+    let (_, pids) = pids_from_try(2);
     let mpris = Mpris::at_with_pids(&bus.address, Some(pids))
         .await
         .expect("the client reaches the private bus");
@@ -1241,17 +1129,7 @@ async fn a_failed_pid_lookup_is_asked_again_on_the_next_signal() {
 /// more thread blocked in libdbus per look.
 #[tokio::test]
 async fn a_look_at_a_bus_that_never_answered_does_not_add_a_blocked_connect() {
-    let dir = TempDir::short("mpris-silent-twice");
-    let socket = dir.join("bus");
-    let silent = std::os::unix::net::UnixListener::bind(&socket).expect("the silent bus binds");
-    let accepted = Arc::new(Mutex::new(Vec::new()));
-    let keeping = accepted.clone();
-    std::thread::spawn(move || {
-        while let Ok((stream, _)) = silent.accept() {
-            keeping.lock().unwrap().push(stream);
-        }
-    });
-    let address = format!("unix:path={}", socket.display());
+    let (_dir, address, accepted) = silent_bus("mpris-silent-twice");
     assert!(Mpris::at(&address).await.is_none());
     let again = Instant::now();
     assert!(Mpris::at(&address).await.is_none());
@@ -1276,17 +1154,7 @@ async fn a_look_says_whether_the_bus_is_absent_or_silent() {
     let missing = Mpris::look("unix:path=/nonexistent/svolder-test-bus").await;
     assert_eq!(missing.err(), Some(NoBus::Absent), "no socket");
 
-    let dir = TempDir::short("mpris-silent-says");
-    let socket = dir.join("bus");
-    let silent = std::os::unix::net::UnixListener::bind(&socket).expect("the silent bus binds");
-    let accepted = Arc::new(Mutex::new(Vec::new()));
-    let keeping = accepted.clone();
-    std::thread::spawn(move || {
-        while let Ok((stream, _)) = silent.accept() {
-            keeping.lock().unwrap().push(stream);
-        }
-    });
-    let address = format!("unix:path={}", socket.display());
+    let (_dir, address, _accepted) = silent_bus("mpris-silent-says");
     assert_eq!(
         Mpris::look(&address).await.err(),
         Some(NoBus::Silent),
@@ -1308,18 +1176,8 @@ async fn a_pid_the_bus_never_gives_is_asked_for_three_times_only() {
     let Some(bus) = PrivateBus::start("mpris-pid-cap") else {
         return;
     };
-    let player = FakePlayer::start(
-        &bus,
-        "org.mpris.MediaPlayer2.fake",
-        state("Fake Player", "Playing", "So What", "Miles Davis"),
-    )
-    .await;
-    let asked = Arc::new(Mutex::new(0usize));
-    let counted = asked.clone();
-    let pids: svolder_host::players::PidLookup = Arc::new(move |_owner| {
-        *counted.lock().unwrap() += 1;
-        Box::pin(async { None })
-    });
+    let player = FakePlayer::start(&bus, "org.mpris.MediaPlayer2.fake", so_what()).await;
+    let (asked, pids) = pids_from_try(usize::MAX);
     let mpris = Mpris::at_with_pids(&bus.address, Some(pids))
         .await
         .expect("the client reaches the private bus");

@@ -14,23 +14,10 @@ Chromium only: headless Firefox delivers touch events but does not pan on them (
 Numbers from the page, no pictures. Usage: python3 tone_touch.py"""
 import json
 import math
-import sys
 import urllib.request
 
 import common
-
-fails = []
-passed = 0
-
-
-def check(name, cond, detail=''):
-    global passed
-    if cond:
-        passed += 1
-        print('ok  ', name)
-    else:
-        fails.append(name)
-        print('FAIL', name, detail)
+from tally import check, done
 
 
 # What the page records: every request it posts, and every touch event's default-prevented state.
@@ -455,5 +442,4 @@ finally:
     b.close()
     dac.stop()
 
-print(f'tone_touch.py: {passed} passed, {len(fails)} failed')
-sys.exit(1 if fails else 0)
+done('tone_touch.py', timed=False)

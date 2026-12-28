@@ -8,11 +8,10 @@ use std::time::Duration;
 
 use svolder_autoeq::test_server::{Reply, Server};
 use svolder_autoeq::{Client, Limits};
-use svolder_ipc::config::{WebConfig, WebGuest};
 use svolder_ipc::{AutoEqOp, Event, Request};
 
 use crate::web::test_support::{
-    Code, FakeDaemon, call, fake_daemon_reaching, open, post, web, web_with,
+    Code, FakeDaemon, call, fake_daemon_reaching, guest_page, json, open, post, read_only_page, web,
 };
 
 const INDEX: &str = "- [Sennheiser HD 650](./oratory1990/over-ear/Sennheiser%20HD%20650) by oratory1990\n\
@@ -54,10 +53,6 @@ async fn daemon_for(server: &Server) -> (FakeDaemon, Cache) {
         fake_daemon_reaching("gungnir2-v2", "dac", client).await,
         cache,
     )
-}
-
-fn json(body: &str) -> serde_json::Value {
-    serde_json::from_str(body).unwrap_or_else(|e| panic!("{body}: {e}"))
 }
 
 #[tokio::test]
@@ -148,23 +143,8 @@ async fn import_and_upload_save_a_preset_and_refuse_a_taken_name() {
 async fn only_a_signed_in_writer_reaches_the_repository() {
     let server = server();
     let (dac, _cache) = daemon_for(&server).await;
-    let token = "a-test-token-0123456789abcdefghijklmn";
-    let guests = web_with(
-        WebConfig {
-            enabled: true,
-            guest: WebGuest::Read,
-            ..WebConfig::default()
-        },
-        Arc::clone(&dac.fleet),
-        Some(token),
-    );
-    let read_only = web(
-        WebConfig {
-            writes: false,
-            ..open()
-        },
-        Arc::clone(&dac.fleet),
-    );
+    let guests = guest_page(Arc::clone(&dac.fleet));
+    let read_only = read_only_page(Arc::clone(&dac.fleet));
     for (path, body) in [
         ("search", r#"{"query":"hd"}"#),
         ("preview", "{}"),

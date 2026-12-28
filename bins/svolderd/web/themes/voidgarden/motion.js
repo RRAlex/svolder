@@ -8,7 +8,7 @@
 // randomness is the seeded hash of (seed, kind, time cell): the flicker of the accents is a
 // function of time, the same at 30 or 144 steps a second.
 //
-//   motionOf(prefs, reduced)       the level in use: the kept one, else Calm under reduced motion
+//   motionOf(prefs)                the level in use: the kept one, else Full (what the system asks for is not read)
 //   paceOf({ motion, silent, playing, coarse })   the least ms between two draws
 //   keepFrame({ sinceMs, frameMs, paceMs, atMost })   whether a frame the screen offers is drawn
 //   createRig({ seed })            `step(dt, input)` -> `{ u, cam }`; `reseed(seed)`; `seed`
@@ -33,11 +33,11 @@ export const IDLE_PACE = 1000 / 30;
  * Full's). */
 const TIME_SCALE = { full: 1, calm: 0.5, still: 0.5 };
 
-/** The level in use: the kept one, else Calm under reduced motion and Full otherwise. */
-export function motionOf(prefs, reduced) {
+/** The level in use: the kept one, else Full, also when the system asks for reduced motion. */
+export function motionOf(prefs) {
   const kept = prefs?.get?.('motion', null);
   if (MOTIONS.includes(kept)) return kept;
-  return reduced ? 'calm' : 'full';
+  return 'full';
 }
 
 /** The least ms between two draws at `motion`; on a `coarse` pointer a silent or paused scene is
@@ -137,8 +137,8 @@ const DOLLY_FOV = 0.16;
 const BUILD_BARS = 4;
 const RELEASE_RATE = 1.8;
 
-/** The tension the VJ's `V` puts on the camera: its build's, scaled by the Motion level (Still and
- * reduced motion none), 0 with no `V`. */
+/** The tension the VJ's `V` puts on the camera: its build's, scaled by the Motion level (Still
+ * none), 0 with no `V`. */
 const buildTension = (vj) => (vj && vj.part === 'build' ? clamp(vj.tension) * clamp(vj.level ?? 1) : 0);
 
 /** The speed factor's floor (an orbit or a crane still drifts forward) and ceiling; the ceiling the
@@ -629,7 +629,7 @@ export function createRig({ seed = 0, force = null } = {}) {
     const { cues: c = {}, motion = 'full', features: f = {}, director: d = null } = input;
     const calm = motion !== 'full';
     // the Motion level the punch, the dolly and the cuts read: the kept one (levelOf, as the lights read it), and the V's own level
-    // (the scene's `levelOf(motion, reduced)`: 0 under reduced motion at any kept level)
+    // (the scene's `levelOf(motion)`)
     level = Math.min(levelOf(motion), Number.isFinite(input.vj?.level) ? input.vj.level : 1);
     const tsT = (c.mute ? 0 : c.pause ? 0.12 : 1) * TIME_SCALE[motion];
     ts += (tsT - ts) * ease(dt, 3);
@@ -787,7 +787,7 @@ export function createRig({ seed = 0, force = null } = {}) {
     const first = shot.sh === null;
     const tube = input.terrain?.tube ?? null;
     const changed = !first && (section !== shot.section || count !== shot.count);
-    // the cuts and the landings are Full's at the full level (reduced motion keeps none under any kept level)
+    // the cuts and the landings are Full's at the full level (level 0 has none)
     const full0 = (input.motion ?? 'full') === 'full' && level >= 1;
     const heard = tempo.heard;
     // the downbeats (a bar's first beat) and the phrase boundaries (a section, or a bar four on) of this step's events
@@ -827,7 +827,7 @@ export function createRig({ seed = 0, force = null } = {}) {
     // inside a tube only the shots that look down it apply: one that does not gives way at once
     const wrong = tube !== null && !first && !force?.shot && !TUBE_SHOTS.includes(shot.sh.name);
     // the roll hit: its barrel turn starts with the hit and the seeded barrel cut stays quiet while it runs
-    // a running conductor sets `part`; a neutral V (vj:off) and level 0 (reduced motion) fly the seeded path
+    // a running conductor sets `part`; a neutral V (vj:off) and level 0 fly the seeded path
     const vjLive = vj !== null && vj.part !== null && full0 && (vj.level ?? 1) > 0;
     const rolling = vj !== null && full0 && (vj.level ?? 1) > 0 && vj.hit?.kind === 'roll';
     if (rolling && !shot.rolling) {

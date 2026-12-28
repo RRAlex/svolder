@@ -417,6 +417,64 @@ fn the_risk_the_cap_and_a_climb_shape_the_knob() {
     assert!(knob.aria.contains(", climbing to −"), "{}", knob.aria);
 }
 
+/// A level on its way, on a device that walks its volume, names where it ends as a climb does, up or
+/// down, and says no word of climbing: nothing here is the daemon's to stop.
+#[test]
+fn a_level_on_its_way_names_where_it_ends() {
+    let p = profile_named("kara");
+    let readings = [read(&p, "volume", "80"), read(&p, "mute", "off")];
+    let info = info("Kara");
+    for to in [60, 90] {
+        let walking = Snapshot {
+            on_way: Some(to),
+            ..shot(&info, &p, &readings)
+        };
+        let knob = screen(&walking).knob.unwrap();
+        assert_eq!((knob.raw, knob.target), (Some(80), Some(to)));
+        let sub = knob.sub.as_deref();
+        assert!(sub.is_some_and(|sub| sub.starts_with("to −")), "{sub:?}");
+        assert!(knob.aria.contains(", on its way to −"), "{}", knob.aria);
+        assert!(!knob.aria.contains("climbing"), "{}", knob.aria);
+        assert!(knob.notes.is_empty(), "{:?}", knob.notes.len());
+    }
+}
+
+/// A volume that is muted says so while it is on its way: that nothing is heard matters more than where
+/// the level goes.
+#[test]
+fn a_muted_level_on_its_way_says_that_it_is_muted() {
+    let p = profile_named("kara");
+    let readings = [read(&p, "volume", "80"), read(&p, "mute", "on")];
+    let info = info("Kara");
+    let walking = Snapshot {
+        on_way: Some(60),
+        ..shot(&info, &p, &readings)
+    };
+    let knob = screen(&walking).knob.unwrap();
+    assert_eq!(knob.sub.as_deref(), Some("muted"));
+    assert!(knob.aria.contains(", on its way to −"), "{}", knob.aria);
+}
+
+/// A climb's target that the level has passed stays on the dial until the climb is over, and is no word
+/// under it.
+#[test]
+fn a_climb_that_was_passed_keeps_its_target() {
+    let p = profile_named("gungnir2-v2");
+    let readings = [read(&p, "volume", "110"), read(&p, "mute", "off")];
+    let info = info("Gungnir 2");
+    let climb = ClimbView {
+        key: "volume".into(),
+        target: 105,
+    };
+    let passed = Snapshot {
+        climb: Some(&climb),
+        ..shot(&info, &p, &readings)
+    };
+    let knob = screen(&passed).knob.unwrap();
+    assert_eq!((knob.target, knob.sub), (Some(105), None));
+    assert!(!knob.aria.contains(" to −"), "{}", knob.aria);
+}
+
 /// The climb's note comes and goes with the climb, so it is a popup, not a line under the dial;
 /// the cap's and the EQ's stay in place; a device with a tone control keeps room for the EQ's.
 #[test]
@@ -993,7 +1051,7 @@ fn the_readings_carry_the_raw_bands_and_the_mode() {
 fn the_step_tables_hold_every_step_with_the_cores_words() {
     let p = profile_named("gungnir2-v2");
     let eq = p.eq.as_ref().unwrap();
-    let json = tone::steps_json(eq);
+    let json = tone::steps(eq).to_string();
     assert!(!json.contains('<'), "{json}");
     let steps: serde_json::Value = serde_json::from_str(&json).expect("JSON");
     let bands = steps["bands"].as_array().unwrap();

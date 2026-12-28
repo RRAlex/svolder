@@ -1,7 +1,7 @@
 /* SPDX-FileCopyrightText: 2026 the svolder authors */
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-// Node harness for the smoke's notes: the agitation measure, the note gate, the
-// placement ranges, the three glyphs against a recording context, the sources' weights.
+// Node harness for the smoke's notes: the agitation measure, the note gate, the settle watch, volume
+// bursts, the placement ranges, the three glyphs against a recording context, the sources' weights.
 // Run: node notes.mjs
 import assert from 'node:assert/strict';
 import {

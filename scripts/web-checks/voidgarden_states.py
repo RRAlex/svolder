@@ -69,7 +69,10 @@ def out_of_reach_shows_the_card(cell):
         check('  with Try now and the seconds to the next try', card and 'Try now' in card['text']
               and re.search(r'next try in \d+ s|trying again now', card['text']), card)
         secs = b.page("document.querySelector('.vg-retry').textContent")
+        b.page("(() => { window.__try = document.getElementById('vg-try'); __try.focus(); })()")
         time.sleep(2.5)
+        check('  Try now keeps the focus while the daemon counts the seconds',
+              b.page("[document.activeElement === __try, __try.isConnected]") == [True, True], b.page('document.activeElement.outerHTML'))
         check('  the seconds count down on the page', b.page("document.querySelector('.vg-retry').textContent") != secs or secs == 'trying again now',
               [secs, b.page("document.querySelector('.vg-retry').textContent")])
         inert = b.page(INERT)

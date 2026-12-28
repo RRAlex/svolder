@@ -18,18 +18,7 @@ const WEB = '../../../bins/svolderd/web/themes/voidgarden/';
 const T = await import(`${WEB}vendor/three.webgpu.js`);
 const S = await import(`${WEB}vendor/three.tsl.js`);
 
-let n = 0;
-let failed = 0;
-const ok = (name, fn) => {
-  try {
-    fn();
-    n++;
-    console.log('ok', name);
-  } catch (e) {
-    failed++;
-    console.log('FAIL', name, '-', String(e.message).split('\n')[0]);
-  }
-};
+const { tried: ok } = cases();
 
 function fakeGpu(tier) {
   const caps = { tier, compute: true, neighbours: tier === 'webgpu', timestamps: false, maxParticles: 40000 };
@@ -641,6 +630,7 @@ ok('the car reads at the default camera: wide and tall enough (about 7 units acr
 });
 
 import { scanModule } from './fixtures/alloc-scan.mjs';
+import { cases, n, failed } from './tally.mjs';
 const FILM_SRC = (await import('node:fs')).readFileSync(new URL(`${WEB}layers/objects/film.js`, import.meta.url), 'utf8');
 
 ok('the film module writes no field of the plan\'s anchor', () => {

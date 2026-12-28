@@ -5,43 +5,10 @@
 //! apply at most, or one live line), refused whole before anything changes, and told apart from
 //! a computer that plays something else.
 
-use super::vs::put_set;
 use super::*;
 use crate::eq::ComputerPart;
 use crate::eq::crossfeed::{CrossfeedSettings, Model};
-use crate::eq::live::OutputSink;
 use crate::eq::loudness::LoudnessSettings;
-use svolder_speakers::Store;
-
-fn sink(name: &str) -> OutputSink {
-    OutputSink {
-        name: name.to_string(),
-        description: None,
-        rate_hz: Some(48_000),
-    }
-}
-
-fn applies(chain: &FakeChain) -> usize {
-    chain
-        .calls()
-        .iter()
-        .filter(|call| matches!(call, ChainCall::Apply(_)))
-        .count()
-}
-
-fn removes(chain: &FakeChain) -> usize {
-    chain
-        .calls()
-        .iter()
-        .filter(|call| **call == ChainCall::Remove)
-        .count()
-}
-
-async fn ticks(control: &mut EqControl, count: u64) {
-    for _ in 0..count {
-        control.tick().await;
-    }
-}
 
 /// A part that plays `filters` at `preamp_db` with every stage off.
 fn eq_part(filters: Vec<SourceFilter>, preamp_db: f64) -> ComputerPart {
@@ -80,7 +47,7 @@ fn loud(on: bool) -> Option<LoudnessSettings> {
 /// A node as a current chain shows it, with the output `a` seen.
 fn rig() -> (EqControl, FakeChain, FakeParams) {
     let (control, chain, params) = setup(Keep::Memory);
-    params.set_output(Some(sink("a")));
+    params.set_output(Some(bare_sink("a")));
     params.with_loudness_ports();
     (control, chain, params)
 }
@@ -95,11 +62,9 @@ fn rig_curve() -> (EqControl, FakeChain, FakeParams) {
 /// A controller with the speakers served: sets `set-a` and `set-b` fetched.
 fn spk_rig() -> (EqControl, FakeChain, FakeParams, Dir) {
     let dir = Dir::new();
-    let store = Arc::new(Store::new(&dir.0.join("speakers")));
-    put_set(&store, "set-a", "Dummy head, A");
-    put_set(&store, "set-b", "Dummy head, B");
+    let store = dir.store(&["a", "b"]);
     let (control, chain, params) = setup(Keep::Memory);
-    params.set_output(Some(sink("a")));
+    params.set_output(Some(bare_sink("a")));
     params.with_speakers_ports(false);
     params.with_loudness_ports();
     (control.with_speakers(store), chain, params, dir)
@@ -113,7 +78,7 @@ async fn a_recall_of_curve_crossfeed_and_loudness_from_off_with_no_chain_is_one_
     part.crossfeed = Some(CrossfeedSettings::default());
     part.loudness = loud(true);
     control.recall(part.clone()).await.unwrap();
-    assert_eq!(applies(&chain), 1, "one apply for every stage");
+    assert_eq!(apply_count(&chain), 1, "one apply for every stage");
     assert_eq!(removes(&chain), 0);
     let view = control.view();
     assert!(view.on);
@@ -134,7 +99,7 @@ async fn a_recall_over_a_running_chain_is_one_live_line_and_no_apply() {
         )
         .await
         .unwrap();
-    assert_eq!(applies(&chain), 1);
+    assert_eq!(apply_count(&chain), 1);
     let sends = params.sent().len();
     let mut part = eq_part(vec![pk(100.0, 2.0, 1.0), pk(4000.0, -3.0, 2.0)], -2.0);
     part.crossfeed_on = true;
@@ -142,7 +107,7 @@ async fn a_recall_over_a_running_chain_is_one_live_line_and_no_apply() {
     part.crossfeed = Some(CrossfeedSettings::for_model(Model::MidSide));
     part.loudness = loud(true);
     let recalled = control.recall(part.clone()).await.unwrap();
-    assert_eq!(applies(&chain), 1, "no apply");
+    assert_eq!(apply_count(&chain), 1, "no apply");
     assert_eq!(removes(&chain), 0);
     assert_eq!(params.sent().len(), sends + 1, "one line");
     assert!(recalled.notes.is_empty(), "{:?}", recalled.notes);
@@ -160,19 +125,19 @@ async fn a_speakers_set_change_is_one_apply_and_the_same_set_is_none() {
     part.speakers_on = true;
     part.speakers = Some("set-a".into());
     control.recall(part.clone()).await.unwrap();
-    assert_eq!(applies(&chain), 1, "the chain is built with the set");
+    assert_eq!(apply_count(&chain), 1, "the chain is built with the set");
     assert!(control.view().speakers.unwrap().on);
 
     let mut next = part.clone();
     next.speakers = Some("set-b".into());
     let recalled = control.recall(next.clone()).await.unwrap();
-    assert_eq!(applies(&chain), 2, "another set is one rebuild");
+    assert_eq!(apply_count(&chain), 2, "another set is one rebuild");
     assert_eq!(recalled.notes.len(), 1, "{:?}", recalled.notes);
     assert!(next.matches(&control.view()));
     assert!(!part.matches(&control.view()));
 
     control.recall(next).await.unwrap();
-    assert_eq!(applies(&chain), 2, "the same set is live");
+    assert_eq!(apply_count(&chain), 2, "the same set is live");
 }
 
 #[tokio::test]
@@ -227,13 +192,8 @@ async fn a_curve_the_chain_cannot_play_refuses_the_part() {
     let part = eq_part(vec![pk(100.0, 2.0, 1.0); 17], 0.0);
     let failure = control.recall(part).await.unwrap_err();
     assert!(failure.what.contains("16"), "{}", failure.what);
-    assert_eq!(applies(&chain), 0);
+    assert_eq!(apply_count(&chain), 0);
     assert!(!control.view().on);
-}
-
-/// A boost that needs about -10 dB of preamp.
-fn hot() -> Correction {
-    correction(vec![pk(100.0, 10.0, 1.0)], 0.0)
 }
 
 #[tokio::test]
@@ -247,7 +207,7 @@ async fn a_part_that_needs_more_preamp_while_a_stream_plays_goes_live_at_the_cap
     let sends = params.sent().len();
     let part = eq_part(vec![pk(100.0, 2.0, 1.0)], 0.0);
     let recalled = control.recall(part.clone()).await.unwrap();
-    assert_eq!(applies(&chain), 1, "no restart under the stream");
+    assert_eq!(apply_count(&chain), 1, "no restart under the stream");
     assert_eq!(recalled.notes, vec![LEVEL_HELD_NOTE.to_string()]);
     for send in &params.sent()[sends..] {
         assert!(preamp_of(send) <= cap + 1e-6, "over the cap");
@@ -261,7 +221,7 @@ async fn a_part_that_needs_more_preamp_while_a_stream_plays_goes_live_at_the_cap
 
     params.set_playing(false);
     ticks(&mut control, IDLE_KEEP + 3 * WATCH_EVERY).await;
-    assert_eq!(applies(&chain), 2, "applied again once idle");
+    assert_eq!(apply_count(&chain), 2, "applied again once idle");
     assert!(control.view().preamp_db > -3.0);
     assert!(part.matches(&control.view()));
 }
@@ -322,10 +282,10 @@ async fn a_part_with_everything_off_removes_the_chain_and_never_leaves_two() {
     on.crossfeed_on = true;
     on.crossfeed = Some(CrossfeedSettings::default());
     control.recall(on).await.unwrap();
-    assert_eq!(applies(&chain), 1);
+    assert_eq!(apply_count(&chain), 1);
     let off = silent_part();
     control.recall(off.clone()).await.unwrap();
-    assert_eq!(applies(&chain), 1, "nothing was applied to remove");
+    assert_eq!(apply_count(&chain), 1, "nothing was applied to remove");
     assert_eq!(removes(&chain), 1, "the chain is gone");
     let view = control.view();
     assert!(!view.on);
@@ -333,7 +293,7 @@ async fn a_part_with_everything_off_removes_the_chain_and_never_leaves_two() {
     assert!(off.matches(&view));
     // Off again with nothing running changes nothing on the chain.
     control.recall(off).await.unwrap();
-    assert_eq!((applies(&chain), removes(&chain)), (1, 1));
+    assert_eq!((apply_count(&chain), removes(&chain)), (1, 1));
 }
 
 #[tokio::test]
@@ -353,7 +313,7 @@ async fn a_part_that_turns_the_eq_off_keeps_the_chain_flat_for_a_stage() {
     let sends = params.sent().len();
     control.recall(part.clone()).await.unwrap();
     assert_eq!(
-        (applies(&chain), removes(&chain)),
+        (apply_count(&chain), removes(&chain)),
         (1, 0),
         "one chain, live"
     );
@@ -436,9 +396,8 @@ async fn a_part_whose_filters_are_not_in_frequency_order_is_on_once_recalled() {
 async fn a_crossfeed_delay_just_above_the_models_own_is_read_at_the_outputs_rate() {
     let (mut control, _chain, params) = rig();
     params.set_output(Some(OutputSink {
-        name: "a".into(),
-        description: None,
         rate_hz: Some(192_000),
+        ..bare_sink("a")
     }));
     let mut settings = CrossfeedSettings::for_model(Model::Bauer);
     settings.delay_ms = Some(0.30);
@@ -491,11 +450,11 @@ async fn a_failed_live_send_falls_back_to_an_apply_with_the_stage_in_the_config(
         )
         .await
         .unwrap();
-    assert_eq!(applies(&chain), 1);
+    assert_eq!(apply_count(&chain), 1);
     params.takes(false);
     control.recall(xf_part(Model::Bauer)).await.unwrap();
     // One apply for the send that did not take (no second one for the stage), the stage in its config.
-    assert_eq!(applies(&chain), 2);
+    assert_eq!(apply_count(&chain), 2);
     assert!(control.view().crossfeed.unwrap().on);
     params.takes(true);
     // Crossfeed off while the config holds the stage: a rebuild, not a live line.
@@ -505,7 +464,7 @@ async fn a_failed_live_send_falls_back_to_an_apply_with_the_stage_in_the_config(
         .await
         .unwrap();
     assert_eq!(
-        applies(&chain),
+        apply_count(&chain),
         3,
         "the config is written without the stage"
     );
@@ -566,17 +525,17 @@ async fn crossfeed_to_the_speakers_and_back_is_one_live_line_each_with_no_apply(
     speakers.speakers_on = true;
     speakers.speakers = Some("set-a".into());
     control.recall(speakers.clone()).await.unwrap();
-    let built = applies(&chain);
+    let built = apply_count(&chain);
     let sends = params.sent().len();
     let crossfeed = xf_part(Model::Bauer);
     control.recall(crossfeed.clone()).await.unwrap();
-    assert_eq!(applies(&chain), built);
+    assert_eq!(apply_count(&chain), built);
     assert_eq!(params.sent().len(), sends + 1, "one line");
     assert!(crossfeed.matches(&control.view()));
     let mut back = speakers.clone();
     back.crossfeed = crossfeed.crossfeed.clone();
     control.recall(back.clone()).await.unwrap();
-    assert_eq!(applies(&chain), built);
+    assert_eq!(apply_count(&chain), built);
     assert_eq!(params.sent().len(), sends + 2, "one line");
     assert!(back.matches(&control.view()));
 }
@@ -617,7 +576,7 @@ async fn a_cheaper_stage_over_a_bigger_boost_is_held_with_the_held_words_and_lif
     let mut flat = xf_part(Model::MidSide);
     flat.filters = vec![pk(1000.0, 0.0, 1.0)];
     control.recall(flat).await.unwrap();
-    assert_eq!(applies(&chain), 1);
+    assert_eq!(apply_count(&chain), 1);
     params.set_playing(true);
     let mut cheaper = CrossfeedSettings::for_model(Model::MidSide);
     cheaper.amount = 0.25;
@@ -626,7 +585,7 @@ async fn a_cheaper_stage_over_a_bigger_boost_is_held_with_the_held_words_and_lif
     part.crossfeed = Some(cheaper);
     let sends = params.sent().len();
     let recalled = control.recall(part.clone()).await.unwrap();
-    assert_eq!(applies(&chain), 1, "no apply under the stream");
+    assert_eq!(apply_count(&chain), 1, "no apply under the stream");
     assert_eq!(recalled.notes, vec![LEVEL_HELD_NOTE.to_string()]);
     assert_eq!(control.view().note.as_deref(), Some(LEVEL_HELD_NOTE));
     assert_eq!(params.sent().len(), sends + 1, "one line");
@@ -637,7 +596,7 @@ async fn a_cheaper_stage_over_a_bigger_boost_is_held_with_the_held_words_and_lif
     params.set_playing(false);
     ticks(&mut control, IDLE_KEEP + 3 * WATCH_EVERY).await;
     assert_eq!(
-        applies(&chain),
+        apply_count(&chain),
         2,
         "applied again once the music has paused"
     );
@@ -655,13 +614,9 @@ fn hooked() -> (EqControl, super::vs::HookChain, FakeParams) {
     let chain = FakeChain::new();
     let hook = super::vs::HookChain::over(chain.clone());
     let params = FakeParams::new();
-    params.set_output(Some(sink("a")));
+    params.set_output(Some(bare_sink("a")));
     params.with_loudness_ports();
-    let mut control = EqControl::new(
-        Arc::new(hook.clone()),
-        Box::new(params.clone()),
-        Keep::Memory,
-    );
+    let mut control = over(&hook, &params, Keep::Memory);
     control.curve_in_conf();
     (control, hook, params)
 }
@@ -728,9 +683,9 @@ async fn a_later_recall_that_needs_no_hold_drops_the_one_before_and_is_lifted_th
     );
     // The pause lifts nothing: there is no hold left to lift.
     params.set_playing(false);
-    let applied = applies(&_chain);
+    let applied = apply_count(&_chain);
     ticks(&mut control, IDLE_KEEP + 3 * WATCH_EVERY).await;
-    assert_eq!(applies(&_chain), applied);
+    assert_eq!(apply_count(&_chain), applied);
 }
 
 #[tokio::test]
@@ -744,7 +699,7 @@ async fn a_lone_crossfeed_change_to_a_cheaper_setting_is_not_held_and_goes_slots
     let mut flat = xf_part(Model::MidSide);
     flat.filters = vec![pk(1000.0, 0.0, 1.0)];
     control.recall(flat).await.unwrap();
-    let applied = applies(&chain);
+    let applied = apply_count(&chain);
     let at_cap = control.view().preamp_db;
     // The same chain, no slot moving: a drag of the amount down.
     control
@@ -767,5 +722,5 @@ async fn a_lone_crossfeed_change_to_a_cheaper_setting_is_not_held_and_goes_slots
         control.view().preamp_db
     );
     ticks(&mut control, IDLE_KEEP + 3 * WATCH_EVERY).await;
-    assert_eq!(applies(&chain), applied, "and nothing is lifted");
+    assert_eq!(apply_count(&chain), applied, "and nothing is lifted");
 }

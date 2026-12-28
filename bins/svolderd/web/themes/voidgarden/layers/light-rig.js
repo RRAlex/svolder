@@ -20,10 +20,10 @@
 //   createLightRig({ seed, force })
 //                             `L` (the live numbers), `T` (the targets), `step(sdt, input)` returns
 //                             the cue it fired or null; `input`: `section`, `events` (the conductor's),
-//                             `loud`, `level` (1 Full, 0.5 Calm, 0 Still or reduced motion), `vj` (the
+//                             `loud`, `level` (1 Full, 0.5 Calm, 0 Still), `vj` (the
 //                             live VJ's state: a build's tension quickens the cues, its fresh-first
 //                             choice picks the action and a `vj-swap` of `light` fires a cue at once)
-//   litSpec(spec, L), sunOf(az, el, L, out), levelOf(motion, reduced)   how the sky and the wire
+//   litSpec(spec, L), sunOf(az, el, L, out), levelOf(motion)   how the sky and the wire
 //                             read `L` (`L.pal` goes to `u.palShift`; tsl/lib.js turns u.colA, u.colB)
 //
 // `L`: `sky` (hue turns added to the sky's colours), `az` and `el` (radians added to the sun's side and
@@ -376,6 +376,5 @@ export function sunOf(az, el, L, out = [0, 0]) {
   return out;
 }
 
-/** The light's level for the Motion level `motion` (full, calm, still): Full 1, Calm 0.5, Still 0;
- * prefers-reduced-motion (`reduced`) turns it off at any level. */
-export const levelOf = (motion, reduced = false) => (reduced || motion === 'still' ? 0 : motion === 'calm' ? 0.5 : 1);
+/** The light's level for the Motion level `motion` (full, calm, still): Full 1, Calm 0.5, Still 0. */
+export const levelOf = (motion) => (motion === 'still' ? 0 : motion === 'calm' ? 0.5 : 1);

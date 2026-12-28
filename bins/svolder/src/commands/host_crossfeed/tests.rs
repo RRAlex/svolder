@@ -6,11 +6,13 @@
 //! table's.
 
 use svolder_host::eq::{CrossfeedView, EqView};
-use svolder_ipc::host::HostView;
 use svolder_ipc::{Config, HostEqOp};
 
 use super::*;
-use crate::test_support::stub_daemon::{StubServer, stub_daemon};
+use crate::commands::host_stage::host_eq;
+use crate::commands::host_stage::test_support::sent;
+use crate::test_support::globals;
+use crate::test_support::stub_daemon::StubServer;
 
 /// A view with two models of invented names, the first the current one, off.
 fn view() -> CrossfeedView {
@@ -63,26 +65,11 @@ fn view() -> CrossfeedView {
 
 /// A daemon that serves the computer EQ with `crossfeed` in it.
 async fn serving(crossfeed: Option<CrossfeedView>) -> StubServer {
-    let daemon = stub_daemon().await;
-    daemon.hosts(HostView {
-        available: true,
-        eq: Some(EqView {
-            crossfeed,
-            ..EqView::default()
-        }),
-        ..HostView::default()
-    });
-    daemon
-}
-
-fn globals(socket: &str) -> Globals<'_> {
-    Globals {
-        transport: "daemon",
-        adapter: None,
-        socket: Some(socket),
-        device: None,
-        verbose: false,
-    }
+    host_stage::test_support::serving(Some(EqView {
+        crossfeed,
+        ..EqView::default()
+    }))
+    .await
 }
 
 /// Run `verb` against `daemon`.
@@ -93,7 +80,7 @@ async fn verb(
 ) -> Result<Answer, Failure> {
     let socket = daemon.socket.display().to_string();
     answer(
-        &globals(&socket),
+        &globals("daemon", Some(&socket)),
         Ok(&Config::default()),
         None,
         false,
@@ -101,13 +88,6 @@ async fn verb(
         command,
     )
     .await
-}
-
-/// The one request a verb sent.
-fn sent(daemon: &StubServer) -> HostEqOp {
-    let mut ops = daemon.host_eq_ops();
-    assert_eq!(ops.len(), 1, "{ops:?}");
-    ops.remove(0)
 }
 
 fn op(
@@ -381,10 +361,7 @@ async fn the_daemons_refusal_comes_back_in_its_words() {
 #[tokio::test]
 async fn no_daemon_refuses_every_verb_and_an_old_daemon_says_so() {
     use HostCrossfeedCommand as C;
-    let direct = Globals {
-        transport: "fake",
-        ..globals("/nonexistent")
-    };
+    let direct = globals("fake", Some("/nonexistent"));
     for command in [
         C::On,
         C::Off,
@@ -505,7 +482,7 @@ async fn an_unreadable_config_fails_a_verb_but_not_show() {
     let daemon = serving(Some(view())).await;
     let socket = daemon.socket.display().to_string();
     let failure = answer(
-        &globals(&socket),
+        &globals("daemon", Some(&socket)),
         Err("config.toml: expected `=`"),
         None,
         false,
@@ -517,9 +494,16 @@ async fn an_unreadable_config_fails_a_verb_but_not_show() {
     assert_eq!(failure.code, 1);
     assert!(failure.what.contains("config.toml"), "{failure}");
     assert!(daemon.host_eq_ops().is_empty());
-    let said = answer(&globals(&socket), Err("bad"), None, false, false, None)
-        .await
-        .expect("shown");
+    let said = answer(
+        &globals("daemon", Some(&socket)),
+        Err("bad"),
+        None,
+        false,
+        false,
+        None,
+    )
+    .await
+    .expect("shown");
     assert_eq!(
         said.out[0],
         "crossfeed: unknown: no daemon is running, so whether it plays now is unknown \
@@ -531,7 +515,7 @@ async fn an_unreadable_config_fails_a_verb_but_not_show() {
 /// it. The saved state's switch is what it reads, and `--json` carries that and the reason.
 #[tokio::test]
 async fn no_daemon_says_the_live_state_is_unknown_and_what_the_state_file_holds() {
-    let direct = globals("/nonexistent/svolder.sock");
+    let direct = globals("daemon", Some("/nonexistent/svolder.sock"));
     let said = answer(&direct, Ok(&Config::default()), None, true, true, None)
         .await
         .expect("shown");
@@ -560,12 +544,7 @@ async fn no_daemon_says_the_live_state_is_unknown_and_what_the_state_file_holds(
 /// says so with the code of an unavailable computer, and `show` reads the saved settings.
 #[tokio::test]
 async fn a_daemon_with_its_host_off_gets_its_own_word_and_exit_6() {
-    let daemon = stub_daemon().await;
-    daemon.hosts(HostView {
-        available: false,
-        eq: None,
-        ..HostView::default()
-    });
+    let daemon = host_stage::test_support::serving(None).await;
     let failure = verb(&daemon, false, Some(HostCrossfeedCommand::On))
         .await
         .unwrap_err();
@@ -594,12 +573,7 @@ async fn a_daemon_that_never_answers_is_told_apart_from_one_with_no_computer_eq(
     });
     assert!(host_eq(&socket).await.is_none(), "no answer in time");
 
-    let answering = stub_daemon().await;
-    answering.hosts(HostView {
-        available: false,
-        eq: None,
-        ..HostView::default()
-    });
+    let answering = host_stage::test_support::serving(None).await;
     assert_eq!(host_eq(&answering.socket).await, Some(None));
 }
 

@@ -9,6 +9,7 @@
 // list and its lamp (lit only when the view says it is settled), a recall's answer and the stream's
 // `scenes` event in either order (the row never goes back), the asks in place, the refusals by
 // reason, a scene deleted elsewhere. Run: node core-scenes.mjs
+import { cases, n } from './tally.mjs';
 process.env.TZ = 'UTC';
 const { default: assert } = await import('node:assert/strict');
 const { page } = await import('./dom.mjs');
@@ -24,14 +25,7 @@ const { createScenesActions, GONE } = await import(
   '../../../bins/svolderd/web/core/scenes-actions.js');
 const draw = await import('../../../bins/svolderd/web/core/popups/scenes/draw.js');
 
-let n = 0;
-const wanted = process.env.WEB_CHECK_CASE ?? '';
-const ok = async (name, fn) => {
-  if (!name.includes(wanted)) return;
-  await fn();
-  n++;
-  console.log('ok', name);
-};
+const { okLater: ok } = cases(process.env.WEB_CHECK_CASE);
 console.warn = () => {};
 
 const text = (html) => html.replace(/<[^>]*>/g, ' ').replaceAll('&#39;', "'").replace(/\s+/g, ' ').trim();
@@ -944,7 +938,6 @@ await ok('a_row_has_one_recall_button_for_a_reader_the_word_button_is_for_the_ey
   }
   r.window.close();
 });
-
 
 await ok('the_daemons_words_start_with_a_capital_whatever_they_came_in', async () => {
   assert.equal(scenes.said('nothing to save: no device is connected'), 'Nothing to save: no device is connected.');

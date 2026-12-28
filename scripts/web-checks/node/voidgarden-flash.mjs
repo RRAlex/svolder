@@ -5,25 +5,19 @@
 // pure and has its own shape (blinders: a pulse a beat; strobe run: 4, then 8, then 16 flashes; ring burst: one lit ring;
 // camera flash: white, then a slow fade; sweep), every body builds its nodes, the pass is made on the first flash hit and warmed
 // before it shows, the camera flash holds its frame only at Full where the budget affords the heavy VJ items, every forced word
-// fires and Still / reduced motion fire none, and nothing in a step allocates. Run: node voidgarden-flash.mjs [part of a case's name].
+// fires and Still fires none, and nothing in a step allocates. Run: node voidgarden-flash.mjs [part of a case's name].
 // `VG_THEME` points the harness at another copy of the theme (the base, to see a case red).
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { songOf } from './fixtures/vj-songs.mjs';
 import { helperBody, allocations, scanModule } from './fixtures/alloc-scan.mjs';
+import { cases, n } from './tally.mjs';
 
 const THEME = process.env.VG_THEME ?? new URL('../../../bins/svolderd/web/themes/voidgarden/', import.meta.url).href;
 const load = (path) => import(`${THEME}${path}`);
 const read = (path) => readFileSync(new URL(`${THEME}${path}`, import.meta.url), 'utf8');
 
-let n = 0;
-const only = process.argv[2];
-const ok = async (name, fn) => {
-  if (only && !name.includes(only)) return;
-  await fn();
-  n++;
-  console.log('ok', name);
-};
+const { okLater: ok } = cases(process.argv[2]);
 
 const state = await load('vj/state.js');
 const hits = await load('tsl/hits.js');
@@ -318,7 +312,7 @@ function session(motionName, force, afford, seconds = 400) {
   const store = new Map();
   const memory = createMemory({ store: { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v) } });
   const feed = createFeed({ memory, force });
-  const level = motionLevel(motionName, false);
+  const level = motionLevel(motionName);
   feed.director.state.seed = 12.34;
   const out = [];
   const song = songOf('edm', { seed: 3, bars: null });
@@ -347,14 +341,13 @@ await ok('the_conductor_sets_the_hold_for_a_camera_flash_at_full_with_the_heavy_
   assert.ok(other.length > 0 && other.every((h) => h.kind === 'blinders' && h.hold === false), 'another hit does not hold');
 });
 
-await ok('every_forced_flash_word_fires_at_full_and_none_fires_at_still_or_reduced_motion', async () => {
+await ok('every_forced_flash_word_fires_at_full_and_none_fires_at_still', async () => {
   const afford = { drift: 1, vjfx: true, wfx: true };
   for (const name of NAMES) {
     assert.deepEqual(debugOf(`?vg-debug=hit:${name}`).unknown, [], `hit:${name} is a word`);
     const full = session('full', { hit: name }, afford, 300);
     assert.ok(full.some((h) => h.kind === name), `hit:${name} fires at Full`);
     assert.equal(session('still', { hit: name }, afford, 300).length, 0, `hit:${name} fires none at Still`);
-    assert.equal(motionLevel('full', true), 0);
     if (name === 'strobe-run') assert.equal(session('calm', { hit: name }, afford, 300).length, 0, 'a strobe run is never shown at Calm');
   }
 });

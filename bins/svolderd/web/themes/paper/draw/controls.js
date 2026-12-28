@@ -8,7 +8,7 @@
 
 import { fractionOf } from '../ruler.js';
 import { WORDS } from '../words.js';
-import { esc } from './esc.js';
+import { esc } from '../../../core/html.js';
 import { word } from './word.js';
 
 export const SCALE_BOX = 1000;

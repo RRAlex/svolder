@@ -282,19 +282,7 @@ fn state() -> HostEqState {
         previous_default: Some("alsa_output.pci-speakers".into()),
         preamp_db: c.preamp_db,
         filters: c.filters,
-        slots: Vec::new(),
-        crossfeed: None,
-        crossfeed_on: false,
-        flat: false,
-        speakers: None,
-        speakers_on: false,
-        speakers_loaded: None,
-        crossfeed_loaded: None,
-        tube: None,
-        tube_on: false,
-        tube_loaded: false,
-        loudness: None,
-        bypass: None,
+        ..HostEqState::blank()
     }
 }
 

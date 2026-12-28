@@ -60,16 +60,12 @@ pub(super) async fn daemon(
     }
 }
 
-/// What a refused call leaves with: an interrupt (Ctrl-C, a closed terminal) cancelled the job and
-/// exits 130 with a line saying so, as the walk does; any other refusal is [`refusal`]'s.
-pub(super) fn refusal_exit(refused: &Refused, others: bool) -> ExitCode {
+/// What a refused import leaves with: an interrupt (Ctrl-C, a closed terminal) cancelled the job
+/// and exits 130 with a line saying so, as the walk does; any other refusal is [`refusal`]'s.
+pub(super) fn refusal_exit(refused: &Refused, others: bool) -> Failure {
     match refused.interrupted {
-        true => {
-            eprintln!();
-            eprintln!("svolder: {}", refused.message);
-            ExitCode::from(130)
-        }
-        false => refusal(refused, others).report(),
+        true => Failure::new(130, refused.message.as_str(), ""),
+        false => refusal(refused, others),
     }
 }
 
@@ -219,33 +215,25 @@ pub async fn eq_search(
     all: bool,
     refresh: bool,
     json: bool,
-) -> Result<ExitCode, String> {
-    let config = match Config::load() {
-        Ok(config) => config,
-        Err(e) => return Ok(config_failure(e).report()),
-    };
+) -> Result<ExitCode, Failure> {
+    let config = Config::load().map_err(config_failure)?;
     let query = query.join(" ");
     if query.trim().is_empty() && !refresh {
         let failure = Failure::of(
             Kind::Usage,
             "give a headphone name to search for".to_string(),
         );
-        return Ok(Failure {
+        return Err(Failure {
             next: "Run `svolder eq search HD 650`, or `svolder eq search --refresh` to fetch the \
                    index again"
                 .into(),
             ..failure
-        }
-        .report());
+        });
     }
-    let socket = match daemon(g, &config, "search AutoEq").await {
-        Ok(socket) => socket,
-        Err(failure) => return Ok(failure.report()),
-    };
-    let found = match autoeq::search(&socket, &query, refresh).await {
-        Ok(found) => found,
-        Err(refused) => return Ok(refusal(&refused, false).report()),
-    };
+    let socket = daemon(g, &config, "search AutoEq").await?;
+    let found = autoeq::search(&socket, &query, refresh)
+        .await
+        .map_err(|refused| refusal(&refused, false))?;
     if let Some(note) = &found.note {
         eprintln!("svolder: {note}");
     }
@@ -258,15 +246,14 @@ pub async fn eq_search(
             );
             return Ok(ExitCode::SUCCESS);
         }
-        return Ok(outcome(true));
+        return outcome(true);
     }
     if found.groups.is_empty() {
         let failure = Failure::of(Kind::Usage, format!("no headphone matches {query:?}"));
-        return Ok(Failure {
+        return Err(Failure {
             next: "Try fewer words; `hd650` finds `HD 650`".into(),
             ..failure
-        }
-        .report());
+        });
     }
     let rows: Vec<(&svolder_ipc::AutoEqMeasurement, usize)> = match all {
         true => found
@@ -291,7 +278,7 @@ pub async fn eq_search(
             });
             println!("{row}");
         }
-        return Ok(outcome(refresh_failed));
+        return outcome(refresh_failed);
     }
     let width = rows
         .iter()
@@ -317,22 +304,19 @@ pub async fn eq_search(
     if all && found.more > 0 {
         println!("… {} more headphones: narrow the search", found.more);
     }
-    Ok(outcome(refresh_failed))
+    outcome(refresh_failed)
 }
 
 /// Success, or the failure of a `--refresh` that fell back on the cached index (the note about
 /// it is already on stderr).
-fn outcome(refresh_failed: bool) -> ExitCode {
+fn outcome(refresh_failed: bool) -> Result<ExitCode, Failure> {
     match refresh_failed {
-        true => Failure {
-            next: "Retry later; the cached index stays in use".into(),
-            ..Failure::of(
-                Kind::Usage,
-                "the AutoEq index could not be refreshed".to_string(),
-            )
-        }
-        .report(),
-        false => ExitCode::SUCCESS,
+        true => Err(Failure::new(
+            Kind::Usage.code(),
+            "the AutoEq index could not be refreshed",
+            "Retry later; the cached index stays in use",
+        )),
+        false => Ok(ExitCode::SUCCESS),
     }
 }
 
@@ -350,20 +334,13 @@ pub async fn eq_import_autoeq(
     measured_by: Option<&str>,
     name: Option<&str>,
     force: bool,
-) -> Result<ExitCode, String> {
+) -> Result<ExitCode, Failure> {
     let path = Config::path();
-    let config = match Config::load_from(&path) {
-        Ok(config) => config,
-        Err(e) => return Ok(config_failure(e).report()),
-    };
-    let socket = match daemon(g, &config, "import from AutoEq").await {
-        Ok(socket) => socket,
-        Err(failure) => return Ok(failure.report()),
-    };
-    let found = match autoeq::search(&socket, headphone, false).await {
-        Ok(found) => found,
-        Err(refused) => return Ok(refusal(&refused, false).report()),
-    };
+    let config = Config::load_from(&path).map_err(config_failure)?;
+    let socket = daemon(g, &config, "import from AutoEq").await?;
+    let found = autoeq::search(&socket, headphone, false)
+        .await
+        .map_err(|refused| refusal(&refused, false))?;
     if let Some(note) = &found.note {
         eprintln!("svolder: {note}");
     }
@@ -371,11 +348,10 @@ pub async fn eq_import_autoeq(
     let group = match groups.as_slice() {
         [] => {
             let failure = Failure::of(Kind::Usage, format!("no headphone matches {headphone:?}"));
-            return Ok(Failure {
+            return Err(Failure {
                 next: "Look for it with `svolder eq search`".into(),
                 ..failure
-            }
-            .report());
+            });
         }
         [only] => only,
         many => {
@@ -387,11 +363,10 @@ pub async fn eq_import_autoeq(
                 what.push_str(&format!("\n  … {} more", many.len() - MAX_LINES));
             }
             let failure = Failure::of(Kind::Usage, what);
-            return Ok(Failure {
+            return Err(Failure {
                 next: "Give the full name of one".into(),
                 ..failure
-            }
-            .report());
+            });
         }
     };
     let measurement = match measured_by {
@@ -418,11 +393,10 @@ pub async fn eq_import_autoeq(
                 sources.join(", ")
             ),
         );
-        return Ok(Failure {
+        return Err(Failure {
             next: "Pick one with `--measured-by`".into(),
             ..failure
-        }
-        .report());
+        });
     };
     let others = group
         .variants
@@ -431,7 +405,7 @@ pub async fn eq_import_autoeq(
     let variant: AutoEqVariant = measurement.variant.clone();
     // Ctrl-C (and a closed terminal) cancels this job on the daemon while it is waited for.
     let signals = crate::wizard::signals::Signals::listen();
-    let saved = match autoeq::import(
+    let saved = autoeq::import(
         &socket,
         variant,
         name.map(str::to_string),
@@ -440,10 +414,13 @@ pub async fn eq_import_autoeq(
         Some(signals.presses()),
     )
     .await
-    {
-        Ok(saved) => saved,
-        Err(refused) => return Ok(refusal_exit(&refused, others)),
-    };
+    .map_err(|refused| {
+        if refused.interrupted {
+            // Past the terminal's `^C`.
+            eprintln!();
+        }
+        refusal_exit(&refused, others)
+    })?;
     super::presets::report_saved(&path, &saved);
     Ok(ExitCode::SUCCESS)
 }

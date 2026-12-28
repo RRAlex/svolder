@@ -6,7 +6,11 @@ reach, operate, shown, state), judged by what the fake daemon holds and what the
 by pixels or positions:
   volume_up_and_down, mute, a_band_change, a_preset_applied, the_device_lost_and_back,
   the_link_state_is_in_words_beside_the_name (the driver's `linkWords()`),
-  a_refused_write (a write the daemon refuses, its words shown), resting_and_waking,
+  a_refused_write (a write the daemon refuses, its words shown),
+  a_refused_write_keeps_the_volume and _the_meters (what is read again after it is another level: the
+  volume and an amp's meters stay on the page and show it),
+  a_held_plus_keeps_pace (a fake Kara, which walks its volume at 300 ms a step: a `+` kept down by the
+  mouse and by Enter ends within 2 steps of the release; Space held is one step), resting_and_waking,
   the_menu_button_is_present_and_t_opens_the_picker_also_after_a_fade,
   theme_query_switches_and_is_kept, and the same pass as a guest (every operate sends no request
   and toasts "Sign in to change this").
@@ -21,21 +25,9 @@ import time
 
 import common
 from voidgarden_base import STILL
+from tally import check, done, poller
 
 browser = sys.argv[1] if len(sys.argv) > 1 else 'chromium'
-fails = []
-passed = 0
-t0 = time.time()
-
-
-def check(name, cond, detail=''):
-    global passed
-    if cond:
-        passed += 1
-        print('ok  ', name)
-    else:
-        fails.append(name)
-        print('FAIL', name, detail)
 
 
 # While iterating on one theme: WEB_CHECK_THEMES=paper limits the pass to the named themes.
@@ -153,6 +145,14 @@ HIDE = """(() => { Object.defineProperty(document, 'hidden', { configurable: tru
     get: () => 'hidden' }); document.dispatchEvent(new Event('visibilitychange')); })()"""
 SHOW = """(() => { delete document.hidden; delete document.visibilityState;
   document.dispatchEvent(new Event('visibilitychange')); })()"""
+# the words of an amp's meters where each theme draws them, one for each meter
+METERS = {'ember': '#part-meters .m-pct', 'paper': '#p-meters [data-meter]',
+          'signal': '#sg-amp-meters [data-meter]', 'nightdrive': '#nd-meters [data-meter]',
+          'voidgarden': '#vg-hud [data-row^="meter:"] .vg-h-v'}
+# a theme's `+`, and whether a pointer kept down on it steps on (Paper's steps on a click alone)
+PLUS = {'ember': ('sv-knob .step[data-step="1"]', True), 'paper': ('#p-volume [data-act="volume-up"]', False),
+        'signal': ('#sg-vup', True), 'nightdrive': ('#nd-dash [data-act="volume-up"]', True),
+        'voidgarden': ('#vg-vup', True)}
 BUTTON = """(() => { const b = document.getElementById('fx-button');
   const box = b.getBoundingClientRect(); const css = getComputedStyle(b);
   const at = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
@@ -163,14 +163,7 @@ BUTTON = """(() => { const b = document.getElementById('fx-button');
       && box.bottom <= innerHeight + 0.5 }; })()"""
 
 
-def poll(read, secs=5.0):
-    """The first truthy answer of `read()` within `secs`, else the last one."""
-    got = read()
-    end = time.time() + secs
-    while not got and time.time() < end:
-        time.sleep(0.1)
-        got = read()
-    return got
+poll = poller(5.0)
 
 
 def scene_ready(b, theme):
@@ -288,29 +281,161 @@ def tone(p):
           p.model()['presets']['status'])
 
 
+def refused_next(p, path, body):
+    """The device goes out of reach and the page, its stream closed, does not hear it: what the page
+    writes next is sent and refused. The words the daemon refuses with, asked by writing `body` to
+    `path` until two answers in a row say the same (the write that meets the cut says its own)."""
+    p.d.drop()
+    status, answer, words = None, {}, None
+    for _ in range(60):
+        before = words
+        status, answer = p.d.post(p.name, path, body)
+        words = answer.get('error') if status == 409 else None
+        if words and words == before:
+            break
+        time.sleep(0.1)
+    check(p.tag('a_refused_write: the daemon refuses the write with words'), words, [status, answer])
+    return words
+
+
 def refused_write(p):
-    """The daemon refuses a write (the device is out of reach and the page, its stream closed, does
-    not know yet): the theme shows the daemon's own words and nothing changes."""
+    """The daemon refuses a write of the volume: the theme shows the daemon's own words and nothing
+    changes. Another hand has moved the volume since the page last heard of it, so the page reads
+    another level than it shows: the volume stays on the page and shows that level."""
     vol = p.model()['volume']
     check(p.tag('a_refused_write: the volume is reached'),
           p.reach({'control': 'volume'}) is True)
-    # the page does not hear that the link went, so the step is sent and refused
     p.b.page('__core.stream.close()')
-    p.d.drop()
-    words = None
-    for _ in range(60):
-        status, body = p.d.post(p.name, 'volume', {'raw': vol['raw'] - 1})
-        if status == 409:
-            words = body['error']
-            break
-        time.sleep(0.1)
-    check(p.tag('a_refused_write: the daemon refuses the write with words'), words, [status, body])
+    p.d.post(p.name, 'volume', {'raw': vol['raw'] - 3})
+    check(p.tag('a_refused_write: another hand lowers the volume and the page does not hear it'),
+          poll(lambda: p.model()['volume']['raw'] == vol['raw'] - 3)
+          and p.b.page('__core.model.device().volume.raw') == vol['raw'],
+          [vol['raw'], p.model()['volume']['raw'], p.b.page('__core.model.device().volume.raw')])
+    words = refused_next(p, 'volume', {'raw': vol['raw'] - 4})
     vol = p.model()['volume']
     p.operate({'control': 'volume'}, {'step': -1})
     got = poll(lambda: words in p.state()['toasts'])
     check(p.tag('a_refused_write: the daemon\'s words are shown'), got, [words, p.state()])
     check(p.tag('a_refused_write: nothing changed'), p.model()['volume']['raw'] == vol['raw'],
           [vol['raw'], p.model()['volume']['raw']])
+    check(p.tag('a_refused_write_keeps_the_volume: the page has read the level the device holds'),
+          poll(lambda: p.b.page('__core.model.device().volume.raw') == vol['raw']),
+          [vol['raw'], p.b.page('__core.model.device().volume.raw')])
+    check(p.tag('a_refused_write_keeps_the_volume: the volume is still on the page and shows it'),
+          p.reach({'control': 'volume'}) is True
+          and poll(lambda: p.shown({'control': 'volume'}) == p.model()['volume']['text']),
+          [p.shown({'control': 'volume'}), p.model()['volume']['text']])
+    if p.theme == 'ember':
+        check(p.tag('a_refused_write_keeps_the_volume: its section #part-volume is still there'),
+              p.b.page("!!document.querySelector('#part-volume sv-knob')") is True)
+        # a reading that has no volume any more, and one that has it again, draw the screen anew
+        there = p.b.page("""(() => { const { model } = __core; const url = model.shown();
+          const volume = model.part('volume'); const knob = () => !!document.querySelector('#part-volume sv-knob');
+          const seen = []; for (const data of [null, volume]) { model.applyPart(url, 'volume', data); seen.push(knob()); }
+          return seen; })()""")
+        check(p.tag('a_refused_write_keeps_the_volume: a volume that goes leaves the page and one that comes back is drawn'),
+              there == [False, True], there)
+
+
+def refused_write_meters(p):
+    """The daemon refuses a write to an amp whose meters have moved since the page last heard of them:
+    every meter stays on the page."""
+    def words():
+        return p.b.page(f"[...document.querySelectorAll({json.dumps(METERS[p.theme])})]"
+                        ".filter((e) => e.checkVisibility()).map((e) => e.textContent)")
+
+    def held():
+        return p.b.page('__core.model.device().meters.meters.map((m) => m.text)')
+    # the amp is out of standby, so its meters read; its own switch stands beside them (Night drive
+    # opens its sheet for it)
+    p.d.post(p.name, 'controls/power', {'value': True})
+    check(p.tag('a_refused_write_keeps_the_meters: the amp\'s switch is reached'),
+          p.reach({'control': 'power_meters'}) is True)
+    check(p.tag('a_refused_write_keeps_the_meters: the amp\'s two meters read'),
+          poll(lambda: len(words()) == 2 and '\u2013' not in words(), 20.0), [words(), held()])
+    p.b.page('__core.stream.close()')
+    before = held()
+    said = refused_next(p, 'controls/power_meters', {'value': True})
+    p.operate({'control': 'power_meters'}, {'on': False})
+    check(p.tag('a_refused_write_keeps_the_meters: the daemon\'s words are shown'),
+          poll(lambda: said in p.state()['toasts']), [said, p.state()])
+    check(p.tag('a_refused_write_keeps_the_meters: the page has read other meters than it showed'),
+          poll(lambda: held() != before), [before, held()])
+    time.sleep(0.3)
+    check(p.tag('a_refused_write_keeps_the_meters: both are still on the page'), len(words()) == 2,
+          [words(), held()])
+
+
+def keep_down(b, what, secs, at=None):
+    """Keep the mouse down at the point `at`, or the key `what` on the element with the focus, for `secs`
+    seconds: a key repeats as the system's does, after 380 ms every 70."""
+    repeats = 0 if what == 'mouse' else int((secs - 0.38) / 0.07)
+    if browser == 'chromium':
+        if what == 'mouse':
+            mouse = {'x': at[0], 'y': at[1], 'button': 'left', 'clickCount': 1}
+            b.send('Input.dispatchMouseEvent', {'type': 'mouseMoved', 'x': at[0], 'y': at[1]})
+            b.send('Input.dispatchMouseEvent', {**mouse, 'type': 'mousePressed', 'buttons': 1})
+            b.sleep(secs)
+            b.send('Input.dispatchMouseEvent', {**mouse, 'type': 'mouseReleased'})
+            return
+        key, code, vk, text = common.KEYS[what]
+        base = {'key': key, 'code': code, 'windowsVirtualKeyCode': vk, 'nativeVirtualKeyCode': vk}
+        down = {**base, 'type': 'keyDown', 'text': text}
+        b.send('Input.dispatchKeyEvent', down)
+        b.sleep(0.38)
+        for _ in range(repeats):
+            b.sleep(0.07)
+            b.send('Input.dispatchKeyEvent', {**down, 'autoRepeat': True})
+        b.send('Input.dispatchKeyEvent', {**base, 'type': 'keyUp'})
+        return
+    pause = lambda ms: {'type': 'pause', 'duration': ms}
+    if what == 'mouse':
+        b._post('/actions', {'actions': [{'type': 'pointer', 'id': 'mouse', 'parameters': {'pointerType': 'mouse'}, 'actions': [
+            {'type': 'pointerMove', 'duration': 0, 'origin': 'viewport', 'x': int(at[0]), 'y': int(at[1])},
+            {'type': 'pointerDown', 'button': 0}, pause(int(secs * 1000)), {'type': 'pointerUp', 'button': 0}]}]})
+        return
+    down = {'type': 'keyDown', 'value': common.WD_KEYS[what]}
+    acts = [down, pause(380)]
+    for _ in range(repeats):
+        acts += [pause(70), down]
+    b._post('/actions', {'actions': [{'type': 'key', 'id': 'kb', 'actions': [*acts, {**down, 'type': 'keyUp'}]}]})
+
+
+def held_plus(p):
+    """A `+` kept down before a device that walks its volume: the volume goes on while it is held and ends
+    within two steps of the release."""
+    selector, steps_on = PLUS[p.theme]
+    level = lambda: p.model()['volume']['raw']
+
+    def stands():
+        """The level once it has not moved for 3 s: the walk may rest for more than a second between
+        two writes."""
+        last, since = level(), time.time()
+        while time.time() - since < 3.0:
+            now = level()
+            if now != last:
+                last, since = now, time.time()
+            time.sleep(0.03)
+        return last
+    p.reach({'control': 'volume'})
+    check(p.tag('a_held_plus_keeps_pace: the page is told how long the device takes for a step'),
+          p.b.page('__core.model.device().volume.walk_step_ms') == 300)
+    for what in (['mouse'] if steps_on else []) + ['Enter']:
+        first = stands()
+        if what == 'mouse':
+            keep_down(p.b, 'mouse', 2.4, common.center(p.b, selector))
+        else:
+            p.b.page(f'(() => {{ document.querySelector({json.dumps(selector)}).focus(); }})()')
+            keep_down(p.b, 'Enter', 2.4)
+        release = level()
+        end = stands()
+        check(p.tag(f'a_held_plus_keeps_pace: it goes on while {what} is held and ends within 2 steps of the release'),
+              release - first >= 3 and 0 <= end - release <= 2, [first, release, end])
+    # Space clicks as it is let go: one step however long it was held
+    first = stands()
+    p.b.page(f'(() => {{ document.querySelector({json.dumps(selector)}).focus(); }})()')
+    keep_down(p.b, ' ', 1.0)
+    check(p.tag('a_held_plus_keeps_pace: Space held is one step'), stands() == first + 1, [first, level()])
 
 
 def resting_and_waking(p):
@@ -527,19 +652,27 @@ def guest_pass(theme):
         daemon.stop()
 
 
-def refused_pass(theme):
-    """A write the daemon refuses."""
+def daemons_pass(theme):
+    """The cases on a daemon of their own: a write it refuses, to a DAC and to an amp, and a `+` kept down
+    before a device that walks its volume."""
     b = make()
-    daemon = common.Daemon('gungnir2-v2')
     try:
-        b.goto(f'{daemon.url}?theme={theme}&effects=off', settle=1.0)
-        b.page(BOOT)
-        scene_ready(b, theme)
-        time.sleep(0.5)
-        refused_write(Pass(b, daemon, theme))
+        for profile, name, env, case in (
+                ('gungnir2-v2', 'Gungnir 2', None, refused_write),
+                ('aegir2', 'Amp', {'SVOLDER_FAKE_SIGNAL': '1'}, refused_write_meters),
+                ('kara', 'Kara', {'SVOLDER_FAKE_WALK_MS': '300', 'SVOLDER_FAKE_DEAF_MS': '200',
+                                  'SVOLDER_FAKE_QUIET_SAME': '1'}, held_plus)):
+            daemon = common.Daemon(profile, name=name, env=env)
+            try:
+                b.goto(f'{daemon.url}?theme={theme}&effects=off', settle=1.0)
+                b.page(BOOT)
+                scene_ready(b, theme)
+                time.sleep(0.5)
+                case(Pass(b, daemon, theme, name))
+            finally:
+                daemon.stop()
     finally:
         b.close()
-        daemon.stop()
 
 
 fleet = None
@@ -586,7 +719,7 @@ try:
         resting_and_waking(Pass(b, fleet, theme))
         check(p.tag('no page error'), errors(b) == [], errors(b)[:3])
         lost_and_back(theme)
-        refused_pass(theme)
+        daemons_pass(theme)
         guest_pass(theme)
         check(p.tag('the pass takes under 5 minutes'), time.time() - began < 300,
               time.time() - began)
@@ -596,5 +729,4 @@ try:
 finally:
     if fleet:
         fleet.stop()
-print(f'contract.py {browser}: {passed} passed, {len(fails)} failed in {time.time() - t0:.0f} s')
-sys.exit(1 if fails else 0)
+done(f'contract.py {browser}')

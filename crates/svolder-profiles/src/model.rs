@@ -39,6 +39,34 @@ pub struct Profile {
     /// The named raw settings the device ships with, when it has any.
     #[cfg_attr(feature = "serde", serde(default))]
     pub builtin_settings: Option<BuiltinSettings>,
+    /// How the device takes what is written to it, where it does not take everything at once.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub pace: Pace,
+}
+
+/// How a device takes what is written to it. The default is one that takes and reports everything
+/// at once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct Pace {
+    /// How long after its last report of a function the device may ignore what is written to it, in
+    /// milliseconds; 0 for one that ignores nothing.
+    pub write_settle_ms: u16,
+    /// How long the volume takes for each step on its way to the one written, reporting each, in
+    /// milliseconds; 0 for a volume that is there at once.
+    pub walk_step_ms: u16,
+    /// Whether the device reports a write of the value it holds already.
+    pub echoes_unchanged: bool,
+}
+
+impl Default for Pace {
+    fn default() -> Self {
+        Pace {
+            write_settle_ms: 0,
+            walk_step_ms: 0,
+            echoes_unchanged: true,
+        }
+    }
 }
 
 /// The default of [`Profile::identify`].
@@ -245,6 +273,42 @@ impl Action {
 }
 
 impl Control {
+    /// A control that says only what every one must: no values, range, unit or conversion, and
+    /// none of the flags a profile gives.
+    pub fn new(
+        id: FunctionId,
+        key: impl Into<String>,
+        label: impl Into<String>,
+        kind: ControlKind,
+        value_type: ValueType,
+    ) -> Control {
+        Control {
+            id,
+            key: key.into(),
+            label: label.into(),
+            kind,
+            value_type,
+            values: Vec::new(),
+            range: None,
+            center: None,
+            unit: None,
+            convert: None,
+            channel: None,
+            floor: None,
+            tick: None,
+            log_scale: None,
+            advice: None,
+            only_while: None,
+            auto_off: false,
+            output_gain: false,
+            mutes_output: false,
+            powers_output: false,
+            asks_on_change: false,
+            key_reading: false,
+            reads: Vec::new(),
+        }
+    }
+
     /// Whether a value of this control reads true. A boolean carries its own bit; an integer on
     /// a boolean control reads true only when it is 1, so 0 and 2 read false.
     pub fn reads_true(&self, raw: &svolder_proto::Value) -> bool {
@@ -426,6 +490,11 @@ impl Profile {
     /// unnamed function) answers with a value of its own.
     pub fn reports_back(&self, id: FunctionId) -> bool {
         self.control_by_id(id).is_some() || self.eq.as_ref().is_some_and(|eq| eq.owns(id))
+    }
+
+    /// Whether a write of the control `id` is one the device takes in its own time ([`Profile::pace`]).
+    pub fn takes_time(&self, id: FunctionId) -> bool {
+        self.pace != Pace::default() && self.control_by_id(id).is_some()
     }
 
     /// The control id a status on `id` is read as: the control at `id` itself, else the control

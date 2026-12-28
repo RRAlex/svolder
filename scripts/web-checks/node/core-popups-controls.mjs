@@ -17,6 +17,7 @@ import { page } from './dom.mjs';
 import { createCore } from '../../../bins/svolderd/web/core/core.js';
 import { computerTargetsOf, targetsOf } from '../../../bins/svolderd/web/core/contract.js';
 import { openAsks } from '../../../bins/svolderd/web/core/inline-ask.js';
+import { ASK_MS, LATE_MS } from '../../../bins/svolderd/web/core/volume-ask.js';
 import {
   IDS, WORDS, deviceSections, pageHtml, sayHtml, sideHtml, volumeWords,
 } from '../../../bins/svolderd/web/core/popups/controls/draw.js';
@@ -594,26 +595,118 @@ await ok('a_step_after_another_hand_moved_the_volume_starts_from_the_reading', a
   r.window.close();
 });
 
+/** Run a case on a clock of its own: `Date.now` stands still but for what `pass(ms)` adds to it. */
+async function onClock(run) {
+  const real = Date.now;
+  let now = real();
+  Date.now = () => now;
+  try {
+    await run((ms) => { now += ms; });
+  } finally {
+    Date.now = real;
+  }
+}
+
+/** The fixture's DAC read at `at` steps from where it is, climbing to `target` steps from there. */
+function readAt(r, at, target = null) {
+  const next = structuredClone(byName.dac.page.device);
+  const { raw } = next.volume;
+  next.volume = { ...next.volume, raw: raw + at, target: target === null ? null : raw + target };
+  r.core.model.setDevice(next.url, next);
+}
+
+/** The volume writes of `r`, in steps from where the fixture's DAC is. */
+const volumeSteps = (r) => r.calls.map(([, to, { from }]) => (
+  { raw: to - byName.dac.page.device.volume.raw, from: from - byName.dac.page.device.volume.raw }));
+
 await ok('a_climbs_reading_heard_late_stands_for_where_it_goes', async () => {
-  const r = rig();
-  await r.open();
+  // up to `LATE_MS` after the answer the reading may be from before it; then it is gone on from
+  for (const [wait, step] of [[0, 7], [LATE_MS - 1, 7], [LATE_MS, 6]]) {
+    await onClock(async (pass) => {
+      const r = rig();
+      await r.open();
+      for (let i = 0; i < 5; i++) await r.tap('[data-act="volume-up"]');
+      // from below any step the page asked
+      readAt(r, -10, 5);
+      await r.tap('[data-act="volume-up"]');
+      assert.deepEqual(volumeSteps(r).at(-1), { raw: 6, from: 5 });
+      // still the climb to 5 up, heard after the answer that moved it on
+      readAt(r, -9, 5);
+      pass(wait);
+      await r.tap('[data-act="volume-up"]');
+      assert.deepEqual(volumeSteps(r).at(-1), { raw: step, from: step - 1 }, `${wait} ms later`);
+      r.window.close();
+    });
+  }
+});
+
+await ok('a_volume_press_is_one_step_however_long_the_page_waits_for_a_reading', async () => {
+  for (const wait of [0, LATE_MS - 1, LATE_MS + 1, ASK_MS - 1, ASK_MS + 1, 10 * ASK_MS]) {
+    await onClock(async (pass) => {
+      const r = rig();
+      await r.open();
+      // presses up alone never ask for more than they add up to
+      for (let made = 1; made <= 4; made++) {
+        await r.tap('[data-act="volume-up"]');
+        const { raw, from } = volumeSteps(r).at(-1);
+        assert.ok(raw - from === 1 && raw <= made, `press ${made}, ${wait} ms apart: ${from} to ${raw}`);
+        pass(wait);
+        if (made === 2) readAt(r, 1);
+      }
+      r.window.close();
+      // after one down whose reading never came the press goes from the level shown, by one step: the
+      // daemon counts it from where the device is
+      const s = rig();
+      await s.open();
+      await s.tap('[data-act="volume-down"]');
+      pass(wait);
+      await s.tap('[data-act="volume-up"]');
+      const from = wait < ASK_MS ? -1 : 0;
+      assert.deepEqual(volumeSteps(s), [{ raw: -1, from: 0 }, { raw: from + 1, from }], `${wait} ms`);
+      s.window.close();
+    });
+  }
+});
+
+await ok('a_plus_kept_down_stops_2_steps_ahead_of_a_device_that_walks', async () => {
   const { device } = byName.dac.page;
-  const raw = device.volume.raw;
-  const read = (at, target) => {
-    const next = structuredClone(device);
-    next.volume = { ...next.volume, raw: raw + at, target: raw + target };
-    r.core.model.setDevice(next.url, next);
-  };
-  for (let i = 0; i < 5; i++) await r.tap('[data-act="volume-up"]');
-  // from below any step the page asked
-  read(-10, 5);
-  await r.tap('[data-act="volume-up"]');
-  assert.equal(r.calls.at(-1)[1], raw + 6);
-  // still the climb to 5 up, heard after the answer that moved it on
-  read(-9, 5);
-  await r.tap('[data-act="volume-up"]');
-  assert.equal(r.calls.at(-1)[1], raw + 7);
-  r.window.close();
+  const { raw } = device.volume;
+  for (const hand of ['pointer', 'enter']) {
+    for (const walks of [true, false]) {
+      const r = rig();
+      r.core.model.setDevice(device.url, {
+        ...device, volume: { ...device.volume, ...(walks ? { walk_step_ms: 300 } : {}) },
+      });
+      await r.open();
+      Object.defineProperty(r.window.document, 'hidden', { value: false, configurable: true });
+      r.core.model.setState('open');
+      if (hand === 'pointer') {
+        const press = new r.window.MouseEvent('pointerdown', { bubbles: true, cancelable: true, button: 0 });
+        Object.defineProperty(press, 'pointerType', { value: 'mouse' });
+        Object.defineProperty(press, 'pointerId', { value: 1 });
+        r.q('[data-act="volume-up"]').dispatchEvent(press);
+        await new Promise((resolve) => { setTimeout(resolve, 900); });
+        r.window.document.dispatchEvent(Object.assign(new r.window.Event('pointerup'), { pointerId: 1 }));
+      } else {
+        for (let i = 0; i < 6; i++) {
+          // a browser clicks the focused button at each keydown of Enter that nothing prevented
+          const down = new r.window.KeyboardEvent('keydown', { key: 'Enter', repeat: i > 0, bubbles: true, cancelable: true });
+          r.q('[data-act="volume-up"]').dispatchEvent(down);
+          assert.equal(down.defaultPrevented, false);
+          await r.tap('[data-act="volume-up"]');
+        }
+      }
+      const asked = volumeSteps(r).map((step) => step.raw);
+      if (walks) assert.deepEqual(asked, [1, 2], hand);
+      else assert.ok(asked.length > 4 && asked.every((step, i) => step === i + 1), `${hand}: ${asked}`);
+      // a tap goes on from there
+      if (walks) {
+        await r.tap('[data-act="volume-up"]');
+        assert.equal(r.calls.at(-1)[1], raw + 3, hand);
+      }
+      r.window.close();
+    }
+  }
 });
 
 await ok('a_slider_step_forgets_the_ask_another_hand_overtook', async () => {

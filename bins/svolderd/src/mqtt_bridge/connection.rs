@@ -66,7 +66,7 @@ impl BridgeTask {
     /// Say `offline` for every device, then have the client say it for the bridge and
     /// disconnect. A write in flight is the device's writer's, which finishes it, a preset's
     /// recall included, and a scene's recall runs on in the daemon.
-    async fn farewell(mut self) {
+    pub(super) async fn farewell(mut self) {
         self.writes.abort_all();
         let base = &self.config.base_topic;
         for (unit, published) in &self.devices {

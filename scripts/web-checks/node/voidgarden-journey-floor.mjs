@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 the svolder authors
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Node harness for the journey camera's ground floor (0.43.0 task 2.9: vj/journey.js clearOf): the floor eases in at
+// Node harness for the journey camera's ground floor (vj/journey.js clearOf): the floor eases in at
 // the start of a journey and out at its end (no one-frame lift or drop of the rig's hard floor), and once the cover
 // is below one half the floor never steps the camera more than 2 units in a 30th of a second, over every journey
 // kind and 20 seed pairs; the camera stays over the floor's clearance line (eased like the floor) all through a
@@ -12,15 +12,9 @@ import { createModules } from '../../../bins/svolderd/web/themes/voidgarden/worl
 import {
   CLEAR, FLOOR_CLEAR, FLOOR_EASE, FLOOR_RATE, FLOOR_SLOPE, JOURNEYS, coverOf, createJourneyCam,
 } from '../../../bins/svolderd/web/themes/voidgarden/vj/journey.js';
+import { cases, n } from './tally.mjs';
 
-let n = 0;
-const only = process.argv[2];
-const ok = (name, fn) => {
-  if (only && !name.includes(only)) return;
-  fn();
-  n++;
-  console.log('ok', name);
-};
+const { ok } = cases(process.argv[2]);
 const mods = createModules();
 
 ok('the_floor_eases_in_at_a_journey_start_and_out_at_its_end', () => {

@@ -328,8 +328,22 @@ pub struct SinkLevel {
 /// times the chain node's while that node feeds the sink, in either route. `None` when `dump`
 /// is not a JSON array, names no sink, or no node in the path reports a channel volume.
 pub fn computer_level(dump: &str) -> Option<SinkLevel> {
-    let objects: Vec<Value> = serde_json::from_str(dump).ok()?;
-    Graph::new(&objects).level()
+    level_in(&serde_json::from_str::<Vec<Value>>(dump).ok()?)
+}
+
+/// [`computer_level`] in the parsed `objects` of a dump.
+pub(crate) fn level_in(objects: &[Value]) -> Option<SinkLevel> {
+    Graph::new(objects).level()
+}
+
+/// The `name` in a metadata entry's `value`: JSON, already parsed by pw-dump, or still a string
+/// of it.
+pub(crate) fn named_in(value: &Value) -> Option<String> {
+    let name = |value: &Value| value["name"].as_str().map(str::to_string);
+    match value {
+        Value::String(text) => name(&serde_json::from_str(text).ok()?),
+        value => name(value),
+    }
 }
 
 /// The sink a route ends in and the computer EQ's nodes round it.
@@ -415,14 +429,7 @@ impl<'a> Graph<'a> {
             .iter()
             .filter(|entry| entry["key"].as_str() == Some("default.audio.sink"))
         {
-            // The value is JSON, already parsed by pw-dump, or still a string of it.
-            let name = match &entry["value"] {
-                Value::String(text) => serde_json::from_str::<Value>(text)
-                    .ok()
-                    .and_then(|value| value["name"].as_str().map(str::to_string)),
-                value => value["name"].as_str().map(str::to_string),
-            };
-            self.default_sink = name;
+            self.default_sink = named_in(&entry["value"]);
         }
     }
 

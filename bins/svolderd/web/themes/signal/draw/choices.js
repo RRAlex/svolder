@@ -6,7 +6,7 @@
 // does. Pure: the model in, markup out.
 
 import { SHELF, WORDS } from '../words.js';
-import { esc } from './esc.js';
+import { esc } from '../../../core/html.js';
 import { button } from './word.js';
 
 /** An id made from a control's key and a suffix: what keeps the focus when the area is drawn

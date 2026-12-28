@@ -1,14 +1,15 @@
 /* SPDX-FileCopyrightText: 2026 the svolder authors */
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-// What the player's hop opens (P4): Now playing grown into the open area, with the transport, and the
+// What the player's hop opens: Now playing grown into the open area, with the transport, and the
 // path in words with its verdict. While the player is chosen the bottom bar is not drawn (live.js).
 // Pure: the model in, markup out; `moveProgress` (draw/playing.js) moves the progress of `#sg-pp`.
 
 import { fraction } from '../../../core/clock.js';
+import { progressOf, progressWords } from '../../../core/track.js';
 import { PLAYER } from '../words.js';
 import { configChip, plain, said, titleOf } from './computer.js';
-import { esc } from './esc.js';
-import { coverMarkup, progressOf, timeWordsOf, transport } from './playing.js';
+import { esc } from '../../../core/html.js';
+import { coverMarkup, transport } from './playing.js';
 import { inertPage } from './word.js';
 
 /** The path as lines: each hop's label and its words, then the verdict in the colour of the path's end-to-end class. */
@@ -35,7 +36,7 @@ export function playerScreen(page, localMs = Date.now()) {
   const inert = inertPage(page);
   const prog = progressOf(host, track, localMs);
   const at = prog ? fraction(prog.elapsed, prog.length) : 0;
-  const time = prog ? timeWordsOf(prog) : '';
+  const time = prog ? progressWords(prog) : '';
   const byline = [track.artist, track.album].filter(Boolean).map(esc).join(' · ');
   const path = host.path ?? page.host?.path ?? null;
   return `<section id="sg-player" class="sg-plain"><div class="sg-ptop">${coverMarkup(track)}<div class="sg-pmain">`

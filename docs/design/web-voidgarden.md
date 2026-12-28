@@ -16,7 +16,7 @@ The code is `bins/svolderd/web/themes/voidgarden/`. The files that matter, by wh
 
 | Files | They own |
 | --- | --- |
-| `voidgarden.js`, `states.js`, `key-table.js` | the mount, the menu's rows and their kept choices, how the page stands, the keys |
+| `voidgarden.js`, `states.js`, `key-table.js` | the mount, the menu's rows and their kept choices, the keys |
 | `scene-wire.js`, `gpu.js`, `tier-probe.js`, `budget.js` | the scene's loop, the renderer, the choice of tier, the frame budget |
 | `features.js`, `cues.js`, `director.js`, `history.js`, `palette.js` | what the scene reads: the features, the cues, the conductor, the 18 s history, the cover's colours |
 | `vj/*.js` | the live VJ over the scene (its post stages are in `tsl/*.js`) ([web-voidgarden-vj.md](web-voidgarden-vj.md)) |
@@ -133,7 +133,7 @@ break waits two bars); the song's pace (seed), a spread per cue and the loudness
 number of bars, so there is no fixed bar clock. The action comes from the seed, the cue's number and the
 loudness, never the same twice in a row. Pure: a cue is made by a `beat` event whose number is a multiple
 of 4, so the same events at any step rate give the same cues and a still (no events) stays at rest.
-Calm halves the swing and slows the move; Still and prefers-reduced-motion turn it off, by the shortest
+Calm halves the swing and slows the move; Still turns it off, by the shortest
 way to neutral (`levelOf`, written to `u.light`). Uniforms only (`env.fogT`, `env.fogK`), nothing
 allocated per step. The palette cue turns the hue of `u.colA` and `u.colB` themselves (`tsl/lib.js`
 `setUniforms`: the cover's pair eased as before, then turned by `u.palShift`, which the sky layer writes from
@@ -329,7 +329,7 @@ seconds (3 by default, 4 on a phone; a hand-set preference). Trouble, a held key
 keyboard focus in the corners and a mouse over them hold it up; the input that wakes it only wakes it
 (on a touch screen; a mouse's move wakes it before the click). The HUD dims with it.
 
-**States** (`states.js`). `data-mood` on the page is `ok`, `unreachable`, `lost`, `wait` or `nocap`;
+**States** (the core's `page-mood.js`). `data-mood` on the page is `ok`, `unreachable`, `lost`, `wait` or `nocap`;
 the scene dulls and is redrawn 500 ms apart while reading again or resting, the dash is inert while out
 of reach or lost, and a quiet line or a card (with `Try now`) says so in words. The press that wakes a
 faded card only wakes it.
@@ -376,7 +376,7 @@ and gives the core's back at unmount).
 
 | Row | Preference | Values |
 | --- | --- | --- |
-| Motion | `motion` | `full`, `calm`, `still` (reduced motion starts on Calm) |
+| Motion | `motion` | `full`, `calm`, `still` (starts on Full; the system's reduced motion is not read) |
 | Audio panel | `panel` | `panel`, `spread`, `off` |
 | Pin features panel | `panel-fades` | on by default |
 | Detail | `detail` | `auto`, `high`, `low` |

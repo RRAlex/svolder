@@ -6,8 +6,7 @@
 //!
 //! [`Host::apply`] writes the chain's config and starts it; [`Host::remove`] stops it and
 //! deletes what apply wrote; [`Host::status`] reads the state file and checks that the chain
-//! runs. Something has
-//! to keep the chain running, and [`Manager`] says what: a systemd user unit when the user
+//! runs. [`Manager`] says what keeps the chain running: a systemd user unit when the user
 //! manager answers, else a detached `pipewire` process with an autostart entry; in a container
 //! the chain is a child of the program that applied it, and ends with it.
 //!
@@ -16,17 +15,15 @@
 //! `svolder/host-eq.conf` in the config directory, the unit `svolder-host-eq.service` or the
 //! autostart entry `autostart/svolder-host-eq.desktop`, the state file `svolder/host-eq.toml`
 //! and, for a process, its pid file in the private runtime directory. A child writes only the
-//! config and the state file. `remove` deletes what
-//! `apply` wrote. PipeWire's own config directories, `filter-chain.service` and every unit
-//! but svolder's own are left alone.
+//! config and the state file. PipeWire's own config directories, `filter-chain.service` and every
+//! unit but svolder's own are left alone.
 //!
 //! The programs it runs are `systemctl` (`SVOLDER_SYSTEMCTL`), `pipewire` (`SVOLDER_PIPEWIRE`),
-//! `wpctl` (`SVOLDER_WPCTL`) and `wireplumber` (`SVOLDER_WIREPLUMBER`, for its version alone),
-//! each looked up the way the environment says.
+//! `wpctl` (`SVOLDER_WPCTL`) and `wireplumber` (`SVOLDER_WIREPLUMBER`, for its version alone).
 //! `SVOLDER_HOST=off` refuses everything that would run one.
 //!
-//! The process manager's plumbing, finding, starting and stopping the chain, is in
-//! [`super::process`]; the verbs of `svolder host eq` are in the `svolder` binary.
+//! Finding, starting and stopping the chain's process is in [`super::process`]; the verbs of
+//! `svolder host eq` are in the `svolder` binary.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -36,11 +33,14 @@ use std::time::Duration;
 use async_trait::async_trait;
 use tokio::process::Command;
 
-use super::crossfeed::{CrossfeedSettings, Stage, stage_worst_over_db, worst_gain_db};
-use super::live::{self, CONFIG_RATE_HZ, SLOTS, SpeakersGraph};
+use super::conf::{checked_request, conf_text, kept_conf};
+use super::crossfeed::CrossfeedSettings;
+use super::failure::{EqFailure, refusal};
+use super::live;
 use super::paths::{EqPaths, absolute, is_executable, on_path};
 use super::points::Points;
 use super::process::{Argv, Held, desktop_program, gone, parse_pid_file, spawn_detached};
+use super::status::Status;
 use super::systemd::UserSystemd;
 use super::tube::{self, TubeConf};
 use super::{
@@ -49,9 +49,8 @@ use super::{
 };
 use crate::locked;
 use crate::route::PwDump;
-use crate::sink::{DEFAULT_SINK, Wpctl, parse_inspect};
-use svolder_profiles::tone::apo::{self, Correction};
-use svolder_profiles::tone::response;
+use crate::sink::{DEFAULT_SINK, Wpctl, named_program, parse_inspect};
+use svolder_profiles::tone::apo::Correction;
 
 /// The systemd unit the chain runs as.
 pub const UNIT: &str = "svolder-host-eq.service";
@@ -151,393 +150,9 @@ pub struct SpeakersConf {
     pub on: bool,
 }
 
-/// What `host eq status` knows: the state file, and whether the chain runs.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Status {
-    /// The state file, `None` when nothing was ever applied or the file cannot be read.
-    pub state: Option<HostEqState>,
-    /// Whether the unit is active or the process alive, `None` when that could not be told.
-    pub running: Option<bool>,
-    /// Why the state file cannot be read, when it cannot.
-    pub unreadable: Option<String>,
-}
-
-impl Status {
-    /// The words that name a mismatch between the state file and what runs, with the command
-    /// that fixes it; `None` when they agree or the answer is not known.
-    pub fn problem(&self) -> Option<String> {
-        let state = self.state.as_ref()?;
-        let (what, unit) = match state.manager {
-            Manager::Systemd => ("the unit", true),
-            Manager::Process | Manager::Child => ("the process", false),
-        };
-        match (state.on, self.running?) {
-            (true, false) => Some(match unit {
-                true => format!(
-                    "{what} is not running: systemctl --user status {}",
-                    UNIT.trim_end_matches(".service")
-                ),
-                false => {
-                    format!("{what} is not running: apply it again with svolder host eq apply")
-                }
-            }),
-            (false, true) => Some(format!("{what} is still running: svolder host eq remove")),
-            _ => None,
-        }
-    }
-
-    /// The status as the text `host eq status` prints, one line or two.
-    pub fn lines(&self) -> Vec<String> {
-        if let Some(why) = &self.unreadable {
-            return vec![
-                format!("host EQ: unknown: {why}"),
-                "delete the file, then apply again".to_string(),
-            ];
-        }
-        let mut lines = Vec::new();
-        match &self.state {
-            None => lines.push("host EQ: off".to_string()),
-            Some(state) if !state.on => {
-                lines.push(format!("host EQ: off (last: {})", state.name));
-            }
-            // The chain runs for crossfeed alone: the EQ in it plays flat.
-            Some(state) if state.flat => {
-                let word = match self.running {
-                    Some(false) => "stopped",
-                    _ => "running",
-                };
-                // Crossfeed off too: a pass-through kept for a stream that plays.
-                let why = match state.crossfeed_on {
-                    true => format!("{word} for crossfeed alone"),
-                    false => format!("kept as a pass-through until idle ({word})"),
-                };
-                lines.push(format!(
-                    "host EQ: off · the chain is {why} · in front of {} · {}",
-                    state.target,
-                    state.manager.word()
-                ));
-            }
-            Some(state) => {
-                let word = match self.running {
-                    Some(false) => "stopped",
-                    _ => "on",
-                };
-                lines.push(format!(
-                    "host EQ: {} · {word} · in front of {} · {}",
-                    state.name,
-                    state.target,
-                    state.manager.word()
-                ));
-            }
-        }
-        lines.extend(self.problem());
-        lines
-    }
-
-    /// The status as the one JSON object `host eq status --json` prints.
-    pub fn json(&self) -> serde_json::Value {
-        if let Some(why) = &self.unreadable {
-            return serde_json::json!({ "on": null, "running": null, "problem": why });
-        }
-        let Some(state) = &self.state else {
-            return serde_json::json!({ "on": false, "running": null });
-        };
-        let filters: Vec<_> = state
-            .filters
-            .iter()
-            .map(|f| serde_json::json!({ "type": f.kind.code(), "f": f.f, "g": f.g, "q": f.q }))
-            .collect();
-        serde_json::json!({
-            "on": state.on,
-            "running": self.running,
-            "name": state.name,
-            "origin": state.origin,
-            "target": state.target,
-            "route": state.route.word(),
-            "manager": state.manager.word(),
-            "previous_default": state.previous_default,
-            "preamp_db": state.preamp_db,
-            "filters": filters,
-            "crossfeed_on": state.crossfeed_on,
-            "flat": state.flat,
-            "problem": self.problem(),
-        })
-    }
-}
-
-/// The preamp a correction is applied with: its stated preamp, or minus its peak when that is
-/// lower. The peak is the highest the filters rise anywhere the chain plays, DC to Nyquist, floored at 0 and
-/// rounded up to 0.1 dB, so the computer EQ never goes above unity.
-pub fn safe_preamp(correction: &Correction) -> f64 {
-    played_preamp(correction, CONFIG_RATE_HZ)
-}
-
-/// [`safe_preamp`] of `correction` as it plays at `rate_hz`: the filters are held to what the
-/// biquads are worked out for (`live::held`) and the peak is read at that rate, so the preamp
-/// is measured on the very curve that comes out of the chain.
-pub fn played_preamp(correction: &Correction, rate_hz: u32) -> f64 {
-    let (sets, centres) = live::played_sets(correction, rate_hz);
-    let peak = played_peak(&sets, &centres, rate_hz);
-    // A peak that is not a number, or has no bound, is a filter that is not a filter:
-    // [`check_playable`] refuses it, and the preamp then is the floor, never below it.
-    let peak = match peak.is_nan() {
-        true => f64::INFINITY,
-        false => peak.max(0.0),
-    };
-    // Rounded up to a tenth of a dB, but a peak within 0.008 dB over a tenth (what
-    // f32 rounding of the coefficients leaves) does not cost the next one.
-    let limit = -((peak * 10.0 - PEAK_TOLERANCE_TENTHS).ceil().max(0.0) / 10.0);
-    correction.preamp_db.min(limit).max(PREAMP_FLOOR_DB) + 0.0
-}
-
-/// What the crossfeed stage `settings` takes off the preamp at `rate_hz`, in dB: its worst gain
-/// ([`worst_gain_db`]) rounded up to 0.1 as the EQ's own preamp is (a gain within 0.008 dB over a
-/// tenth does not cost the next one), never below 0. The config's preamp and the controller's
-/// both subtract this, so what the chain is started with is what the controller sends.
-pub fn stage_cost_db(settings: &CrossfeedSettings, rate_hz: u32) -> f64 {
-    ((worst_gain_db(settings, rate_hz) * 10.0 - STAGE_TOLERANCE_TENTHS)
-        .ceil()
-        .max(0.0))
-        / 10.0
-}
-
-/// The sink rates a stage worked out at one rate may play at later: those of DACs up to 384 kHz,
-/// and 705.6 and 768 kHz. No stage runs above [`STAGE_RATE_MAX_HZ`], but a graph that holds one in
-/// its config is built again with it at whatever rate the sink moves to, and plays it until the
-/// next look turns it off: that moment is paid for too.
-pub(crate) const CONFIG_STAGE_RATES: [u32; 10] = [
-    44_100, 48_000, 88_200, 96_000, 176_400, 192_000, 352_800, 384_000, 705_600, 768_000,
-];
-
-/// The highest sink rate a stage (crossfeed or the virtual speakers) runs at: their headroom is
-/// shown up to it, so above it the stage is turned off with a note, and turning it on there is
-/// refused.
-pub const STAGE_RATE_MAX_HZ: u32 = 384_000;
-
-/// The headroom a chain holds while its config has the tube node, in dB: the stage's gain is at
-/// most this (flat, worst case), so a preamp that pays it keeps the played gain at or under unity
-/// with the stage on or off. 0 for a chain with no node, so the preamp of a user who never loaded
-/// the tube is today's to the bit.
-pub fn tube_reserve_db(loaded: bool) -> f64 {
-    match loaded {
-        true => f64::from(svolder_tube::presets::RESERVE_DB),
-        false => 0.0,
-    }
-}
-
-/// How many answers of [`config_stage_cost_db`] each thread keeps: a drag asks for the same
-/// settings several times an update (the view, the send, the save), the view asks on every tick
-/// for the stage the last line put on the node, and an adopted state asks for up to two stages at
-/// every rate a config may play at. The memo is per thread: a controller that moves between a
-/// runtime's threads fills one on each.
-const STAGE_COSTS_KEPT: usize = 2 * CONFIG_STAGE_RATES.len() + 4;
-
-/// What a stage takes off the preamp, held in a config or sent live: the stage as it was worked
-/// out for `rate_hz` plays at whatever rate the sink runs at later (a config's coefficients do not
-/// follow it, and a line sent before the controller looks again carries the old ones), so this is
-/// the most [`stage_cost_db`]-style cost over every usual rate, the delay's whole samples
-/// included. A stage with no delayed side path (every model but Meier with an added delay) plays
-/// the same at every rate, so its cost is [`stage_cost_db`]'s. The newest answers are kept
-/// ([`STAGE_COSTS_KEPT`]) by the whole settings and the rate, which hold everything
-/// [`fresh_stage_cost_db`] reads.
-pub fn config_stage_cost_db(settings: &CrossfeedSettings, rate_hz: u32) -> f64 {
-    use std::cell::RefCell;
-    thread_local! {
-        static KEPT: RefCell<Vec<(CrossfeedSettings, u32, f64)>> = const { RefCell::new(Vec::new()) };
-    }
-    if let Some(cost) = KEPT.with_borrow(|kept| {
-        kept.iter()
-            .find(|(held, at, _)| *at == rate_hz && held == settings)
-            .map(|(.., cost)| *cost)
-    }) {
-        return cost;
-    }
-    let cost = fresh_stage_cost_db(settings, rate_hz);
-    KEPT.with_borrow_mut(|kept| {
-        if kept.len() >= STAGE_COSTS_KEPT {
-            kept.remove(0);
-        }
-        kept.push((settings.clone(), rate_hz, cost));
-    });
-    cost
-}
-
-/// [`config_stage_cost_db`] worked out, with nothing kept.
-fn fresh_stage_cost_db(settings: &CrossfeedSettings, rate_hz: u32) -> f64 {
-    match Stage::of(settings, rate_hz) {
-        Ok(stage) if stage.delay_s != 0.0 && stage.s != [0.0; 5] => {
-            let rates: Vec<u32> = CONFIG_STAGE_RATES
-                .iter()
-                .copied()
-                .chain([rate_hz])
-                .collect();
-            ((stage_worst_over_db(&stage, &rates) * 10.0 - STAGE_TOLERANCE_TENTHS)
-                .ceil()
-                .max(0.0))
-                / 10.0
-        }
-        _ => stage_cost_db(settings, rate_hz),
-    }
-}
-
-/// How many answers of [`played_peak`] each thread keeps.
-const PEAKS_KEPT: usize = 4;
-
-/// [`response::played_peak_db_of`], remembering the newest few answers: a drag asks for the same
-/// curve several times an update (the check, the view, the send, the save), a tick asks
-/// for a few curves in turn, and one answer costs about a millisecond for sixteen filters.
-fn played_peak(sets: &[[f64; 5]], centres: &[f64], rate_hz: u32) -> f64 {
-    use std::cell::RefCell;
-    thread_local! {
-        static NEWEST: RefCell<Vec<(Vec<u64>, f64)>> = const { RefCell::new(Vec::new()) };
-    }
-    // The count of sets keeps two splits of the same numbers into sets and centres apart.
-    let key: Vec<u64> = [u64::from(rate_hz), sets.len() as u64]
-        .into_iter()
-        .chain(sets.iter().flatten().map(|c| c.to_bits()))
-        .chain(centres.iter().map(|c| c.to_bits()))
-        .collect();
-    if let Some(peak) = NEWEST.with_borrow(|newest| {
-        newest
-            .iter()
-            .find(|(held, _)| *held == key)
-            .map(|(_, peak)| *peak)
-    }) {
-        return peak;
-    }
-    let peak = response::played_peak_db_of(sets, centres, rate_hz);
-    NEWEST.with_borrow_mut(|newest| {
-        if newest.len() >= PEAKS_KEPT {
-            newest.remove(0);
-        }
-        newest.push((key, peak));
-    });
-    peak
-}
-
-/// The peak over a tenth of a dB the preamp's rounding forgives, in tenths of a dB: 0.008 dB.
-/// The preamp is measured on the f32 coefficients that play; the tolerance only keeps a tenth
-/// that the curve passes by a hair from costing the next one.
-const PEAK_TOLERANCE_TENTHS: f64 = 0.08;
-/// The stage's cost forgives only float noise (a worst gain of 1e-15 dB over a tenth): the EQ's
-/// preamp beside it already spends [`PEAK_TOLERANCE_TENTHS`], and the two together must stay
-/// within what a played chain is held to (0.01 dB).
-const STAGE_TOLERANCE_TENTHS: f64 = 1e-4;
-/// The deepest preamp the computer EQ plays, in dB: a curve that needs less is silence with a
-/// resonance on top. A policy floor, the same as a typed biquad's own gain minimum.
-const PREAMP_FLOOR_DB: f64 = -120.0;
-/// The largest a coefficient can be: PipeWire clamps a `bq_raw`'s coefficient ports to this,
-/// either way, so a filter past it would play as another filter.
-const COEFFICIENT_LIMIT: f64 = 10.0;
-/// The margin of the f32 stability test: the second Jury condition, `1 + a2 - |a1|`, must stay
-/// above it, so the filter is stable in the coefficients as the chain runs them. It guards
-/// stability and nothing about fidelity or noise: every hand-range point at every rate up to
-/// 192 kHz passes.
-const STABLE_MARGIN: f64 = 1e-7;
-
-/// Whether `correction` can be played at `rate_hz` as it stands, `Ok` when it can: every filter
-/// is finite and strictly stable in the f32 coefficients the chain runs, and the curve needs a
-/// preamp within the floor. The refusal says which and what to do; nothing has changed when it is
-/// asked for.
-pub fn check_playable(correction: &Correction, rate_hz: u32) -> Result<(), EqFailure> {
-    let (sets, centres) = live::played_sets(correction, rate_hz);
-    for (index, set) in sets.iter().enumerate() {
-        if set.iter().any(|c| !c.is_finite()) {
-            return Err(trouble(
-                format!(
-                    "point {} cannot be worked out at {rate_hz} Hz: its frequency is too low for its shape at this rate",
-                    index + 1
-                ),
-                "Raise its frequency, lower its Q or its gain, or use a lower sample rate",
-            ));
-        }
-        if set.iter().any(|c| c.abs() > COEFFICIENT_LIMIT) {
-            return Err(trouble(
-                format!(
-                    "point {} boosts more than the computer EQ's chain can hold at {rate_hz} Hz",
-                    index + 1
-                ),
-                "Lower its gain",
-            ));
-        }
-        let [b0, b1, b2, a1, a2] = *set;
-        // A filter whose numerator is its denominator (0 dB) is the identity whatever its
-        // poles: it is never refused, so a point can always be flattened and removed.
-        if b0 == 1.0 && b1 == a1 && b2 == a2 {
-            continue;
-        }
-        let stable = a2.abs() < 1.0 - STABLE_MARGIN && a1.abs() < 1.0 + a2 - STABLE_MARGIN;
-        if !stable {
-            return Err(trouble(
-                format!(
-                    "point {} would not be stable at {rate_hz} Hz: its frequency is too low for its shape at this rate",
-                    index + 1
-                ),
-                "Raise its frequency, lower its Q or its gain, or use a lower sample rate",
-            ));
-        }
-    }
-    let peak = played_peak(&sets, &centres, rate_hz);
-    if !peak.is_finite() || peak > -PREAMP_FLOOR_DB {
-        return Err(trouble(
-            match peak.is_finite() {
-                true => format!(
-                    "this curve peaks {peak:.0} dB above unity; the computer EQ plays curves up to {} dB",
-                    -PREAMP_FLOOR_DB
-                ),
-                false => format!(
-                    "this curve peaks without bound; the computer EQ plays curves up to {} dB",
-                    -PREAMP_FLOOR_DB
-                ),
-            },
-            "Lower the gains or the Q of the sharpest filters",
-        ));
-    }
-    Ok(())
-}
-
-/// The sentence that says an apply lowered the stated preamp, `None` when it did not.
-pub fn lowered_note(stated: f64, applied: f64) -> Option<String> {
-    (applied < stated - 1e-9).then(|| {
-        format!(
-            "preamp lowered from {stated:.1} dB to {applied:.1} dB so the correction never clips"
-        )
-    })
-}
-
-/// Something the computer EQ could not do, in its own words and with the step that follows.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EqFailure {
-    /// What happened, without a program's name in front of it.
-    pub what: String,
-    /// The one step that follows.
-    pub next: String,
-}
-
-impl std::fmt::Display for EqFailure {
-    /// What happened and then what to do, as one line: `what. next`. A `what` that already
-    /// ends a sentence (`.`, `?` or `!`) gains no full stop.
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self.what.ends_with(['.', '?', '!']) {
-            true => write!(f, "{} {}", self.what, self.next),
-            false => write!(f, "{}. {}", self.what, self.next),
-        }
-    }
-}
-
-impl std::error::Error for EqFailure {}
-
-/// An [`EqFailure`] in the words given.
-fn trouble(what: impl Into<String>, next: impl Into<String>) -> EqFailure {
-    EqFailure {
-        what: what.into(),
-        next: next.into(),
-    }
-}
-
 /// A file this verb needed to write and could not.
 fn cannot_write(path: &Path, e: impl std::fmt::Display) -> EqFailure {
-    trouble(
+    refusal(
         format!("{}: {e}", path.display()),
         "Check that the directory can be written to",
     )
@@ -549,7 +164,7 @@ fn cannot_write(path: &Path, e: impl std::fmt::Display) -> EqFailure {
 fn plain(path: &Path) -> Result<&str, EqFailure> {
     match path.to_str() {
         Some(text) if !text.chars().any(char::is_control) => Ok(text),
-        _ => Err(trouble(
+        _ => Err(refusal(
             format!(
                 "the path {} has a character the computer EQ's files cannot carry",
                 path.display()
@@ -641,12 +256,8 @@ impl Host {
         Host {
             off: crate::host_unreached(),
             container,
-            wpctl: std::env::var_os(crate::sink::WPCTL_ENV)
-                .filter(|named| !named.is_empty())
-                .unwrap_or_else(|| "wpctl".into()),
-            wireplumber: std::env::var_os(WIREPLUMBER_ENV)
-                .filter(|named| !named.is_empty())
-                .unwrap_or_else(|| "wireplumber".into()),
+            wpctl: named_program(crate::sink::WPCTL_ENV, "wpctl"),
+            wireplumber: named_program(WIREPLUMBER_ENV, "wireplumber"),
             pipewire: find_pipewire(),
             ctl: UserSystemd::from_env(),
             forced,
@@ -678,13 +289,13 @@ impl Host {
             } else {
                 "off"
             };
-            return Some(trouble(
+            return Some(refusal(
                 format!("host EQ is off: SVOLDER_HOST={word}"),
                 "Unset SVOLDER_HOST to use the computer EQ",
             ));
         }
         if self.pipewire.is_none() {
-            return Some(trouble(
+            return Some(refusal(
                 "PipeWire is not installed: no `pipewire` program was found",
                 "Install PipeWire, or name the program in SVOLDER_PIPEWIRE",
             ));
@@ -712,7 +323,7 @@ impl Host {
     /// the three is refused.
     async fn manager(&self) -> Result<Manager, EqFailure> {
         if let Some(word) = &self.bad_manager {
-            return Err(trouble(
+            return Err(refusal(
                 format!("{MANAGER_ENV}={word:?} names no manager"),
                 "Use `systemd`, `process` or `child`",
             ));
@@ -746,7 +357,7 @@ impl Host {
     /// already on. Returns the state it saved.
     ///
     /// The preamp saved and written is the stated one or minus the correction's peak,
-    /// whichever is lower ([`safe_preamp`]). The correction, the paths and the sink are
+    /// whichever is lower ([`super::safe_preamp`]). The correction, the paths and the sink are
     /// checked, every directory it deletes a file from or keeps the pid in is tried, and the
     /// config and the unit or autostart entry are written beside their places ([`Staged`]),
     /// before anything is stopped, so a request that cannot be served, or whose files cannot be
@@ -766,7 +377,7 @@ impl Host {
             return Err(failure);
         }
         let manager = self.manager().await?;
-        let held = checked_request(&mut request, manager)?;
+        let held = checked_request(&mut request)?;
         let pipewire = self.pipewire.clone().expect("unavailable() checked it");
         plain(&pipewire)?;
         plain(&self.conf)?;
@@ -804,52 +415,15 @@ impl Host {
                 }
             }
         }
-        let mut state = HostEqState {
-            on: true,
-            name: request.name.clone(),
-            origin: request.origin.clone(),
+        let mut state = HostEqState::applied(
+            previous.as_ref(),
+            &request,
+            &held,
             target,
             route,
             manager,
             previous_default,
-            preamp_db: request.correction.preamp_db,
-            filters: held.filters.clone(),
-            slots: held.slots.clone(),
-            // The crossfeed's settings stay across an apply; the chain it starts has the stage
-            // off unless the request holds it in the config.
-            crossfeed: request
-                .crossfeed
-                .clone()
-                .or_else(|| previous.as_ref().and_then(|s| s.crossfeed.clone())),
-            crossfeed_on: request.crossfeed.is_some(),
-            crossfeed_loaded: request.crossfeed.clone(),
-            flat: request.flat,
-            // The chosen set stays across an apply; a config that holds the convolvers is one a
-            // start loads the WAV from, which `speakers_on` tells the next owner to turn off.
-            speakers: request
-                .speakers
-                .as_ref()
-                .map(|speakers| speakers.id.clone())
-                .or_else(|| previous.as_ref().and_then(|s| s.speakers.clone())),
-            speakers_on: request.speakers.is_some(),
-            speakers_loaded: request
-                .speakers
-                .as_ref()
-                .map(|speakers| speakers.id.clone()),
-            // The loudness's settings stay across an apply.
-            loudness: previous.as_ref().and_then(|s| s.loudness),
-            // The tube's settings stay; a chain starts with the node off, and holds it only
-            // when the request has it and the plugin was written.
-            tube: request
-                .tube
-                .as_ref()
-                .map(|conf| conf.settings)
-                .or_else(|| previous.as_ref().and_then(|s| s.tube)),
-            tube_on: false,
-            tube_loaded: request.tube.is_some(),
-            // The bypass's held set stays too: a start over it drops it when a stage is on.
-            bypass: previous.as_ref().and_then(|s| s.bypass),
-        };
+        );
         // The process manager keeps its pid in the runtime directory, so one that has none is
         // refused here, before anything changes.
         if manager == Manager::Process && self.pid_file.is_none() {
@@ -1025,7 +599,7 @@ impl Host {
             crate::sink::output_within(&self.wireplumber, &["--version"], crate::sink::TIMEOUT)
                 .await
                 .ok_or_else(|| {
-                    trouble(
+                    refusal(
                         format!(
                             "`{} --version` did not answer: WirePlumber is needed",
                             self.wireplumber.to_string_lossy()
@@ -1036,7 +610,7 @@ impl Host {
         wireplumber_version(&banner)
             .map(Route::for_wireplumber)
             .ok_or_else(|| {
-                trouble(
+                refusal(
                     "wireplumber does not say which libwireplumber it is linked with",
                     "Update WirePlumber",
                 )
@@ -1057,14 +631,14 @@ impl Host {
             Some(sink) => resolve_sink(wpctl, sink).await?,
             None => match default {
                 Some(name) if name == NODE_NAME => previous.map(|s| s.target.clone()).ok_or_else(|| {
-                    trouble(
+                    refusal(
                         "the computer EQ is the default output and there is no sink to put it in front of",
                         "Name the sink with --sink",
                     )
                 })?,
                 Some(name) => name.to_string(),
                 None => {
-                    return Err(trouble(
+                    return Err(refusal(
                         "there is no default output to put the EQ in front of",
                         "Name the sink with --sink; `wpctl status` lists them",
                     ));
@@ -1072,7 +646,7 @@ impl Host {
             },
         };
         match name == NODE_NAME || name.starts_with(&format!("{NODE_NAME}.")) {
-            true => Err(trouble(
+            true => Err(refusal(
                 "the sink is the computer EQ itself",
                 "Name the sink the EQ goes in front of with --sink",
             )),
@@ -1110,7 +684,7 @@ impl Host {
                 .wait_for_sink(NODE_NAME, SINK_WAIT, POLL)
                 .await
                 .ok_or_else(|| {
-                    trouble(
+                    refusal(
                         format!("the sink {NODE_NAME} did not appear"),
                         "Check that PipeWire and WirePlumber are running",
                     )
@@ -1119,7 +693,7 @@ impl Host {
                 .run(&["set-default", &id.to_string()])
                 .await
                 .ok_or_else(|| {
-                    trouble(
+                    refusal(
                         format!("wpctl could not make {NODE_NAME} the default output"),
                         format!("Run `wpctl set-default {id}`"),
                     )
@@ -1144,7 +718,7 @@ impl Host {
             self.ctl
                 .systemctl(&args)
                 .await
-                .map_err(|why| trouble(why, &next))?;
+                .map_err(|why| refusal(why, &next))?;
         }
         // A unit that fails at once is said, rather than left for `status` to find.
         for _ in 0..15 {
@@ -1154,7 +728,7 @@ impl Host {
             }
         }
         match self.unit_active().await {
-            Some(false) => Err(trouble(format!("{UNIT} did not start"), next)),
+            Some(false) => Err(refusal(format!("{UNIT} did not start"), next)),
             _ => Ok(()),
         }
     }
@@ -1171,7 +745,7 @@ impl Host {
         unit: Option<&UnitFacts>,
     ) -> Result<(), EqFailure> {
         let fail = |why: &str| {
-            trouble(
+            refusal(
                 format!("the chain did not come up with the tube stage: {why}"),
                 "Check the plugin file; the computer EQ can play without the tube stage",
             )
@@ -1273,7 +847,7 @@ impl Host {
         staged.commit().map_err(|e| cannot_write(&desktop, e))?;
         let argv = self.argv(pipewire);
         let held = spawn_detached(pipewire, &self.conf).map_err(|e| {
-            trouble(
+            refusal(
                 format!("{}: {e}", pipewire.display()),
                 "Check that PipeWire is installed",
             )
@@ -1287,7 +861,7 @@ impl Host {
         tokio::time::sleep(START_WATCH).await;
         match argv.runs(held.pid()) {
             true => Ok(()),
-            false => Err(trouble(
+            false => Err(refusal(
                 "pipewire exited right after it started",
                 format!("Run `{} -c {}` to see why", argv.program(), argv.conf()),
             )),
@@ -1316,14 +890,14 @@ impl Host {
             });
         }
         let mut child = command.spawn().map_err(|e| {
-            trouble(
+            refusal(
                 format!("{}: {e}", pipewire.display()),
                 "Check that PipeWire is installed",
             )
         })?;
         tokio::time::sleep(START_WATCH).await;
         if let Ok(Some(_)) | Err(_) = child.try_wait() {
-            return Err(trouble(
+            return Err(refusal(
                 "pipewire exited right after it started",
                 format!(
                     "Run `{} -c {}` to see why",
@@ -1382,7 +956,7 @@ impl Host {
             .as_deref()
             .is_some_and(|text| !text.contains("LoadState=not-found"));
         if loaded.is_none() && file {
-            return Err(trouble(
+            return Err(refusal(
                 "systemctl did not answer, so the unit could not be stopped",
                 "Run `systemctl --user disable --now svolder-host-eq`",
             ));
@@ -1392,7 +966,7 @@ impl Host {
                 if let Err(why) = self.ctl.systemctl(&[verb, UNIT]).await
                     && !is_absent(&why)
                 {
-                    return Err(trouble(
+                    return Err(refusal(
                         why,
                         "Run `systemctl --user status svolder-host-eq`",
                     ));
@@ -1534,7 +1108,7 @@ impl Host {
             return Err(self.unavailable().expect("host audio is off"));
         }
         let state = HostEqState::load(&self.state).map_err(|e| {
-            trouble(
+            refusal(
                 e,
                 "Delete the file, then run `svolder host eq remove` again",
             )
@@ -1550,16 +1124,7 @@ impl Host {
         // No chain loads the plugin any more.
         tube::sweep(&self.plugins, None);
         if let Some(mut state) = state {
-            // With no chain there is no stage, no convolver and no flat EQ: the settings and the
-            // chosen set stay.
-            state.on = false;
-            state.crossfeed_on = false;
-            state.flat = false;
-            state.speakers_on = false;
-            state.speakers_loaded = None;
-            state.crossfeed_loaded = None;
-            state.tube_on = false;
-            state.tube_loaded = false;
+            state.lose_chain();
             state
                 .save(&self.state)
                 .map_err(|e| cannot_write(&self.state, e))?;
@@ -1700,191 +1265,6 @@ impl Chain for Host {
     }
 }
 
-/// The pure prefix of an apply: the request's preamp, filters and rate are checked, and its preamp
-/// is set to the one the filters need at its rate, so nothing is ever applied above unity. Returns
-/// the points the request holds. Every path that applies (`Host::apply`, the lab's model of it)
-/// goes through here.
-///
-/// The stated preamp is bounded where it is read (a file, the configuration); the one saved may
-/// be lower than -30 dB for a correction that peaks high, and is applied again as it stands. Here
-/// the filters are checked, and a preamp that is not a number or boosts beyond +30 dB is refused.
-pub(crate) fn checked_request(
-    request: &mut ApplyRequest,
-    manager: Manager,
-) -> Result<Points, EqFailure> {
-    let stated = request.correction.preamp_db;
-    if !stated.is_finite() || stated > 30.0 {
-        return Err(trouble(
-            format!("the correction cannot be applied: Preamp {stated} dB is not within +30 dB"),
-            "Fix the preamp",
-        ));
-    }
-    let held = Points::from_state(&HostEqState {
-        on: true,
-        name: String::new(),
-        origin: None,
-        target: String::new(),
-        route: Route::Smart,
-        manager,
-        previous_default: None,
-        preamp_db: 0.0,
-        filters: request.correction.filters.clone(),
-        slots: request.slots.clone(),
-        crossfeed: None,
-        crossfeed_on: false,
-        flat: false,
-        speakers: None,
-        speakers_on: false,
-        speakers_loaded: None,
-        crossfeed_loaded: None,
-        tube: None,
-        tube_on: false,
-        tube_loaded: false,
-        loudness: None,
-        bypass: None,
-    });
-    if let Some(why) = request
-        .tube
-        .as_ref()
-        .and_then(|conf| conf.settings.problem())
-    {
-        return Err(trouble(
-            format!("the tube stage cannot be applied: {why}"),
-            "Set the value inside its range",
-        ));
-    }
-    if request.correction.filters.len() > SLOTS {
-        return Err(trouble(
-            format!(
-                "{} filters; the computer EQ holds {SLOTS}",
-                request.correction.filters.len()
-            ),
-            "Use a curve of 16 filters or fewer",
-        ));
-    }
-    let mut shape = request.correction.clone();
-    shape.preamp_db = 0.0;
-    apo::validate(&shape).map_err(|e| {
-        trouble(
-            format!("the correction cannot be applied: {e}"),
-            "Fix the band or the filter it names",
-        )
-    })?;
-    // A flat request plays none of its points: they are kept, and are not checked.
-    let playable = match check_playable(
-        &request.correction,
-        request.rate_hz.unwrap_or(CONFIG_RATE_HZ),
-    ) {
-        Ok(()) => true,
-        Err(why) if !request.flat => return Err(why),
-        Err(_) => false,
-    };
-    if let Some(settings) = &request.crossfeed {
-        Stage::of(settings, request.rate_hz.unwrap_or(CONFIG_RATE_HZ)).map_err(|why| {
-            trouble(
-                format!("the crossfeed cannot be applied: {why}"),
-                "Change the crossfeed's crossover or model",
-            )
-        })?;
-    }
-    if let Some(speakers) = &request.speakers {
-        SpeakersGraph::new(&speakers.wav, speakers.on).map_err(|why| {
-            trouble(
-                format!("the virtual speakers cannot be applied: {why}"),
-                "Fetch the set again, or choose another",
-            )
-        })?;
-    }
-    // Whatever the correction states, it is never applied above unity. Points that cannot be
-    // measured at this rate keep the preamp they state, which a later turn-on measures again.
-    request.correction.preamp_db = match playable {
-        true => played_preamp(
-            &request.correction,
-            request.rate_hz.unwrap_or(CONFIG_RATE_HZ),
-        ),
-        false => request.correction.preamp_db.min(0.0),
-    };
-    Ok(held)
-}
-
-/// The config a running chain restarts from for `request`: its points under the preamp they need
-/// at its rate, written for the sink and route `state` holds. Shared by `Host::keep_conf` and the
-/// lab's model of it.
-pub(crate) fn kept_conf(state: &HostEqState, request: ApplyRequest) -> String {
-    let mut correction = request.correction.clone();
-    correction.preamp_db = played_preamp(&correction, request.rate_hz.unwrap_or(CONFIG_RATE_HZ));
-    let points = Points::from_state(&HostEqState {
-        filters: correction.filters.clone(),
-        slots: request.slots.clone(),
-        ..state.clone()
-    });
-    conf_text(
-        &points,
-        correction.preamp_db,
-        &state.target,
-        state.route,
-        &request,
-    )
-}
-
-/// The config text for `points` under the EQ preamp `preamp_db`, as `request` says: a flat
-/// request writes the identity slots and no EQ preamp, a crossfeed in the request writes the
-/// stage on with its worst gain taken from the preamp, so nothing plays above unity.
-pub(crate) fn conf_text(
-    points: &Points,
-    preamp_db: f64,
-    target: &str,
-    route: Route,
-    request: &ApplyRequest,
-) -> String {
-    let rate = request.rate_hz.unwrap_or(CONFIG_RATE_HZ);
-    let (points, eq_preamp) = match (request.flat, request.identity) {
-        (_, Some(db)) => (
-            Points {
-                filters: Vec::new(),
-                slots: Vec::new(),
-            },
-            db,
-        ),
-        (true, None) => (
-            Points {
-                filters: Vec::new(),
-                slots: Vec::new(),
-            },
-            0.0,
-        ),
-        (false, None) => (points.clone(), preamp_db),
-    };
-    let (stage, preamp) = match &request.crossfeed {
-        // The request was checked ([`checked_request`]): the stage holds at this rate.
-        Some(settings) => match Stage::of(settings, rate) {
-            Ok(stage) => (stage, eq_preamp - config_stage_cost_db(settings, rate)),
-            Err(_) => (Stage::bypass(), eq_preamp),
-        },
-        None => (Stage::bypass(), eq_preamp),
-    };
-    // The request was checked ([`checked_request`]): the path is one the config can hold.
-    let speakers = request
-        .speakers
-        .as_ref()
-        .and_then(|speakers| SpeakersGraph::new(&speakers.wav, speakers.on).ok());
-    // The node is written only once its plugin file was ([`Host::apply`]), and always off.
-    let tube = request.tube.as_ref().and_then(|conf| {
-        live::TubeGraph::new(conf.path.as_deref()?, &conf.settings.ports(false)).ok()
-    });
-    let preamp = preamp - tube_reserve_db(tube.is_some());
-    live::render_live_conf_with_tube(
-        &points,
-        preamp,
-        target,
-        route,
-        rate,
-        &stage,
-        speakers.as_ref(),
-        tube.as_ref(),
-    )
-}
-
 /// The files an apply writes, staged beside their places before anything is changed.
 struct Files {
     /// `host-eq.conf`.
@@ -1900,7 +1280,7 @@ fn stage(path: &Path, text: &str) -> Result<Staged, EqFailure> {
 
 /// The process manager's refusal where there is no runtime directory to keep its pid in.
 fn no_runtime_dir() -> EqFailure {
-    trouble(
+    refusal(
         "there is no private runtime directory to keep the process's pid in",
         "Set XDG_RUNTIME_DIR to a directory only you can write to",
     )
@@ -1917,7 +1297,7 @@ async fn default_sink(wpctl: &Wpctl) -> Option<String> {
 async fn resolve_sink(wpctl: &Wpctl, asked: &str) -> Result<String, EqFailure> {
     let asked = asked.trim();
     if asked.is_empty() || asked.chars().any(char::is_control) {
-        return Err(trouble(
+        return Err(refusal(
             format!("{asked:?} is not a sink name"),
             "Name the sink by its node.name or its wpctl id; `wpctl status` lists them",
         ));
@@ -1930,7 +1310,7 @@ async fn resolve_sink(wpctl: &Wpctl, asked: &str) -> Result<String, EqFailure> {
         .as_deref()
         .and_then(|text| parse_inspect(text).1)
         .ok_or_else(|| {
-            trouble(
+            refusal(
                 format!("wpctl knows no sink with id {asked}"),
                 "`wpctl status` lists the sinks and their ids",
             )

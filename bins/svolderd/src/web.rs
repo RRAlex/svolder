@@ -25,25 +25,28 @@
 //! - [`view`]: the view models: what each part of a device's screen says, which the model carries.
 //! - `writes`: what the page writes, through the device's writer.
 
+#![allow(
+    clippy::result_large_err,
+    reason = "a refusal is the answer the handler returns as it is"
+)]
+
 use std::net::SocketAddr;
-use std::path::Path;
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
 use hyper::HeaderMap;
 use svolder_ipc::config::{WebAuth, WebConfig, WebGuest};
-use svolder_ipc::token::{self, Store, Token};
+use svolder_ipc::token::{Store, Token};
 use svolder_ipc::{TokenInfo, WebStatus};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
-use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 
 use crate::activity::Activity;
 use crate::fleet::Fleet;
-use crate::http::{self, Serve, allowed_hosts, blocking, prepare};
-use crate::http_slot::{Refresher, Server};
-use crate::locks::{locked, read, written};
+use crate::http::{self, Serve, allowed_hosts};
+use crate::http_slot::{Key, Refresher, Running, Server, TokenAt, ready};
+use crate::locks::locked;
 use crate::log;
 
 mod api;
@@ -58,7 +61,7 @@ mod model;
 mod pages;
 mod router;
 #[cfg(test)]
-mod test_support;
+pub(crate) mod test_support;
 #[cfg(test)]
 mod tests;
 mod themes;
@@ -66,53 +69,6 @@ pub(crate) mod view;
 mod writes;
 
 use assets::Assets;
-
-/// The token a server's sign-ins are checked against: where it comes from, for `version`.
-pub(crate) struct Key {
-    token: RwLock<String>,
-    info: RwLock<Option<TokenInfo>>,
-}
-
-impl Key {
-    /// A key for `token`.
-    fn new(token: &Token) -> Key {
-        Key {
-            token: RwLock::new(token.value().to_string()),
-            info: RwLock::new(Some(token.info())),
-        }
-    }
-
-    /// A key for a token of `value` from a file of the test's own.
-    #[cfg(test)]
-    pub(crate) fn for_test(value: &str) -> Key {
-        Key {
-            token: RwLock::new(value.to_string()),
-            info: RwLock::new(None),
-        }
-    }
-
-    /// Check sign-ins against `value` from now on, which `info` describes.
-    fn set(&self, value: &str, info: Option<TokenInfo>) {
-        *written(&self.token) = value.to_string();
-        *written(&self.info) = info;
-    }
-
-    /// Replace the token with `value`, as a reload that read a new one does.
-    #[cfg(test)]
-    pub(crate) fn replace_for_test(&self, value: &str) {
-        *written(&self.token) = value.to_string();
-    }
-
-    /// The token sign-ins are checked against now.
-    pub(crate) fn token(&self) -> String {
-        read(&self.token).clone()
-    }
-
-    /// Where the token comes from and its tail, never the token.
-    fn info(&self) -> Option<TokenInfo> {
-        read(&self.info).clone()
-    }
-}
 
 /// What a request is answered for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -254,25 +210,14 @@ impl Web {
 /// The daemon's end of the web UI `[web]` describes: serving, or failed to start.
 pub struct WebServer {
     config: WebConfig,
-    state: State,
-}
-
-enum State {
-    Serving(Serving),
-    Failed(String),
-}
-
-struct Serving {
-    addr: SocketAddr,
-    stop: CancellationToken,
-    task: JoinHandle<()>,
-    /// What the server answers from, which holds the token a reload replaces.
-    web: Web,
+    /// What serves, with what the server answers from, or why nothing does.
+    state: Result<Running<Web>, String>,
 }
 
 impl WebServer {
-    /// Start the server `config` describes, handing it the daemon's open `codes`. A token that cannot be had or an
-    /// address that cannot be bound is logged (without the token) and leaves the server failed.
+    /// Start the server `config` describes, handing it the daemon's open `codes`. A token that
+    /// cannot be had or an address that cannot be bound is logged (without the token) and leaves
+    /// the server failed.
     ///
     /// The token is read and the address bound off the runtime's workers and under
     /// [`http::SETUP_TIMEOUT`], so a source that blocks fails only this server.
@@ -282,39 +227,13 @@ impl WebServer {
         codes: codes::SharedCodes,
         activity: Activity,
     ) -> WebServer {
-        let wanted = config.clone();
-        let prepared = prepare(
-            config.listen,
-            config.auth == WebAuth::None,
-            move || match wanted.auth {
-                WebAuth::None => Ok(None),
-                WebAuth::Token => resolve(&wanted).map(Some),
-            },
-        )
-        .await;
-        let (token, listener) = match prepared {
-            Ok(prepared) => prepared,
-            Err(message) => return WebServer::failed(config, message),
-        };
-        let key = token.map(|token| {
-            log::info(&format!(
-                "web: the token comes from {}",
-                token.source.describe()
-            ));
-            Key::new(&token)
+        let ready = ready("web", config.listen, token_at(config)).await;
+        let state = ready.and_then(|(token, listener)| {
+            let key = token.as_ref().map(Key::new);
+            let assets = Assets::from_env();
+            WebServer::launch(config, listener, key, fleet, assets, codes, activity)
         });
-        match WebServer::launch(
-            config,
-            listener,
-            key,
-            fleet,
-            Assets::from_env(),
-            codes,
-            activity,
-        ) {
-            Ok(server) => server,
-            Err(message) => WebServer::failed(config, message),
-        }
+        WebServer::over(config, state)
     }
 
     /// Serve on `listener`: spawn the accept loop over the router.
@@ -326,7 +245,7 @@ impl WebServer {
         assets: Assets,
         codes: codes::SharedCodes,
         activity: Activity,
-    ) -> Result<WebServer, String> {
+    ) -> Result<Running<Web>, String> {
         let addr = listener.local_addr().map_err(|e| e.to_string())?;
         let stop = CancellationToken::new();
         let web = Web::new(config.clone(), addr, fleet, key, assets, codes);
@@ -347,25 +266,25 @@ impl WebServer {
             "web",
             activity,
         ));
-        let server = WebServer {
-            config: config.clone(),
-            state: State::Serving(Serving {
-                addr,
-                stop,
-                task,
-                web,
-            }),
-        };
-        log::info(&server.status().line());
-        Ok(server)
+        Ok(Running {
+            addr,
+            with: web,
+            stop,
+            task,
+        })
     }
 
-    fn failed(config: &WebConfig, message: String) -> WebServer {
+    /// The server on `config` that stands as `state` says, which the log says too.
+    fn over(config: &WebConfig, state: Result<Running<Web>, String>) -> WebServer {
         let server = WebServer {
             config: config.clone(),
-            state: State::Failed(message),
+            state,
         };
-        log::error(&server.status().line());
+        let line = server.status().line();
+        match server.serving() {
+            true => log::info(&line),
+            false => log::error(&line),
+        }
         server
     }
 
@@ -399,8 +318,8 @@ impl WebServer {
     /// The running server's [`Web`]; why not otherwise.
     fn running(&self) -> Result<&Web, String> {
         match &self.state {
-            State::Serving(serving) => Ok(&serving.web),
-            State::Failed(error) => Err(format!(
+            Ok(running) => Ok(&running.with),
+            Err(error) => Err(format!(
                 "the web UI could not start ({error}); see svolder doctor"
             )),
         }
@@ -422,18 +341,18 @@ impl Server for WebServer {
     }
 
     fn serving(&self) -> bool {
-        matches!(self.state, State::Serving(_))
+        self.state.is_ok()
     }
 
     fn status(&self) -> WebStatus {
         match &self.state {
-            State::Serving(serving) => WebStatus::Listening {
-                listen: serving.addr,
+            Ok(running) => WebStatus::Listening {
+                listen: running.addr,
                 auth: self.config.auth,
                 writes: self.config.writes,
                 guest: self.config.guest,
             },
-            State::Failed(error) => WebStatus::Failed {
+            Err(error) => WebStatus::Failed {
                 listen: self.config.listen,
                 error: error.clone(),
             },
@@ -443,43 +362,29 @@ impl Server for WebServer {
     /// Where the token the server compares against comes from, and its tail; none for a server
     /// with no token to compare or one that is not serving.
     fn token_info(&self) -> Option<TokenInfo> {
-        match &self.state {
-            State::Serving(serving) => serving.web.key.as_ref().and_then(Key::info),
-            State::Failed(_) => None,
-        }
+        self.state.as_ref().ok()?.with.key.as_ref()?.info()
     }
 
     /// What a reload that left the section as it was needs to read the token again, when this
     /// server has a token to replace: a rotated token takes effect at once.
     fn refresher(&self) -> Option<Refresher> {
-        match &self.state {
-            State::Serving(serving) if serving.web.key.is_some() => {
-                let config = self.config.clone();
-                let web = serving.web.clone();
-                Some(Refresher::new(async move {
-                    let token = blocking(move || resolve(&config)).await?;
-                    web.rekey(&token);
-                    Ok(())
-                }))
-            }
-            _ => None,
-        }
+        let web = self.state.as_ref().ok()?.with.clone();
+        Some(Refresher::new(token_at(&self.config)?, move |token| {
+            web.rekey(token);
+        }))
     }
 
-    /// Stop serving and close the port: connections in flight are dropped, and the listener is
-    /// gone when this returns.
     async fn stop(self) {
-        if let State::Serving(serving) = self.state {
-            serving.stop.cancel();
-            let _ = serving.task.await;
-            log::info("web: stopped");
+        if let Ok(running) = self.state {
+            running.stop("web").await;
         }
     }
 }
 
-/// The token for `config`, from the environment, the file the config names, or the generated
-/// file (created when missing).
-fn resolve(config: &WebConfig) -> Result<Token, String> {
-    token::resolve(Store::WEB, config.token_file.as_deref().map(Path::new))
-        .map_err(|e| e.to_string())
+/// Where the token for `config` is read; none with `auth = "none"`.
+fn token_at(config: &WebConfig) -> Option<TokenAt> {
+    (config.auth == WebAuth::Token).then(|| TokenAt {
+        store: Store::WEB,
+        file: config.token_file.clone(),
+    })
 }

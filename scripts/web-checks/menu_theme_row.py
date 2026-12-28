@@ -9,12 +9,12 @@ is as wide as its longest row allows within the viewport, and the page has no si
 With MENU_ROW_SHOTS=<folder> the open menu of each theme and width is saved there as
 `<theme>-<width>-<tag>.png` (tag from MENU_ROW_TAG, `after` by default)."""
 import os
-import sys
 import time
 
 import common
 import modal
 from modal import check, load
+from tally import done
 
 browser = modal.browser
 SIZES = [(1280, 900), (360, 740)]
@@ -68,8 +68,7 @@ def main():
                 b.close()
     finally:
         d.stop()
-    print(f'menu_theme_row.py: {modal.passed} passed, {len(modal.fails)} failed')
-    sys.exit(1 if modal.fails else 0)
+    done('menu_theme_row.py', timed=False)
 
 
 if __name__ == '__main__':

@@ -499,7 +499,7 @@ fn q_asks_to_quit_or_quits_with_confirm_quit_off() {
     assert_eq!(press(&mut app, KeyCode::Char('q')), vec![Intent::Quit]);
 }
 
-/// Review focus 2: a key the box does not take never reaches the screen under it.
+/// A key the box does not take never reaches the screen under it.
 #[test]
 fn keys_the_box_does_not_take_do_not_reach_the_screen_under_it() {
     assert!(
@@ -1447,8 +1447,8 @@ fn the_vu_reference_row_steps_by_one_and_stops_at_its_ends() {
 }
 
 /// Host audio lists the host switch, the device screen's Spectrum row, the three Visualizer
-/// rows, the cover art and the VU reference, in that order, and the old `visualizer` row is
-/// labelled `Spectrum row` under the same key.
+/// rows, the cover art and the VU reference, in that order, and the `visualizer` key's row is
+/// labelled `Spectrum row`.
 #[test]
 fn host_audio_lists_the_visualizer_rows_and_names_the_spectrum_row() {
     assert_eq!(

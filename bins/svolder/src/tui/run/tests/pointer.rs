@@ -66,20 +66,7 @@ async fn motion_within_one_target_draws_no_frame() {
             .map(|n| mouse_at(MouseEventKind::Moved, x + n % 4, y))
             .collect();
         let script = stream::iter(events).chain(queued_quit());
-        let (recorder, frames) = Recorder::new(SIZE.0, SIZE.1);
-        let mut terminal = Terminal::new(recorder).expect("a test terminal opens");
-        let mut mouse = SpyMouse::default();
-        let end = event_loop(LoopParts {
-            opener: &opener_over(never_opens()),
-            adder: &nothing_to_add(),
-            watching: watching(backend, app, None),
-            terminal: &mut terminal,
-            events: script,
-            mouse: &mut mouse,
-            title: &mut title(),
-            look: look(),
-        })
-        .await;
+        let (end, frames) = looped(watching(backend, app, None), script).await;
         assert_eq!(end.code, 0, "{:?}", end.why);
         end.watching.close().await;
         drawn(&frames).len()
@@ -133,20 +120,7 @@ async fn the_pointer_over_the_web_boxs_link_is_noted_and_cleared() {
                 // `q` would close the box; `x` is swallowed by it, and the input ends after.
                 false => Box::pin(stream::iter(vec![key('x'), key('x')])),
             });
-        let (recorder, _frames) = Recorder::new(SIZE.0, SIZE.1);
-        let mut terminal = Terminal::new(recorder).expect("a test terminal opens");
-        let mut mouse = SpyMouse::default();
-        let end = event_loop(LoopParts {
-            opener: &opener_over(never_opens()),
-            adder: &nothing_to_add(),
-            watching: watching(backend, app, None),
-            terminal: &mut terminal,
-            events: script,
-            mouse: &mut mouse,
-            title: &mut title(),
-            look: look(),
-        })
-        .await;
+        let (end, _) = looped(watching(backend, app, None), script).await;
         // The box swallows other keys while it is open, which ends the loop with the input.
         assert_eq!(end.code, u8::from(!close), "{:?}", end.why);
         let over = end.watching.app.pointer.over_link;
@@ -191,20 +165,7 @@ async fn a_press_clears_the_pointers_rest_on_the_link() {
         mouse_at(MouseEventKind::Down(MouseButton::Right), x + 3, y - 3),
     ])
     .chain(queued_quit());
-    let (recorder, _frames) = Recorder::new(SIZE.0, SIZE.1);
-    let mut terminal = Terminal::new(recorder).expect("a test terminal opens");
-    let mut mouse = SpyMouse::default();
-    let end = event_loop(LoopParts {
-        opener: &opener_over(never_opens()),
-        adder: &nothing_to_add(),
-        watching: watching(backend, app, None),
-        terminal: &mut terminal,
-        events: script,
-        mouse: &mut mouse,
-        title: &mut title(),
-        look: look(),
-    })
-    .await;
+    let (end, _) = looped(watching(backend, app, None), script).await;
     assert!(!end.watching.app.pointer.over_link);
     end.watching.close().await;
 }
@@ -231,24 +192,15 @@ async fn the_loop_writes_the_web_boxs_link_as_a_hyperlink_after_drawing_it() {
         ));
         let esc = || Ok(Event::Key(KeyEvent::from(crossterm::event::KeyCode::Esc)));
         let script = stream::iter(vec![esc(), esc()]).chain(queued_quit());
-        let (recorder, _frames) = Recorder::new(SIZE.0, SIZE.1);
-        let mut terminal = Terminal::new(recorder).expect("a test terminal opens");
-        let mut mouse = SpyMouse::default();
         let bytes = Arc::new(Mutex::new(Vec::<u8>::new()));
         let mut look = look();
         let record = Arc::clone(&bytes);
         look.link_out = Box::new(move |out| record.lock().unwrap().extend_from_slice(out));
-        let end = event_loop(LoopParts {
-            opener: &opener_over(never_opens()),
-            adder: &nothing_to_add(),
-            watching: watching(backend, app, None),
-            terminal: &mut terminal,
-            events: script,
-            mouse: &mut mouse,
-            title: &mut title(),
+        let rig = Rig {
             look,
-        })
-        .await;
+            ..Rig::new(SIZE)
+        };
+        let Ran { end, .. } = rig.run_alone(watching(backend, app, None), script).await;
         assert_eq!(end.code, 0, "{:?}", end.why);
         end.watching.close().await;
         let bytes = bytes.lock().unwrap().clone();

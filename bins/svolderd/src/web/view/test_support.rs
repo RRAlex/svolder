@@ -17,22 +17,13 @@ use super::{Access, Snapshot};
 /// The row of a connected device called `name`.
 pub(crate) fn info(name: &str) -> DeviceInfo {
     DeviceInfo {
-        signal: None,
         name: name.into(),
         unit: "0102030405060708".into(),
         product_id: 2,
         product: Some(name.into()),
         firmware: 3,
-        profile: String::new(),
         connected: true,
-        stale: false,
-        retry_in_secs: None,
-        passphrase_note: None,
-        refused: false,
-        recalled: None,
-        key_readings: Vec::new(),
-        adapter_hint: None,
-        unreachable: None,
+        ..DeviceInfo::default()
     }
 }
 
@@ -108,6 +99,7 @@ pub(crate) fn shot<'a>(
         heard_at: &UNSTAMPED,
         now_ms: NOW_MS,
         climb: None,
+        on_way: None,
         cap_db: None,
         access: OPEN,
         presets: &[],

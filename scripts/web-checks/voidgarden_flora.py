@@ -1,13 +1,13 @@
 # SPDX-FileCopyrightText: 2026 the svolder authors
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The theme Void Garden's flora and water kinds in a browser (0.43.0 task 2.4). A cell is one engine at one tier
+"""The theme Void Garden's flora and water kinds in a browser. A cell is one engine at one tier
 (`webgl2`: the stock browser; `webgpu`: the engine's WebGPU switches); every cell is the software renderer.
   every_flora_word_draws       `?vg-debug=flora:<word>` for each of the six plants (mushrooms, kelp, cables,
                                lightposts, cacti, the crystal grove): the scene is on the cell's tier, draws, logs nothing, the frame
                                of a seed and time is the same twice and differs from the plain frame's; a still of
                                each in /tmp/svolder/2.4/stills (for looking)
   every_water_word_draws       the same for `water:<word>` (ice, oil, lava, data) over the plain frame
-  every_spire_word_draws       (0.46.0 task 4.4) `spire:<needles|slabs|columns>` over a spire-forest ground: each form
+  every_spire_word_draws       `spire:<needles|slabs|columns>` over a spire-forest ground: each form
                                draws, is the same twice, differs from the other two (with the cover asked bare, so
                                only the form differs), no console error; `spire:<bare|moss|frost>` differ from each
                                other on a needle ground (moss and frost show); stills in /tmp/svolder/w460-4.4b/stills

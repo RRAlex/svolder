@@ -5,16 +5,16 @@
 //! a modal box, fading a list away from its selection, clearing the ground a box or a toast
 //! sits on, and painting the theme's greys under a finished frame.
 //!
-//! Every modal box (help, the editors, confirmations) starts with [`modal_ground`] so it is the
-//! one thing on the terminal at full strength, and ends its line of keys with [`modal_keys`];
-//! the render pass finishes a screen with [`paint_surfaces`].
+//! Every modal box (help, the editors, confirmations) is drawn by [`draw_modal`] over
+//! [`modal_ground`], so it is the one thing on the terminal at full strength, and ends its line of
+//! keys with [`modal_keys`]; the render pass finishes a screen with [`paint_surfaces`].
 
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Clear};
+use ratatui::widgets::{Block, Clear, Paragraph};
 use svolder_ipc::ColorDepth;
 
 use crate::tui::app::App;
@@ -214,13 +214,68 @@ pub fn paint_surfaces(buffer: &mut Buffer, frames: &[Rect], theme: &Theme) {
     }
 }
 
-/// `block` drawn as the box a modal is: its border in the style a focused pane's contour
-/// takes and `title` in the selected role a focused pane's title takes, so the one box in
-/// focus is drawn in the theme's own colours while everything around it is dimmed.
-pub fn modal_block(block: Block<'static>, title: &str, app: &App, theme: &Theme) -> Block<'static> {
-    block
+/// A box `width` by `height` in the middle of `area`, never larger than `area` holds: where every
+/// modal box goes.
+pub fn boxed(area: Rect, width: u16, height: u16) -> Rect {
+    let width = width.min(area.width);
+    let height = height.min(area.height);
+    Rect {
+        x: area.x + (area.width - width) / 2,
+        y: area.y + (area.height - height) / 2,
+        width,
+        height,
+    }
+}
+
+/// The border of a modal box: in the style a focused pane's contour takes, with `title` in the
+/// selected role a focused pane's title takes, so the one box in focus is drawn in the theme's own
+/// colours while everything around it is dimmed.
+pub fn modal_block(title: &str, app: &App, theme: &Theme) -> Block<'static> {
+    Block::bordered()
         .border_style(crate::tui::screens::device::border_style(app, theme))
         .title(Span::styled(title.to_string(), theme.style(Role::Selected)))
+}
+
+/// Draw `lines` in `block` as the modal box `area`, over its ground, and answer the cells inside
+/// its border.
+pub fn draw_modal(
+    frame: &mut Frame,
+    area: Rect,
+    block: Block<'static>,
+    lines: Vec<Line<'static>>,
+    theme: &Theme,
+) -> Rect {
+    let inner = block.inner(area);
+    modal_ground(frame, area, theme);
+    frame.render_widget(Paragraph::new(lines).block(block), area);
+    inner
+}
+
+/// Draw `lines` in `block` as a modal box in the middle of `area`, as large as they need with
+/// `trail` blank cells after the longest, and answer the box.
+pub fn draw_fitted(
+    frame: &mut Frame,
+    area: Rect,
+    block: Block<'static>,
+    (lines, trail): (Vec<Line<'static>>, usize),
+    theme: &Theme,
+) -> Rect {
+    let widest = lines.iter().map(Line::width).max().unwrap_or(0);
+    let width = u16::try_from(widest + trail + 2).unwrap_or(u16::MAX);
+    let height = u16::try_from(lines.len() + 2).unwrap_or(u16::MAX);
+    let box_area = boxed(area, width, height);
+    draw_modal(frame, box_area, block, lines, theme);
+    box_area
+}
+
+/// Put the terminal's own cursor `column` cells into row `row` of `inner`, where the next letter
+/// typed goes, unless the box is too small to hold that cell.
+pub fn put_cursor(frame: &mut Frame, inner: Rect, column: usize, row: usize) {
+    let x = inner.x + u16::try_from(column).unwrap_or(u16::MAX);
+    let y = inner.y + u16::try_from(row).unwrap_or(u16::MAX);
+    if x < inner.right() && y < inner.bottom() {
+        frame.set_cursor_position(Position { x, y });
+    }
 }
 
 /// The keys a modal box names on its last line, after the blank it opens with: each label in

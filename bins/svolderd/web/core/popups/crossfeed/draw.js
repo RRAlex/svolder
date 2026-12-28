@@ -14,6 +14,9 @@
 
 import { attr, esc } from '../../html.js';
 import { dbText, fixedEven, hzWords } from '../../words.js';
+import {
+  PLOT_H, PLOT_W, axisWords, gridHtml, headSwitch, linePath, num, stepButton, stepIn, xAt,
+} from '../sound/parts.js';
 
 /** The id of `part` of the Crossfeed tab. */
 export const xid = (part) => `popup-sound-xf-${part}`;
@@ -133,44 +136,19 @@ export function rangeOf(cf, field) {
   return null;
 }
 
-/** The value a step of `dir` (-1 or 1) from the field's value in view asks for, held to the range
- * (the host rounds it to its step again); `null` when the field cannot move that way. */
-export function stepped(cf, field, dir) {
-  const range = rangeOf(cf, field);
-  if (!range || !(range.step > 0)) return null;
-  const now = cf[field];
-  if (!Number.isFinite(now)) return null;
-  const places = 6;
-  const raw = Math.round((now + dir * range.step) * 10 ** places) / 10 ** places;
-  const next = Math.min(Math.max(raw, range.min), range.max);
-  return next === now ? null : next;
-}
+/** The value a step of `dir` (-1 or 1) from the field's value in view asks for; `null` when the
+ * field cannot move that way. */
+export const stepped = (cf, field, dir) => stepIn(rangeOf(cf, field), cf?.[field], dir);
 
 /** Whether the controls are dim: the host says crossfeed cannot be changed now. */
 const blocked = (cf) => typeof cf?.unavailable === 'string' && cf.unavailable !== '';
 
-/** The header's switch: a button that is a switch, with the state in words beside it. */
-export function switchHtml(cf) {
-  if (!cf) return '';
-  const on = cf.on === true;
-  return `<button type="button" class="fpx-switch${on ? ' on' : ''}" role="switch"`
-    + `${attr('id', IDS.switch)}${attr('aria-checked', String(on))}`
-    + `${attr('aria-label', WORDS.switchLabel)}${blocked(cf) ? ' aria-disabled="true"' : ''}`
-    + ` data-act="on"><span class="fpx-switch-track" aria-hidden="true">`
-    + '<span class="fpx-switch-knob"></span></span>'
-    + `<span class="fpx-switch-words">${esc(on ? WORDS.on : WORDS.off)}</span></button>`;
-}
+/** The header's switch. */
+export const switchHtml = (cf) => headSwitch(cf, IDS.switch, WORDS, blocked(cf));
 
-const X0 = 0;
-const W = 300;
-const H = 120;
 const DB_TOP = 3;
 const DB_BOTTOM = -30;
-const xAt = (hz, lo, hi) => X0 + (W * Math.log(hz / lo)) / Math.log(hi / lo);
-const yAt = (db) => ((DB_TOP - Math.min(Math.max(db, DB_BOTTOM), DB_TOP)) / (DB_TOP - DB_BOTTOM)) * H;
-/** An axis end in words: `20 Hz`, `20 kHz`. */
-const axisWords = (hz) => (hz >= 1000 ? `${Number((hz / 1000).toFixed(1))} kHz` : hzWords(hz));
-const num = (value) => fixedEven(value, 1);
+const yAt = (db) => ((DB_TOP - Math.min(Math.max(db, DB_BOTTOM), DB_TOP)) / (DB_TOP - DB_BOTTOM)) * PLOT_H;
 
 /** The picture: the same-ear and other-ear curves of the view, the other one's leak shaded, the
  * crossover marked with a dashed line and a dot on the other ear's curve. Nothing without a
@@ -182,12 +160,9 @@ export function pictureHtml(cf) {
   if (hz.length < 2 || same.length !== hz.length || other.length !== hz.length) return '';
   const lo = hz[0];
   const hi = hz.at(-1);
-  const line = (db) => hz.map((f, i) => `${i === 0 ? 'M' : 'L'}${num(xAt(f, lo, hi))} ${num(yAt(db[i]))}`)
-    .join('');
-  const marks = [100, 1000, 10000].filter((f) => f > lo && f < hi)
-    .map((f) => `<path class="fpx-grid" d="M${num(xAt(f, lo, hi))} 0V${H}"/>`).join('')
-    + [0, -10, -20].map((db) => `<path class="fpx-grid" d="M0 ${num(yAt(db))}H${W}"/>`).join('');
-  const leak = `${line(other)}L${W} ${H}L0 ${H}Z`;
+  const line = (db) => linePath(hz, (i) => yAt(db[i]));
+  const marks = gridHtml(lo, hi, [0, -10, -20].map(yAt));
+  const leak = `${line(other)}L${PLOT_W} ${PLOT_H}L0 ${PLOT_H}Z`;
   let cross = '';
   const at = cf.crossover_hz;
   if (Number.isFinite(at) && at > lo && at < hi) {
@@ -196,11 +171,11 @@ export function pictureHtml(cf) {
     const b = Math.max(i, 1);
     const t = (Math.log(at / hz[a])) / Math.log(hz[b] / hz[a]);
     const db = other[a] + (other[b] - other[a]) * t;
-    cross = `<path class="fpx-cross" d="M${num(xAt(at, lo, hi))} 0V${H}"/>`
+    cross = `<path class="fpx-cross" d="M${num(xAt(at, lo, hi))} 0V${PLOT_H}"/>`
       + `<circle class="fpx-dot" cx="${num(xAt(at, lo, hi))}" cy="${num(yAt(db))}" r="3.5"/>`;
   }
   return `<figure class="fpx-picture"><div class="fp-graph fpx-plot" role="img"${attr('aria-label', WORDS.pictureLabel)}>`
-    + `<svg class="fpx-svg" viewBox="0 0 ${W} ${H}" aria-hidden="true">${marks}`
+    + `<svg class="fpx-svg" viewBox="0 0 ${PLOT_W} ${PLOT_H}" aria-hidden="true">${marks}`
     + `<path class="fpx-leak" d="${leak}"/>`
     + `<path class="fpx-other" d="${line(other)}"/><path class="fpx-same" d="${line(same)}"/>`
     + `${cross}</svg></div>`
@@ -218,18 +193,16 @@ function valueRow({
   const word = FIELD_WORDS[field];
   const range = rangeOf(cf, field);
   const grey = range === null;
-  const button = (dir, glyph, words) => {
-    const off = grey || stepped(cf, field, dir) === null || blocked(cf);
-    return `<button type="button" class="fi-btn fpx-step"${attr('id', stepId(field, dir))}`
-      + `${attr('data-field', field)}${attr('data-dir', String(dir))}`
-      + `${attr('aria-label', words)}${off ? ' aria-disabled="true"' : ''}>${glyph}</button>`;
-  };
+  const button = (dir, words) => stepButton({
+    id: stepId(field, dir), field, dir, label: words,
+    dim: grey || stepped(cf, field, dir) === null || blocked(cf),
+  });
   return `<div class="fpx-row${grey ? ' fpx-grey' : ''}">`
     + `<span class="fpx-label" id="${id}-label">${esc(label)}</span>`
     + `<span class="fpx-value" id="${id}">${esc(text)}`
     + `${tagWords ? ` <span class="fp-tag">${esc(tagWords)}</span>` : ''}</span>`
-    + `<span class="fpx-steps">${button(-1, '−', WORDS.less(word))}`
-    + `${button(1, '+', WORDS.more(word))}</span></div>`;
+    + `<span class="fpx-steps">${button(-1, WORDS.less(word))}`
+    + `${button(1, WORDS.more(word))}</span></div>`;
 }
 
 /** The whole tab. `m` is `{ cf, refusal }`: the view as shown (`shownView`; none when the host

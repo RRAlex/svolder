@@ -82,13 +82,18 @@ variable needs `make docs-env`, which regenerates that file's table from the bui
 | `make docs-check` | after editing any Markdown (`make check` runs it) | `python3` |
 | `make workflow-check` | after editing a workflow (`make check` runs it) | `python3` with PyYAML |
 | `make web-checks-quick` | after a change to the web page, its styles or templates that leaves the smoke alone | node, chromium, firefox and geckodriver, about 38 minutes (much longer with `WEB_CHECKS_JOBS=1`; `WEB_CHECKS_JOBS` sets how many checks run at once) |
-| `make web-checks` | before merging any change to the web page, and whenever a smoke file changed | node, both browsers, over an hour cold (six checks at a time, `WEB_CHECKS_JOBS` sets it); a check whose inputs did not change is reused (`cached`) |
+| `make web-checks` | before merging any change to the web page, and whenever a smoke file changed | node, both browsers, 35 to 120 minutes cold (six checks at a time, `WEB_CHECKS_JOBS` sets it); a check whose inputs did not change is reused (`cached`) |
 | `make web-checks-cold` | before a version is tagged for a release build | the same with nothing reused |
 | `make gate` | the slow checks in one run, reusing what cannot have changed: `test`, `preamp-lab`, `tube-release`, `tui-harness`, `host-e2e` (computer EQ end to end), `gnome-extension`, `web-checks` | what each check needs (`gnome-extension` fails without `gjs`, and loads the indicator only with `gnome-shell-test-tool`); ends with a table of seconds |
 | `make tube-release-check` | after a change to the tube stage (`make gate` runs it) | a build, over 3 minutes |
 | `make e2e` | after a change to the transport, the session, the scanner, the daemon's reconnect or the simulator | two Bluetooth controllers; not part of `make check` |
 | `make docs-check-merge` | before a merge to main | `python3` |
 | `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` | before a merge, and after editing a doc comment | nothing |
+
+The narrower rungs of a web change are in the
+[web checks' ladder](scripts/web-checks/README.md#the-gate-ladder). On a quiet machine the task gate
+takes about 30 minutes, `make web-checks-affected` about 10 for a small change, a milestone merge about
+2 hours unattended and a release's checks about 1.5 hours plus the CI build.
 
 `make test` passes `--all-features`, which turns on `broker-tests`: the MQTT tests that need the
 in-process broker (svolder-mqtt `client`, svolderd `mqtt`, two svolderd `mqtt_bridge` unit tests and
@@ -126,14 +131,14 @@ the keys.
 ### Temporary files
 
 Every temporary file or directory the make targets and scripts make outside the checkout lives under
-`/tmp/svolder/`, so one `rm -rf /tmp/svolder` clears them. They are made through
+`/tmp/svolder/`, so one `rm -rf /tmp/svolder` clears them when no web gate runs. They are made through
 `scripts/tmp-base.sh` (`scripts/tmp_base.py` for Python), which creates the base 0700 and refuses
 one that is a link, not a directory or not yours, because `/tmp` is shared. A target that runs tests
 exports its directory there as `TMPDIR`, so the tests follow; a bare `cargo test` uses the system
 `TMPDIR`, which is fine (set `TMPDIR=/tmp/svolder/<name>` to keep it together). Names stay short so
 a socket path stays under 108 bytes. Browser profiles stay inside the checkout's build directory,
-which snap Chromium can see and `/tmp` it cannot. The web gate lock stays directly in `/tmp`, so
-clearing `/tmp/svolder` never breaks its exclusion. `make check` records every directory it makes
+which snap Chromium can see and `/tmp` it cannot. The web gate lock is `/tmp/svolder/web-gate.lock`,
+so do not clear `/tmp/svolder` while a web gate runs: the gates would lose their exclusion. `make check` records every directory it makes
 and fails at the end on one that is still there.
 
 ## Commits

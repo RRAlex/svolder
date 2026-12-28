@@ -19,7 +19,8 @@ The format key by key and the steps to add a device are in
 
 A profile file (`profiles/*.toml`, parsed into `ProfileFile` in
 `crates/svolder-profiles/src/schema.rs`) has `schema = 1`, a `name`, and optionally `display`,
-`product_id`, `min_firmware`, `extends`, `family`, `firmware_subsystems`, `identify`, a list of
+`product_id`, `min_firmware`, `extends`, `family`, `firmware_subsystems`, `identify`,
+`write_settle_ms`, `walk_step_ms`, `echoes_unchanged`, a list of
 `[[control]]` tables and one `[eq]` or one `[builtin_settings]` table. Every table in the schema
 denies unknown fields, so a misspelt key is an error, never a silently ignored setting.
 
@@ -37,7 +38,19 @@ session refuse the request in words (a usage error, link or not), and the TUI, t
 Assistant discovery and the MCP tool each leave the cue out, so no front end offers a button that
 sends nothing. `svolder raw 200` still sends the frame, for an owner who wants to see.
 
-The eight keys the MQTT client's own entities take are reserved: `build_control` refuses a control
+Three keys say how a device takes a write, where it does not take and report everything at once
+(`Profile::pace`, a `Pace`). `write_settle_ms` is how long after its last report of a function it may
+ignore what is written, at most 1000; `walk_step_ms` is how long its volume takes for each step on
+its way to the one written, reporting each, at most 2000; `echoes_unchanged = false` says that it
+reports nothing for a write of the value it holds. Each is inherited on its own, and a time above its
+limit, or below zero, is refused as the file is read, in words that name the key and the limit: a
+raise waits as long as the first says, and a level counts as on its way for as long as the second
+makes it; the web page is told the second and keeps a held `+` close to the device
+([how the volume changes](volume-change.md)). Only the Kara names them ([the protocol](../protocol.md), "The Kara's pace"); the Freya it
+extends does not, since nobody has measured one. A profile that names none is written to and heard
+exactly as if the keys did not exist.
+
+The ten keys the MQTT client's own entities take are reserved: `build_control` refuses a control
 keyed one of them, in any letter case, naming the key ([the bridge](mqtt-and-home-assistant.md)
 says why). It also refuses a control whose function id is not of the `Normal` class
 (`FunctionId::class`): the passphrase function (250 and below it) and the firmware-update family

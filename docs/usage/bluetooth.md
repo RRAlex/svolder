@@ -202,6 +202,12 @@ write of it, and every other control reports a repeat as it reports any write. T
 reports every repeat, the mode's included, as a unit does, and takes the quiet knob as
 `SVOLDER_FAKE_QUIET_SAME=1`.
 
+`--walk-ms 300` has its volume walk to the level written, a step each time that many milliseconds
+pass, and report each step, and `--deaf-ms 200` has it ignore a value written within that time of
+its last echo, the report of a step on the way being one. With `--quiet-same` the two play a Kara as
+an owner measured one ([protocol.md](../protocol.md)). The in-process fake takes them as
+`SVOLDER_FAKE_WALK_MS` and `SVOLDER_FAKE_DEAF_MS`.
+
 The simulator advertises again after a link to it closes, in either layout, with the same payload
 and passcode field, so a central that scans again finds it. `make e2e` shows it with a connect, a
 scan and a second connect; `SVOLDER_E2E_LEGACY=1` adds the same for `--layout legacy`.

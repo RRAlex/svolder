@@ -4,7 +4,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 -->
 # The computer EQ's preamp
 
-The preamp of the computer EQ (`played_preamp` in `eq/manage.rs`) is the lower of a preset's stated
+The preamp of the computer EQ (`played_preamp` in `eq/headroom.rs`) is the lower of a preset's stated
 preamp and minus the curve's peak, floored at 0 and rounded up to a tenth of a dB, forgiving
 0.008 dB, so the curve as played never passes unity by more than 0.008 dB. This page is how that
 peak is measured and what the chain refuses; the controls are in [host-control.md](host-control.md).
@@ -380,21 +380,5 @@ The lab, the unity rule and the proofs above work at the granularity of whole fi
 sections: a line's sections land in some order, and every state made of whole sections stays under
 unity. They do not see a tear inside one section.
 
-PipeWire's filter chain applies a live control update one value at a time, and nothing stops the
-audio thread from playing in between. Rarely (measured about 1 in 6,000 risky updates on PipeWire
-1.6.2; at ten glide ends a day, roughly once every year or two) one quantum, about 1/50 s at 1024
-samples and 48 kHz (a smaller quantum makes it likelier), plays a half-applied filter. A small step
-is harmless (a loudness glide step: about +0.3 dB). These are loud:
-
-- the daemon stopping gracefully, a TUI with no daemon quitting, a reconfigure that halts the
-  computer's side, or loudness turned off, while loudness plays at a depth: +31 to +43 dB in the
-  bass measured, up to +50 dB worked out;
-- the end of a loudness glide back to flat: +29 dB in the bass measured;
-- adding or removing a computer EQ point, a live preset recall that changes the number of points,
-  the EQ turned on or off live: an unstable filter or full scale measured;
-- dragging an existing point: up to about +17 dB worked out, not measured;
-- switching the virtual speakers or crossfeed: up to about 6 dB worked out.
-
-After a bad quantum the chain recovers by itself. Live edits of the computer EQ have had this since
-they began (0.35), so v0.36.7 has it. svolder cannot close it without giving up live updates or a
-much larger redesign; the fix belongs in PipeWire. See [known-issues.md](../known-issues.md).
+PipeWire can also play a half-applied filter for one quantum after a live update:
+[known-issues.md](../known-issues.md) has the rate, the loud cases and why svolder cannot close it.

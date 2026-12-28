@@ -5,7 +5,7 @@
 // where the viewer has the buttons, and the cover beside them in monochrome when there is one. Pure: the model in, markup out.
 
 import { WORDS } from '../words.js';
-import { esc } from './esc.js';
+import { esc } from '../../../core/html.js';
 import { word } from './word.js';
 
 /** The transport's words for a player in `status`: back, pause or play, next. Each has an id of its

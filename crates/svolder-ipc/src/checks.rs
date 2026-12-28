@@ -203,11 +203,52 @@ fn first_line(message: &str) -> String {
 
 /// A check that found what it looks for.
 fn pass(check: &'static str, reason: impl Into<String>) -> Outcome {
+    outcome(check, State::Pass, reason)
+}
+
+/// A check that found something that works but is not what it should be.
+fn warn(check: &'static str, reason: impl Into<String>) -> Outcome {
+    outcome(check, State::Warn, reason)
+}
+
+/// A check that found something missing or broken.
+fn fail(check: &'static str, reason: impl Into<String>) -> Outcome {
+    outcome(check, State::Fail, reason)
+}
+
+/// A check that only records a fact.
+fn note(check: &'static str, reason: impl Into<String>) -> Outcome {
+    outcome(check, State::Note, reason)
+}
+
+/// How `check` came out and why, with nothing to do about it.
+fn outcome(check: &'static str, state: State, reason: impl Into<String>) -> Outcome {
     Outcome {
         check,
-        state: State::Pass,
+        state,
         reason: reason.into(),
         fix: None,
+    }
+}
+
+impl Outcome {
+    /// This outcome with the command that mends it, which only the user may run.
+    fn fix_to_type(self, command: impl Into<String>) -> Outcome {
+        self.fixed_by(command, false)
+    }
+
+    /// This outcome with the command that mends it, which a front end may run itself.
+    fn fix_to_run(self, command: impl Into<String>) -> Outcome {
+        self.fixed_by(command, true)
+    }
+
+    /// This outcome with `command` as what mends it.
+    fn fixed_by(mut self, command: impl Into<String>, applies_itself: bool) -> Outcome {
+        self.fix = Some(Fix {
+            command: command.into(),
+            applies_itself,
+        });
+        self
     }
 }
 

@@ -121,8 +121,7 @@ Each says how a part works now and the principles behind it.
   actor of each device, `host` follows the player, `http_slot` holds one HTTP server, `mqtt_bridge`
   is the broker side, `web` and `mcp` are the two servers.
 - **`svolder-sim`** (`bins/svolder-sim`) serves the fake device as a real Bluetooth peripheral,
-  so the other two can be driven over a radio with no hardware. The fake device itself is the
-  library crate `svolder-fake`.
+  so the other two run over a radio with no hardware. The fake device is the crate `svolder-fake`.
 
 A front end reaches a device one of two ways, and the code keeps them behind one type:
 
@@ -141,19 +140,17 @@ holds, a daemon it starts itself, and last a session of its own
 object per reading, so a verb or a screen cannot tell which it got: the `Backend` enum in
 `bins/svolder/src/backend.rs` is the join, with `direct.rs` and `remote.rs` as its halves.
 
-Why a daemon at all: a Bluetooth link is one connection that one process should own, and several
-front ends (a TUI, a phone, Home Assistant) want to share it. The daemon owns it; everyone else
-asks.
+Why a daemon at all: a Bluetooth link is one connection for one process to own, and several front
+ends (a TUI, a phone, Home Assistant) want to share it. The daemon owns it; everyone else asks.
 
 ## The crates
 
-Dependencies run strictly downwards in this list; nothing depends on a binary.
-
-Each crate's `lib.rs` has a table of its groups. `svolder-ipc` has `socket/`, `config/` and
-`checks/`, with `clock`, `error`, `passphrase_note` and `token` at the root as several use them.
-`svolder-profiles` has the tone control's maths in `tone/` (`preset`, `response`, `fit`, `apo`),
-the conversions (`convert`, `units`, `db_tables`, `codec`, `meter`), `history`, the device rules
-(`roles`, `safety`) and the profiles themselves (`model`, `registry`, `builtin`, `schema`).
+Dependencies run strictly downwards in this list; nothing depends on a binary. Each crate's `lib.rs`
+has a table of its groups. `svolder-ipc` has `socket/`, `config/` and `checks/`, with `clock`,
+`error`, `passphrase_note` and `token` at the root as several use them. `svolder-profiles` has the
+tone control's maths in `tone/` (`preset`, `response`, `fit`, `apo`), the conversions (`convert`,
+`units`, `db_tables`, `codec`, `meter`), `history`, the device rules (`roles`, `safety`) and the
+profiles themselves (`model`, `registry`, `builtin`, `schema`).
 
 | Crate | Owns | Depends on |
 | --- | --- | --- |
@@ -161,15 +158,19 @@ the conversions (`convert`, `units`, `db_tables`, `codec`, `meter`), `history`, 
 | `svolder-profiles` | Device profiles (TOML, with `extends`), the conversions between raw steps and dB, the tone control's maths (presets, response curve, fitting, Equalizer APO text), the volume safety rule, the history ring types. | proto |
 | `svolder-fake` | `FakeDevice`: answers real protocol frames in memory, plus the `Signal` that plays the fake meters. | proto, profiles |
 | `svolder-ble` | The `Transport` and `Link` traits, the per-device `Session` (connect, refresh, set-and-confirm, reconnect), `DeviceState`, the BlueZ transport, the fake transport and a frame tap (a transport decorator that records every frame sent and received). | proto, profiles, fake |
-| `svolder-host` | The computer's own audio: the default sink's volume, MPRIS players (track, cover, position), the route to the sink out of `pw-dump`, the sink's monitor as a spectrum, the computer EQ: its PipeWire config, the live chain and its controller. Each source sits behind a trait with a fake. | profiles |
+| `svolder-autoeq` | The AutoEq catalogue: search, cache and download over HTTPS. | nothing |
+| `svolder-speakers` | Virtual speakers: the dataset catalogue, the SOFA and WAV converter, the store of converted sets, the fetch client. | autoeq (with `net`) |
+| `svolder-tube` | The tube stage's DSP and the one port table its plugin and the host share. `no_std`, no allocation. | nothing |
+| `svolder-tube-ladspa` | The tube stage as a LADSPA plugin, outside the workspace (it needs `panic = "abort"`). | tube |
+| `svolder-tube-so` | That plugin as bytes: its build script builds `svolder-tube-ladspa` and embeds it. | tube-ladspa (at build) |
+| `svolder-host` | The computer's own audio: the default sink's volume, MPRIS players (track, cover, position), the route to the sink out of `pw-dump`, the sink's monitor as a spectrum, the computer EQ: its PipeWire config, the live chain and its controller. Each source sits behind a trait with a fake. | profiles, speakers, tube, tube-so |
 | `svolder-ipc` | The socket group (`socket/`: the protocol `Request`, `Response`, `Event`, its server and client, socket paths, the daemon version check), the configuration file model and writers, bearer tokens, the host health checks `doctor` runs. | proto, profiles, host |
 | `svolder-walk` | The device walk (scan, pick, name, passphrase test, write) as one state machine over effects a front end or the daemon supplies, its serde `Prompt` and `Step`, and the state a daemon's walk publishes. | proto, profiles, ipc |
-| `svolder-mqtt` | Home Assistant over MQTT as pure functions (topics, discovery configs, payloads, command parsing) and the one broker client. | proto, profiles |
-| `svolder-autoeq` | The AutoEq catalogue: search, cache and download over HTTPS. | nothing |
+| `svolder-mqtt` | Home Assistant over MQTT as pure functions (topics, discovery configs, payloads, command parsing) and the one broker client. | proto, profiles, host |
 
-The binaries sit above: `svolder` uses proto, profiles, ble, ipc, host, walk and autoeq (fake only
-in tests); `svolderd` uses proto, profiles, ble, ipc, host, walk and mqtt; `svolder-sim` uses
-proto, profiles and fake.
+The binaries sit above: `svolder` uses proto, profiles, ble, ipc, host, walk and autoeq (fake only in
+tests); `svolderd` uses proto, profiles, fake, ble, ipc, host, walk, mqtt, autoeq and speakers; `svolder-sim`
+uses proto, profiles and fake.
 
 Two splits are worth knowing because they repeat:
 
@@ -182,9 +183,8 @@ Two splits are worth knowing because they repeat:
 
 ## The life of one volume change
 
-A press of `+` on the TUI's device screen travels from the key to the reading that comes back in
-eight steps, each a real function, from the TUI's key table through the writer to the device and
-back as a view and an event: [the life of one volume change](design/volume-change.md).
+A press of `+` on the TUI's device screen goes from its key table through the writer to the device
+and back as a view and an event, in eight real functions: [the life](design/volume-change.md).
 
 ## Where the volume safety rule lives, and why
 

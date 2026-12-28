@@ -69,29 +69,23 @@ impl Preview {
     /// [`Preview::device`] for a fit already worked out. The miss is read on `grid`, as
     /// [`Preview::of_bands`] reads it, not taken from the fit's own finer grid.
     pub fn of_fit(correction: &Correction, fitted: &Fit, grid: &[f64]) -> Preview {
-        let target = correction_db(correction, grid);
         let bands: Vec<BandParams> = fitted.bands.iter().map(band_params).collect();
-        let response = response_db(&bands, grid);
-        let gap = gap_spans(grid, &target, &response);
-        let (rms_db, worst_db, worst_hz) = miss(grid, &target, &response);
-        Preview {
-            freqs: grid.to_vec(),
-            target,
-            preamp_db: correction.preamp_db,
-            peak_db: fitted.peak_db,
-            fit: Some(FitCurve {
-                response,
-                gap,
-                rms_db,
-                worst_db,
-                worst_hz,
-            }),
-        }
+        Preview::against(correction, &bands, fitted.peak_db, grid)
     }
 
     /// The preview of `correction` against `bands`, the bands standing on a device now (not the
     /// fit's own): the response, the gap and the miss are those of `bands` on `grid`.
     pub fn of_bands(correction: &Correction, bands: &[BandParams], grid: &[f64]) -> Preview {
+        Preview::against(correction, bands, peak_db(bands), grid)
+    }
+
+    /// The preview of `correction` against `bands`, which boost by `peak_db` at most.
+    fn against(
+        correction: &Correction,
+        bands: &[BandParams],
+        peak_db: f64,
+        grid: &[f64],
+    ) -> Preview {
         let target = correction_db(correction, grid);
         let response = response_db(bands, grid);
         let gap = gap_spans(grid, &target, &response);
@@ -100,7 +94,7 @@ impl Preview {
             freqs: grid.to_vec(),
             target,
             preamp_db: correction.preamp_db,
-            peak_db: peak_db(bands),
+            peak_db,
             fit: Some(FitCurve {
                 response,
                 gap,

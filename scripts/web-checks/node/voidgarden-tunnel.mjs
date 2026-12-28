@@ -1,6 +1,6 @@
 /* SPDX-FileCopyrightText: 2026 the svolder authors */
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-// Node harness for Void Garden's tunnel world (0.43.0 task 2.7: themes/voidgarden/worlds/tunnel.js, tsl/tunnel.js and
+// Node harness for Void Garden's tunnel world (themes/voidgarden/worlds/tunnel.js, tsl/tunnel.js and
 // the `approach` move in vj/journey.js): the land's height field bent into a tube. The vertex function's JS mirror
 // (`bendOf`) closes the tube and is the flight's floor, the flight over 60 s of every shot stays inside the tube's
 // clearance on a real rig over real terrain, the approach journey hands the camera through continuously (rig, journey
@@ -26,15 +26,9 @@ import {
 import { createRig } from '../../../bins/svolderd/web/themes/voidgarden/motion.js';
 import { createTimewarp } from '../../../bins/svolderd/web/themes/voidgarden/vj/timewarp.js';
 import { createTerrain } from '../../../bins/svolderd/web/themes/voidgarden/layers/land.js';
+import { cases, n } from './tally.mjs';
 
-let n = 0;
-const only = process.argv[2];
-const ok = (name, fn) => {
-  if (only && !name.includes(only)) return;
-  fn();
-  n++;
-  console.log('ok', name);
-};
+const { ok } = cases(process.argv[2]);
 
 const ph = tubePhases(7);
 const out = [0, 0, 0];
@@ -514,7 +508,7 @@ ok('the_tube_is_pure_and_nothing_per_frame_allocates', () => {
   assert.ok(process.memoryUsage().heapUsed - before < 1e6, 'no per-step garbage');
 });
 
-// 0.43.0 L2.4: the camera roams the tube
+// the camera roams the tube
 const { TUBE_SHOTS } = await import('../../../bins/svolderd/web/themes/voidgarden/motion.js');
 
 ok('the_camera_roams_the_cross_section_centred_on_the_axis_looking_down_the_tube', () => {
@@ -585,7 +579,6 @@ ok('the_tubes_roam_is_the_motion_levels_share_and_the_axis_does_not_follow_it', 
   const still = run('still');
   assert.ok(still < 3 && calm > still && full > calm * 1.3, `Still sits at the axis, Calm roams less than Full (${still.toFixed(1)}, ${calm.toFixed(1)}, ${full.toFixed(1)})`);
 });
-
 
 // ---------------------------------------------------------------- the shape: forms, curve, rings, streaks, windows, forks
 
@@ -889,7 +882,7 @@ ok('a_kick_ring_a_wall_ripple_and_the_streaks_fire_only_on_events_and_never_whil
   const mute = shapeOf(7);
   for (let i = 0; i < 120; i++) mute.step(DT, stepIn({ live: false, events: [...kick(), ...beat(i)] }));
   assert.equal(count(mute.ringE) + count(mute.streakOn), 0);
-  // Still and reduced motion (level 0) launch none and take down what is on; Calm (0.5) launches half
+  // Still (level 0) launch none and take down what is on; Calm (0.5) launches half
   const still = shapeOf(7);
   still.step(DT, stepIn({ events: kick() }));
   assert.equal(count(still.ringE), 1);

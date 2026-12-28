@@ -45,6 +45,8 @@ expect ALLOWED scripts/web-checks/effects_menu.py
 expect ALLOWED scripts/web-checks/new_menu_check.py
 expect ALLOWED bins/svolderd/web/themes/ember/ember.js
 expect REFUSED scripts/web-checks/notes.py
+expect REFUSED scripts/web-checks/tally.py
+expect REFUSED scripts/web-checks/smoke_base.py
 expect REFUSED scripts/web-checks/node/director.mjs
 expect ALLOWED scripts/web-checks/node/new.mjs
 expect ALLOWED scripts/web-checks/node/fixtures/new.json

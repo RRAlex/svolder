@@ -46,6 +46,9 @@ in the schema denies unknown fields, so a misspelt key fails the load with the p
 | `family` | `dac`, `amp` or `preamp`. Unset inherits the parent's, and a root defaults to `dac`. The TUI picks its accent from it. |
 | `firmware_subsystems` | The firmware subsystems svolder asks for their version after each connect, as a list of numbers, such as `[1, 2]` (main and DSP). Unset inherits the parent's, a list replaces it, and none means nothing extra is sent. Each number is at least 1, listed once, and at most four are allowed. The answers (`210.2.<n>`) show as the device's firmware versions. |
 | `identify` | `true` or `false`: whether svolder offers the device's identify cue (function 200). Unset inherits the parent's, and a root offers it. `false` where the app offers none (the Mesh Card): the daemon refuses the request in words, the TUI dims its key, the web has no button and Home Assistant no entity; `svolder raw 200` can still send it. |
+| `write_settle_ms` | How long after a report the device may ignore what is written to it, in milliseconds, 0 to 1000. Unset inherits the parent's, and a root's ignores nothing. |
+| `walk_step_ms` | How long the volume takes for each step on its way to the one written, reporting each, in milliseconds, 0 to 2000. Unset inherits the parent's, and a root's is there at once. |
+| `echoes_unchanged` | `true` or `false`: whether the device reports a write of the value it holds. Unset inherits the parent's, and a root's does. With any of these three set to something else than a root has, svolder writes in the device's own time ([A device that takes its time](../docs/design/volume-change.md#a-device-that-takes-its-time)), as `profiles/kara.toml` has it; `svolder profiles show` prints them then. |
 | `[[control]]` | One table per function (below). |
 | `[eq]` | The tone control, for a device that has one. |
 | `[builtin_settings]` | The device's own named settings, for a device that has them and no `[eq]` (below). |
@@ -55,7 +58,7 @@ in the schema denies unknown fields, so a misspelt key fails the load with the p
 | Key | Meaning |
 | --- | --- |
 | `id` | Required. The function id as a list of one to three bytes: `[10]`, `[21, 2]`. Unique across the resolved profile. Function 250 (the passphrase) and the firmware-update family `210` (but `210.2.x`, the version readout) cannot be a control: the profile fails to load, naming the id. |
-| `key` | Required. The control's stable name, used on the command line, in MQTT and by the web page. Case does not matter when keys are compared. Eight keys are the MQTT client's own and fail the load, naming the key: `link`, `signal`, `firmware`, `dsp_firmware`, `identify`, `eq_mode`, `eq_preset` and `eq_loudness`. |
+| `key` | Required. The control's stable name, used on the command line, in MQTT and by the web page. Case does not matter when keys are compared. Ten keys are the MQTT client's own and fail the load, naming the key: `link`, `signal`, `firmware`, `dsp_firmware`, `identify`, `volume_up`, `volume_down`, `eq_mode`, `eq_preset` and `eq_loudness`. |
 | `label` | Required. What a person reads. |
 | `kind` | Required. `select`, `toggle`, `level`, `readout`, `meter`, `fault` or `action`. |
 | `value_type` | Overrides the wire type a kind carries by default: `u8`, `u16`, `u32`, `i8`, `i16`, `i32`, `bool` or `data`. A toggle or fault is `bool`, a meter `u16`, the rest `u8`. |
@@ -162,7 +165,8 @@ A child starts from the resolved parent and lays its own fields over it. A contr
 matches one of the parent's replaces it whole, control or action; any other is appended; an `[eq]`
 or `[builtin_settings]` replaces the parent's. A child therefore changes one control without
 restating the rest, and never edits the parent. A `product_id`, `min_firmware`, `display`,
-`family`, `firmware_subsystems` and `identify` set in the child win.
+`family`, `firmware_subsystems`, `identify`, `write_settle_ms`, `walk_step_ms` and
+`echoes_unchanged` set in the child win.
 
 ### Firmware
 

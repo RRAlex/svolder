@@ -33,25 +33,11 @@ Usage: python3 completeness.py [chromium]"""
 import json
 import os
 import re
-import sys
 import time
 
 import common
 from voidgarden_base import STILL
-
-fails = []
-passed = 0
-t0 = time.time()
-
-
-def check(name, cond, detail=''):
-    global passed
-    if cond:
-        passed += 1
-        print('ok  ', name)
-    else:
-        fails.append(name)
-        print('FAIL', name, detail)
+from tally import check, done, poller
 
 
 # While iterating on one theme: WEB_CHECK_THEMES=paper limits the pass to the named themes.
@@ -81,14 +67,7 @@ def kind_of(target):
     return next(iter(target)) if 'band' not in target else 'band'
 
 
-def poll(read, secs=5.0):
-    """The first truthy answer of `read()` within `secs`, else the last one."""
-    got = read()
-    end = time.time() + secs
-    while not got and time.time() < end:
-        time.sleep(0.15)
-        got = read()
-    return got
+poll = poller(5.0, 0.15)
 
 
 def find(items, key, value):
@@ -490,5 +469,4 @@ try:
 finally:
     b.close()
     d.stop()
-print(f'completeness.py: {passed} passed, {len(fails)} failed in {time.time() - t0:.0f} s')
-sys.exit(1 if fails else 0)
+done('completeness.py')

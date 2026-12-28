@@ -15,7 +15,7 @@ import {
   presetsSection, switchPill, toneSection, volumeModel,
 } from './computer.js';
 import { mayWrite } from '../../../core/write.js';
-import { attr, esc } from './html.js';
+import { attr, esc } from '../../../core/html.js';
 
 /** The part's root asks htmx to swap it out of band. */
 const swap = (oob) => attr('hx-swap-oob', oob ? 'true' : null);
@@ -188,7 +188,7 @@ function volume(device, page, { computer } = {}) {
   const rest = v.notes.filter((n) => !n.eq && !n.popup).map(note).join('');
   const notes = `<div class="notes${v.room ? ' room' : ''}"> <div class="slot">${slot}</div> <div class="rest">${rest}</div> </div>`;
   const sub = `<p class="sub">${v.sub ? esc(v.sub) : ''}</p>`;
-  const knob = `<sv-knob${attr('data-key', v.key)}${attr('data-lo', v.lo)}${attr('data-hi', v.hi)}${attr('data-raw', none(v.raw) ? '' : v.raw)}${attr('data-target', none(v.target) ? '' : v.target)}${attr('data-muted', flag(v.muted))}${attr('data-silence', flag(v.silence))}${attr('data-risk', none(v.risk) ? '' : v.risk)}${attr('data-cap', none(v.cap) ? '' : v.cap)}${attr('data-climb', climb)}${attr('data-texts', JSON.stringify(v.texts))}${attr('data-db', JSON.stringify(v.db))}${attr('data-mute', v.mute ?? '')}${own ? attr('data-computer', 'true') : ''}${inert ? attr('data-inert', 'true') : ''}${attr('class', v.muted ? 'muted' : '')}> ${svg} ${bigNumber(v)} ${sub} ${buttons} ${notes} </sv-knob>`;
+  const knob = `<sv-knob${attr('data-key', v.key)}${attr('data-lo', v.lo)}${attr('data-hi', v.hi)}${attr('data-raw', none(v.raw) ? '' : v.raw)}${attr('data-target', none(v.target) ? '' : v.target)}${attr('data-muted', flag(v.muted))}${attr('data-silence', flag(v.silence))}${attr('data-risk', none(v.risk) ? '' : v.risk)}${attr('data-cap', none(v.cap) ? '' : v.cap)}${v.walk_step_ms > 0 ? attr('data-walk', v.walk_step_ms) : ''}${attr('data-climb', climb)}${attr('data-texts', JSON.stringify(v.texts))}${attr('data-db', JSON.stringify(v.db))}${attr('data-mute', v.mute ?? '')}${own ? attr('data-computer', 'true') : ''}${inert ? attr('data-inert', 'true') : ''}${attr('class', v.muted ? 'muted' : '')}> ${svg} ${bigNumber(v)} ${sub} ${buttons} ${notes} </sv-knob>`;
   return `<section id="part-volume" class="p-vol" hx-preserve="true"> <h2>Volume</h2> ${knob} </section>`;
 }
 

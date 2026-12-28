@@ -12,8 +12,7 @@ such as the scene, the mountains, the floor, the dash and the sheet are the firs
 ## Motion
 
 Motion has three levels, in the menu's `Motion` rows and kept as the preference `motion`. With none
-kept, reduced motion (`prefers-reduced-motion`) starts on Calm and everything else on Full
-(`motionOf`).
+kept it is Full, also when the system asks for reduced motion (`motionOf`).
 
 | Level | Draws | Road and events | Mountains |
 | --- | --- | --- | --- |
@@ -176,7 +175,7 @@ link also drops the query, so open the link once, then the address with the quer
   edge that does not fade)
   and `mutate_nightdrive.py` (twenty-nine mutants of the page, Chromium: a fade that trouble does
   not hold off, a focus that does not wake the HUD, the analysis kept while hidden, reduced motion
-  starting on Full, Still at the screen's rate, a dash hold that never repeats, a diamond drag that
+  starting on Calm, Still at the screen's rate, a dash hold that never repeats, a diamond drag that
   writes nothing, a pinch on band 1, hit tests in canvas pixels, a device switch mid-drag that
   writes, a first tap on a faded dash that is let through, a long press that woke the dash and
   presses on its release, a wet road copied a tenth of a second apart, an amp's meters heard as a

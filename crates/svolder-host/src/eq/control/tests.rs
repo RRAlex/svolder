@@ -9,6 +9,7 @@ use svolder_profiles::tone::response::{correction_peak_db, correction_played_pea
 use super::*;
 use crate::eq::live::LiveNode;
 use crate::fake::{ChainCall, FakeChain, FakeParams};
+use svolder_speakers::Store;
 
 /// A scratch directory, taken away with the test.
 struct Dir(PathBuf);
@@ -31,6 +32,17 @@ impl Dir {
 
     fn settings(&self) -> PathBuf {
         self.0.join("host-eq-settings.toml")
+    }
+
+    /// A store of speaker sets in the directory with the sets `letters` fetched: `a` is `set-a`,
+    /// "Dummy head, A".
+    fn store(&self, letters: &[&str]) -> Arc<Store> {
+        let store = Arc::new(Store::new(&self.0.join("speakers")));
+        for letter in letters {
+            let label = format!("Dummy head, {}", letter.to_uppercase());
+            vs::put_set(&store, &format!("set-{letter}"), &label);
+        }
+        store
     }
 }
 
@@ -68,8 +80,12 @@ fn pk(f: f64, g: f64, q: f64) -> SourceFilter {
 fn setup(keep: Keep) -> (EqControl, FakeChain, FakeParams) {
     let chain = FakeChain::new();
     let params = FakeParams::new();
-    let control = EqControl::new(Arc::new(chain.clone()), Box::new(params.clone()), keep);
-    (control, chain, params)
+    (over(&chain, &params, keep), chain, params)
+}
+
+/// A controller that starts over `chain` and the node of `params` as they are.
+fn over(chain: &(impl Chain + Clone + 'static), params: &FakeParams, keep: Keep) -> EqControl {
+    EqControl::new(Arc::new(chain.clone()), Box::new(params.clone()), keep)
 }
 
 /// A controller whose chain is applied with the curve in its config, as one the command line
@@ -92,6 +108,98 @@ fn gain(index: usize, g: f64, done: bool) -> Edit {
     }
 }
 
+/// An output at 48 kHz that says what a person calls it.
+fn sink(name: &str) -> OutputSink {
+    OutputSink {
+        description: Some(format!("{name} (description)")),
+        ..bare_sink(name)
+    }
+}
+
+/// An output at 48 kHz with no name but its `node.name`.
+fn bare_sink(name: &str) -> OutputSink {
+    OutputSink {
+        name: name.to_string(),
+        description: None,
+        rate_hz: Some(48_000),
+    }
+}
+
+/// Crossfeed on or off, as a final change.
+fn xf(on: bool) -> CrossfeedEdit {
+    CrossfeedEdit {
+        on: Some(on),
+        done: true,
+        ..CrossfeedEdit::default()
+    }
+}
+
+/// Mid/Side bass on: the model whose stage costs about 3.1 dB.
+fn mid_side() -> CrossfeedEdit {
+    CrossfeedEdit {
+        model: Some("mid-side".into()),
+        ..xf(true)
+    }
+}
+
+/// Loudness on or off, as a final change.
+fn ld(on: bool) -> LoudnessEdit {
+    LoudnessEdit {
+        on: Some(on),
+        done: true,
+        ..LoudnessEdit::default()
+    }
+}
+
+/// The virtual speakers on or off, or another set chosen, as a final change.
+fn spk(on: Option<bool>, set: Option<&str>) -> SpeakersEdit {
+    SpeakersEdit {
+        on,
+        set: set.map(str::to_string),
+        done: true,
+    }
+}
+
+async fn ticks(control: &mut EqControl, count: u64) {
+    for _ in 0..count {
+        control.tick().await;
+    }
+}
+
+/// `seconds` looks at the chain, with the ticks between them.
+async fn looks(control: &mut EqControl, seconds: u64) {
+    ticks(control, seconds * WATCH_EVERY).await;
+}
+
+/// What the chain was asked to apply, in order.
+fn applies(chain: &FakeChain) -> Vec<ApplyRequest> {
+    chain
+        .calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            ChainCall::Apply(request) => Some(request),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A boost that needs about -10 dB of preamp.
+fn hot() -> Correction {
+    correction(vec![pk(100.0, 10.0, 1.0)], 0.0)
+}
+
+fn apply_count(chain: &FakeChain) -> usize {
+    applies(chain).len()
+}
+
+fn removes(chain: &FakeChain) -> usize {
+    chain
+        .calls()
+        .iter()
+        .filter(|call| **call == ChainCall::Remove)
+        .count()
+}
+
 fn touches(sent: &[(String, f64)], slot: u8) -> bool {
     let prefix = format!("l{slot:02}:");
     sent.iter().any(|(name, _)| name.starts_with(&prefix))
@@ -99,6 +207,11 @@ fn touches(sent: &[(String, f64)], slot: u8) -> bool {
 
 fn value(sent: &[(String, f64)], name: &str) -> Option<f64> {
     sent.iter().find(|(key, _)| key == name).map(|(_, v)| *v)
+}
+
+/// The preamp a send carries, in dB.
+fn pre_db(sent: &[(String, f64)]) -> Option<f64> {
+    value(sent, "lpre:Mult").map(|mult| 20.0 * mult.log10())
 }
 
 fn correction(filters: Vec<SourceFilter>, preamp_db: f64) -> Correction {
@@ -109,26 +222,10 @@ fn saved(path: &Path, filters: Vec<SourceFilter>, slots: Vec<u8>, on: bool) {
     HostEqState {
         on,
         name: "Saved".into(),
-        origin: None,
         target: "sink".into(),
-        route: crate::eq::Route::Smart,
-        manager: crate::eq::Manager::Child,
-        previous_default: None,
-        preamp_db: 0.0,
         filters,
         slots,
-        crossfeed: None,
-        crossfeed_on: false,
-        flat: false,
-        speakers: None,
-        speakers_on: false,
-        speakers_loaded: None,
-        crossfeed_loaded: None,
-        tube: None,
-        tube_on: false,
-        tube_loaded: false,
-        loudness: None,
-        bypass: None,
+        ..HostEqState::blank()
     }
     .save(path)
     .unwrap();
@@ -306,16 +403,9 @@ async fn a_value_that_does_not_take_falls_back_to_apply_on_release_and_says_so_o
     assert_eq!(params.sent().len(), sends, "a drag only moves the view");
     assert_eq!(control.view().points[0].g, 4.0);
     assert_eq!(control.view().note.as_deref(), Some(LIVE_NOTE));
-    let applies = |chain: &FakeChain| {
-        chain
-            .calls()
-            .iter()
-            .filter(|call| matches!(call, ChainCall::Apply(_)))
-            .count()
-    };
-    assert_eq!(applies(&chain), 1);
+    assert_eq!(apply_count(&chain), 1);
     control.edit(gain(0, 5.0, true)).await.unwrap();
-    assert_eq!(applies(&chain), 2);
+    assert_eq!(apply_count(&chain), 2);
     assert_eq!(params.sent().len(), sends);
 }
 
@@ -325,9 +415,7 @@ async fn a_pw_cli_that_keeps_failing_is_unavailable_and_applies_on_release() {
     control.set_on(true).await.unwrap();
     params.takes(false);
     control.edit(gain(0, 3.0, false)).await.unwrap();
-    for _ in 0..FAIL_LIMIT - 1 {
-        control.tick().await;
-    }
+    ticks(&mut control, FAIL_LIMIT as u64 - 1).await;
     assert_eq!(control.view().unavailable, None);
     control.tick().await;
     let view = control.view();
@@ -351,9 +439,7 @@ async fn one_restart_of_pw_cli_is_ridden_out() {
     control.set_on(true).await.unwrap();
     params.takes(false);
     control.edit(gain(0, 3.0, false)).await.unwrap();
-    for _ in 0..20 {
-        control.tick().await;
-    }
+    ticks(&mut control, 20).await;
     params.takes(true);
     control.tick().await;
     assert_eq!(control.view().unavailable, None);
@@ -376,37 +462,20 @@ async fn a_type_change_is_live_or_rebuilt_per_the_shape() {
     };
     control.edit(change).await.unwrap();
     control.tick().await;
-    let applies = |chain: &FakeChain| {
-        chain
-            .calls()
-            .iter()
-            .filter(|call| matches!(call, ChainCall::Apply(_)))
-            .count()
-    };
     assert_eq!(control.view().points[0].kind, "LSC");
-    match SHAPE {
-        SlotShape::Raw => {
-            assert_eq!(params.sent().len(), 1, "live, in the slot");
-            let shelf = slot_params(
-                1,
-                Some(&SourceFilter {
-                    kind: FilterKind::LowShelf,
-                    f: 1000.0,
-                    g: 3.0,
-                    q: 1.0,
-                }),
-                48_000,
-            );
-            assert_eq!(value(&params.sent()[0], "l01:b0"), Some(shelf[0].1));
-            assert_eq!(applies(&chain), 1);
-        }
-        SlotShape::Typed => {
-            assert!(params.sent().is_empty());
-            assert_eq!(applies(&chain), 1);
-            control.edit(gain(0, 3.0, true)).await.unwrap();
-            assert_eq!(applies(&chain), 2, "rebuilt when the drag ends");
-        }
-    }
+    assert_eq!(params.sent().len(), 1, "live, in the slot");
+    let shelf = slot_params(
+        1,
+        Some(&SourceFilter {
+            kind: FilterKind::LowShelf,
+            f: 1000.0,
+            g: 3.0,
+            q: 1.0,
+        }),
+        48_000,
+    );
+    assert_eq!(value(&params.sent()[0], "l01:b0"), Some(shelf[0].1));
+    assert_eq!(apply_count(&chain), 1);
 }
 
 #[tokio::test]
@@ -720,9 +789,7 @@ async fn a_new_rate_or_a_restarted_chain_sends_every_slot_again() {
     assert!(params.sent().is_empty(), "looking sends nothing");
 
     params.set_node(Some(node(1, Some(44_100))));
-    for _ in 0..WATCH_EVERY {
-        control.tick().await;
-    }
+    ticks(&mut control, WATCH_EVERY).await;
     let sent = params.sent();
     assert_eq!(sent.len(), 1);
     assert!((1..=16).all(|slot| touches(&sent[0], slot)));
@@ -735,17 +802,13 @@ async fn a_new_rate_or_a_restarted_chain_sends_every_slot_again() {
         .params
         .extend(params.sent().last().cloned().unwrap_or_default());
     params.set_node(Some(suspended));
-    for _ in 0..WATCH_EVERY {
-        control.tick().await;
-    }
+    ticks(&mut control, WATCH_EVERY).await;
     // Only the repeat of the first send (a second later, the same values) went out.
     assert_eq!(params.sent().len(), 2, "a suspended sink is not a change");
     assert_eq!(params.sent()[0], params.sent()[1], "the repeat is the same");
 
     params.set_node(Some(node(7, None)));
-    for _ in 0..WATCH_EVERY {
-        control.tick().await;
-    }
+    ticks(&mut control, WATCH_EVERY).await;
     assert_eq!(params.sent().len(), 3, "a new node is");
     assert!(params.forgotten() > 2);
 }
@@ -760,9 +823,7 @@ async fn one_read_back_miss_does_not_turn_live_off() {
     control.tick().await;
     params.holds(true);
     control.edit(gain(0, 4.0, false)).await.unwrap();
-    for _ in 0..6 {
-        control.tick().await;
-    }
+    ticks(&mut control, 6).await;
     assert!(control.view().live);
     assert_eq!(control.view().note, None);
 }
@@ -858,9 +919,7 @@ async fn a_chain_turned_on_is_written_at_the_rate_the_sink_runs_at() {
             })
             .collect();
         assert_eq!(applies, [Some(rate), Some(rate)]);
-        for _ in 0..WATCH_EVERY {
-            control.tick().await;
-        }
+        ticks(&mut control, WATCH_EVERY).await;
         assert!(
             params.sent().is_empty(),
             "no wrong-rate window to put right"
@@ -878,9 +937,7 @@ async fn a_rate_that_cannot_be_read_is_written_at_the_default_and_sent_again() {
         Some(ChainCall::Apply(request)) if request.rate_hz.is_none()
     ));
     params.set_node(Some(node(1, Some(44_100))));
-    for _ in 0..WATCH_EVERY {
-        control.tick().await;
-    }
+    ticks(&mut control, WATCH_EVERY).await;
     let sent = params.sent();
     assert_eq!(
         sent.len(),
@@ -910,11 +967,7 @@ async fn unknown_status() -> (EqControl, FakeChain, Dir) {
     let state = HostEqState::load(&dir.state()).unwrap().unwrap();
     let chain = FakeChain::with_state(state);
     chain.cannot_tell(true);
-    let mut control = EqControl::new(
-        Arc::new(chain.clone()),
-        Box::new(FakeParams::new()),
-        Keep::File(dir.state()),
-    );
+    let mut control = over(&chain, &FakeParams::new(), Keep::File(dir.state()));
     assert!(!control.sync_running().await, "unknown is not off");
     (control, chain, dir)
 }
@@ -963,11 +1016,9 @@ async fn an_unknown_status_followed_by_on_ends_with_exactly_one_chain() {
     assert_eq!(control.reapply_if_on().await, Ok(false));
 }
 
-/// The preamp a send carries, in dB.
+/// [`pre_db`] of a send that has to carry one.
 fn preamp_of(sent: &[(String, f64)]) -> f64 {
-    20.0 * value(sent, "lpre:Mult")
-        .expect("every send carries the preamp")
-        .log10()
+    pre_db(sent).expect("every send carries the preamp")
 }
 
 /// What the sent filters of a point play: its held values at the rate the chain runs at.
@@ -1225,9 +1276,7 @@ async fn a_turn_off_that_fails_after_a_command_line_apply_still_sends_its_points
     }));
     assert!(control.set_on(false).await.is_err());
     assert!(control.view().on);
-    for _ in 0..WATCH_EVERY {
-        control.tick().await;
-    }
+    ticks(&mut control, WATCH_EVERY).await;
     let sends = params.sent();
     let last = sends.last().expect("the chain was sent the points");
     assert!((1..=16).all(|slot| touches(last, slot)), "{last:?}");
@@ -1399,9 +1448,7 @@ async fn a_rate_change_that_makes_the_curve_unplayable_turns_the_eq_off() {
     let sends = params.sent().len();
 
     params.set_node(Some(node(1, Some(192_000))));
-    for _ in 0..WATCH_EVERY {
-        control.tick().await;
-    }
+    ticks(&mut control, WATCH_EVERY).await;
     assert_eq!(
         params.sent().len(),
         sends,
@@ -1448,9 +1495,7 @@ async fn a_chain_that_restarts_is_checked_before_it_is_sent_to() {
     let sends = params.sent().len();
     // A new node at another rate: both at once.
     params.set_node(Some(node(9, Some(192_000))));
-    for _ in 0..WATCH_EVERY {
-        control.tick().await;
-    }
+    ticks(&mut control, WATCH_EVERY).await;
     assert_eq!(params.sent().len(), sends);
     assert_eq!(chain.calls().last(), Some(&ChainCall::Remove));
     assert!(!control.view().on);
@@ -1463,9 +1508,7 @@ async fn a_start_at_another_rate_checks_the_saved_curve_there() {
     let (mut control, chain, params) = setup(Keep::File(dir.state()));
     params.set_node(Some(node(1, Some(192_000))));
     assert!(control.view().on);
-    for _ in 0..WATCH_EVERY {
-        control.tick().await;
-    }
+    ticks(&mut control, WATCH_EVERY).await;
     assert!(params.sent().is_empty());
     assert_eq!(chain.calls().last(), Some(&ChainCall::Remove));
     let view = control.view();
@@ -1484,9 +1527,7 @@ async fn a_state_written_by_the_command_line_is_checked_at_the_running_rate() {
     saved(&dir.state(), vec![hsc(1000.0, 14.5, 0.707)], vec![1], true);
     assert!(control.reload_if_changed());
     assert!(control.view().on);
-    for _ in 0..WATCH_EVERY {
-        control.tick().await;
-    }
+    ticks(&mut control, WATCH_EVERY).await;
     assert!(params.sent().is_empty());
     assert_eq!(chain.calls().last(), Some(&ChainCall::Remove));
     assert!(!control.view().on);
@@ -1523,9 +1564,7 @@ async fn a_chain_from_an_older_svolder_is_said_and_not_sent_to() {
     saved(&dir.state(), vec![pk(1000.0, 6.0, 1.0)], vec![1], true);
     let (mut control, chain, params) = setup(Keep::File(dir.state()));
     params.set_node(Some(legacy_node()));
-    for _ in 0..WATCH_EVERY {
-        control.tick().await;
-    }
+    ticks(&mut control, WATCH_EVERY).await;
     let view = control.view();
     assert_eq!(view.note.as_deref(), Some(LEGACY_NOTE));
     assert!(view.note.unwrap().contains("older svolder"));
@@ -1540,9 +1579,7 @@ async fn a_chain_from_an_older_svolder_is_said_and_not_sent_to() {
 
     // A drag is not sent to it either.
     control.edit(gain(0, 7.0, false)).await.unwrap();
-    for _ in 0..WATCH_EVERY {
-        control.tick().await;
-    }
+    ticks(&mut control, WATCH_EVERY).await;
     assert!(params.sent().is_empty());
 
     // Off and on replaces it, and the note goes.
@@ -1625,9 +1662,7 @@ async fn a_curve_softened_live_never_sends_a_preamp_above_the_applied_ones() {
     // A rate change puts the slots back to the config's while the preamp keeps what it was
     // sent: after every send the reverted chain must still be at or under unity.
     params.set_node(Some(node(1, Some(44_100))));
-    for _ in 0..WATCH_EVERY {
-        control.tick().await;
-    }
+    ticks(&mut control, WATCH_EVERY).await;
     let sends = params.sent();
     assert!(sends.len() >= 4, "{}", sends.len());
     let conf = [(1, pk(1000.0, 6.0, 1.0))];
@@ -1683,9 +1718,7 @@ async fn a_state_the_command_line_wrote_is_sent_again_at_the_running_rate() {
         .await
         .unwrap();
     params.set_node(Some(node(1, Some(192_000))));
-    for _ in 0..WATCH_EVERY {
-        control.tick().await;
-    }
+    ticks(&mut control, WATCH_EVERY).await;
     // `--sink` writes the config at 48 kHz and the state, on a new node, with a daemon running.
     std::thread::sleep(std::time::Duration::from_millis(20));
     saved(
@@ -1697,9 +1730,7 @@ async fn a_state_the_command_line_wrote_is_sent_again_at_the_running_rate() {
     params.set_node(Some(node(7, Some(192_000))));
     assert!(control.reload_if_changed());
     let before = params.sent().len();
-    for _ in 0..WATCH_EVERY {
-        control.tick().await;
-    }
+    ticks(&mut control, WATCH_EVERY).await;
     let sends = params.sent();
     assert_eq!(sends.len(), before + 1, "every slot is sent again");
     assert!((1..=16).all(|slot| touches(&sends[before], slot)));
@@ -1722,15 +1753,11 @@ async fn the_eq_turns_on_again_at_the_sinks_rate_after_a_rate_change_turned_it_o
         .await
         .unwrap();
     params.set_node(Some(node(1, Some(192_000))));
-    for _ in 0..WATCH_EVERY {
-        control.tick().await;
-    }
+    ticks(&mut control, WATCH_EVERY).await;
     assert!(!control.view().on);
     // The sink is back at 48 kHz.
     params.set_node(Some(node(2, Some(48_000))));
-    for _ in 0..WATCH_EVERY {
-        control.tick().await;
-    }
+    ticks(&mut control, WATCH_EVERY).await;
     control.set_on(true).await.unwrap();
     assert!(control.view().on);
     assert_eq!(control.view().note, None);
@@ -1749,32 +1776,18 @@ async fn a_rate_the_loaded_curve_cannot_play_at_applies_the_points_again() {
         .load("Low".into(), None, correction(low, -1.5))
         .await
         .unwrap();
-    for _ in 0..WATCH_EVERY {
-        control.tick().await;
-    }
+    ticks(&mut control, WATCH_EVERY).await;
     let high = vec![hsc(10_697.3, 6.72, 4.01)];
     control
         .load("High".into(), None, correction(high, 0.0))
         .await
         .unwrap();
-    let applies = || {
-        chain
-            .calls()
-            .into_iter()
-            .filter_map(|call| match call {
-                ChainCall::Apply(request) => Some(request),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-    };
-    let applied = applies().len();
+    let applied = apply_count(&chain);
     params.set_node(Some(node(1, Some(352_800))));
-    for _ in 0..WATCH_EVERY {
-        control.tick().await;
-    }
+    ticks(&mut control, WATCH_EVERY).await;
     let view = control.view();
     assert!(view.on, "{:?}", view.note);
-    let after = applies();
+    let after = applies(&chain);
     assert_eq!(after.len(), applied + 1, "applied again");
     assert_eq!(after.last().unwrap().rate_hz, Some(352_800));
 }
@@ -1785,15 +1798,11 @@ async fn a_chain_taken_for_an_older_one_is_watched_until_its_control_appears() {
     control.set_on(true).await.unwrap();
     // The node is listed before its Props are.
     params.set_node(Some(legacy_node()));
-    for _ in 0..WATCH_EVERY {
-        control.tick().await;
-    }
+    ticks(&mut control, WATCH_EVERY).await;
     assert_eq!(control.view().note.as_deref(), Some(LEGACY_NOTE));
     assert!(!control.view().live);
     params.set_node(Some(node(1, Some(48_000))));
-    for _ in 0..WATCH_EVERY {
-        control.tick().await;
-    }
+    ticks(&mut control, WATCH_EVERY).await;
     let view = control.view();
     assert!(view.live, "live drags are back");
     assert_eq!(view.note, None);
@@ -1819,17 +1828,13 @@ async fn a_failed_off_recovers_once_the_sink_plays_the_curve_again() {
         next: "x".into(),
     }));
     params.set_node(Some(node(1, Some(192_000))));
-    for _ in 0..WATCH_EVERY {
-        control.tick().await;
-    }
+    ticks(&mut control, WATCH_EVERY).await;
     let view = control.view();
     assert!(view.on && !view.live);
     assert!(view.note.unwrap().contains("could not be turned off"));
     // Still unplayable and the chain can be removed now: it is.
     chain.refuse(None);
-    for _ in 0..WATCH_EVERY {
-        control.tick().await;
-    }
+    ticks(&mut control, WATCH_EVERY).await;
     let view = control.view();
     assert!(!view.on);
     assert!(view.note.unwrap().contains("turned off at 192000"));
@@ -1848,14 +1853,10 @@ async fn a_failed_off_recovers_once_the_sink_plays_the_curve_again() {
         next: "x".into(),
     }));
     params.set_node(Some(node(1, Some(192_000))));
-    for _ in 0..WATCH_EVERY {
-        control.tick().await;
-    }
+    ticks(&mut control, WATCH_EVERY).await;
     chain.refuse(None);
     params.set_node(Some(node(1, Some(48_000))));
-    for _ in 0..WATCH_EVERY {
-        control.tick().await;
-    }
+    ticks(&mut control, WATCH_EVERY).await;
     let view = control.view();
     assert!(view.on && view.live, "{view:?}");
     assert_eq!(view.note, None);
@@ -1891,9 +1892,7 @@ async fn held_retries_leave_the_state_file_alone_and_a_late_success_keeps_its_pr
         next: "x".into(),
     }));
     params.set_node(Some(node(1, Some(192_000))));
-    for _ in 0..WATCH_EVERY {
-        control.tick().await;
-    }
+    ticks(&mut control, WATCH_EVERY).await;
     assert!(
         control
             .view()
@@ -1903,15 +1902,11 @@ async fn held_retries_leave_the_state_file_alone_and_a_late_success_keeps_its_pr
     );
 
     std::fs::remove_file(dir.state()).unwrap();
-    for _ in 0..WATCH_EVERY {
-        control.tick().await;
-    }
+    ticks(&mut control, WATCH_EVERY).await;
     assert!(!dir.state().exists(), "a retry wrote the state file");
 
     chain.refuse(None);
-    for _ in 0..WATCH_EVERY {
-        control.tick().await;
-    }
+    ticks(&mut control, WATCH_EVERY).await;
     assert!(!control.view().on);
     let late = HostEqState::load(&dir.state()).unwrap().unwrap();
     assert!(!late.on);
@@ -1942,18 +1937,12 @@ async fn a_restarted_chain_is_capped_by_the_preamp_its_config_was_written_with()
         .load("Treble".into(), None, correction(treble.clone(), 0.0))
         .await
         .unwrap();
-    for _ in 0..WATCH_EVERY {
-        control.tick().await;
-    }
+    ticks(&mut control, WATCH_EVERY).await;
     // The chain's node starts again from the config on disk, at the same rate.
     params.set_node(Some(node(2, Some(192_000))));
-    for _ in 0..WATCH_EVERY {
-        control.tick().await;
-    }
+    ticks(&mut control, WATCH_EVERY).await;
     params.set_node(Some(node(2, Some(44_100))));
-    for _ in 0..WATCH_EVERY {
-        control.tick().await;
-    }
+    ticks(&mut control, WATCH_EVERY).await;
     // Back at the config's rate the slots are the config's again, under the preamp last sent.
     let last = params.sent().last().cloned().expect("a send");
     let conf: Vec<(u8, SourceFilter)> = treble.into_iter().zip(1..).map(|(f, s)| (s, f)).collect();
@@ -1965,14 +1954,10 @@ async fn a_restarted_chain_is_capped_by_the_preamp_its_config_was_written_with()
 async fn a_chain_restarted_under_the_same_id_is_capped_by_the_config_it_started_from() {
     let (mut control, _, params) = setup(Keep::Memory);
     control.set_on(true).await.unwrap();
-    for _ in 0..WATCH_EVERY {
-        control.tick().await;
-    }
+    ticks(&mut control, WATCH_EVERY).await;
     // A boost made live and kept: the config on disk holds it, the running chain was applied flat.
     control.edit(gain(0, 6.0, true)).await.unwrap();
-    for _ in 0..WATCH_EVERY {
-        control.tick().await;
-    }
+    ticks(&mut control, WATCH_EVERY).await;
     // The chain's node starts again from the config on disk, and PipeWire lists it under the old
     // node's id: only its serial is new.
     let boost = [(1, pk(1000.0, 6.0, 1.0))];
@@ -1981,15 +1966,11 @@ async fn a_chain_restarted_under_the_same_id_is_capped_by_the_config_it_started_
         serial: Some(2),
         ..playing(1, &boost, conf_db, 48_000)
     }));
-    for _ in 0..WATCH_EVERY {
-        control.tick().await;
-    }
+    ticks(&mut control, WATCH_EVERY).await;
     // Softened live: the node goes back to the boost it started from on a change of rate, under
     // the preamp last sent.
     control.edit(gain(0, 0.0, true)).await.unwrap();
-    for _ in 0..WATCH_EVERY {
-        control.tick().await;
-    }
+    ticks(&mut control, WATCH_EVERY).await;
     let last = params.sent().last().cloned().expect("a send");
     let over = over_unity(&boost, 48_000, &[preamp_only(&last)], 48_000);
     assert!(over <= 0.01, "{over} dB over unity once the slots go back");
@@ -2010,9 +1991,7 @@ async fn a_chain_started_by_the_command_line_is_checked_and_sent_again_at_any_ra
     // The command line's new node shows before its state file is written: the daemon's own
     // points go to it.
     params.set_node(Some(node(7, Some(48_000))));
-    for _ in 0..WATCH_EVERY {
-        control.tick().await;
-    }
+    ticks(&mut control, WATCH_EVERY).await;
     let first = params.sent().len();
     std::thread::sleep(std::time::Duration::from_millis(20));
     let mut state = HostEqState::load(&dir.state()).unwrap().unwrap();
@@ -2021,9 +2000,7 @@ async fn a_chain_started_by_the_command_line_is_checked_and_sent_again_at_any_ra
     state.preamp_db = -1.7;
     state.save(&dir.state()).unwrap();
     assert!(control.reload_if_changed());
-    for _ in 0..WATCH_EVERY * 2 {
-        control.tick().await;
-    }
+    ticks(&mut control, WATCH_EVERY * 2).await;
     let sends = params.sent();
     assert_eq!(
         sends.len(),
@@ -2095,9 +2072,7 @@ async fn a_start_over_a_chain_playing_other_values_sends_the_saved_state_preamp_
     let (mut control, _, params) = setup(Keep::File(dir.state()));
     // The chain was left holding another curve, under a preamp that does not suit the saved one.
     params.set_node(Some(playing(5, &[(1, pk(1000.0, -3.0, 1.0))], 0.0, 48_000)));
-    for _ in 0..WATCH_EVERY {
-        control.tick().await;
-    }
+    ticks(&mut control, WATCH_EVERY).await;
     let sends = params.sent();
     assert!(!sends.is_empty(), "the saved state is sent to the chain");
     let first = &sends[0];
@@ -2122,9 +2097,7 @@ async fn a_start_over_a_chain_that_plays_the_saved_state_sends_nothing() {
     let held = [(1, pk(4000.0, 6.0, 1.0))];
     let db = control.preamp();
     params.set_node(Some(playing(5, &held, db, 48_000)));
-    for _ in 0..WATCH_EVERY * 2 {
-        control.tick().await;
-    }
+    ticks(&mut control, WATCH_EVERY * 2).await;
     assert!(params.sent().is_empty(), "{:?}", params.sent());
 }
 
@@ -2142,9 +2115,7 @@ async fn a_start_over_a_chain_held_at_the_floor_sends_the_saved_preamp() {
         silent.params.insert(name.to_string(), 1e-6);
     }
     params.set_node(Some(silent));
-    for _ in 0..WATCH_EVERY * 2 {
-        control.tick().await;
-    }
+    ticks(&mut control, WATCH_EVERY * 2).await;
     let sends = params.sent();
     let db = sends
         .iter()

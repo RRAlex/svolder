@@ -104,10 +104,9 @@ fn a_passphrase_of_the_wrong_type_is_not_quoted_back() {
         panic!("got {err:?}");
     };
     assert!(!words.contains("4321"), "{words}");
-    assert!(words.contains("line 6"), "{words}");
-    assert!(
-        words.contains("invalid type: integer, expected a string"),
-        "{words}"
+    assert_eq!(
+        words,
+        "[[device]] passphrase must be text in quotes, not a whole number (line 6, column 14)"
     );
 
     let dir = temp_dir("config-errors");
@@ -116,6 +115,147 @@ fn a_passphrase_of_the_wrong_type_is_not_quoted_back() {
     let err = Config::add_preset(&path, &hd650_warm()).unwrap_err();
     assert!(!err.to_string().contains("4321"), "{err}");
     assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+}
+
+/// A value of the wrong shape is refused in the words of the file, in every section: which key, what
+/// it must be and what is there. No type of the program's own is named, and no text quoted back.
+#[test]
+fn a_wrong_shape_names_the_key_what_it_takes_and_what_is_there() {
+    for (text, words) in [
+        (
+            "schema = \"x\"",
+            "schema must be a whole number, not text (line 1, column 10)",
+        ),
+        (
+            "schema = -1",
+            "schema must be a whole number, not one out of its range (line 1, column 10)",
+        ),
+        (
+            "schema = 99999999999999999999",
+            "schema must be a whole number, not one out of its range (line 1, column 10)",
+        ),
+        (
+            "adapter = 99999999999999999999",
+            "adapter must be text in quotes, not a whole number (line 1, column 11)",
+        ),
+        (
+            "adapter = 3",
+            "adapter must be text in quotes, not a whole number (line 1, column 11)",
+        ),
+        (
+            "tui = 3",
+            "tui must be a table, [tui], not a whole number (line 1, column 7)",
+        ),
+        (
+            "mqtt = \"on\"",
+            "mqtt must be a table, [mqtt], not text (line 1, column 8)",
+        ),
+        (
+            "web = true",
+            "web must be a table, [web], not true (line 1, column 7)",
+        ),
+        (
+            "daemon = [1]",
+            "daemon must be a table, [daemon], not a list (line 1, column 11)",
+        ),
+        (
+            "[daemon]\nautospawn = 1",
+            "daemon.autospawn must be true or false, not a whole number (line 2, column 13)",
+        ),
+        (
+            "[host]\nenabled = \"yes\"",
+            "host.enabled must be true or false, not text (line 2, column 11)",
+        ),
+        (
+            "[tui]\naccents = 1.5",
+            "tui.accents must be a table, [tui.accents], not a number with a point (line 2, column 11)",
+        ),
+        (
+            "[tui]\nspectrum = [\"#fff\"]",
+            "tui.spectrum must be a table, [tui.spectrum], not a list (line 2, column 13)",
+        ),
+        (
+            "[tui.spectrum]\nstops = \"#fff\"",
+            "tui.spectrum.stops must be a list, not text (line 2, column 9)",
+        ),
+        (
+            "[tui.spectrum]\nstops = [\"#fff\", 2]",
+            "each entry of tui.spectrum.stops must be text in quotes, not a whole number (line 2, column 18)",
+        ),
+        (
+            "[tui]\ncolors = 256",
+            "tui.colors must be one of \"auto\", \"16\", \"256\", \"true\", not a whole number (line 2, column 10)",
+        ),
+        (
+            "[tui]\ncolors = \"many\"",
+            "tui.colors must be one of \"auto\", \"16\", \"256\", \"true\", not another word (line 2, column 10)",
+        ),
+        (
+            "[tui]\neffects = 3",
+            "tui.effects must be true, false or a table, [tui.effects], not a whole number (line 2, column 11)",
+        ),
+        (
+            "[tui]\ndevice_split = \"half\"",
+            "tui.device_split must be a number, not text (line 2, column 16)",
+        ),
+        (
+            "[tui.mouse]\non = true",
+            "tui.mouse must be true or false, not a table (line 1, column 1)",
+        ),
+        (
+            "tui = { mouse = 3 }",
+            "tui.mouse must be true or false, not a whole number (line 1, column 17)",
+        ),
+        (
+            "tui.mouse = 3",
+            "tui.mouse must be true or false, not a whole number (line 1, column 13)",
+        ),
+        (
+            "[mcp]\nauth = false",
+            "mcp.auth must be \"token\" or \"none\", not false (line 2, column 8)",
+        ),
+        (
+            "[web]\nauth = \"secret\"",
+            "web.auth must be \"token\" or \"none\", not another word (line 2, column 8)",
+        ),
+        (
+            "[web]\nhosts = 1979-05-27",
+            "web.hosts must be a list, not a date (line 2, column 9)",
+        ),
+        (
+            "[device]\nname = \"a\"",
+            "device must be one or more [[device]] blocks, not a table (line 1, column 1)",
+        ),
+        (
+            "device = [1]",
+            "device must be one or more [[device]] blocks, not a list (line 1, column 11)",
+        ),
+        (
+            "preset = 3",
+            "preset must be one or more [[preset]] blocks, not a whole number (line 1, column 10)",
+        ),
+        (
+            "[[device]]\nname = \"a\"",
+            "[[device]] has no udid (line 1, column 1)",
+        ),
+        (
+            "device = [{ name = \"a\", udid = 3 }]",
+            "[[device]] udid must be text in quotes, not a whole number (line 1, column 32)",
+        ),
+        (
+            "[[device]]\nname = \"a\"\nudid = \"0102030405060708\"\n[device.inputs]\n1 = 2",
+            "[[device]] inputs.1 must be text in quotes, not a whole number (line 5, column 5)",
+        ),
+        (
+            "[[device]]\nname = \"a\"\nudid = \"0102030405060708\"\ninputs = 2",
+            "[[device]] inputs must be a table, [device.inputs], not a whole number (line 4, column 10)",
+        ),
+    ] {
+        let Err(ConfigError::Parse(said)) = Config::parse(text) else {
+            panic!("{text} is taken");
+        };
+        assert_eq!(said, words, "{text}");
+    }
 }
 
 /// A syntax error in a hand-edited passphrase line stops a writer without quoting the line, and

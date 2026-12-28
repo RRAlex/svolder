@@ -3,16 +3,13 @@
 
 use super::*;
 use crate::test_support::{device, profile};
-use svolder_profiles::Registry;
 
 #[test]
 fn an_empty_discovery_prefix_publishes_nothing() {
-    let registry = Registry::builtin().expect("the built-in profiles load");
-    let profile = registry.get("gungnir2-v2").expect("gungnir2-v2 exists");
     let entries = configs(
         "svolder",
         "",
-        profile,
+        &profile("gungnir2-v2"),
         &device("0102030405060708"),
         false,
         &[],
@@ -22,36 +19,18 @@ fn an_empty_discovery_prefix_publishes_nothing() {
 
 #[test]
 fn every_topic_sits_under_the_discovery_prefix_and_names_its_component() {
-    let registry = Registry::builtin().expect("the built-in profiles load");
-    let profile = registry.get("gungnir2-v2").expect("gungnir2-v2 exists");
-    let entries = configs(
-        "svolder",
-        "homeassistant",
-        profile,
-        &device("0102030405060708"),
-        true,
-        &[],
-    );
-    let volume = entries
-        .iter()
-        .find(|e| e.topic.ends_with("/volume/config"))
-        .expect("a volume entry");
+    let entries = entries_for(true);
+    let volume = entry_of(&entries, "volume");
     assert_eq!(
         volume.topic,
         "homeassistant/number/svolder_0102030405060708/volume/config"
     );
-    let mute = entries
-        .iter()
-        .find(|e| e.topic.ends_with("/mute/config"))
-        .expect("a mute entry");
+    let mute = entry_of(&entries, "mute");
     assert_eq!(
         mute.topic,
         "homeassistant/switch/svolder_0102030405060708/mute/config"
     );
-    let input = entries
-        .iter()
-        .find(|e| e.topic.ends_with("/input/config"))
-        .expect("an input entry");
+    let input = entry_of(&entries, "input");
     assert_eq!(
         input.topic,
         "homeassistant/select/svolder_0102030405060708/input/config"
@@ -60,20 +39,8 @@ fn every_topic_sits_under_the_discovery_prefix_and_names_its_component() {
 
 #[test]
 fn a_level_becomes_a_number_with_commands_and_a_sensor_without() {
-    let registry = Registry::builtin().expect("the built-in profiles load");
-    let profile = registry.get("gungnir2-v2").expect("gungnir2-v2 exists");
-    let with_commands = configs(
-        "svolder",
-        "homeassistant",
-        profile,
-        &device("0102030405060708"),
-        true,
-        &[],
-    );
-    let volume = with_commands
-        .iter()
-        .find(|e| e.topic.contains("/volume/"))
-        .expect("a volume entry");
+    let with_commands = entries_for(true);
+    let volume = entry_of(&with_commands, "volume");
     assert!(volume.topic.starts_with("homeassistant/number/"));
     assert_eq!(
         volume.payload["command_topic"],
@@ -85,38 +52,16 @@ fn a_level_becomes_a_number_with_commands_and_a_sensor_without() {
     assert_eq!(volume.payload["max"], 0.0);
     assert_eq!(volume.payload["step"], 0.334);
 
-    let read_only = configs(
-        "svolder",
-        "homeassistant",
-        profile,
-        &device("0102030405060708"),
-        false,
-        &[],
-    );
-    let volume = read_only
-        .iter()
-        .find(|e| e.topic.contains("/volume/"))
-        .expect("a volume entry");
+    let read_only = entries_for(false);
+    let volume = entry_of(&read_only, "volume");
     assert!(volume.topic.starts_with("homeassistant/sensor/"));
     assert!(volume.payload.get("command_topic").is_none());
 }
 
 #[test]
 fn a_level_with_no_conversion_uses_its_raw_range() {
-    let registry = Registry::builtin().expect("the built-in profiles load");
-    let profile = registry.get("gungnir2-v2").expect("gungnir2-v2 exists");
-    let entries = configs(
-        "svolder",
-        "homeassistant",
-        profile,
-        &device("0102030405060708"),
-        true,
-        &[],
-    );
-    let balance = entries
-        .iter()
-        .find(|e| e.topic.contains("/balance/"))
-        .expect("a balance entry");
+    let entries = entries_for(true);
+    let balance = entry_of(&entries, "balance");
     assert_eq!(balance.payload["min"], -63.0);
     assert_eq!(balance.payload["max"], 63.0);
     assert_eq!(balance.payload["step"], 1.0);
@@ -125,20 +70,8 @@ fn a_level_with_no_conversion_uses_its_raw_range() {
 
 #[test]
 fn a_toggle_carries_on_off_payloads_both_ways() {
-    let registry = Registry::builtin().expect("the built-in profiles load");
-    let profile = registry.get("gungnir2-v2").expect("gungnir2-v2 exists");
-    let entries = configs(
-        "svolder",
-        "homeassistant",
-        profile,
-        &device("0102030405060708"),
-        false,
-        &[],
-    );
-    let mute = entries
-        .iter()
-        .find(|e| e.topic.contains("/mute/"))
-        .expect("a mute entry");
+    let entries = entries_for(false);
+    let mute = entry_of(&entries, "mute");
     assert!(mute.topic.starts_with("homeassistant/binary_sensor/"));
     assert_eq!(mute.payload["payload_on"], "ON");
     assert_eq!(mute.payload["payload_off"], "OFF");
@@ -147,55 +80,21 @@ fn a_toggle_carries_on_off_payloads_both_ways() {
 
 #[test]
 fn a_select_lists_its_options_only_with_commands() {
-    let registry = Registry::builtin().expect("the built-in profiles load");
-    let profile = registry.get("gungnir2-v2").expect("gungnir2-v2 exists");
-    let with_commands = configs(
-        "svolder",
-        "homeassistant",
-        profile,
-        &device("0102030405060708"),
-        true,
-        &[],
-    );
-    let input = with_commands
-        .iter()
-        .find(|e| e.topic.contains("/input/"))
-        .expect("an input entry");
+    let with_commands = entries_for(true);
+    let input = entry_of(&with_commands, "input");
     assert_eq!(
         input.payload["options"],
         json!(["USB 1", "USB 2", "Optical", "Coaxial", "AES"])
     );
-    let read_only = configs(
-        "svolder",
-        "homeassistant",
-        profile,
-        &device("0102030405060708"),
-        false,
-        &[],
-    );
-    let input = read_only
-        .iter()
-        .find(|e| e.topic.contains("/input/"))
-        .expect("an input entry");
+    let read_only = entries_for(false);
+    let input = entry_of(&read_only, "input");
     assert!(input.payload.get("options").is_none());
 }
 
 #[test]
 fn the_tone_control_mode_is_exposed_as_a_select_with_its_three_names() {
-    let registry = Registry::builtin().expect("the built-in profiles load");
-    let profile = registry.get("gungnir2-v2").expect("gungnir2-v2 exists");
-    let entries = configs(
-        "svolder",
-        "homeassistant",
-        profile,
-        &device("0102030405060708"),
-        true,
-        &[],
-    );
-    let mode = entries
-        .iter()
-        .find(|e| e.topic.contains("/eq_mode/"))
-        .expect("an eq_mode entry");
+    let entries = entries_for(true);
+    let mode = entry_of(&entries, "eq_mode");
     assert!(mode.topic.starts_with("homeassistant/select/"));
     assert_eq!(mode.payload["options"], json!(["flat", "eq", "loudness"]));
     assert_eq!(
@@ -206,36 +105,15 @@ fn the_tone_control_mode_is_exposed_as_a_select_with_its_three_names() {
 
 #[test]
 fn a_profile_with_no_eq_exposes_no_mode() {
-    let registry = Registry::builtin().expect("the built-in profiles load");
-    let profile = registry.get("fake-amp").expect("fake-amp exists");
-    let entries = configs(
-        "svolder",
-        "homeassistant",
-        profile,
-        &device("0102030405060708"),
-        true,
-        &[],
-    );
+    let entries = entries_on("fake-amp", true);
     assert!(!entries.iter().any(|e| e.topic.contains("/eq_mode/")));
 }
 
 #[test]
 fn a_meter_with_a_scale_is_always_a_measurement_sensor_on_the_meters_topic() {
-    let registry = Registry::builtin().expect("the built-in profiles load");
-    let profile = registry.get("fake-amp").expect("fake-amp exists");
     for commands in [false, true] {
-        let entries = configs(
-            "svolder",
-            "homeassistant",
-            profile,
-            &device("0102030405060708"),
-            commands,
-            &[],
-        );
-        let meter = entries
-            .iter()
-            .find(|e| e.topic.contains("/meter_1/"))
-            .expect("a meter_1 entry");
+        let entries = entries_on("fake-amp", commands);
+        let meter = entry_of(&entries, "meter_1");
         assert!(meter.topic.starts_with("homeassistant/sensor/"));
         assert_eq!(meter.payload["state_class"], "measurement");
         assert_eq!(
@@ -248,40 +126,16 @@ fn a_meter_with_a_scale_is_always_a_measurement_sensor_on_the_meters_topic() {
 
 #[test]
 fn a_numeric_readout_is_a_sensor() {
-    let registry = Registry::builtin().expect("the built-in profiles load");
-    let profile = registry.get("gungnir2-v2").expect("gungnir2-v2 exists");
-    let entries = configs(
-        "svolder",
-        "homeassistant",
-        profile,
-        &device("0102030405060708"),
-        true,
-        &[],
-    );
-    let sample_rate = entries
-        .iter()
-        .find(|e| e.topic.contains("/sample_rate/"))
-        .expect("a sample_rate entry");
+    let entries = entries_for(true);
+    let sample_rate = entry_of(&entries, "sample_rate");
     assert!(sample_rate.topic.starts_with("homeassistant/sensor/"));
     assert!(sample_rate.payload.get("command_topic").is_none());
 }
 
 #[test]
 fn a_boolean_readout_is_a_binary_sensor_with_on_off_payloads() {
-    let registry = Registry::builtin().expect("the built-in profiles load");
-    let profile = registry.get("gungnir2-v2").expect("gungnir2-v2 exists");
-    let entries = configs(
-        "svolder",
-        "homeassistant",
-        profile,
-        &device("0102030405060708"),
-        true,
-        &[],
-    );
-    let locked = entries
-        .iter()
-        .find(|e| e.topic.contains("/spdif_locked/"))
-        .expect("a spdif_locked entry");
+    let entries = entries_for(true);
+    let locked = entry_of(&entries, "spdif_locked");
     assert!(locked.topic.starts_with("homeassistant/binary_sensor/"));
     assert_eq!(locked.payload["payload_on"], "ON");
     assert_eq!(locked.payload["payload_off"], "OFF");
@@ -291,20 +145,8 @@ fn a_boolean_readout_is_a_binary_sensor_with_on_off_payloads() {
 
 #[test]
 fn a_fault_is_a_problem_binary_sensor() {
-    let registry = Registry::builtin().expect("the built-in profiles load");
-    let profile = registry.get("aegir2").expect("aegir2 exists");
-    let entries = configs(
-        "svolder",
-        "homeassistant",
-        profile,
-        &device("0102030405060708"),
-        true,
-        &[],
-    );
-    let fault = entries
-        .iter()
-        .find(|e| e.topic.contains("/fault_overcurrent/"))
-        .expect("a fault entry");
+    let entries = entries_on("aegir2", true);
+    let fault = entry_of(&entries, "fault_overcurrent");
     assert!(fault.topic.starts_with("homeassistant/binary_sensor/"));
     assert_eq!(fault.payload["device_class"], "problem");
 }
@@ -348,20 +190,8 @@ fn sample_eq() -> EqSpec {
 
 #[test]
 fn the_link_entity_depends_only_on_the_bridge_availability() {
-    let registry = Registry::builtin().expect("the built-in profiles load");
-    let profile = registry.get("gungnir2-v2").expect("gungnir2-v2 exists");
-    let entries = configs(
-        "svolder",
-        "homeassistant",
-        profile,
-        &device("0102030405060708"),
-        false,
-        &[],
-    );
-    let link = entries
-        .iter()
-        .find(|e| e.topic.contains("/link/"))
-        .expect("a link entry");
+    let entries = entries_for(false);
+    let link = entry_of(&entries, "link");
     assert!(link.topic.starts_with("homeassistant/binary_sensor/"));
     assert_eq!(
         link.payload["state_topic"],
@@ -378,20 +208,8 @@ fn the_link_entity_depends_only_on_the_bridge_availability() {
 
 #[test]
 fn every_entity_carries_the_device_and_origin_blocks() {
-    let registry = Registry::builtin().expect("the built-in profiles load");
-    let profile = registry.get("gungnir2-v2").expect("gungnir2-v2 exists");
-    let entries = configs(
-        "svolder",
-        "homeassistant",
-        profile,
-        &device("0102030405060708"),
-        true,
-        &[],
-    );
-    let volume = entries
-        .iter()
-        .find(|e| e.topic.contains("/volume/"))
-        .expect("a volume entry");
+    let entries = entries_for(true);
+    let volume = entry_of(&entries, "volume");
     assert_eq!(
         volume.payload["device"],
         json!({
@@ -428,10 +246,15 @@ fn entry_of<'a>(entries: &'a [DiscoveryEntry], key: &str) -> &'a DiscoveryEntry 
 }
 
 fn entries_for(commands: bool) -> Vec<DiscoveryEntry> {
+    entries_on("gungnir2-v2", commands)
+}
+
+/// The entries of a device of the built-in profile `name`.
+fn entries_on(name: &str, commands: bool) -> Vec<DiscoveryEntry> {
     configs(
         "svolder",
         "homeassistant",
-        &profile("gungnir2-v2"),
+        &profile(name),
         &device("0102030405060708"),
         commands,
         &[],
@@ -600,6 +423,8 @@ fn the_bridges_own_keys_are_the_ones_profiles_may_not_take() {
         FIRMWARE_KEY,
         DSP_FIRMWARE_KEY,
         IDENTIFY_KEY,
+        crate::volume_buttons::UP_KEY,
+        crate::volume_buttons::DOWN_KEY,
         EQ_MODE_KEY,
         crate::eq::PRESET_KEY,
         crate::eq::LOUDNESS_KEY,

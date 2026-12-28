@@ -49,7 +49,7 @@ const thr = 0.1;
 function play(kind, seed, each, { motion = 'full', jumps = true, cover = false } = {}) {
   const song = songOf(kind, { seed });
   const feed = createFeed({ memory: createMemory() });
-  const level = levelOf(motion, false);
+  const level = levelOf(motion);
   let first = true;
   for (const step of song.steps(30)) {
     if (first) {

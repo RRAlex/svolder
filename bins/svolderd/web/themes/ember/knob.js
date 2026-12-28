@@ -8,6 +8,7 @@
 import {
   askExpiry, createVolumeAsker, mayClimb, noteReading, shownRaw,
 } from '../../core/volume-ask.js';
+import { keyClicks } from '../../core/repeat.js';
 import { ember } from './bind.js';
 import {
   angle as dialAngle, arc, fraction, point, SWEEP, spoke as spokeAt, tickClass as classOf,
@@ -38,6 +39,8 @@ class Knob extends HTMLElement {
     this.silence = d.silence === 'true';
     this.risk = d.risk === '' ? null : Number(d.risk);
     this.cap = d.cap === '' ? null : Number(d.cap);
+    // How long the device takes for a step of its volume, in ms; 0 where it is there at once.
+    this.walk = Number(d.walk ?? 0);
     this.texts = JSON.parse(d.texts || '[]');
     this.dbs = JSON.parse(d.db || '[]');
     this.raw = d.raw === '' ? null : Number(d.raw);
@@ -66,7 +69,7 @@ class Knob extends HTMLElement {
       // read at each answer: the page's signal is the mount's, which a swapped-out knob outlives
       signal: { get aborted() { return ember.signal?.aborted ?? true; } },
       volume: () => (this.raw === null ? null : {
-        raw: this.raw, target: this.target, hi: this.hi, lo: this.lo, cap: this.cap,
+        raw: this.raw, target: this.target, hi: this.hi, lo: this.lo, cap: this.cap, walk_step_ms: this.walk,
       }),
       inert: () => false,
       refuse: () => {},
@@ -101,10 +104,11 @@ class Knob extends HTMLElement {
     return this.target !== null && this.raw !== null && this.target > this.raw;
   }
 
-  /** Move by `steps` whole steps (a held key, a button, Page Up/Down): no detent but a step's. */
-  nudge(steps) {
+  /** Move by `steps` whole steps (a key, a button, Page Up/Down): no detent but a step's. `held` for a
+   * step that a key or a button kept down repeats. */
+  nudge(steps, held = false) {
     if (!this.live()) return;
-    this.asker.nudge(steps);
+    this.asker.nudge(steps, undefined, held);
   }
 
   /**
@@ -226,9 +230,9 @@ class Knob extends HTMLElement {
     if (!this.live() || event.ctrlKey || event.metaKey || event.altKey) return;
     const up = event.key === 'ArrowUp' || event.key === 'ArrowRight';
     const down = event.key === 'ArrowDown' || event.key === 'ArrowLeft';
-    if (up || down) this.nudge(up ? 1 : -1);
+    if (up || down) this.nudge(up ? 1 : -1, event.repeat);
     else if (event.key === 'PageUp' || event.key === 'PageDown') {
-      this.nudge(event.key === 'PageUp' ? 8 : -8);
+      this.nudge(event.key === 'PageUp' ? 8 : -8, event.repeat);
     } else if (event.key === 'Home') this.asker.ask(this.lo);
     else return;
     event.preventDefault();
@@ -256,9 +260,10 @@ class Knob extends HTMLElement {
     }
   }
 
-  /** One whole step up (`delta` 1) or down (-1), as the − and + buttons take it. */
-  step(delta) {
-    this.nudge(delta);
+  /** One whole step up (`delta` 1) or down (-1), as the − and + buttons take it; `held` for the repeats of
+   * a key kept down. */
+  step(delta, held) {
+    this.nudge(delta, held);
   }
 
   /** Mute, or unmute: what the Mute button does. */
@@ -286,14 +291,16 @@ class Knob extends HTMLElement {
   repeat() {
     let hold = null;
     // One step, unless the page cannot take it: the knob swapped out, the stream lost.
-    const press = (button) => {
+    const press = (button, held) => {
       if (!this.isConnected || !this.live() || document.body.classList.contains('lost')) return;
-      this.nudge(Number(button.dataset.step));
+      this.nudge(Number(button.dataset.step), held);
     };
     for (const button of this.querySelectorAll('.step[data-step]')) {
       // A key press on a focused button clicks it with no pointer: one step.
+      const clicks = keyClicks();
+      button.addEventListener('keydown', clicks.note);
       button.addEventListener('click', (event) => {
-        if (event.detail === 0) press(button);
+        if (event.detail === 0) press(button, clicks.held(event));
       });
       button.addEventListener('pointerdown', (event) => {
         if (event.button !== 0 || !this.live()) return;
@@ -490,8 +497,8 @@ class Knob extends HTMLElement {
     const zone = this.risk !== null ? arc(this.angle(this.risk), SWEEP / 2, 80) : null;
     this.path('zone', zone);
     this.glide(level);
-    const climbing = this.climbing();
-    this.querySelector('.sub').textContent = climbing
+    const heads = this.target !== null && this.raw !== null && this.target !== this.raw;
+    this.querySelector('.sub').textContent = heads
       ? `to ${data.target_text}`
       : data.muted ? 'muted' : '';
     this.svg.setAttribute('aria-valuetext', data.aria);

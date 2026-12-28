@@ -662,7 +662,7 @@ ok('no_vj_input_is_todays_behaviour', () => {
   assert.deepEqual(a.map((t) => t.r), c.map((t) => t.r), 'tension is a build\'s alone');
 });
 
-// 0.43.0 task 3.2: more styles and shapes, up to three lenses at once, the lens's motion
+// more styles and shapes, up to three lenses at once, the lens's motion
 import * as LENS from '../../../bins/svolderd/web/themes/voidgarden/layers/lens.js';
 
 const NEW_STYLES = ['trails', 'liquid', 'melt', 'ascii', 'tear', 'voronoi', 'neon', 'infrared', 'tunnel', 'echo',
@@ -774,8 +774,8 @@ ok('lenses_come_more_often_than_before', () => {
   const mid = sim({ sections: ['build', 'drop', 'break', 'build'], music: [0.5, 0.6, 0.3] }).share;
   assert.ok(dense > 0.88, `dense ${dense}`);
   assert.ok(mid > 0.72, `mid ${mid}`);
-  // one seed moves 0.03 with any change of a pick's draws, so the cadence is guarded by the mean of 48 seeds (sd 0.007; 0.449 on the
-  // wave's base, 0.442 with the type's one-bar full frame and the forms)
+  // one seed moves 0.03 with any change of a pick's draws, so the cadence is guarded by the mean of 48 seeds (sd 0.007; 0.449 without
+  // and 0.442 with the type's one-bar full frame and the forms)
   let total = 0;
   for (let seed = 1; seed <= 48; seed++) total += sim({ seed, sections: ['intro', 'break', 'build', 'intro'], music: [0.1, 0.25, 0.05] }).share;
   const mean = total / 48;
@@ -1771,7 +1771,7 @@ ok('a count asked for with a live VJ: every slot-1 pick has a style (the fallbac
   assert.equal(bad, 0, `${bad} of ${starts} picks had no style`);
 });
 
-// ---- 0.46.0 task 3.1: the lens forms (one outline, a morph on the beats) and the kaleidoscope's axes
+// ---- the lens forms (one outline, a morph on the beats) and the kaleidoscope's axes
 
 // NEW-FORMS-CASES-BEGIN
 import {

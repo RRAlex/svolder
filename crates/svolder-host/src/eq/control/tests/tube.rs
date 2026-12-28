@@ -5,42 +5,8 @@
 //! knob streams.
 
 use super::*;
-use crate::eq::live::OutputSink;
 use crate::eq::tube::{TubeOp, TubeSettings};
 use svolder_tube::params::Voicing;
-
-fn sink(name: &str) -> OutputSink {
-    OutputSink {
-        name: name.to_string(),
-        description: Some(format!("{name} (description)")),
-        rate_hz: Some(48_000),
-    }
-}
-
-async fn looks(control: &mut EqControl, seconds: u64) {
-    for _ in 0..seconds * WATCH_EVERY {
-        control.tick().await;
-    }
-}
-
-fn applies(chain: &FakeChain) -> Vec<ApplyRequest> {
-    chain
-        .calls()
-        .into_iter()
-        .filter_map(|call| match call {
-            ChainCall::Apply(request) => Some(request),
-            _ => None,
-        })
-        .collect()
-}
-
-fn removes(chain: &FakeChain) -> usize {
-    chain
-        .calls()
-        .iter()
-        .filter(|call| **call == ChainCall::Remove)
-        .count()
-}
 
 /// The lines that went to the tube node.
 fn tube_lines(params: &FakeParams) -> Vec<Vec<(String, f64)>> {
@@ -66,6 +32,22 @@ async fn both_on() -> (EqControl, FakeChain, FakeParams) {
     let (mut control, chain, params) = eq_on().await;
     control.tube(TubeOp::On).await.unwrap();
     (control, chain, params)
+}
+
+/// A controller with the EQ on, the speakers playing `set-a` (`set-b` is fetched too) and the
+/// tube on.
+async fn with_speakers() -> (EqControl, FakeChain, FakeParams, Dir) {
+    let dir = Dir::new();
+    let (control, chain, params) = setup(Keep::Memory);
+    chain.restarts_node_of(&params);
+    params.set_output(Some(sink("a")));
+    params.with_speakers_ports(false);
+    let mut control = control.with_speakers(dir.store(&["a", "b"]));
+    control.set_on(true).await.unwrap();
+    control.speakers(spk(None, Some("set-a"))).await.unwrap();
+    control.speakers(spk(Some(true), None)).await.unwrap();
+    control.tube(TubeOp::On).await.unwrap();
+    (control, chain, params, dir)
 }
 
 /// Settings that are not the stock ones.
@@ -169,11 +151,7 @@ async fn a_start_over_a_state_that_says_on_turns_the_stage_off_and_keeps_the_res
     let chain = FakeChain::with_state(state);
     let params = FakeParams::new();
     params.with_tube_ports();
-    let mut control = EqControl::new(
-        Arc::new(chain.clone()),
-        Box::new(params.clone()),
-        Keep::File(dir.state()),
-    );
+    let mut control = over(&chain, &params, Keep::File(dir.state()));
     let view = control.view().tube;
     assert!(!view.on, "never on after a start");
     assert!(view.loaded, "the config still holds the node");
@@ -205,11 +183,7 @@ async fn tuned_on(dir: &Dir) -> (EqControl, FakeChain, FakeParams) {
     let params = FakeParams::new();
     chain.restarts_node_of(&params);
     params.set_output(Some(sink("a")));
-    let mut control = EqControl::new(
-        Arc::new(chain.clone()),
-        Box::new(params.clone()),
-        Keep::File(dir.state()),
-    );
+    let mut control = over(&chain, &params, Keep::File(dir.state()));
     control.set_on(true).await.unwrap();
     control.tube(TubeOp::Set(tuned())).await.unwrap();
     control.tube(TubeOp::On).await.unwrap();
@@ -274,11 +248,7 @@ async fn a_rate_change_with_the_eq_off_removes_the_chain_that_ran_for_the_tube_a
     let params = FakeParams::new();
     chain.restarts_node_of(&params);
     params.set_output(Some(sink("a")));
-    let mut control = EqControl::new(
-        Arc::new(chain.clone()),
-        Box::new(params.clone()),
-        Keep::File(dir.state()),
-    );
+    let mut control = over(&chain, &params, Keep::File(dir.state()));
     control.tube(TubeOp::Set(tuned())).await.unwrap();
     control.tube(TubeOp::On).await.unwrap();
     assert!(!control.view().on, "the EQ itself is off");
@@ -328,39 +298,14 @@ async fn a_rebuilt_graph_while_the_stage_is_off_sends_every_port_at_the_next_swi
 
 #[tokio::test]
 async fn a_rebuild_svolder_makes_for_another_stage_keeps_the_stage_on_and_sends_it_again() {
-    use super::vs::put_set;
-    use crate::eq::SpeakersEdit;
-    let dir = Dir::new();
-    let store = Arc::new(svolder_speakers::Store::new(&dir.0.join("speakers")));
-    put_set(&store, "set-a", "Dummy head, A");
-    put_set(&store, "set-b", "Dummy head, B");
-    let chain = FakeChain::new();
-    let params = FakeParams::new();
-    chain.restarts_node_of(&params);
-    params.set_output(Some(sink("a")));
-    params.with_speakers_ports(false);
-    let mut control = EqControl::new(
-        Arc::new(chain.clone()),
-        Box::new(params.clone()),
-        Keep::Memory,
-    )
-    .with_speakers(store);
-    let edit = |on, set: Option<&str>| SpeakersEdit {
-        on,
-        set: set.map(str::to_string),
-        done: true,
-    };
-    control.set_on(true).await.unwrap();
-    control.speakers(edit(None, Some("set-a"))).await.unwrap();
-    control.speakers(edit(Some(true), None)).await.unwrap();
-    control.tube(TubeOp::On).await.unwrap();
+    let (mut control, chain, params, _dir) = with_speakers().await;
     looks(&mut control, 1).await;
     let built = applies(&chain).len();
     let sent = tube_lines(&params).len();
 
     // Another set is one rebuild; the new node has the stage off, and the stage that was on is
     // sent every port again.
-    control.speakers(edit(None, Some("set-b"))).await.unwrap();
+    control.speakers(spk(None, Some("set-b"))).await.unwrap();
     assert_eq!(applies(&chain).len(), built + 1, "one rebuild");
     assert!(
         applies(&chain).last().unwrap().tube.is_some(),
@@ -533,11 +478,7 @@ async fn the_settings_are_written_once_the_changes_are_quiet_and_survive_a_resta
     let chain = FakeChain::new();
     let params = FakeParams::new();
     chain.restarts_node_of(&params);
-    let mut control = EqControl::new(
-        Arc::new(chain.clone()),
-        Box::new(params.clone()),
-        Keep::File(dir.state()),
-    );
+    let mut control = over(&chain, &params, Keep::File(dir.state()));
     control.set_on(true).await.unwrap();
     control.tube(TubeOp::On).await.unwrap();
     control.tube(TubeOp::Set(tuned())).await.unwrap();
@@ -549,11 +490,7 @@ async fn the_settings_are_written_once_the_changes_are_quiet_and_survive_a_resta
     assert!(file.tube_on && file.tube_loaded);
 
     // A new owner: off, with everything else as it was.
-    let again = EqControl::new(
-        Arc::new(chain.clone()),
-        Box::new(params.clone()),
-        Keep::File(dir.state()),
-    );
+    let again = over(&chain, &params, Keep::File(dir.state()));
     let view = again.view().tube;
     assert!(!view.on && view.loaded);
     assert_eq!(view.settings, tuned());
@@ -722,7 +659,7 @@ async fn the_reserve_comes_off_the_preamp_with_the_node_and_a_switch_on_changes_
     let (mut control, _, _) = curve_then_node().await;
     let before = control.view().preamp_db;
     let today =
-        crate::eq::manage::played_preamp(&correction(vec![pk(1000.0, 4.0, 1.0)], 0.0), 48_000);
+        crate::eq::headroom::played_preamp(&correction(vec![pk(1000.0, 4.0, 1.0)], 0.0), 48_000);
     assert_eq!(
         before.to_bits(),
         today.to_bits(),
@@ -871,37 +808,12 @@ async fn off_with_a_stream_playing_keeps_a_pass_through_and_the_preamp() {
 
 #[tokio::test]
 async fn the_reserve_holds_through_a_rebuild_svolder_makes() {
-    use super::vs::put_set;
-    use crate::eq::SpeakersEdit;
-    let dir = Dir::new();
-    let store = Arc::new(svolder_speakers::Store::new(&dir.0.join("speakers")));
-    put_set(&store, "set-a", "Dummy head, A");
-    put_set(&store, "set-b", "Dummy head, B");
-    let chain = FakeChain::new();
-    let params = FakeParams::new();
-    chain.restarts_node_of(&params);
-    params.set_output(Some(sink("a")));
-    params.with_speakers_ports(false);
-    let mut control = EqControl::new(
-        Arc::new(chain.clone()),
-        Box::new(params.clone()),
-        Keep::Memory,
-    )
-    .with_speakers(store);
-    let edit = |on, set: Option<&str>| SpeakersEdit {
-        on,
-        set: set.map(str::to_string),
-        done: true,
-    };
-    control.set_on(true).await.unwrap();
-    control.speakers(edit(None, Some("set-a"))).await.unwrap();
-    control.speakers(edit(Some(true), None)).await.unwrap();
-    control.tube(TubeOp::On).await.unwrap();
+    let (mut control, chain, _, _dir) = with_speakers().await;
     looks(&mut control, 1).await;
     let before = control.view().preamp_db;
     assert_eq!(control.view().tube.reserve_db, reserve() as f32);
     let built = applies(&chain).len();
-    control.speakers(edit(None, Some("set-b"))).await.unwrap();
+    control.speakers(spk(None, Some("set-b"))).await.unwrap();
     assert_eq!(applies(&chain).len(), built + 1, "one rebuild");
     looks(&mut control, 1).await;
     assert!(control.view().tube.on && control.view().tube.loaded);

@@ -4,16 +4,13 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use svolder_ipc::config::{WebConfig, WebGuest};
-
-use futures::StreamExt;
 use tower::ServiceExt;
 
-use crate::web::auth::{cookie_name, mint, now_secs};
 use crate::web::router::router;
 use crate::web::test_support::{
-    Code, FakeDaemon, call, events_until, events_within, fake_daemon, fake_daemon_playing, get,
-    open, post, web, web_over, web_with,
+    Code, FakeDaemon, call, closed_page, events_until, events_within, fake_daemon,
+    fake_daemon_playing, get, guest_page, open, post, read_only_page, stream_ends_with_the_token,
+    web, web_over,
 };
 
 /// The hash of the fake player's cover, once the daemon has read it.
@@ -121,26 +118,10 @@ async fn any_other_hash_is_a_404() {
 async fn the_cover_is_for_readers() {
     let dac = fake_daemon_playing("gungnir2-v2", "dac").await;
     let hash = cover_hash(&dac).await;
-    let token = "a-test-token-0123456789abcdefghijklmn";
     let path = format!("/api/v1/host/cover?v={hash}");
-    let closed = web_with(
-        WebConfig {
-            enabled: true,
-            ..WebConfig::default()
-        },
-        Arc::clone(&dac.fleet),
-        Some(token),
-    );
+    let closed = closed_page(Arc::clone(&dac.fleet));
     assert_eq!(call(&closed, get(&path)).await.status, Code::UNAUTHORIZED);
-    let guests = web_with(
-        WebConfig {
-            enabled: true,
-            guest: WebGuest::Read,
-            ..WebConfig::default()
-        },
-        Arc::clone(&dac.fleet),
-        Some(token),
-    );
+    let guests = guest_page(Arc::clone(&dac.fleet));
     assert_eq!(call(&guests, get(&path)).await.status, Code::OK);
     dac.stop().await;
 }
@@ -194,25 +175,10 @@ async fn odd_presses_are_refused_with_words() {
 async fn a_guest_and_a_read_only_page_cannot_press() {
     let dac = fake_daemon_playing("gungnir2-v2", "dac").await;
     cover_hash(&dac).await;
-    let token = "a-test-token-0123456789abcdefghijklmn";
-    let guests = web_with(
-        WebConfig {
-            enabled: true,
-            guest: WebGuest::Read,
-            ..WebConfig::default()
-        },
-        Arc::clone(&dac.fleet),
-        Some(token),
-    );
+    let guests = guest_page(Arc::clone(&dac.fleet));
     let reply = call(&guests, post("/api/v1/host/press", r#"{"button":"pause"}"#)).await;
     assert_eq!(reply.status, Code::UNAUTHORIZED, "{}", reply.body);
-    let read_only = web(
-        WebConfig {
-            writes: false,
-            ..open()
-        },
-        Arc::clone(&dac.fleet),
-    );
+    let read_only = read_only_page(Arc::clone(&dac.fleet));
     let reply = call(
         &read_only,
         post("/api/v1/host/press", r#"{"button":"pause"}"#),
@@ -321,28 +287,12 @@ async fn no_host_no_frames_route() {
 #[tokio::test]
 async fn a_guest_may_watch() {
     let dac = fake_daemon_playing("gungnir2-v2", "dac").await;
-    let token = "a-test-token-0123456789abcdefghijklmn";
-    let closed = web_with(
-        WebConfig {
-            enabled: true,
-            ..WebConfig::default()
-        },
-        Arc::clone(&dac.fleet),
-        Some(token),
-    );
+    let closed = closed_page(Arc::clone(&dac.fleet));
     assert_eq!(
         call(&closed, get("/api/v1/host/frames")).await.status,
         Code::UNAUTHORIZED
     );
-    let guests = web_with(
-        WebConfig {
-            enabled: true,
-            guest: WebGuest::Read,
-            ..WebConfig::default()
-        },
-        Arc::clone(&dac.fleet),
-        Some(token),
-    );
+    let guests = guest_page(Arc::clone(&dac.fleet));
     let response = router(guests)
         .oneshot(get("/api/v1/host/frames"))
         .await
@@ -359,32 +309,9 @@ async fn a_guest_may_watch() {
 /// A rotated token ends an open frames stream at once, as it does the device's.
 #[tokio::test]
 async fn a_rotated_token_ends_the_frames_stream() {
-    const TOKEN: &str = "a-test-token-0123456789abcdefghijklmn";
     let dac = fake_daemon_playing("gungnir2-v2", "dac").await;
-    let web = web_with(
-        WebConfig {
-            enabled: true,
-            ..WebConfig::default()
-        },
-        Arc::clone(&dac.fleet),
-        Some(TOKEN),
-    );
-    let mut request = get("/api/v1/host/frames");
-    let cookie = format!("{}={}", cookie_name(8738), mint(TOKEN, now_secs()));
-    request
-        .headers_mut()
-        .insert("cookie", cookie.parse().unwrap());
-    let response = router(web.clone()).oneshot(request).await.unwrap();
-    assert_eq!(response.status(), 200);
-    let mut body = response.into_body().into_data_stream();
-    let first = tokio::time::timeout(Duration::from_secs(5), body.next()).await;
-    assert!(matches!(first, Ok(Some(Ok(_)))), "no first event");
-    web.rekey_value("a-new-token-0123456789abcdefghijklmn", None);
-    let ended = tokio::time::timeout(Duration::from_secs(1), async {
-        while let Some(Ok(_)) = body.next().await {}
-    })
-    .await;
-    assert!(ended.is_ok(), "the stream outlived the rotation");
+    let path = "/api/v1/host/frames";
+    let (_web, _body, _) = stream_ends_with_the_token(Arc::clone(&dac.fleet), path).await;
     assert_eq!(
         dac.daemon.host().frame_holds(),
         0,
@@ -432,9 +359,9 @@ async fn unavailable_frames_page(
 
     dac.daemon
         .host()
-        .run_with(crate::host::Parts::fake(crate::host::FakeKnobs {
+        .run_with(crate::host::Parts::fake(crate::host::fake::FakeKnobs {
             capture_off: true,
-            ..crate::host::FakeKnobs::default()
+            ..crate::host::fake::FakeKnobs::default()
         }));
     let config = WebConfig {
         enabled: true,

@@ -30,14 +30,13 @@ use svolder_tube::ports::{self, CONTROL_INS, PortSpec};
 use svolder_tube::presets;
 
 pub use svolder_tube::presets::Preset as TubePreset;
-// The voicing type, the port table and the tube types, for the surfaces that name
-// them
+// The voicing type, the port table and the tube types, for the surfaces that name them.
 pub use svolder_tube::{
     params::Voicing as TubeVoicing, ports as tube_ports, stage::latency_for as tube_latency_for,
     tubes as tube_types,
 };
-// The headroom the chain leaves and the load's response, for the TUI's pane
-// The bloom's cap, for the web's readout
+// The headroom the chain leaves and the load's response, for the TUI's pane, and the bloom's cap,
+// for the web's readout.
 pub use svolder_tube::{
     load::{BLOOM_MAX_DB as TUBE_BLOOM_MAX_DB, response_db as tube_load_response_db},
     presets::RESERVE_DB as TUBE_RESERVE_DB,
@@ -157,73 +156,14 @@ fn held_zout(voicing: Voicing, mut knobs: VoicingKnobs) -> VoicingKnobs {
     knobs
 }
 
-/// Whether `v` is a number inside `spec`'s range.
-fn within(spec: &PortSpec, v: f32) -> bool {
-    v.is_finite() && v >= spec.min && v <= spec.max
-}
-
-/// The port of the table by name.
-fn port(name: &str) -> &'static PortSpec {
-    (0..CONTROL_INS)
-        .map(ports::control)
-        .find(|spec| spec.name == name)
-        .expect("the port table has the port")
-}
-
-/// The first of `knobs`' values that is not usable for `voicing`: its name and range, for the
-/// words of a refusal.
-fn bad_knob(voicing: Voicing, knobs: &VoicingKnobs) -> Option<String> {
-    let range = |name: &str, v: f32| {
-        let spec = port(name);
-        (!within(spec, v)).then(|| format!("{name} {v} is not in {} to {}", spec.min, spec.max))
-    };
-    let (low, high) = zout_range(voicing);
-    let t = &knobs.tuning;
-    range("tube", f32::from(knobs.tube))
-        .or_else(|| range("number", knobs.number as f32))
-        .or_else(|| range("amount", knobs.amount_db))
-        .or_else(|| range("even", knobs.even))
-        .or_else(|| range("warmth", knobs.warmth))
-        .or_else(|| range("sag", knobs.sag))
-        .or_else(|| {
-            (!(knobs.zout.is_finite() && knobs.zout >= low && knobs.zout <= high))
-                .then(|| format!("zout {} is not in {low} to {high}", knobs.zout))
-        })
-        .or_else(|| range("t_sag_att", t.sag_att_ms))
-        .or_else(|| range("t_sag_rel", t.sag_rel_ms))
-        .or_else(|| range("t_grid", t.grid_ms))
-        .or_else(|| range("t_heat", t.heat_s))
-        .or_else(|| range("t_bias", t.bias_offset))
-}
-
-/// The first of the load's values that is not usable.
-fn bad_load(load: &Load) -> Option<String> {
-    [
-        ("zload", load.rating_ohm),
-        ("res_hz", load.res_hz),
-        ("peak", load.peak),
-    ]
-    .into_iter()
-    .find_map(|(name, v)| {
-        let spec = port(name);
-        (!within(spec, v)).then(|| format!("{name} {v} is not in {} to {}", spec.min, spec.max))
-    })
-}
-
-/// The first of the imperfections' values that is not usable.
-fn bad_imperfection(i: &Imperfections) -> Option<String> {
-    [
-        ("grid", i.grid),
-        ("heat", i.heat),
-        ("mismatch", i.mismatch),
-        ("drift", i.drift),
-        ("noise", i.noise),
-    ]
-    .into_iter()
-    .find_map(|(name, v)| {
-        let spec = port(name);
-        (!within(spec, v)).then(|| format!("{name} {v} is not in {} to {}", spec.min, spec.max))
-    })
+/// The index in the port table of the knob `name`; `None` for a name that is not a knob (the
+/// switch, the voicing and the input offset are not).
+fn knob_port(name: &str) -> Option<usize> {
+    let known =
+        KNOB_KEYS.contains(&name) || LOAD_KEYS.contains(&name) || IMPERFECTION_KEYS.contains(&name);
+    ports::PORTS
+        .iter()
+        .position(|spec| known && spec.name == name)
 }
 
 /// What the voicing's preset menu reads when the settings are not a custom set.
@@ -246,8 +186,8 @@ impl TubeSettings {
         &mut self.per_voicing[self.voicing.index() as usize]
     }
 
-    /// The plugin's control values for these settings, `on` as given: in port order.
-    pub fn ports(&self, on: bool) -> [f32; CONTROL_INS] {
+    /// What the stage is told for these settings, `on` as given.
+    fn params(&self, on: bool) -> Params {
         Params::new(
             on,
             self.voicing,
@@ -256,7 +196,27 @@ impl TubeSettings {
             &self.imperfections,
             0.0,
         )
-        .to_ports()
+    }
+
+    /// The plugin's control values for these settings, `on` as given: in port order.
+    pub fn ports(&self, on: bool) -> [f32; CONTROL_INS] {
+        self.params(on).to_ports()
+    }
+
+    /// The first value of the ports `keys` names that is not usable when `voicing` plays: its
+    /// name and range, for the words of a refusal. The output impedance has its voicing's range.
+    fn unusable(&self, voicing: Voicing, keys: &[&str]) -> Option<String> {
+        let held = TubeSettings { voicing, ..*self }.ports(false);
+        held.into_iter().enumerate().find_map(|(i, v)| {
+            let PortSpec { name, min, max, .. } = *ports::control(i);
+            let (low, high) = match name {
+                "zout" => zout_range(voicing),
+                _ => (min, max),
+            };
+            let usable = v.is_finite() && v >= low && v <= high;
+            (keys.contains(&name) && !usable)
+                .then(|| format!("{name} {v} is not in {low} to {high}"))
+        })
     }
 
     /// Why these settings cannot be played, in words that name the value and its range: `None`
@@ -267,11 +227,12 @@ impl TubeSettings {
             return Some("the voicing is not one of 0 to 3".to_string());
         }
         for voicing in VOICINGS {
-            if let Some(why) = bad_knob(voicing, &self.per_voicing[voicing.index() as usize]) {
+            if let Some(why) = self.unusable(voicing, &KNOB_KEYS) {
                 return Some(format!("{}: {why}", voicing_word(voicing)));
             }
         }
-        bad_load(&self.load).or_else(|| bad_imperfection(&self.imperfections))
+        self.unusable(self.voicing, &LOAD_KEYS)
+            .or_else(|| self.unusable(self.voicing, &IMPERFECTION_KEYS))
     }
 
     /// These settings with each voicing's knobs, the load and the imperfections that are not
@@ -288,8 +249,8 @@ impl TubeSettings {
             self.voicing_unreadable = false;
         }
         for voicing in VOICINGS {
-            let at = voicing.index() as usize;
-            if let Some(why) = bad_knob(voicing, &self.per_voicing[at]) {
+            if let Some(why) = self.unusable(voicing, &KNOB_KEYS) {
+                let at = voicing.index() as usize;
                 warnings.push(format!(
                     "the saved {} tube settings are not usable ({why}): its stock values are used",
                     voicing_word(voicing)
@@ -297,13 +258,13 @@ impl TubeSettings {
                 self.per_voicing[at] = stock.per_voicing[at];
             }
         }
-        if let Some(why) = bad_load(&self.load) {
+        if let Some(why) = self.unusable(self.voicing, &LOAD_KEYS) {
             warnings.push(format!(
                 "the saved tube load is not usable ({why}): the stock load is used"
             ));
             self.load = stock.load;
         }
-        if let Some(why) = bad_imperfection(&self.imperfections) {
+        if let Some(why) = self.unusable(self.voicing, &IMPERFECTION_KEYS) {
             warnings.push(format!(
                 "the saved tube imperfections are not usable ({why}): the stock ones are used"
             ));
@@ -389,30 +350,17 @@ impl TubeSettings {
     /// The value of the knob the port table calls `name`, as the plugin holds it; `None` for a
     /// name that is not a knob (the switch, the voicing and the input offset are not).
     pub fn value(&self, name: &str) -> Option<f32> {
-        let k = self.knobs();
-        Some(match name {
-            "amount" => k.amount_db,
-            "even" => k.even,
-            "warmth" => k.warmth,
-            "sag" => k.sag,
-            "zout" => k.zout,
-            "tube" => f32::from(k.tube),
-            "number" => k.number as f32,
-            "t_sag_att" => k.tuning.sag_att_ms,
-            "t_sag_rel" => k.tuning.sag_rel_ms,
-            "t_grid" => k.tuning.grid_ms,
-            "t_heat" => k.tuning.heat_s,
-            "t_bias" => k.tuning.bias_offset,
-            "zload" => self.load.rating_ohm,
-            "res_hz" => self.load.res_hz,
-            "peak" => self.load.peak,
-            "grid" => self.imperfections.grid,
-            "heat" => self.imperfections.heat,
-            "mismatch" => self.imperfections.mismatch,
-            "drift" => self.imperfections.drift,
-            "noise" => self.imperfections.noise,
-            _ => return None,
-        })
+        knob_port(name).map(|port| self.ports(false)[port - ports::ON])
+    }
+
+    /// Set the knob the port table calls `name` to `v`, taken as it is; a name that is not a knob
+    /// changes nothing.
+    pub fn set_value(&mut self, name: &str, v: f32) {
+        let Some(port) = knob_port(name) else { return };
+        let set = self.params(false).with_port(port, v);
+        *self.knobs_mut() = set.knobs;
+        self.load = set.load;
+        self.imperfections = set.imperfections;
     }
 
     /// These settings with the current voicing's knobs back at their stock values.
@@ -977,17 +925,10 @@ pub fn low_level_rise_db(settings: &TubeSettings, rate_hz: u32) -> Option<f32> {
     } else {
         rate_hz
     };
-    let mut imperfections = settings.imperfections;
-    imperfections.noise = 0.0;
-    imperfections.drift = 0.0;
-    let params = Params::new(
-        true,
-        settings.voicing,
-        settings.knobs(),
-        &settings.load,
-        &imperfections,
-        0.0,
-    );
+    let mut quiet = *settings;
+    quiet.imperfections.noise = 0.0;
+    quiet.imperfections.drift = 0.0;
+    let params = quiet.params(true);
     let gain_db = |dbfs: f64| -> Option<f64> {
         // The stage is too big to build on a stack: it lives on the heap.
         let mut slot = Box::new(MaybeUninit::<Stage>::uninit());

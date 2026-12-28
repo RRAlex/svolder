@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 the svolder authors
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The theme Void Garden's frame moments and warp looks in a browser (0.43.0 task 1.5): the post chain's
+"""The theme Void Garden's frame moments and warp looks in a browser: the post chain's
 moment stage drawn for a `V` the check builds (the stage is handed a V and a held frame; the conductor
 that picks the kinds is another task's). A cell is one engine at one tier (`webgl2`: the stock browser;
 `webgpu`: the engine's WebGPU switches); every cell is the software renderer. The pixel cases are

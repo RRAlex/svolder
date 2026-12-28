@@ -5,7 +5,7 @@
 // chips, or the current one as a chip that opens a list). Pure: the model in, markup out.
 
 import { SHEET } from '../words.js';
-import { esc } from './esc.js';
+import { esc } from '../../../core/html.js';
 
 /** The markup of a button that does `act`; `inert` draws it quiet and `aria-disabled`: a tap on it
  * still reaches the core, which says why nothing happens. `text` is escaped unless `markup`. */

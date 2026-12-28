@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 the svolder authors
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The theme Void Garden on a phone in a browser (and 0.40.0 3.10's chrome on both): the layout's rules at phone widths (360, 390 and 768
+"""The theme Void Garden on a phone in a browser (and the chrome on both): the layout's rules at phone widths (360, 390 and 768
 upright, 844 sideways), in each audio panel mode and on each side of the switch, and what a finger
 does. Nothing here reads a colour, a size of a part or a place on the screen that the look run may
 move: a rule is that a thing is inside the window, clear of another, a thumb's size (the 24 px of
@@ -17,15 +17,15 @@ node harness voidgarden-dash.mjs holds the first-tap rule for both).
   the_computer_side_keeps_the_rules       the same rules after the switch to the computer
   the_chrome_fades_to_nothing_and_a_tap_only_wakes  the capsules, the chip, the menu button and the HUD are gone 3 s (4 s on a phone) after the last input; a tap only wakes
   the_first_tap_on_a_live_scene_only_wakes  a phone on a live canvas: the first tap on the faded scene wakes the chrome, no click, no flood, no swing
-  the_features_panel_opens_at_the_top_left_of_the_menu_button   (0.40.0 3.10) the chip opens the panel at the top, 9 s of history, the whole foot; a tap closes it
+  the_features_panel_opens_at_the_top_left_of_the_menu_button   the chip opens the panel at the top, 9 s of history, the whole foot; a tap closes it
   the_phone_has_a_chip_and_one_capsule, the_sheet_opens_from_the_dots   the phone's state 1 and 3: 44 px targets, four lines, the whole title, a swipe or a tap above closes it
   the_desktop_has_two_capsules_and_tooltips, the_panel_stays_while_pinned   the corners, two-line tooltips on hover and focus, the pinned panel
   a_tap_opens_the_menu                    Chromium: a tap on the menu button opens the menu; a tap on a row takes it
   a_phone_starts_capped                   Chromium, `webgl2`: a coarse pointer begins capped at density 1
   no_console_error_warning_or_csp         every page: none
-(0.40.0 3.13) the_explore_labels_are_one_line_with_a_fast_forward_glyph (360-412 wide, nothing cut, 44 px), the_phone_has_no_top_line,
+the_explore_labels_are_one_line_with_a_fast_forward_glyph (360-412 wide, nothing cut, 44 px), the_phone_has_no_top_line,
 a_tap_leaves_no_selected_look, the_features_chip_fades_with_the_menu_button_and_the_capsule, the_top_line_fades_with_the_chrome_on_a_desktop;
-and the 0.40.0 phone layout (`none` cell): the_panel_is_compact_and_at_the_top, the_keys_are_a_finger_wide (44 px of hit
+and the phone layout (`none` cell): the_panel_is_compact_and_at_the_top, the_keys_are_a_finger_wide (44 px of hit
 area), the_dash_is_one_row_with_an_overflow, the_text_reads_over_a_bright_scene (4.5:1 over white), most_of_the_scene_stays_clear,
 the_hud_shows_one_module_at_a_time, a_narrow_mouse_window_shows_a_scrollbar, a_wide_window_keeps_its_layout,
 the_phone_media_query_is_the_javascripts (style.css vs hud.js PHONE_QUERY), the_host_scroller_is_reached_by_tab
@@ -105,7 +105,7 @@ COLOURS = """const lum = (c) => { const f = (v) => { v /= 255; return v <= 0.040
   const ratio = (a, b) => { const x = lum(a), y = lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };"""
 
 
-# ---- 0.40.0 task 3.10: the chrome as approved ----
+# ---- the chrome ----
 # what the chrome shows now: every visible button of the dash with its box, the capsules, the chip, the sheet
 CHROME = """(() => { %s
   const box = (e) => { const r = e.getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom]; };
@@ -580,7 +580,7 @@ def the_phone_layout(d):
         b.close()
 
 
-# ---- 0.40.0 task 3.13: look run 3's phone findings ----
+# ---- the phone's labels, top line and keys ----
 EXPLORE_NOW = """(() => { const out = {};
   for (const k of ['seed', 'scene', 'effect']) {
     const e = document.querySelector(`#vg-ex-${k}-s`); if (!e) { out[k] = null; continue; }

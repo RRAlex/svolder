@@ -19,11 +19,11 @@ export const IDLE_PACE = 1000 / 30;
 /** The time constant of the mountains in Calm, in seconds. */
 export const CALM_RIDGE = 0.6;
 
-/** The level in use: the kept one, else Calm under reduced motion and Full otherwise. */
-export function motionOf(prefs, reduced) {
+/** The level in use: the kept one, else Full, also when the system asks for reduced motion. */
+export function motionOf(prefs) {
   const kept = prefs?.get('motion', null);
   if (MOTIONS.includes(kept)) return kept;
-  return reduced ? 'calm' : 'full';
+  return 'full';
 }
 
 /** The least ms between two draws at `motion`; on a `coarse` pointer a silent or paused scene is drawn at 30 a second at most. */

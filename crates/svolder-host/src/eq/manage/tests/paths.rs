@@ -37,3 +37,31 @@ async fn a_manager_word_that_names_none_is_refused_with_the_accepted_ones() {
     );
     assert_eq!(f.written(), Vec::<String>::new());
 }
+
+#[test]
+fn a_pipewire_path_with_escape_characters_is_found_again_through_the_entry() {
+    let dir = std::env::temp_dir().join(format!("svhe-desktop-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let dir = TempDir(dir);
+    let entry = dir.join("e.desktop");
+    for program in [
+        "/opt/a b/pipewire",
+        "/opt/back\\slash/pipewire",
+        "/opt/q\"uote/pipewire",
+        "/opt/dol$lar/pipewire",
+        "/opt/tick`/pipewire",
+        "/opt/100%/pipewire",
+        "/opt/plain/pipewire",
+    ] {
+        std::fs::write(
+            &entry,
+            render_desktop(Path::new(program), Path::new("/etc/c.conf")),
+        )
+        .unwrap();
+        assert_eq!(
+            desktop_program(&entry).as_deref(),
+            Some(program),
+            "{program}"
+        );
+    }
+}

@@ -4,7 +4,7 @@
 // grey, and lightning on loud hits: a fork of light from the cloud to the ground, and a white flash over the land. The
 // rain is one instanced draw, the cloud deck one dome; the flash (a screen quad) runs only with the world effects
 // (`ctx.atmo.wfx`). A hit is a `peak` the director marks as a flash or a kick of amplitude 0.75 or more, a second or
-// more after the last bolt, while the music is loud; none at Motion Still or in reduced motion (`frame.u.light` and the
+// more after the last bolt, while the music is loud; none at Motion Still (`frame.u.light` and the
 // VJ's level are 0), half as bright in Calm. A still carries no events: it shows the cloud and the rain.
 //
 //   createStorm()   the module `{ name, build(ctx, seed), update(ctx, frame, k), dispose(ctx), warm(ctx, on), extras }`
@@ -40,7 +40,7 @@ export function flashAt(age) {
 
 /**
  * Whether a bolt falls this step: `events` (the director's) carry a peak marked as a flash or a kick of amplitude
- * `BOLT.kick` or more, the Motion `level` is above 0 (none at Still or in reduced motion), the music is `loud` enough, a
+ * `BOLT.kick` or more, the Motion `level` is above 0 (none at Still), the music is `loud` enough, a
  * bolt is `BOLT.gapS` or more behind (`since`) and the roll-in `k` is past half.
  */
 export function boltDue(events, level, loud, since, k) {

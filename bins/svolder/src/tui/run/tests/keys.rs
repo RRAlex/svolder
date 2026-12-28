@@ -10,20 +10,11 @@ use super::*;
 #[tokio::test(start_paused = true)]
 async fn q_ends_the_loop_with_nothing_to_report_and_the_device_to_release() {
     let (backend, gate, app) = fake(SHORT_DEADLINE).await;
-    let (recorder, frames) = Recorder::new(SIZE.0, SIZE.1);
-    let mut terminal = Terminal::new(recorder).expect("a test terminal opens");
-    let mut mouse = SpyMouse::default();
 
-    let end = event_loop(LoopParts {
-        opener: &opener_over(never_opens()),
-        adder: &nothing_to_add(),
-        watching: watching(backend, app, None),
-        terminal: &mut terminal,
-        events: quit_after(Duration::from_millis(400)),
-        mouse: &mut mouse,
-        title: &mut title(),
-        look: look(),
-    })
+    let (end, frames) = looped(
+        watching(backend, app, None),
+        quit_after(Duration::from_millis(400)),
+    )
     .await;
 
     assert_eq!(end.code, 0);
@@ -48,24 +39,11 @@ async fn q_ends_the_loop_with_nothing_to_report_and_the_device_to_release() {
 #[tokio::test(start_paused = true)]
 async fn q_asks_esc_stays_and_enter_quits() {
     let (backend, _gate, app) = fake(SHORT_DEADLINE).await;
-    let (recorder, frames) = Recorder::new(SIZE.0, SIZE.1);
-    let mut terminal = Terminal::new(recorder).expect("a test terminal opens");
-    let mut mouse = SpyMouse::default();
     let esc = Ok(Event::Key(KeyEvent::from(crossterm::event::KeyCode::Esc)));
     let enter = Ok(Event::Key(KeyEvent::from(crossterm::event::KeyCode::Enter)));
     let script = stream::iter(vec![key('q'), esc, key('t'), key('q'), enter]);
 
-    let end = event_loop(LoopParts {
-        opener: &opener_over(never_opens()),
-        adder: &nothing_to_add(),
-        watching: watching(backend, app, None),
-        terminal: &mut terminal,
-        events: script,
-        mouse: &mut mouse,
-        title: &mut title(),
-        look: look(),
-    })
-    .await;
+    let (end, frames) = looped(watching(backend, app, None), script).await;
 
     assert_eq!(end.code, 0, "{:?}", end.why);
     let frames = drawn(&frames);
@@ -99,9 +77,6 @@ async fn a_key_after_a_transition_frame_reaches_the_device_from_the_new_screen()
         let eq = app.profile.eq.clone().expect("the fake has a tone control");
         let frequency = eq.band_id(0, EqParam::Frequency).expect("band 1");
         let before = raw_of(&app, frequency).expect("the fake reports band 1");
-        let (recorder, frames) = Recorder::new(SIZE.0, SIZE.1);
-        let mut terminal = Terminal::new(recorder).expect("a test terminal opens");
-        let mut mouse = SpyMouse::default();
         let ctrl_c = Ok(Event::Key(KeyEvent::new(
             crossterm::event::KeyCode::Char('c'),
             crossterm::event::KeyModifiers::CONTROL,
@@ -112,17 +87,17 @@ async fn a_key_after_a_transition_frame_reaches_the_device_from_the_new_screen()
         };
         let look = Look::new(tui, true, ColorDepth::Ansi16, scratch_config());
 
-        let end = event_loop(LoopParts {
-            opener: &opener_over(never_opens()),
-            adder: &nothing_to_add(),
-            watching: watching(backend, app, None),
-            terminal: &mut terminal,
-            events: stream::iter(vec![key('e'), key('.'), ctrl_c]),
-            mouse: &mut mouse,
-            title: &mut title(),
+        let rig = Rig {
             look,
-        })
-        .await;
+            ..Rig::new(SIZE)
+        };
+        let frames = Arc::clone(&rig.frames);
+        let Ran { end, .. } = rig
+            .run_alone(
+                watching(backend, app, None),
+                stream::iter(vec![key('e'), key('.'), ctrl_c]),
+            )
+            .await;
 
         assert_eq!(end.code, 0, "{transition:?}: {:?}", end.why);
         let frames = drawn(&frames);
@@ -174,25 +149,12 @@ async fn a_key_after_a_transition_frame_reaches_the_device_from_the_new_screen()
 #[tokio::test(start_paused = true)]
 async fn ctrl_c_ends_the_loop_at_once() {
     let (backend, _gate, app) = fake(SHORT_DEADLINE).await;
-    let (recorder, frames) = Recorder::new(SIZE.0, SIZE.1);
-    let mut terminal = Terminal::new(recorder).expect("a test terminal opens");
-    let mut mouse = SpyMouse::default();
     let ctrl_c = Ok(Event::Key(KeyEvent::new(
         crossterm::event::KeyCode::Char('c'),
         crossterm::event::KeyModifiers::CONTROL,
     )));
 
-    let end = event_loop(LoopParts {
-        opener: &opener_over(never_opens()),
-        adder: &nothing_to_add(),
-        watching: watching(backend, app, None),
-        terminal: &mut terminal,
-        events: stream::iter(vec![ctrl_c]),
-        mouse: &mut mouse,
-        title: &mut title(),
-        look: look(),
-    })
-    .await;
+    let (end, frames) = looped(watching(backend, app, None), stream::iter(vec![ctrl_c])).await;
 
     assert_eq!(end.code, 0, "{:?}", end.why);
     assert!(end.why.is_none(), "{:?}", end.why);

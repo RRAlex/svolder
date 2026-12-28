@@ -18,15 +18,9 @@ import {
   WALK_WORDS, controlsHtml, headHtml, refusalHtml, refusalWords, rowsHtml, statusHtml, walkHtml,
 } from '../../../bins/svolderd/web/core/popups/devices/walk.js';
 import { WALK_REFUSALS } from '../../../bins/svolderd/web/core/walk-actions.js';
+import { cases, n } from './tally.mjs';
 
-let n = 0;
-const wanted = process.env.WEB_CHECK_CASE ?? '';
-const ok = async (name, fn) => {
-  if (!name.includes(wanted)) return;
-  await fn();
-  n++;
-  console.log('ok', name);
-};
+const { okLater: ok } = cases(process.env.WEB_CHECK_CASE);
 
 const SIGNED = { signed_in: true, guest: false, writes: true, read_only: null };
 const GUEST = { signed_in: false, guest: true, writes: false, read_only: null };
@@ -209,7 +203,6 @@ await ok('a_passphrase_is_in_the_body_only', async () => {
   assert.equal(answer.reason, 'invalid');
   assert.equal(quoting.toasts.length, 0);
 });
-
 
 // ---- the draw: the daemon's own states (fixtures/device-walk.json, copied from svolderd's `walk`
 // events on the fake transport), each as the page draws it ----
@@ -434,7 +427,6 @@ await ok('every_refusal_reason_of_a_call_has_words_of_its_own', () => {
   assert.equal(refusalWords({ reason: 'not_waiting', error: 'walk 1 is not waiting' }),
     WALK_WORDS.refusals.not_waiting);
 });
-
 
 // ---- the wire: the real core over a jsdom page, a small fake daemon and the events it sends ----
 
@@ -1000,8 +992,7 @@ await ok('the_popup_wants_the_walks_states_beside_its_follow', async () => {
   r.window.close();
 });
 
-
-// ---- review fixes (4.4 fix 1) ----
+// ---- typed text and the focus across redraws ----
 
 await ok('typed_text_goes_back_only_into_the_same_field_of_the_same_step', async () => {
   // a code typed at the passphrase step is not carried into the name step by Back
@@ -1125,8 +1116,7 @@ await ok('a_replayed_state_changes_nothing', async () => {
   d.window.close();
 });
 
-
-// ---- review fixes (4.4 fix 2) ----
+// ---- a popup that closes, and a shown answer that changes ----
 
 await ok('a_walk_that_ends_before_its_start_answers_shows_its_end', async () => {
   const r = wired();

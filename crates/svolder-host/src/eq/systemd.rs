@@ -9,6 +9,8 @@ use std::time::Duration;
 
 use tokio::process::Command;
 
+use crate::sink::{named_program, output_within};
+
 /// The environment variable that names the `systemctl` to run.
 const SYSTEMCTL_ENV: &str = "SVOLDER_SYSTEMCTL";
 
@@ -25,11 +27,7 @@ pub struct UserSystemd {
 impl UserSystemd {
     /// The `systemctl` the environment names (`SVOLDER_SYSTEMCTL`), else the one on `PATH`.
     pub fn from_env() -> UserSystemd {
-        UserSystemd::with_program(
-            std::env::var_os(SYSTEMCTL_ENV)
-                .filter(|named| !named.is_empty())
-                .unwrap_or_else(|| "systemctl".into()),
-        )
+        UserSystemd::with_program(named_program(SYSTEMCTL_ENV, "systemctl"))
     }
 
     /// The `systemctl` at `program`.
@@ -47,23 +45,7 @@ impl UserSystemd {
     /// What `systemctl --user <args>` printed, or `None` when it could not be run, failed, or
     /// took longer than the deadline; the child is killed when it runs out of time.
     pub async fn show(&self, args: &[&str]) -> Option<String> {
-        let child = Command::new(&self.systemctl)
-            .arg("--user")
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-            .ok()?;
-        let output = tokio::time::timeout(TIMEOUT, child.wait_with_output())
-            .await
-            .ok()?
-            .ok()?;
-        output
-            .status
-            .success()
-            .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+        output_within(&self.systemctl, &[&["--user"][..], args].concat(), TIMEOUT).await
     }
 
     /// Run `systemctl --user <args>` to the end, or say what stopped it.

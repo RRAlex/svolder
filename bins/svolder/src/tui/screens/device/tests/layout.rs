@@ -286,14 +286,7 @@ fn a_terminal_below_eighty_by_twentyfour_is_told_what_it_needs() {
 #[test]
 fn each_drawn_word_has_a_hit_of_its_key() {
     let app = mockup_app();
-    let mut terminal =
-        Terminal::new(ratatui::backend::TestBackend::new(80, 24)).expect("a test terminal opens");
-    let mut hits = HitMap::default();
-    terminal
-        .draw(|f| {
-            render::draw(f, &app, &Theme::new(false), &mut hits);
-        })
-        .expect("the frame draws");
+    let hits = drawn_in(&app, (80, 24), &Theme::new(false)).hits;
     let cell_of = |code: KeyCode| {
         let area = hits
             .area_of(Hit::Key(code))

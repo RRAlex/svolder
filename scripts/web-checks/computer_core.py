@@ -35,23 +35,11 @@ import sys
 import time
 
 import common
+from tally import BOOT, check, done, poller
 
 os.environ.setdefault('SVOLDER_FAKE_COMPUTER_VOLUME', '42')
 
 browser = sys.argv[1] if len(sys.argv) > 1 else 'chromium'
-fails = []
-passed = 0
-t0 = time.time()
-
-
-def check(name, cond, detail=''):
-    global passed
-    if cond:
-        passed += 1
-        print('ok  ', name)
-    else:
-        fails.append(name)
-        print('FAIL', name, detail)
 
 
 FLEET = [('fake-amp', 'Amp', '1112131415161718')]
@@ -62,8 +50,6 @@ HOOK = ("window.__posts = []; window.__gets = []; const f = window.fetch; window
         " return f(...a); }"
         " const entry = [String(a[0]), a[1].body, null]; window.__posts.push(entry);"
         " return f(...a).then((r) => { entry[2] = r.status; return r; }); };")
-BOOT = """import(new URL('assets/core/boot.js', document.baseURI)).then(async (m) => {
-  await m.mounted; window.__core = m.core; return m.core.theme.id; })"""
 
 
 def make(size=(1280, 900)):
@@ -78,13 +64,7 @@ def errors(b):
     return [e for e in found if 'status of 409' not in e and 'status of 422' not in e]
 
 
-def poll(read, secs=6.0):
-    got = read()
-    end = time.time() + secs
-    while not got and time.time() < end:
-        time.sleep(0.1)
-        got = read()
-    return got
+poll = poller(6.0)
 
 
 def load(b, d):
@@ -406,5 +386,4 @@ one('the_side_is_kept_and_a_flip_writes_nothing', kept_and_silent)
 one('unavailable_hides_nothing_but_says_why', unavailable, env={'SVOLDER_FAKE_HOST_EQ': 'off'})
 one('the_question_is_asked_with_keys_and_buttons', question)
 one('the_same_preset_on_both_asks_and_yes_flattens_the_dac', both_sides)
-print(f'computer_core.py {browser}: {passed} passed, {len(fails)} failed in {time.time() - t0:.0f} s')
-sys.exit(1 if fails else 0)
+done(f'computer_core.py {browser}')

@@ -7,38 +7,6 @@ use super::*;
 use crate::eq::control::exit::DEATH_WINDOW;
 use crate::eq::tube::TubeOp;
 
-fn sink_a() -> crate::eq::live::OutputSink {
-    crate::eq::live::OutputSink {
-        name: "a".to_string(),
-        description: None,
-        rate_hz: Some(48_000),
-    }
-}
-
-fn stage_on() -> CrossfeedEdit {
-    CrossfeedEdit {
-        on: Some(true),
-        done: true,
-        ..CrossfeedEdit::default()
-    }
-}
-
-fn applies(chain: &FakeChain) -> usize {
-    chain
-        .calls()
-        .iter()
-        .filter(|call| matches!(call, ChainCall::Apply(_)))
-        .count()
-}
-
-fn removes(chain: &FakeChain) -> usize {
-    chain
-        .calls()
-        .iter()
-        .filter(|call| **call == ChainCall::Remove)
-        .count()
-}
-
 /// The chain ends; the waiting task runs and the next tick answers.
 async fn dies(control: &mut EqControl, chain: &FakeChain) {
     chain.die();
@@ -49,11 +17,11 @@ async fn dies(control: &mut EqControl, chain: &FakeChain) {
 #[tokio::test]
 async fn a_chain_that_dies_is_started_again_with_crossfeed_off() {
     let (mut control, chain, params) = setup(Keep::Memory);
-    params.set_output(Some(sink_a()));
+    params.set_output(Some(bare_sink("a")));
     control.set_on(true).await.unwrap();
-    control.crossfeed(stage_on()).await.unwrap();
+    control.crossfeed(xf(true)).await.unwrap();
     assert!(control.view().crossfeed.unwrap().on);
-    let before = applies(&chain);
+    let before = apply_count(&chain);
 
     chain.die();
     tokio::task::yield_now().await;
@@ -62,7 +30,7 @@ async fn a_chain_that_dies_is_started_again_with_crossfeed_off() {
     control.tick().await;
 
     assert_eq!(
-        applies(&chain),
+        apply_count(&chain),
         before + 1,
         "the chain is started again once"
     );
@@ -78,11 +46,9 @@ async fn a_chain_that_dies_is_started_again_with_crossfeed_off() {
     );
     assert!(control.view().note.is_some());
     // The next death after the window is the first of a new run.
-    for _ in 0..DEATH_WINDOW + 1 {
-        control.tick().await;
-    }
+    ticks(&mut control, DEATH_WINDOW + 1).await;
     dies(&mut control, &chain).await;
-    assert_eq!(applies(&chain), before + 2);
+    assert_eq!(apply_count(&chain), before + 2);
     assert!(control.view().on);
 }
 
@@ -93,19 +59,15 @@ async fn the_second_quick_death_after_a_restart_leaves_the_eq_off_with_a_note() 
     dies(&mut control, &chain).await;
     assert!(control.view().on);
     // The chain that was started again dies soon after (PipeWire restarting): started again.
-    for _ in 0..WATCH_EVERY {
-        control.tick().await;
-    }
+    ticks(&mut control, WATCH_EVERY).await;
     dies(&mut control, &chain).await;
     assert!(
         control.view().on && control.view().live,
         "one quick death is ridden out"
     );
-    let applied = applies(&chain);
+    let applied = apply_count(&chain);
     // And once more: a crash loop.
-    for _ in 0..WATCH_EVERY {
-        control.tick().await;
-    }
+    ticks(&mut control, WATCH_EVERY).await;
     dies(&mut control, &chain).await;
     let view = control.view();
     assert!(
@@ -119,14 +81,16 @@ async fn the_second_quick_death_after_a_restart_leaves_the_eq_off_with_a_note() 
         "{:?}",
         view.note
     );
-    assert_eq!(applies(&chain), applied, "it is not started a third time");
+    assert_eq!(
+        apply_count(&chain),
+        applied,
+        "it is not started a third time"
+    );
     assert_eq!(removes(&chain), 1);
     assert_eq!(chain.status().await.running, Some(false));
     // Nothing more happens by itself.
-    for _ in 0..WATCH_EVERY * 3 {
-        control.tick().await;
-    }
-    assert_eq!(applies(&chain), applied);
+    ticks(&mut control, WATCH_EVERY * 3).await;
+    assert_eq!(apply_count(&chain), applied);
 }
 
 #[tokio::test]
@@ -137,25 +101,29 @@ async fn a_death_after_one_an_apply_put_right_is_still_seen() {
     chain.die();
     tokio::task::yield_now().await;
     control.set_on(true).await.unwrap();
-    let applied = applies(&chain);
+    let applied = apply_count(&chain);
     ticks_of(&mut control, WATCH_EVERY).await;
-    assert_eq!(applies(&chain), applied);
+    assert_eq!(apply_count(&chain), applied);
     // The chain dies again later: it is seen.
     chain.die();
     ticks_of(&mut control, 2).await;
-    assert_eq!(applies(&chain), applied + 1);
+    assert_eq!(apply_count(&chain), applied + 1);
     assert!(control.view().on && control.view().live);
 }
 
 #[tokio::test]
 async fn a_chain_that_runs_for_crossfeed_alone_is_not_started_again_when_it_dies() {
     let (mut control, chain, params) = setup(Keep::Memory);
-    params.set_output(Some(sink_a()));
-    control.crossfeed(stage_on()).await.unwrap();
+    params.set_output(Some(bare_sink("a")));
+    control.crossfeed(xf(true)).await.unwrap();
     assert!(control.view().crossfeed.unwrap().on);
-    let before = applies(&chain);
+    let before = apply_count(&chain);
     dies(&mut control, &chain).await;
-    assert_eq!(applies(&chain), before, "no chain is wanted with both off");
+    assert_eq!(
+        apply_count(&chain),
+        before,
+        "no chain is wanted with both off"
+    );
     let view = control.view();
     assert!(!view.on && !view.crossfeed.unwrap().on);
     assert_eq!(chain.status().await.running, Some(false));
@@ -193,14 +161,14 @@ async fn a_chain_another_svolder_removed_is_not_started_again() {
     saved(&dir.state(), vec![pk(1000.0, 1.0, 1.0)], vec![1], true);
     let (mut control, chain, _) = setup_curve(Keep::File(dir.state()));
     control.set_on(true).await.unwrap();
-    let applied = applies(&chain);
+    let applied = apply_count(&chain);
     // The command line (no daemon behind it) took the chain away and wrote the state.
     chain.die();
     std::thread::sleep(std::time::Duration::from_millis(20));
     saved(&dir.state(), vec![pk(1000.0, 1.0, 1.0)], vec![1], false);
     tokio::task::yield_now().await;
     control.tick().await;
-    assert_eq!(applies(&chain), applied, "its change is not undone");
+    assert_eq!(apply_count(&chain), applied, "its change is not undone");
     assert!(!control.view().on);
     assert!(!HostEqState::load(&dir.state()).unwrap().unwrap().on);
 }
@@ -209,14 +177,14 @@ async fn a_chain_another_svolder_removed_is_not_started_again() {
 async fn a_chain_another_svolder_replaced_is_not_started_again() {
     let (mut control, chain, _) = setup(Keep::Memory);
     control.set_on(true).await.unwrap();
-    let applied = applies(&chain);
+    let applied = apply_count(&chain);
     chain.die();
     tokio::task::yield_now().await;
     // Another process applied a chain before this one's tick.
     let state = chain.state().unwrap();
     chain.set_running_again(state);
     control.tick().await;
-    assert_eq!(applies(&chain), applied);
+    assert_eq!(apply_count(&chain), applied);
     assert!(control.view().on && control.view().live);
 }
 
@@ -225,9 +193,7 @@ async fn a_death_an_apply_already_put_right_is_dropped() {
     let (mut control, chain, _) = setup(Keep::Memory);
     control.set_on(true).await.unwrap();
     dies(&mut control, &chain).await;
-    for _ in 0..WATCH_EVERY {
-        control.tick().await;
-    }
+    ticks(&mut control, WATCH_EVERY).await;
     chain.die();
     tokio::task::yield_now().await;
     control.set_on(true).await.unwrap();
@@ -240,7 +206,7 @@ async fn a_death_an_apply_already_put_right_is_dropped() {
 async fn a_restart_that_fails_is_tried_again_with_a_back_off_and_says_so() {
     let (mut control, chain, _) = setup(Keep::Memory);
     control.set_on(true).await.unwrap();
-    let before = applies(&chain);
+    let before = apply_count(&chain);
     chain.refuse(Some(refusing("PipeWire is not back")));
     chain.die();
     tokio::task::yield_now().await;
@@ -256,7 +222,7 @@ async fn a_restart_that_fails_is_tried_again_with_a_back_off_and_says_so() {
     );
     // Seconds go by: tries are 1 s, then 2 s apart, not one a tick.
     ticks_of(&mut control, WATCH_EVERY * 4).await;
-    let tries = applies(&chain) - before;
+    let tries = apply_count(&chain) - before;
     assert!((2..=4).contains(&tries), "{tries} tries in 4 s");
     assert!(removes(&chain) == 0, "the EQ is not turned off");
     // PipeWire is back.
@@ -307,11 +273,11 @@ async fn an_eq_turned_off_during_the_back_off_is_not_said_to_be_tried_again() {
     chain.fails_to_start(Some(refusing("the unit did not start")));
     dies(&mut control, &chain).await;
     assert!(control.view().note.is_some_and(|n| n.contains("again in")));
-    let tried = applies(&chain);
+    let tried = apply_count(&chain);
     control.set_on(false).await.unwrap();
     assert_eq!(control.view().note, None);
     ticks_of(&mut control, WATCH_EVERY * 3).await;
-    assert_eq!(applies(&chain), tried);
+    assert_eq!(apply_count(&chain), tried);
     assert!(!control.view().on);
 }
 
@@ -320,11 +286,11 @@ async fn a_chain_systemd_brought_back_during_the_back_off_is_live_again() {
     let (mut control, chain, _) = setup(Keep::Memory);
     control.set_on(true).await.unwrap();
     let state = chain.state().unwrap();
-    let before = applies(&chain);
+    let before = apply_count(&chain);
     chain.refuse(Some(refusing("there is no default output")));
     dies(&mut control, &chain).await;
     assert!(!control.view().live);
-    let tried = applies(&chain);
+    let tried = apply_count(&chain);
     assert_eq!(tried, before + 1);
     // The unit comes back with PipeWire, by itself, before the next try.
     chain.refuse(None);
@@ -340,7 +306,11 @@ async fn a_chain_systemd_brought_back_during_the_back_off_is_live_again() {
         "{:?}",
         view.note
     );
-    assert_eq!(applies(&chain), tried, "a chain that runs is left alone");
+    assert_eq!(
+        apply_count(&chain),
+        tried,
+        "a chain that runs is left alone"
+    );
     // The next death is a new one: its first retry waits a second, not two.
     chain.refuse(Some(refusing("there is no default output")));
     dies(&mut control, &chain).await;
@@ -368,8 +338,8 @@ async fn a_chain_for_a_stage_alone_that_a_rebuild_took_down_is_given_up_and_prom
         let dir = Dir::new();
         let (mut control, chain, params) = setup(Keep::File(dir.state()));
         control.live = live;
-        params.set_output(Some(sink_a()));
-        control.crossfeed(stage_on()).await.unwrap();
+        params.set_output(Some(bare_sink("a")));
+        control.crossfeed(xf(true)).await.unwrap();
         ticks_of(&mut control, 3).await;
         chain.fails_to_start(Some(refusing("the unit did not start")));
         let asked = match live {
@@ -377,12 +347,12 @@ async fn a_chain_for_a_stage_alone_that_a_rebuild_took_down_is_given_up_and_prom
             false => control.set_on(true).await,
         };
         assert!(asked.is_err());
-        let tried = applies(&chain);
+        let tried = apply_count(&chain);
         for tick in 0..30 * WATCH_EVERY {
             assert!(!promises(&control), "live {live}, tick {tick}");
             ticks_of(&mut control, 1).await;
         }
-        assert_eq!(applies(&chain), tried, "live {live}: nothing is tried");
+        assert_eq!(apply_count(&chain), tried, "live {live}: nothing is tried");
         let view = control.view();
         assert!(!view.on && !view.live && !view.tube.on);
         assert!(!view.crossfeed.unwrap().on);
@@ -404,16 +374,16 @@ async fn an_eq_whose_turn_off_took_its_chain_down_is_tried_again() {
     let dir = Dir::new();
     let (mut control, chain, params) = setup(Keep::File(dir.state()));
     control.live = false;
-    params.set_output(Some(sink_a()));
+    params.set_output(Some(bare_sink("a")));
     control.set_on(true).await.unwrap();
-    control.crossfeed(stage_on()).await.unwrap();
+    control.crossfeed(xf(true)).await.unwrap();
     chain.fails_to_start(Some(refusing("the unit did not start")));
     assert!(control.set_on(false).await.is_err());
     assert!(control.view().on && promises(&control));
     chain.fails_to_start(None);
-    let tried = applies(&chain);
+    let tried = apply_count(&chain);
     ticks_of(&mut control, 2 * WATCH_EVERY).await;
-    assert_eq!(applies(&chain), tried + 1);
+    assert_eq!(apply_count(&chain), tried + 1);
     assert!(control.view().on && !promises(&control));
     assert_eq!(chain.status().await.running, Some(true));
 }
@@ -422,19 +392,19 @@ async fn an_eq_whose_turn_off_took_its_chain_down_is_tried_again() {
 async fn a_chain_that_runs_for_the_tube_alone_takes_the_tube_off_when_it_dies() {
     let (mut control, chain, params) = setup(Keep::Memory);
     chain.restarts_node_of(&params);
-    params.set_output(Some(sink_a()));
+    params.set_output(Some(bare_sink("a")));
     control.tube(TubeOp::On).await.unwrap();
-    let before = applies(&chain);
+    let before = apply_count(&chain);
     dies(&mut control, &chain).await;
     let view = control.view();
     assert!(!view.on && !view.live);
     assert!(!view.tube.on && !view.tube.loaded, "no chain, no tube");
     assert!(view.tube.note.is_some());
     ticks_of(&mut control, 3 * WATCH_EVERY).await;
-    assert_eq!(applies(&chain), before);
+    assert_eq!(apply_count(&chain), before);
     // The next switch-on builds a chain again.
     control.tube(TubeOp::On).await.unwrap();
-    assert_eq!(applies(&chain), before + 1);
+    assert_eq!(apply_count(&chain), before + 1);
     assert!(control.view().tube.on);
 }
 
@@ -473,11 +443,7 @@ async fn a_start_that_fails_is_tried_again_after_1_2_4_and_8_seconds() {
             false => FakeChain::new(),
         };
         chain.die();
-        let mut control = EqControl::new(
-            Arc::new(chain.clone()),
-            Box::new(FakeParams::new()),
-            Keep::File(dir.state()),
-        );
+        let mut control = over(&chain, &FakeParams::new(), Keep::File(dir.state()));
         chain.fails_to_start(Some(refusing("the sink did not appear")));
         assert!(control.reapply_if_on().await.is_err());
         assert!(!control.sync_running().await, "it is wanted still");
@@ -489,11 +455,11 @@ async fn a_start_that_fails_is_tried_again_after_1_2_4_and_8_seconds() {
             "{note}"
         );
         let mut at = Vec::new();
-        let mut seen = applies(&chain);
+        let mut seen = apply_count(&chain);
         for tick in 1..=24 * WATCH_EVERY {
             ticks_of(&mut control, 1).await;
-            if applies(&chain) > seen {
-                seen = applies(&chain);
+            if apply_count(&chain) > seen {
+                seen = apply_count(&chain);
                 at.push(tick / WATCH_EVERY);
             }
         }
@@ -504,7 +470,7 @@ async fn a_start_that_fails_is_tried_again_after_1_2_4_and_8_seconds() {
         let view = control.view();
         assert!(view.on && view.live, "began {began}: {:?}", view.note);
         assert!(!promises(&control));
-        assert_eq!(applies(&chain), seen + 1);
+        assert_eq!(apply_count(&chain), seen + 1);
     }
 }
 
@@ -545,9 +511,9 @@ async fn a_start_where_the_computer_eq_is_unavailable_is_not_tried_again() {
     assert!(control.reapply_if_on().await.is_err());
     assert!(control.sync_running().await, "the view says off");
     assert!(!promises(&control));
-    let tried = applies(&chain);
+    let tried = apply_count(&chain);
     ticks_of(&mut control, 10 * WATCH_EVERY).await;
-    assert_eq!(applies(&chain), tried);
+    assert_eq!(apply_count(&chain), tried);
     assert!(HostEqState::load(&dir.state()).unwrap().unwrap().on);
 }
 
@@ -562,14 +528,42 @@ async fn a_chain_a_failed_drag_brought_back_is_not_said_to_be_tried_again() {
     dies(&mut control, &chain).await;
     ticks_of(&mut control, WATCH_EVERY).await;
     assert!(promises(&control));
-    let tried = applies(&chain);
+    let tried = apply_count(&chain);
     chain.fails_to_start(None);
     params.takes(false);
     control.edit(gain(0, 3.0, false)).await.unwrap();
     ticks_of(&mut control, FAIL_LIMIT as u64 + 2).await;
-    assert_eq!(applies(&chain), tried + 1, "before the next try is due");
+    assert_eq!(apply_count(&chain), tried + 1, "before the next try is due");
     assert_eq!(chain.status().await.running, Some(true));
     let view = control.view();
     assert!(view.unavailable.is_some());
     assert_eq!(view.note, None);
+}
+
+#[tokio::test]
+async fn a_turn_off_that_removes_the_chain_shows_crossfeed_off() {
+    let (mut control, chain, params) = setup(Keep::Memory);
+    params.set_output(Some(bare_sink("a")));
+    control.set_on(true).await.unwrap();
+    control.crossfeed(xf(true)).await.unwrap();
+    assert!(control.view().crossfeed.unwrap().on);
+    // The chain is gone and no tick has seen it: off has no chain to keep for the stage.
+    chain.die();
+    control.set_on(false).await.unwrap();
+    assert_eq!(removes(&chain), 1);
+    let view = control.view();
+    assert!(!view.on);
+    assert!(!view.crossfeed.unwrap().on);
+}
+
+#[tokio::test]
+async fn a_dead_chain_that_ran_for_crossfeed_alone_leaves_flat_off() {
+    let dir = Dir::new();
+    let (mut control, chain, params) = setup(Keep::File(dir.state()));
+    params.set_output(Some(bare_sink("a")));
+    control.crossfeed(xf(true)).await.unwrap();
+    assert!(control.flat);
+    dies(&mut control, &chain).await;
+    assert!(!control.flat);
+    assert!(!HostEqState::load(&dir.state()).unwrap().unwrap().flat);
 }

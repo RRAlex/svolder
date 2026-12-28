@@ -10,7 +10,7 @@ import { isLong } from '../../../core/table.js';
 import { gainText, hzText, qText } from '../../../core/words.js';
 import { SHEET } from '../words.js';
 import { button, chip } from './modes.js';
-import { esc } from './esc.js';
+import { esc } from '../../../core/html.js';
 
 const PARAMS = ['f', 'g', 'q'];
 

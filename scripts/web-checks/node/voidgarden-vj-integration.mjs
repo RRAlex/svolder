@@ -1,6 +1,6 @@
 /* SPDX-FileCopyrightText: 2026 the svolder authors */
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-// Node harness for the live VJ's wave-1 integration (0.43.0 task 1.9): the conductor's V read by the
+// Node harness for the live VJ's integration: the conductor's V read by the
 // stages and the camera it was written for. Hit lengths come from tsl/hits.js's HIT_SPEC (a bar for the
 // inverse and blackout moments), k always set by the conductor and Calm's halving owned by it alone
 // (read at every stage), a timewarp that never goes NaN without a k, and the fog of war (no

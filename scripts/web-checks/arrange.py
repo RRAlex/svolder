@@ -15,25 +15,14 @@ import sys
 import urllib.request
 
 import common
+from tally import check, done
 
 browser = sys.argv[1] if len(sys.argv) > 1 else 'chromium'
 shots = os.environ.get('ARRANGE_SHOTS') if browser == 'chromium' else None
-fails = []
-passed = 0
 KEY = 'svolder.theme.ember.arrange'
 ZONE_NAMES = ('band', 'left', 'right')
 DEFAULT = {'band': ['playing', 'visualizer'], 'left': ['volume', 'controls'],
            'right': ['tone', 'presets']}  # what a DAC with a player draws
-
-
-def check(name, cond, detail=''):
-    global passed
-    if cond:
-        passed += 1
-        print('ok  ', name)
-    else:
-        fails.append(name)
-        print('FAIL', name, detail)
 
 
 def make(size=(1280, 900), **kw):
@@ -938,5 +927,4 @@ finally:
     for daemon in (dac, fleet, gone):
         if daemon:
             daemon.stop()
-print(f'arrange.py {browser}: {passed} passed, {len(fails)} failed')
-sys.exit(1 if fails else 0)
+done(f'arrange.py {browser}', timed=False)

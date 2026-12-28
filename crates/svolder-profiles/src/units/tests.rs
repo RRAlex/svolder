@@ -11,29 +11,16 @@ use crate::test_support::{builtin, control};
 /// A level on `range` with `convert` and `unit`, and no centre.
 fn level(range: (i64, i64), convert: Option<Convert>, unit: Option<&str>) -> Control {
     Control {
-        id: FunctionId::one(10),
-        key: "level".into(),
-        label: "Level".into(),
-        kind: ControlKind::Level,
-        value_type: ValueType::U8,
-        values: vec![],
         range: Some(range),
-        center: None,
         unit: unit.map(str::to_string),
         convert,
-        channel: None,
-        floor: None,
-        tick: None,
-        log_scale: None,
-        advice: None,
-        only_while: None,
-        auto_off: false,
-        output_gain: false,
-        mutes_output: false,
-        powers_output: false,
-        asks_on_change: false,
-        key_reading: false,
-        reads: Vec::new(),
+        ..Control::new(
+            FunctionId::one(10),
+            "level",
+            "Level",
+            ControlKind::Level,
+            ValueType::U8,
+        )
     }
 }
 

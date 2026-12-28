@@ -21,9 +21,9 @@ const NOT_CONNECTED_0_32_7: &str = r#"{"msg":"response","id":5,"response":{"resu
 #[test]
 fn a_version_answer_without_features_lists_none() {
     let Reply::Response {
-        response: Response::Version {
+        response: Response::Version(VersionInfo {
             version, features, ..
-        },
+        }),
         ..
     } = serde_json::from_str(VERSION_0_32_7).expect("the 0.32.7 answer decodes")
     else {
@@ -42,22 +42,11 @@ fn an_older_front_end_reads_the_new_version_and_error_answers() {
         Version { version: String },
         Error { code: u8, message: String },
     }
-    let version = to_line(&Response::Version {
+    let version = to_line(&Response::Version(VersionInfo {
         version: "0.33.0".into(),
-        mqtt: None,
-        mcp: None,
-        config: None,
-        log: None,
-        mcp_token: None,
-        web: None,
-        web_token: None,
         features: FEATURES.iter().map(|f| (*f).to_string()).collect(),
-        config_changed: false,
-        config_missing: false,
-        adapter: None,
-        adapter_pinned: false,
-        activity: None,
-    })
+        ..VersionInfo::default()
+    }))
     .unwrap();
     assert!(
         version.contains(
@@ -255,18 +244,8 @@ fn the_legacy_text_of_an_unknown_request_is_still_recognised() {
     // A daemon that lists the reasons is never read by its words.
     let new = DaemonInfo {
         version: "0.33.0".into(),
-        mqtt: None,
-        mcp: None,
-        config: None,
-        mcp_token: None,
-        web: None,
-        web_token: None,
         features: vec![FEATURE_UNKNOWN_REQUEST_CODE.into()],
-        config_changed: false,
-        config_missing: false,
-        adapter: None,
-        adapter_pinned: false,
-        activity: None,
+        ..DaemonInfo::default()
     };
     assert!(!is_unknown_request(Some(&new), code, &message, "walk"));
     assert!(is_unknown_request(

@@ -6,7 +6,7 @@
 // layout (a phone's strip pins itself); the frame's layer, with the menu button and the toasts, is
 // above it.
 
-import { esc } from './draw/esc.js';
+import { esc } from '../../core/html.js';
 import { WORDS } from './words.js';
 
 /** The slim bar's buttons: a name each, the chosen one ringed, the shown device's with its volume

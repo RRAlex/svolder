@@ -21,8 +21,8 @@
 // The flash warp is a `white` hit of tsl/hits.js; the camera half of planet, streaks, portal and fold
 // is vj/timewarp.js. The four heavy kinds (`HEAVY`: shatter, planet, screens, wire) and the three warps
 // (streaks, portal, fold) obey the budget's `vjfx`, read once when the moment or the warp starts (one
-// that began with it on runs to its end, one that began without it draws nothing); Still and reduced
-// motion (`V.level` 0) draw none. No picture is held while a drift runs (`V.drift.on`): the drift
+// that began with it on runs to its end, one that began without it draws nothing); Still
+// (`V.level` 0) draws none. No picture is held while a drift runs (`V.drift.on`): the drift
 // owns the held pair.
 //
 //   createMomentStage(parts)   `parts` and the returned stage are those of tsl/drift.js; `strengths`
@@ -368,7 +368,7 @@ function latchOf(latch, x, vjfx) {
 /**
  * What `V` asks of the stage, written into `out`. A moment's or a warp's strength is the VJ's own `k`
  * (Calm's half is the conductor's) times the kind's life; the heavy kinds and the warps draw only if
- * `vjfx` was on when they started (`latchOf`); a level of 0 (Still, reduced motion) draws none. The
+ * `vjfx` was on when they started (`latchOf`); a level of 0 (Still) draws none. The
  * portal and the fold draw only after the warp's switch (`V.warp.switched`); from it `capture` is true
  * (the stage takes the held frame on the edge, while the last draw is still the old world).
  */

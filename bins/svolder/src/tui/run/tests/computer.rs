@@ -1201,13 +1201,11 @@ async fn only_a_refresh_lands_as_a_start_and_only_with_no_side_picked() {
     daemon.empty();
     daemon.hosts(HostView::default());
     let opener = opener_on(&daemon, scratch_config());
-    let watching = started(&opener).await;
+    let mut watching = started(&opener).await;
     daemon.hosts(computer("So What"));
     let socket = daemon.socket.clone();
-    let flow = daemon_back(true, socket, &opener, watching, &look(), &mut ()).await;
-    let Flow::Continue(watching) = flow else {
-        panic!("the restart ended the loop");
-    };
+    let back = daemon_back(true, socket, &opener, &mut watching, &look(), &mut ()).await;
+    assert!(back.is_ok(), "the restart ended the loop");
     assert_eq!(watching.app.side, Side::Dac, "the side changed by itself");
     assert_eq!(watching.app.screen, Screen::Devices);
     assert_eq!(
@@ -1448,7 +1446,7 @@ fn computers_row(app: &App) -> Option<HostRow> {
 /// read.
 async fn arrived(
     opener: &Opener<Stubbed>,
-    watching: Watching,
+    mut watching: Watching,
     opened: Result<Watching, Failure>,
     typed: Vec<io::Result<Event>>,
     look: &mut Look,
@@ -1467,8 +1465,8 @@ async fn arrived(
         title: &mut title,
     };
     let mut turns = Turns::new(Duration::from_millis(100));
-    match on_arrival("fake", opened, &mut seams, watching, look, &mut turns).await {
-        Ok(watching) => watching,
+    match on_arrival("fake", opened, &mut seams, &mut watching, look, &mut turns).await {
+        Ok(()) => watching,
         Err(_) => panic!("the loop ended"),
     }
 }

@@ -29,7 +29,7 @@ system wakes the writer only when about a third of a send buffer of megabytes is
 `SETUP_TIMEOUT` (5 s) for the token and the bind, run off the runtime's workers by `blocking` so a
 token file on a hung mount fails only this server. Every request meets, in order:
 
-1. `McpAuth::allows` (`TokenAuth`): exactly one `Authorization: Bearer` header of at most
+1. `McpAuth::allows` (`http_slot::Key`): exactly one `Authorization: Bearer` header of at most
    `MAX_AUTHORIZATION` (512) bytes, compared by `token::token_matches`, in time that does not depend
    on where they differ. A failure is a 401 with an empty body, so a caller learns nothing, not even
    which paths exist. `[mcp] auth = "none"` swaps in `NoAuth`, which `prepare` allows only on a
@@ -56,7 +56,8 @@ a secret the owner has replaced.
 `set_host_tube`, `load_scene`, `save_scene`, `rename_scene` and `delete_scene` write. `get_host`,
 `set_host_volume`, `host_mute`, `set_host_eq`, `set_host_crossfeed`, `set_host_loudness`,
 `set_host_speakers`, `set_host_bypass` and `set_host_tube` are the computer's
-(`bins/svolderd/src/mcp/tools/host.rs`): a percent from 0 to 100 becomes dB as
+(`bins/svolderd/src/mcp/tools/host.rs`; their definitions in `tools/schema/host.rs`, what they answer
+with in `tools/host/views.rs`): a percent from 0 to 100 becomes dB as
 `60 * log10(percent / 100)`, the floors hold it under `host:volume`, and a rise past `MAX_RISE_DB`
 asks as the device's does; a volume not read yet counts as 1 %. An unmute always asks, as the
 device's does.

@@ -203,8 +203,8 @@ wrap, so nothing scrolls sideways.
 
 ## The settings, wired
 
-`wire.js` holds each device's settings' states (`{ name, profile, passphrase, default }`, each as
-above) by the device's unit id, which a rename does not change, and the answer's profiles. Each
+`settings-wire.js`, which `wire.js` starts, holds each device's settings' states (`{ name, profile,
+passphrase, default }`, each as above) by the device's unit id, which a rename does not change. Each
 setting's place is put alone with `frame.put` when its state changes, the stream's updates put
 all four, and a place that holds the same already is left as it is.
 
@@ -225,7 +225,7 @@ after a save or a refusal: the name's field, the profile's button, the passphras
 button (or its field, or *Save*, after a refusal), *Make default* after a refusal (after a
 success the button is gone and the focus is where the frame's redraw put it).
 
-**Typed text is kept by the wire, with no `core.freeze`**: before it puts a settings place, the
+**Typed text is kept by `wire.js`, with no `core.freeze`**: before it puts a settings place, the
 pane's body or draws the box, it takes the fields of the page that differ from their markup (the
 name, the passphrase's code), and after it gives them back, but only into a page about the same
 device (by unit id). So the reveal toggle, another setting's save, a stream update and a rename

@@ -1,9 +1,9 @@
 /* SPDX-FileCopyrightText: 2026 the svolder authors */
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 // Node harness: the layers' hit gate is one level. The scene wire hands every layer `u.light` (the level of
-// `levelOf(motion, reduced)`) and `u.calm`; the post's kick and accents, the beacons' surge, the river's peak
-// pulse and the hero's pulse read `calm`. Reduced motion under a kept Full gives light 0, and `calm` has to
-// follow it: no peak kick, no accent, no glitch burst on a snare. Run: node voidgarden-motion-gate.mjs
+// `levelOf(motion)`) and `u.calm`; the post's kick and accents, the beacons' surge, the river's peak
+// pulse and the hero's pulse read `calm`. A system that asks for reduced motion changes neither: a visualizer moves, and
+// the menu's Motion is where a person says how much. Run: node voidgarden-motion-gate.mjs
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { page as domPage } from './dom.mjs';
@@ -52,11 +52,11 @@ async function framesOf(motion, reduced) {
 }
 
 const cases = [
-  ['full', false, 1, 0], ['calm', false, 0.5, 1], ['still', false, 0, 1], ['full', true, 0, 1], ['calm', true, 0, 1],
+  ['full', false, 1, 0], ['calm', false, 0.5, 1], ['still', false, 0, 1], ['full', true, 1, 0], ['calm', true, 0.5, 1], ['still', true, 0, 1], [null, true, 1, 0],
 ];
 for (const [motion, reduced, light, calm] of cases) {
   const f = await framesOf(motion, reduced);
-  ok(`motion ${motion}${reduced ? ' under reduced motion' : ''}: light ${light}, calm ${calm}`, () => {
+  ok(`motion ${motion ?? 'not chosen'}${reduced ? ' while the system asks for reduced motion' : ''}: light ${light}, calm ${calm}`, () => {
     assert.equal(f.light, light, 'light');
     assert.equal(f.calm, calm, 'calm: the same level as the light');
   });

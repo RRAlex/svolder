@@ -335,26 +335,9 @@ again if the state says on. Outside Docker the chain stays a user unit, or a det
 
 ## Known limits
 
-- **A live update can play a half-applied filter for one quantum.** PipeWire's filter chain applies
-  a live control update one value at a time, and nothing stops the audio thread from playing in
-  between. Rarely (measured about 1 in 6,000 risky updates on PipeWire 1.6.2; at ten glide ends a
-  day, roughly once every year or two) one quantum, about 1/50 s at 1024 samples and 48 kHz (a
-  smaller quantum makes it likelier), plays a half-applied filter. A small step is harmless (a
-  loudness glide step: about +0.3 dB). These are loud:
-  - the daemon stopping gracefully, a TUI with no daemon quitting, a reconfigure that halts the
-    computer's side, or loudness turned off, while loudness plays at a depth: +31 to +43 dB in the
-    bass measured, up to +50 dB worked out;
-  - the end of a loudness glide back to flat: +29 dB in the bass measured;
-  - adding or removing a computer EQ point, a live preset recall that changes the number of points,
-    the EQ turned on or off live: an unstable filter or full scale measured;
-  - dragging an existing point: up to about +17 dB worked out, not measured;
-  - switching the virtual speakers or crossfeed: up to about 6 dB worked out.
-
-  After a bad quantum the chain recovers by itself. Live edits of the computer EQ have had this
-  since they began (0.35), so v0.36.7 has it. svolder cannot close it without giving up live updates
-  or a much larger redesign; the fix belongs in PipeWire. See
-  [host-control-preamp.md](host-control-preamp.md#what-the-lab-cannot-see) and
-  [known-issues.md](../known-issues.md).
+- **A live update can play a half-applied filter for one quantum,** rarely, and some cases are loud:
+  [known-issues.md](../known-issues.md) has the rate, the cases and the sizes, and
+  [host-control-preamp.md](host-control-preamp.md#what-the-lab-cannot-see) what the lab cannot see.
 - **A sample-rate change leaves the sound up to about 2 s shifted, never over unity.** The chain is
   rebuilt with the coefficients it was applied with until the controller reads the rate (about a
   second) and sends every slot again. After a curve was softened by hand the level stays at the

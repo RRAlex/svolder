@@ -8,19 +8,13 @@
 // Run: node voidgarden-lens-looks.mjs [part of a case's name]
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { cases, n } from './tally.mjs';
 
 const THEME = process.env.VG_THEME ?? new URL('../../../bins/svolderd/web/themes/voidgarden/', import.meta.url).href;
 const load = (path) => import(`${THEME}${path}`);
 const read = (path) => readFileSync(new URL(path, THEME), 'utf8');
 
-let n = 0;
-const only = process.argv[2];
-const ok = async (name, fn) => {
-  if (only && !name.includes(only)) return;
-  await fn();
-  n++;
-  console.log('ok', name);
-};
+const { okLater: ok } = cases(process.argv[2]);
 
 const LENS = await load('layers/lens.js');
 const looks = await load('layers/lens-looks.js');

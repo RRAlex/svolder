@@ -58,10 +58,15 @@ pub fn diagnostic(base_topic: &str, unit_id: &str, key: &str) -> String {
     format!("{base_topic}/{unit_id}/{key}/state")
 }
 
+/// `<base>/<unit_id>/<key>/attributes`: the retained JSON of one entity's attributes.
+pub fn attributes(base_topic: &str, unit_id: &str, key: &str) -> String {
+    format!("{base_topic}/{unit_id}/{key}/attributes")
+}
+
 /// `<base>/<unit_id>/signal/attributes`: the retained JSON of the signal sensor's attributes,
 /// where it was heard and when.
 pub fn signal_attributes(base_topic: &str, unit_id: &str) -> String {
-    format!("{base_topic}/{unit_id}/signal/attributes")
+    attributes(base_topic, unit_id, "signal")
 }
 
 /// `<base>/<unit_id>/<key>/set`: where a command for one control arrives, subscribed only

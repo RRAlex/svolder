@@ -19,25 +19,26 @@ use svolder_host::eq::speakers::Room;
 use svolder_host::eq::{CrossfeedView, SpeakersView};
 use svolder_ipc::socket::daemon_version::RESTART_COMMAND;
 use svolder_ipc::{
-    CODE_COMPUTER_UNAVAILABLE, Config, HostEqOp, Reason, SPEAKERS_OFF_PREFIX, SpeakersProgress,
-    SpeakersRoom, SpeakersSaved, SpeakersSet,
+    Config, HostEqOp, Reason, SPEAKERS_OFF_PREFIX, SpeakersProgress, SpeakersRoom, SpeakersSaved,
+    SpeakersSet,
 };
 
-use super::host_crossfeed::{Answer, Reach, needs_a_daemon, reach, usage};
-use super::host_eq::{eq_op, eq_view};
+use super::host_stage::{self, Answer, Stage, config_for, on_word, reach, usage};
 use crate::backend::{Globals, asks_a_daemon, launch};
 use crate::cli::{HostSpeakersCommand, RoomArg};
 use crate::commands::interrupts::Presses;
 use crate::recovery::{Failure, Kind};
 use crate::speakers::{self, Refused, size_text};
 
-/// Why `show` has only the saved state when a daemon answers with no computer EQ.
-const HOST_IS_OFF: &str = "the daemon's host audio is off";
-/// Why `show` has only the saved state when the daemon did not answer in time.
-const NO_ANSWER_UNKNOWN: &str = "the daemon did not answer, so whether they play now is unknown";
-/// Why `show` cannot say whether they play when no daemon runs: a TUI without a daemon may be
-/// playing them.
-const NO_DAEMON_UNKNOWN: &str = "no daemon is running, so whether they play now is unknown";
+/// The virtual speakers' own sentences.
+const STAGE: Stage = Stage {
+    name: "virtual speakers",
+    called: "the virtual speakers",
+    needs: "virtual speakers need svolderd",
+    silent: "the daemon did not answer, so whether they play now is unknown",
+    // A TUI without a daemon may be playing them.
+    no_daemon: "no daemon is running, so whether they play now is unknown",
+};
 /// The exit code of a command a signal ended, as a shell reports it.
 const INTERRUPTED: u8 = 130;
 
@@ -50,19 +51,12 @@ struct Saved {
     on: bool,
 }
 
-/// The chosen set in effect at the state file `path` and its switch: the state's, else the set
-/// kept before any state existed ([`svolder_host::eq::HostEqSettings::effective`]).
+/// The chosen set in effect at the state file `path`, and its switch.
 fn saved_at(path: &std::path::Path) -> Saved {
-    let on = svolder_host::eq::HostEqState::load(path)
-        .ok()
-        .flatten()
-        .is_some_and(|state| state.speakers_on);
-    if let Some(why) = svolder_host::eq::HostEqSettings::unreadable(path) {
-        eprintln!("svolder: ignoring the kept computer EQ settings: {why}");
-    }
+    let (settings, state) = host_stage::saved_at(path);
     Saved {
-        set: svolder_host::eq::HostEqSettings::effective(path).speakers,
-        on,
+        set: settings.speakers,
+        on: state.is_some_and(|state| state.speakers_on),
     }
 }
 
@@ -71,7 +65,7 @@ pub(crate) async fn run(
     g: &Globals<'_>,
     json: bool,
     command: Option<HostSpeakersCommand>,
-) -> ExitCode {
+) -> Result<ExitCode, Failure> {
     let config = Config::load().map_err(|e| e.to_string());
     let saved = saved_at(&super::host_eq::state_path());
     // Ctrl-C ends a fetch or an import by cancelling its job on the daemon.
@@ -84,33 +78,13 @@ pub(crate) async fn run(
         .as_ref()
         .map(crate::wizard::signals::Signals::presses);
     let mut progress = |line: &str| eprintln!("svolder: {line}");
-    match answer(
-        g,
-        config.as_ref().map_err(String::as_str),
-        saved,
-        json,
-        command,
-        presses,
-        &mut progress,
-    )
-    .await
-    {
-        Ok(answer) => {
-            answer.out.iter().for_each(|line| println!("{line}"));
-            answer
-                .err
-                .iter()
-                .for_each(|line| eprintln!("svolder: {line}"));
-            ExitCode::SUCCESS
-        }
-        Err(failure) => {
-            // Past the terminal's `^C`.
-            if failure.code == INTERRUPTED {
-                eprintln!();
-            }
-            failure.report()
-        }
+    let config = config.as_ref().map_err(String::as_str);
+    let answered = answer(g, config, saved, json, command, presses, &mut progress).await;
+    // Past the terminal's `^C`.
+    if answered.as_ref().is_err_and(|why| why.code == INTERRUPTED) {
+        eprintln!();
     }
+    Ok(answered?.print())
 }
 
 /// What `command` (show, with none) does and says. `progress` hears the lines a download prints
@@ -124,14 +98,10 @@ async fn answer(
     presses: Option<Arc<Presses>>,
     progress: &mut (dyn FnMut(&str) + Send),
 ) -> Result<Answer, Failure> {
-    // An unreadable configuration is reported for a verb; `show` still has the saved state.
-    let config = match (config, &command) {
-        (Ok(config), _) => Some(config),
-        (Err(why), Some(verb)) if !matches!(verb, HostSpeakersCommand::Show) => {
-            return Err(Failure::of(Kind::ConfigUnreadable, why));
-        }
-        (Err(_), _) => None,
-    };
+    let config = config_for(
+        config,
+        matches!(command, None | Some(HostSpeakersCommand::Show)),
+    )?;
     match command {
         None | Some(HostSpeakersCommand::Show) => show(g, config, saved, json).await,
         Some(HostSpeakersCommand::On) => change(g, config, json, None, Some(true)).await,
@@ -198,9 +168,8 @@ async fn sets_daemon(
         Some(config) => launch::probe(g, config).await,
         None => None,
     };
-    socket.ok_or_else(|| Failure {
-        what: format!("{}, and none is running", speakers::NEEDS_DAEMON),
-        ..needs_a_daemon()
+    socket.ok_or_else(|| {
+        Failure::needs_a_daemon(format!("{}, and none is running", speakers::NEEDS_DAEMON))
     })
 }
 
@@ -211,30 +180,21 @@ async fn show(
     saved: Saved,
     json: bool,
 ) -> Result<Answer, Failure> {
-    let offline = |on: bool, why: &str| SpeakersView {
-        on,
-        set: saved.set.clone(),
-        unavailable: Some(why.to_string()),
-        ..SpeakersView::default()
-    };
-    let unknown = |why: &str| shown_unknown(&offline(saved.on, why), json);
     match reach(g, config).await {
-        Reach::Serving(_, eq) => match eq.speakers {
-            Some(view) => Ok(shown(&view, json)),
-            None => Err(too_old()),
-        },
-        Reach::NoComputer => Ok(shown(&offline(false, HOST_IS_OFF), json)),
-        Reach::Silent => Ok(unknown(NO_ANSWER_UNKNOWN)),
-        Reach::NoDaemon => Ok(unknown(NO_DAEMON_UNKNOWN)),
+        Ok((_, eq)) => {
+            let view = eq.speakers.ok_or_else(|| STAGE.too_old())?;
+            Ok(shown(&view, json))
+        }
+        Err(absent) => Ok(STAGE.saved(absent, saved.on, json, |on, why| {
+            let view = SpeakersView {
+                on,
+                set: saved.set,
+                unavailable: Some(why.to_string()),
+                ..SpeakersView::default()
+            };
+            shown(&view, json)
+        })),
     }
-}
-
-/// The daemon does not serve the speakers: it is older than this svolder.
-fn too_old() -> Failure {
-    Failure::of(
-        Kind::DaemonTooOld,
-        "the daemon does not serve the virtual speakers",
-    )
 }
 
 /// `on`, `off` and `use`: one op to the computer EQ, then what the daemon shows after it.
@@ -245,81 +205,41 @@ async fn change(
     set: Option<String>,
     on: Option<bool>,
 ) -> Result<Answer, Failure> {
-    let (socket, before) = match reach(g, config).await {
-        Reach::Serving(socket, eq) => (socket, eq),
-        Reach::NoComputer => {
-            return Err(Failure {
-                code: CODE_COMPUTER_UNAVAILABLE,
-                what: "the daemon serves no computer EQ (host audio is off for it)".to_string(),
-                next: "Restart it without SVOLDER_HOST=off, then try again".to_string(),
-                reason: None,
-                adapter_hint: None,
-            });
-        }
-        Reach::Silent => {
-            return Err(Failure::of(
-                Kind::DaemonError,
-                "the daemon did not answer in time",
-            ));
-        }
-        Reach::NoDaemon => {
-            return Err(Failure {
-                what: "virtual speakers need svolderd, and none serves the computer EQ".to_string(),
-                ..needs_a_daemon()
-            });
-        }
-    };
-    let Some(shown_before) = &before.speakers else {
-        return Err(too_old());
-    };
+    let (socket, before) = reach(g, config)
+        .await
+        .map_err(|absent| STAGE.refused(absent))?;
+    let shown_before = before.speakers.as_ref().ok_or_else(|| STAGE.too_old())?;
     if let Some(id) = &set
         && !shown_before.sets.iter().any(|fetched| fetched.id == *id)
     {
         return Err(not_fetched(id, shown_before));
     }
-    eq_op(
-        &socket,
-        HostEqOp::Speakers {
-            on,
-            set: set.clone(),
-            done: true,
-        },
-    )
-    .await?;
-    let after = eq_view(&socket).await.ok_or_else(|| {
-        Failure::of(
-            Kind::DaemonError,
-            "the daemon did not show the virtual speakers after the change",
-        )
-    })?;
-    let Some(view) = &after.speakers else {
-        return Err(Failure::of(
-            Kind::DaemonError,
-            "the daemon did not show the virtual speakers after the change",
-        ));
+    let op = HostEqOp::Speakers {
+        on,
+        set: set.clone(),
+        done: true,
     };
+    let (view, crossfeed) = STAGE
+        .change(&socket, op, |eq| Some((eq.speakers?, eq.crossfeed)))
+        .await?;
     if json {
-        return Ok(shown(view, true));
+        return Ok(shown(&view, true));
     }
-    let mut err = Vec::new();
+    let mut lines = Vec::new();
     if set.is_some() {
-        err.push(format!(
+        lines.push(format!(
             "virtual speakers set: {} \u{b7} {}",
-            set_name(view),
-            choice(view)
+            set_name(&view),
+            choice(&view)
         ));
     }
     if on.is_some() || set.is_none() {
-        err.push(format!("virtual speakers {}", on_word(view)));
+        lines.push(format!("virtual speakers {}", on_word(view.on)));
     }
-    if gave_way(before.crossfeed.as_ref(), after.crossfeed.as_ref()) {
-        err.push("crossfeed off (it does not play with the virtual speakers)".to_string());
+    if gave_way(before.crossfeed.as_ref(), crossfeed.as_ref()) {
+        lines.push("crossfeed off (it does not play with the virtual speakers)".to_string());
     }
-    err.extend(view.note.iter().map(|note| format!("note: {note}")));
-    Ok(Answer {
-        out: Vec::new(),
-        err,
-    })
+    Ok(Answer::said(lines, view.note.as_ref()))
 }
 
 /// The refusal of `use` for a set the daemon does not hold fetched.
@@ -347,13 +267,7 @@ fn gave_way(before: Option<&CrossfeedView>, after: Option<&CrossfeedView>) -> bo
 /// What a refusal of the daemon's sets service becomes, with the step its reason calls for.
 fn refusal(refused: Refused) -> Failure {
     if refused.interrupted {
-        return Failure {
-            code: INTERRUPTED,
-            what: refused.message,
-            next: String::new(),
-            reason: None,
-            adapter_hint: None,
-        };
+        return Failure::new(INTERRUPTED, refused.message, "");
     }
     if refused.too_old {
         return Failure {
@@ -438,35 +352,7 @@ impl Steps {
 
 /// `view` for `show`: its lines, or with `--json` the view as the daemon sends it.
 fn shown(view: &SpeakersView, json: bool) -> Answer {
-    let out = match json {
-        true => vec![serde_json::to_string(view).unwrap_or_default()],
-        false => lines(view),
-    };
-    Answer {
-        out,
-        err: Vec::new(),
-    }
-}
-
-/// `show` for a machine whose daemon cannot say whether they play (none runs, or it is silent):
-/// the first line says the live state is unknown and what the state file holds.
-fn shown_unknown(view: &SpeakersView, json: bool) -> Answer {
-    let mut answer = shown(view, json);
-    if !json {
-        let why = view.unavailable.as_deref().unwrap_or_default();
-        answer.out[0] = format!(
-            "virtual speakers: unknown: {why} (the saved state says {})",
-            on_word(view)
-        );
-    }
-    answer
-}
-
-fn on_word(view: &SpeakersView) -> &'static str {
-    match view.on {
-        true => "on",
-        false => "off",
-    }
+    Answer::shown(view, json, lines)
 }
 
 /// The chosen set as the view names it: its label and id, or the id alone before a daemon told
@@ -500,10 +386,7 @@ fn loudness(db: f64) -> Option<(f64, &'static str)> {
 
 /// The lines `show` prints for `view`.
 fn lines(view: &SpeakersView) -> Vec<String> {
-    let mut lines = vec![match &view.unavailable {
-        Some(why) => format!("virtual speakers: {}: {why}", on_word(view)),
-        None => format!("virtual speakers: {}", on_word(view)),
-    }];
+    let mut lines = vec![STAGE.state_line(view.on, view.unavailable.as_ref())];
     lines.push(format!("set: {}", set_name(view)));
     if view.set.is_some() {
         let mut field = |name: &str, text: String| {

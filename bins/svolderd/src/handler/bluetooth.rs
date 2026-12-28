@@ -16,7 +16,8 @@ use svolder_ipc::no_bluetooth;
 use svolder_profiles::Registry;
 use tokio::time::Instant;
 
-use super::{AdapterSwitch, Daemon, LOOK_BOUND};
+use super::Daemon;
+use super::adapter::{AdapterSwitch, LOOK_BOUND};
 use crate::device::DeviceHandle;
 use crate::locks::read;
 use crate::log;

@@ -17,13 +17,13 @@
 // dots, the cells and the level itself from what the core holds, and the sections are drawn again
 // from the newest model afterwards. Flipping to the DAC ends a drag (the core's `track`).
 
+import { placeLabel } from '../../core/band-hand.js';
 import { curveD, fillD } from '../../core/plot.js';
-import { askForm, askQuestion, closeAsk } from './ask.js';
+import { closeAsk, shelfAsks } from './ask.js';
 import { fractionOf, lineHtml, stripHtml } from './draw/computer.js';
 import { dragAlong, sliderKeys } from '../../core/gestures.js';
 import { CROSSFEED, LOUDNESS, SOUND, SPEAKERS, TUBE } from '../../core/popups/listed.js';
 import { closeList } from './lists.js';
-import { shelfAsks } from './shelf-asks.js';
 import { placeOpen } from './place.js';
 import { POINTS, SHELF, WORDS } from './words.js';
 
@@ -280,11 +280,7 @@ export function wireComputer({
     if (!s.label || !dot || !words) return;
     const rect = s.plot.getBoundingClientRect();
     s.label.textContent = words;
-    const at = { x: Number(dot.dataset.x) * rect.width, y: Number(dot.dataset.y) * rect.height };
-    const size = { width: s.label.offsetWidth, height: s.label.offsetHeight };
-    const spot = core.eq.bands.labelAt(at, { width: rect.width, height: rect.height }, size);
-    s.label.style.left = `${spot.x.toFixed(1)}px`;
-    s.label.style.top = `${spot.y.toFixed(1)}px`;
+    placeLabel(s.label, { x: Number(dot.dataset.x) * rect.width, y: Number(dot.dataset.y) * rect.height }, rect);
   }
 
   /** After a point was added: its row is lit and in view. */
@@ -451,43 +447,16 @@ export function wireComputer({
 
   // --------------------------------------------------------------------- the presses on words
 
-  const {
-    within, ask, ownPreset, rename, remove,
-  } = shelfAsks({
+  const asks = shelfAsks({
     shelf, keep: shelfKeep, release, signal,
   });
 
   const device = () => ({ device: store.shown() });
 
-  /** The question the daemon hands back for a preset that a device plays too, asked in the shelf's
-   * own card under the chip (which has the focus again when it closes): resolves true for Apply,
-   * false for Keep or Escape. The shelf may have been drawn again while the answer was on its way:
-   * the chip is found by its id then. */
-  const asker = (opener) => (words) => new Promise((resolve) => {
-    let said = false;
-    const here = opener.isConnected ? opener : (doc.getElementById(opener.id) ?? opener);
-    ask((onClose) => askQuestion({
-      within: within(here),
-      words,
-      yes: 'apply',
-      no: 'keep',
-      signal,
-      opener: here,
-      onClose: () => {
-        onClose();
-        resolve(said);
-      },
-      go: async () => {
-        said = true;
-        return { ok: true };
-      },
-    }));
-  });
-
   /** The preset the curve is on if it is the person's own, else a list of the person's own. */
   const ownPresetOf = (el, label, then) => {
     const t = tone();
-    ownPreset(el, (t?.presets ?? []).filter((p) => !p.built_in), t?.preset, label, then);
+    asks.ownPreset(el, t?.presets, t?.preset, label, then);
   };
 
   function press(el) {
@@ -501,17 +470,14 @@ export function wireComputer({
     } else if (what === 'cmode') {
       if (el.getAttribute('aria-pressed') !== 'true') act.setMode(el.dataset.mode).catch(() => {});
     } else if (what === 'cpreset') {
-      act.recallPreset(el.dataset.name, { asker: asker(el) }).catch(() => {});
+      act.recallPreset(el.dataset.name, { asker: asks.bothSides(el, core.ask) }).catch(() => {});
     } else if (what === 'cpreset-save') {
-      ask((onClose) => askForm({
-        within: within(el), kind: 'save', value: '', signal, opener: el, onClose,
-        submit: (text) => act.savePreset(text),
-      }));
+      asks.save(el, (text) => act.savePreset(text));
     } else if (what === 'cpreset-rename') {
-      ownPresetOf(el, SHELF.whichRename, (name) => rename(el, name,
+      ownPresetOf(el, SHELF.whichRename, (name) => asks.rename(el, name,
         (text) => act.renamePreset(name, text, opened)));
     } else if (what === 'cpreset-delete') {
-      ownPresetOf(el, SHELF.whichDelete, (name) => remove(el, name,
+      ownPresetOf(el, SHELF.whichDelete, (name) => asks.remove(el, name,
         () => act.deletePreset(name, opened)));
     } else if (what === 'cadd') {
       act.addNext().then((done) => done.ok && pickAfterAdd(done.n)).catch(() => {});

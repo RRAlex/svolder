@@ -8,7 +8,7 @@ use futures::stream::BoxStream;
 use ratatui::backend::TestBackend;
 use tokio::time::Instant;
 
-use crate::tui::test_support::{Refusing, host_hearing_one};
+use crate::tui::test_support::{Refusing, host_hearing_one, row_text, text};
 use crate::wizard::fake::{FakeEffects, seen, seen_product, walk_to};
 use crate::wizard::{Given, Step};
 
@@ -63,23 +63,7 @@ async fn walked(
     script: Vec<io::Result<Event>>,
 ) -> (WizardEnd, Vec<String>) {
     let (end, buffer) = walked_buffer(wizard, script).await;
-    (end, rows_of(&buffer))
-}
-
-/// The text of each row of `buffer`.
-fn rows_of(buffer: &ratatui::buffer::Buffer) -> Vec<String> {
-    (0..buffer.area.height)
-        .map(|y| {
-            (0..buffer.area.width)
-                .map(|x| {
-                    buffer
-                        .cell((x, y))
-                        .expect("a cell inside the buffer")
-                        .symbol()
-                })
-                .collect()
-        })
-        .collect()
+    (end, text(&buffer))
 }
 
 /// [`walked`], answering with the last frame's cells rather than its text.
@@ -520,7 +504,7 @@ async fn this_computer_only_is_seen_through_with_its_reload() {
     );
     let ended = tokio::time::timeout(WRITE_TAKES / 2, walk).await;
     assert!(ended.is_err(), "the walk ended during the reload");
-    let rows = rows_of(terminal.backend().buffer());
+    let rows = text(terminal.backend().buffer());
     assert!(
         rows.iter().any(|row| row.contains("telling the daemon…")),
         "the wait is not named: {rows:?}"
@@ -626,9 +610,7 @@ async fn a_terminal_that_stops_answering_ends_the_run() {
 
 /// The foreground of the first cell of `word` on the last row of `buffer`.
 fn footer_fg(buffer: &ratatui::buffer::Buffer, word: &str) -> ratatui::style::Color {
-    let text: String = (0..buffer.area.width)
-        .map(|x| buffer.cell((x, 23)).expect("a cell").symbol())
-        .collect();
+    let text = row_text(buffer, 23);
     let at = text
         .find(word)
         .unwrap_or_else(|| panic!("no {word:?} in |{text}|"));

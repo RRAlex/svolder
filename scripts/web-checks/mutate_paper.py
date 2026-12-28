@@ -6,7 +6,6 @@ make a check FAIL that ran, and passed, in the unmutated run; the same cases run
 Usage: python3 mutate_paper.py [name ...]   (default: all). By hand, slow. Env: MUT_WORKERS (default from the
 cores and the CPU pressure; mutpool.py's pool)."""
 import os
-import shutil
 import sys
 
 import common  # noqa: F401
@@ -24,10 +23,10 @@ PAGE = {
         (P + 'style.css', ':not([data-scheme="light"])', ''),
     ],
     'a held section is drawn anyway': [
-        (P + 'live.js', "if (holding.has(name)) {", "if (false) {"),
+        ('core/holds.js', "if (holding.has(name)) {", "if (false) {"),
     ],
     'an open form keeps a lost sheet usable': [
-        (P + 'live.js', "view.state in STILL && gesturing.size === 0;", "view.state in STILL && holding.size === 0;"),
+        (P + 'live.js', "view.state in STILL && gesturing.size === 0;", "view.state in STILL && !Object.keys(PARTS_OF).some(frozen);"),
     ],
     'act logs nothing': [
         ('core/act.js', "entries.push(entry);", ""),
@@ -93,11 +92,7 @@ def run(name):
     gate = 'argv' if script == 'computer_paper.py' else 'env'
 
     def unmutated():
-        web = mutpool.scratch_web([])
-        try:
-            lines, code, err = mutpool.run_checks(script, web, cases, gate)
-        finally:
-            shutil.rmtree(web, ignore_errors=True)
+        lines, code, err = mutpool.run_edited(script, [], cases, gate)
         if any(line.startswith('FAIL') for _, line in lines) or (code and not lines):
             return f'{script} {cases} fails unmutated: ' + ' | '.join(x[:100] for _, x in lines if x.startswith('FAIL'))[:300]
         NAMES[(script, tuple(cases or ()))] = sorted({c for c, _ in lines})
@@ -106,11 +101,7 @@ def run(name):
     problem = BASE.problem((script, tuple(cases or ())), unmutated)
     if problem:
         return None, '(error, not a kill) ' + problem
-    web = mutpool.scratch_web(edits, name)
-    try:
-        lines, code, err = mutpool.run_checks(script, web, cases, gate)
-    finally:
-        shutil.rmtree(web, ignore_errors=True)
+    lines, code, err = mutpool.run_edited(script, edits, cases, gate, name)
     return mutpool.verdict(lines, code, err, NAMES[(script, tuple(cases or ()))])
 
 

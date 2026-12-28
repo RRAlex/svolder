@@ -11,7 +11,7 @@
 //              palette, a glow at each rib, a lane down the floor, a strip along the roof, the far end falling
 //              into the dark. y is up in the world: the floor is the lowest point of the ellipse (the bend subtracts b cos phi)
 //     axisY    the uniform of the axis' height, `axisX` the centre's offset across from the flight line; `extras` 0 or 1 (the budget's `wfx`: the beat's pulse in the lights),
-//              `light` 0 to 1 (Motion: Still and reduced stop the pulse)
+//              `light` 0 to 1 (Motion: Still stops the pulse)
 // The wall's look is a surface (`SURFACES`, the order of `SURFACE_ORDER`): neon rings, hex panels, organic veins, a data wall of
 // scrolling code, carved stone with glowing inlays, metal panels with vents, a crystal geode, an LED wall
 // showing the spectrum, ice, a glass tube (sky and land seen outside), a liquid tube (water caustics, and the walls
@@ -331,7 +331,7 @@ const HIGH_LEAN = 0.5;
 const AXES = ['x', 'y', 'z'];
 
 /** The two uniforms that quiet the tunnel's lights, one pair for a mount (keyed on its uniform block, which every world made ahead inherits): `extras` (0 when the budget sheds the effects) and
- * `light` (0 to 1, Motion: Still and reduced stop the pulse). The wall's nodes and the fill's pieces and openings read the same pair. */
+ * `light` (0 to 1, Motion: Still stops the pulse). The wall's nodes and the fill's pieces and openings read the same pair. */
 const LIGHTS = new WeakMap();
 export const lightsOf = (ctx) => {
   let pair = LIGHTS.get(ctx.u);

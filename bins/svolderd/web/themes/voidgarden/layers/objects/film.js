@@ -25,8 +25,8 @@
 //   car      a retro wedge seen from behind on a road of light that runs on ahead of it
 //   tvs      four sets floating over the bank; each screen shows a small copy of the held frame
 //            (`ctx.held`: the post chain's pair of targets; none: nothing is drawn)
-// Motion Calm halves the streams, the bobbing, the car's speed, the road's chase and the TVs' flicker; Still (or
-// reduced motion) freezes them and the TVs keep the picture they have. The wall's shape does not depend on the
+// Motion Calm halves the streams, the bobbing, the car's speed, the road's chase and the TVs' flicker; Still
+// freezes them and the TVs keep the picture they have. The wall's shape does not depend on the
 // level or the beat (only its first stretch behind the bike does). Nothing here allocates in a step: every table is made once.
 
 import {

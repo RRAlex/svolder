@@ -10,7 +10,7 @@
 use std::sync::Arc;
 
 use svolder_ble::{Advertisement, Session};
-use svolder_ipc::{Event, Signal, SignalSource, ValueObject};
+use svolder_ipc::{Event, OnWay, Signal, SignalSource, ValueObject};
 use svolder_profiles::{ControlKind, describe, roles, units};
 use svolder_proto::{FunctionId, Message};
 
@@ -21,7 +21,7 @@ use crate::log;
 
 impl Actor {
     /// Publish one status, and a fault alongside it when a fault control has gone active.
-    pub(super) fn publish_status(&self, m: &Message) {
+    pub(super) fn publish_status(&mut self, m: &Message) {
         log::message("<-", &self.name, m);
         let reading = describe(&self.profile, m);
         let faulted = reading.kind == Some(ControlKind::Fault) && m.value.bool_value();
@@ -32,10 +32,8 @@ impl Actor {
         locked(&self.info).stale = self.state_of().is_stale();
         let mut shown = ValueObject::from_reading(&reading, m);
         shown.heard_at_ms = self.heard_at(m.id);
-        self.publish(Event::Status {
-            device: self.name.clone(),
-            reading: shown,
-        });
+        shown.on_way = self.shown_way(m);
+        self.publish_level(m.id, shown);
         if faulted {
             self.publish(Event::Fault {
                 device: self.name.clone(),
@@ -73,7 +71,10 @@ impl Actor {
     fn hear(&self, id: FunctionId) {
         let now = wall_ms();
         self.feed.send_if_modified(|feed| {
-            feed.heard_at.insert(id, now);
+            // The writer tells two reports apart by this, also within one millisecond.
+            let last = feed.heard_at.get(&id).copied();
+            let last = last.filter(|last| (now..now + 1000).contains(last));
+            feed.heard_at.insert(id, last.map_or(now, |last| last + 1));
             false
         });
     }
@@ -107,7 +108,66 @@ impl Actor {
         }
         vo.heard_at_ms = self.heard_at(m.id);
         vo.kept = !self.state_of().heard(m.id);
+        vo.on_way = self.on_way(m);
         vo
+    }
+
+    /// Where the level that reads `m` is on its way to, on a device that takes its time.
+    fn on_way(&self, m: &Message) -> Option<Box<OnWay>> {
+        let heading = self.session.as_ref()?.heading(m.id)?;
+        OnWay::of(&self.profile, m, heading.to)
+    }
+
+    /// [`Actor::value_object`] for who looks at the level and steps nothing from it: while the level
+    /// climbs, it is on its way to the end of the climb.
+    pub(super) fn shown(&self, m: &Message) -> ValueObject {
+        let mut vo = self.value_object(m);
+        vo.on_way = self.shown_way(m);
+        vo
+    }
+
+    fn shown_way(&self, m: &Message) -> Option<Box<OnWay>> {
+        let end = self.climb.borrow().as_ref().and_then(|climb| {
+            let control = self.profile.control_by_key(&climb.key)?;
+            let climbs = control.id == m.id && self.state_of().heard(m.id);
+            (climbs && self.profile.takes_time(m.id)).then_some(climb.target)
+        });
+        let Some(end) = end else {
+            return self.on_way(m);
+        };
+        let climbs = OnWay::of(&self.profile, m, end);
+        climbs.map(|on| {
+            Box::new(OnWay {
+                climbs: true,
+                ..*on
+            })
+        })
+    }
+
+    /// Say the reading of each level again that is no longer on its way to where the events have it, or
+    /// climbs elsewhere: no report has shown that.
+    pub(super) fn publish_turns(&mut self) {
+        let turned = self.told.iter().filter_map(|(id, told)| {
+            let m = self.state_of().current(*id)?;
+            let on = self.shown_way(m).map(|on| on.raw);
+            (on != Some(*told)).then(|| m.clone())
+        });
+        for m in turned.collect::<Vec<_>>() {
+            let reading = self.shown(&m);
+            self.publish_level(m.id, reading);
+        }
+    }
+
+    /// Publish the `reading` of the function `id`, and note where it is on its way to.
+    fn publish_level(&mut self, id: FunctionId, reading: ValueObject) {
+        match &reading.on_way {
+            Some(on) => self.told.insert(id, on.raw),
+            None => self.told.remove(&id),
+        };
+        self.publish(Event::Status {
+            device: self.name.clone(),
+            reading,
+        });
     }
 
     /// Offer an event to whoever is subscribed; nobody listening is not a failure.
@@ -152,6 +212,11 @@ impl Actor {
             mutes.any(|mute| !session.said(mute.id))
         });
         let power_offs = self.session.as_ref().map(Session::power_offs);
+        let headings = self.session.iter().flat_map(|session| {
+            let levels = self.profile.controls.iter();
+            levels.filter_map(|on| Some((on.id, session.heading(on.id)?)))
+        });
+        let headings = headings.collect();
         self.feed.send_modify(|feed| {
             feed.name.clone_from(&self.name);
             feed.links += u64::from(connected && !feed.connected);
@@ -161,6 +226,7 @@ impl Actor {
             feed.power_offs = power_offs.unwrap_or(feed.power_offs);
             feed.readings = readings;
             feed.kept = kept;
+            feed.headings = headings;
         });
     }
 

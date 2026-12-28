@@ -1,7 +1,7 @@
 /* SPDX-FileCopyrightText: 2026 the svolder authors */
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-// Node harness for the VJ's frame moments and the warps' frame parts (0.43.0 task 1.5,
-// themes/voidgarden/tsl/moments.js): the shards, the polar curl and the four tiles as pure numbers
+// Node harness for the VJ's frame moments and the warps' frame parts (themes/voidgarden/tsl/
+// moments.js): the shards, the polar curl and the four tiles as pure numbers
 // (the shader is built from the same cores), and what a `V` asks of the stage (the gates, the
 // envelopes, the capture of the held frame). Run: node voidgarden-moments.mjs
 import assert from 'node:assert/strict';
@@ -586,7 +586,7 @@ await ok('looks_gate_on_the_level_the_budget_and_the_kind', () => {
   M.looksOf(V, false, looks);
   assert.equal(looks.streaks, 0, 'a warp obeys vjfx too (frame-heavy)');
   assert.equal(looks.capture, false);
-  // Still and reduced motion: nothing
+  // Still: nothing
   V.level = 0;
   M.looksOf(V, true, looks);
   for (const name of M.MOMENT_STRENGTHS) assert.equal(looks[name], 0, name);

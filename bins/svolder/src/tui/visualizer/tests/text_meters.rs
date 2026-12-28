@@ -10,6 +10,7 @@ use svolder_host::vu::Reference;
 use svolder_ipc::{ColorDepth, MeterGlow, TuiConfig};
 
 use crate::tui::host::vu::Channel;
+use crate::tui::test_support::row_text;
 use crate::tui::theme::{Rgb, Role, Theme};
 use crate::tui::visualizer::palette::{FaceLight, VisPalette};
 use crate::tui::visualizer::text::meters::{draw, layout};
@@ -48,12 +49,6 @@ fn render(
     let mut buf = Buffer::empty(area);
     draw(&mut buf, area, needles, Reference::default(), glow, pal);
     buf
-}
-
-fn row_text(buf: &Buffer, row: u16) -> String {
-    (0..buf.area.width)
-        .map(|col| buf[(col, row)].symbol().to_string())
-        .collect()
 }
 
 fn rgb(c: Rgb) -> Color {

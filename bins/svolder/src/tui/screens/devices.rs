@@ -13,9 +13,9 @@
 
 use crossterm::event::KeyCode;
 use ratatui::Frame;
-use ratatui::layout::{Position, Rect};
+use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Paragraph};
+use ratatui::widgets::Paragraph;
 
 use crate::backend::DeviceRow;
 use crate::format::{down_for, link_flags};
@@ -30,6 +30,7 @@ use crate::tui::widgets::actions::Action;
 use crate::tui::widgets::graph;
 use crate::tui::widgets::scroll::{MORE_DOWN, MORE_UP};
 use crate::tui::widgets::spinner;
+use crate::tui::widgets::surfaces::{boxed, draw_modal, modal_block, put_cursor};
 use crate::tui::widgets::{self, CURSOR_WIDTH};
 
 use super::device::{
@@ -499,22 +500,11 @@ fn draw_editor(
         .collect();
     let height = u16::try_from(lines.len() + 2).unwrap_or(u16::MAX);
     let box_area = boxed(area, EDITOR_WIDTH, height);
-    let block = widgets::surfaces::modal_block(
-        Block::bordered(),
-        &format!(" Edit {} ", editor.original),
-        app,
-        theme,
-    );
-    let inner = block.inner(box_area);
-    widgets::surfaces::modal_ground(frame, box_area, theme);
-    frame.render_widget(Paragraph::new(lines).block(block), box_area);
+    let block = modal_block(&format!(" Edit {} ", editor.original), app, theme);
+    let inner = draw_modal(frame, box_area, block, lines, theme);
     if editor.focused() == EditorRow::Name {
         let (_, column) = typed_field(editor, editor.focused(), true);
-        let x = inner.x + u16::try_from(CURSOR_WIDTH + FIELD + column).unwrap_or(u16::MAX);
-        let y = inner.y + u16::try_from(editor.row).unwrap_or(0);
-        if x < inner.x + inner.width && y < inner.y + inner.height {
-            frame.set_cursor_position(Position { x, y });
-        }
+        put_cursor(frame, inner, CURSOR_WIDTH + FIELD + column, editor.row);
     }
     box_area
 }
@@ -632,30 +622,9 @@ fn draw_removal(frame: &mut Frame, area: Rect, name: &str, app: &App, theme: &Th
         EDITOR_WIDTH,
         u16::try_from(lines.len() + 2).unwrap_or(5),
     );
-    widgets::surfaces::modal_ground(frame, box_area, theme);
-    frame.render_widget(
-        Paragraph::new(lines).block(widgets::surfaces::modal_block(
-            Block::bordered(),
-            " Remove ",
-            app,
-            theme,
-        )),
-        box_area,
-    );
+    let block = modal_block(" Remove ", app, theme);
+    draw_modal(frame, box_area, block, lines, theme);
     box_area
-}
-
-/// A box `width` by `height` in the middle of `area`, never larger than `area` holds: where the
-/// device editor, the question a removal asks and the preset list's boxes go.
-pub(super) fn boxed(area: Rect, width: u16, height: u16) -> Rect {
-    let width = width.min(area.width);
-    let height = height.min(area.height);
-    Rect {
-        x: area.x + (area.width - width) / 2,
-        y: area.y + (area.height - height) / 2,
-        width,
-        height,
-    }
 }
 
 /// How wide a field holding `texts` is drawn: its longest entry, and one column past it so

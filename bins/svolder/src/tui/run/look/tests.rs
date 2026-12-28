@@ -53,22 +53,8 @@ mod mascot;
 
 /// Carry out one settings change against `look` and hand back what the loop is watching.
 async fn change(look: &mut Look, watching: Watching, change: TuiChange) -> Watching {
-    let mut mouse = SpyMouse::default();
-    let flow = take_intent(
-        Intent::Tui(change),
-        &opener_over(never_opens()),
-        watching,
-        &mut mouse,
-        look,
-        &mut (),
-    )
-    .await;
-    let mut watching = match flow {
-        Flow::Continue(watching) => watching,
-        Flow::Adding(_) | Flow::Ended(_) => {
-            panic!("a settings change neither ends the loop nor adds a device")
-        }
-    };
+    let opener = opener_over(never_opens());
+    let mut watching = taken(Intent::Tui(change), &opener, watching, look).await;
     look.settle(&mut watching).await;
     watching
 }

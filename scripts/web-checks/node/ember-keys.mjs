@@ -43,7 +43,7 @@ function rig() {
   const did = [];
   const can = { write: true };
   const knob = document.querySelector('sv-knob');
-  knob.step = (by) => did.push(`step ${by}`);
+  knob.step = (by, held) => did.push(`step ${by}${held ? ' held' : ''}`);
   knob.toggleMute = () => did.push('mute');
   const menuOwns = (event) => Boolean(event.target.closest?.('.fxpop'));
   const mount = new window.AbortController();
@@ -78,7 +78,7 @@ await ok('the_arrows_step_the_volume_one_step_and_a_held_arrow_goes_on', async (
   assert.deepEqual(r.did, ['step 1', 'step -1']);
   assert.equal(right.defaultPrevented && left.defaultPrevented, true, 'the page does not scroll');
   r.press('ArrowRight', r.document.body, { repeat: true });
-  assert.deepEqual(r.did, ['step 1', 'step -1', 'step 1'], 'a held arrow repeats');
+  assert.deepEqual(r.did, ['step 1', 'step -1', 'step 1 held'], 'a held arrow repeats, and says that it is held');
   r.press('ArrowUp');
   r.press('ArrowDown');
   assert.equal(r.did.length, 3, 'up and down are not the page\'s');

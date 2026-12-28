@@ -18,7 +18,9 @@ use crate::recovery::Kind;
 
 use super::device_presets;
 use super::eq::{current_raw, partial_failure_line, send_plan, write_count};
-use super::{ask, config_failure, open, opened, refuse_if_daemon_misses, write_preset};
+use super::{
+    Stopped, ask, config_failure, let_go, on_device, opened, refuse_if_daemon_misses, write_preset,
+};
 
 /// List every preset the configuration and the built-ins offer, one line or JSON object each,
 /// built-ins first. A text listing with a device that is known shows the presets that fit its
@@ -35,10 +37,8 @@ use super::{ask, config_failure, open, opened, refuse_if_daemon_misses, write_pr
 /// profile is the one the configured device names under `profile`, nothing is marked `on`, and
 /// a text listing ends with the verb that says which preset is on. A daemon that answers but
 /// cannot give the device's readings leaves the listing by name alone.
-pub async fn eq_list(g: &Globals<'_>, json: bool, all: bool) -> Result<ExitCode, String> {
-    if let Err(failure) = crate::backend::known_transport(g.transport) {
-        return Ok(failure.report());
-    }
+pub async fn eq_list(g: &Globals<'_>, json: bool, all: bool) -> Result<ExitCode, Failure> {
+    crate::backend::known_transport(g.transport)?;
     let config = Config::load().map_err(|e| e.to_string())?;
     crate::backend::print_warnings(&config);
     if crate::backend::asks_a_daemon(g.transport)
@@ -47,8 +47,7 @@ pub async fn eq_list(g: &Globals<'_>, json: bool, all: bool) -> Result<ExitCode,
         return match opened(g, true).await {
             Ok(mut backend) => {
                 let outcome = eq_list_with_backend(&mut backend, &config, (json, all)).await;
-                backend.close().await;
-                outcome
+                let_go(backend, outcome).await
             }
             // A daemon that has no device to answer for leaves the library worth showing from
             // the configuration, as with no daemon at all; `eq list` says nothing about why,
@@ -118,14 +117,11 @@ async fn eq_list_with_backend(
     backend: &mut Backend,
     config: &Config,
     (json, all): (bool, bool),
-) -> Result<ExitCode, String> {
-    let values = match backend.state().await {
-        Ok(values) => values,
-        Err(failure) => return Ok(failure.report()),
-    };
+) -> Result<ExitCode, Stopped> {
+    let values = backend.state().await?;
     point_to_device_presets(backend.profile());
     let Some(eq) = backend.profile().eq.clone() else {
-        return print_preset_list(config, None, (json, all), false);
+        return print_preset_list(config, None, (json, all), false).map_err(Stopped::After);
     };
     print_preset_list(
         config,
@@ -133,6 +129,7 @@ async fn eq_list_with_backend(
         (json, all),
         false,
     )
+    .map_err(Stopped::After)
 }
 
 /// The device `eq list` marks presets against: its tone control, and the readings that say
@@ -216,7 +213,7 @@ fn print_preset_list(
     device: Option<Marked<'_>>,
     (json, all): (bool, bool),
     unread: bool,
-) -> Result<ExitCode, String> {
+) -> Result<ExitCode, Failure> {
     let rows = preset_rows(config, device);
     if json {
         for row in &rows {
@@ -358,19 +355,13 @@ fn user_row(preset: &Preset, device: Option<Marked<'_>>) -> PresetRow {
 
 /// Reach the device and recall `name` onto it: the writes
 /// [`svolder_profiles::tone::preset::plan_recall`] plans, sent in order, each clamp reported on
-/// the way. A direct session is closed before returning, on every path.
+/// the way.
 ///
 /// A preset that is on the computer is asked about first, and moved: the computer EQ is
 /// removed, then the preset is loaded. A no changes nothing. `yes` answers the question without
 /// a terminal.
-pub async fn eq_load(g: &Globals<'_>, name: &str, yes: bool) -> Result<ExitCode, String> {
-    let mut backend = match open(g).await {
-        Ok(backend) => backend,
-        Err(code) => return Ok(code),
-    };
-    let outcome = do_load(g, &mut backend, name, yes).await;
-    backend.close().await;
-    outcome
+pub async fn eq_load(g: &Globals<'_>, name: &str, yes: bool) -> Result<ExitCode, Failure> {
+    on_device(g, async |backend| do_load(g, backend, name, yes).await).await
 }
 
 /// [`eq_load`]'s body, once a backend is open. The device is reached and the preset found
@@ -381,37 +372,30 @@ async fn do_load(
     backend: &mut Backend,
     name: &str,
     yes: bool,
-) -> Result<ExitCode, String> {
-    let values = match backend.state().await {
-        Ok(values) => values,
-        Err(failure) => return Ok(failure.report()),
-    };
+) -> Result<ExitCode, Stopped> {
+    let values = backend.state().await?;
     if backend.profile().eq.is_none() {
         return Err(
             match svolder_profiles::device_presets::offered(backend.profile()) {
                 true => format!("{}; {}", ProfileError::NoEq, device_presets::POINTER),
                 false => ProfileError::NoEq.to_string(),
-            },
+            }
+            .into(),
         );
     }
     let config = Config::load().map_err(|e| e.to_string())?;
-    let preset = match resolve_preset(backend.profile(), &config, name) {
-        Ok(preset) => preset,
-        Err(failure) => return Ok(failure.report()),
-    };
+    let preset = resolve_preset(backend.profile(), &config, name)?;
     let raw = current_raw(&values);
     if let (Some(imported), Some(eq)) = (&preset.source, backend.profile().eq.as_ref()) {
         eprintln!("svolder: {}", preset::fit_for(eq, imported).line());
     }
-    let plan = match preset.eq_writes(backend.profile(), &raw) {
-        Ok(recall) => recall.plan,
-        Err(e) => return Ok(Failure::of(Kind::Usage, e.to_string()).report()),
-    };
+    let plan = preset
+        .eq_writes(backend.profile(), &raw)
+        .map_err(|e| Failure::of(Kind::Usage, e.to_string()))?
+        .plan;
     // Only a recall that can be sent takes the preset off the computer.
-    match crate::commands::host_eq::move_to_dac(g, &preset, yes).await {
-        Ok(true) => {}
-        Ok(false) => return Ok(super::nothing_changed()),
-        Err(code) => return Ok(code),
+    if !crate::commands::host_eq::move_to_dac(g, &preset, yes).await? {
+        return Ok(super::nothing_changed());
     }
     for clamp in &plan.clamped {
         eprintln!("svolder: {clamp}");
@@ -425,7 +409,7 @@ async fn do_load(
         }
         Err(failed) => {
             eprintln!("svolder: {}", partial_failure_line(failed.sent, total));
-            Ok(failed.err.failure().report())
+            Err(failed.err.failure().into())
         }
     }
 }
@@ -473,22 +457,11 @@ fn name_failure(refusal: NameRefusal, hint: &str) -> Failure {
 ///
 /// A name [`preset::checked_name`] refuses, a built-in's name and `custom` are refused outright,
 /// before the device is reached. `--force` overwrites a user preset already carrying `name`;
-/// without it, a name already taken is refused rather than silently replaced. A direct session
-/// is closed before returning, on every path.
-pub async fn eq_save(g: &Globals<'_>, name: &str, force: bool) -> Result<ExitCode, String> {
-    let name = match preset::new_name(name, std::iter::empty::<&str>(), None) {
-        Ok(name) => name,
-        Err(refusal) => {
-            return Ok(name_failure(refusal, "save this curve under another name").report());
-        }
-    };
-    let mut backend = match open(g).await {
-        Ok(backend) => backend,
-        Err(code) => return Ok(code),
-    };
-    let outcome = do_save(g, &mut backend, name, force).await;
-    backend.close().await;
-    outcome
+/// without it, a name already taken is refused rather than silently replaced.
+pub async fn eq_save(g: &Globals<'_>, name: &str, force: bool) -> Result<ExitCode, Failure> {
+    let name = preset::new_name(name, std::iter::empty::<&str>(), None)
+        .map_err(|refusal| name_failure(refusal, "save this curve under another name"))?;
+    on_device(g, async |backend| do_save(g, backend, name, force).await).await
 }
 
 /// [`eq_save`]'s body, once a backend is open and `name` is known not to be a built-in's or
@@ -498,11 +471,8 @@ async fn do_save(
     backend: &mut Backend,
     name: &str,
     force: bool,
-) -> Result<ExitCode, String> {
-    let values = match backend.state().await {
-        Ok(values) => values,
-        Err(failure) => return Ok(failure.report()),
-    };
+) -> Result<ExitCode, Stopped> {
+    let values = backend.state().await?;
     let eq = backend
         .profile()
         .eq
@@ -510,47 +480,36 @@ async fn do_save(
         .ok_or_else(|| ProfileError::NoEq.to_string())?;
     let raw = current_raw(&values);
     let Some(preset) = preset::from_readings(&eq, &raw, name) else {
-        return Ok(Failure {
-            code: 4,
-            what: "not every tone-control reading has arrived yet".to_string(),
-            next: crate::recovery::INSPECT.to_string(),
-            reason: None,
-            adapter_hint: None,
-        }
-        .report());
+        return Err(Failure::new(
+            4,
+            "not every tone-control reading has arrived yet",
+            crate::recovery::INSPECT,
+        )
+        .into());
     };
     let path = Config::path();
-    let config = match Config::load_from(&path) {
-        Ok(config) => config,
-        Err(e) => return Ok(config_failure(e).report()),
-    };
+    let config = Config::load_from(&path).map_err(config_failure)?;
     if let Some(imported) = config.preset(name).filter(|found| found.is_imported()) {
-        return Ok(
-            Failure::of(Kind::Usage, preset::imported_update_refusal(&imported.name)).report(),
+        return Err(
+            Failure::of(Kind::Usage, preset::imported_update_refusal(&imported.name)).into(),
         );
     }
     if let Some(found) = config.preset(name).filter(|_| !force) {
-        return Ok(name_failure(NameRefusal::Taken(found.name.clone()), "").report());
+        return Err(name_failure(NameRefusal::Taken(found.name.clone()), "").into());
     }
-    if let Err(failure) = refuse_if_daemon_misses(g, &config, &path).await {
-        return Ok(failure.report());
-    }
+    refuse_if_daemon_misses(g, &config, &path).await?;
     let op = PresetOp::Save {
         preset: Box::new(preset.clone()),
         force: config.preset(name).is_some(),
     };
-    match write_preset(g, &config, &path, op).await {
-        Ok(()) => {
-            eprintln!(
-                "svolder: saved {} ({} bands) to {}",
-                preset.name,
-                preset.bands,
-                path.display()
-            );
-            Ok(ExitCode::SUCCESS)
-        }
-        Err(failure) => Ok(failure.report()),
-    }
+    write_preset(g, &config, &path, op).await?;
+    eprintln!(
+        "svolder: saved {} ({} bands) to {}",
+        preset.name,
+        preset.bands,
+        path.display()
+    );
+    Ok(ExitCode::SUCCESS)
 }
 
 /// Rename the preset `old` to `new` in the configuration file. Config only, no device: a name
@@ -559,37 +518,27 @@ async fn do_save(
 /// and refused where [`preset::new_name`] refuses it (`custom` included), and a built-in's name
 /// is refused on either side. A running daemon that reads this file is told to reload, so its
 /// MQTT client offers the new list.
-pub async fn eq_rename(g: &Globals<'_>, old: &str, new: &str) -> ExitCode {
+pub async fn eq_rename(g: &Globals<'_>, old: &str, new: &str) -> Result<ExitCode, Failure> {
     if preset::is_builtin(old) {
-        return Failure::of(
+        return Err(Failure::of(
             Kind::Usage,
             format!("{old:?} is a built-in preset; it cannot be renamed"),
-        )
-        .report();
+        ));
     }
-    let new = match preset::new_name(new, std::iter::empty::<&str>(), None) {
-        Ok(new) => new,
-        Err(refusal) => return name_failure(refusal, "pick another").report(),
-    };
+    let new = preset::new_name(new, std::iter::empty::<&str>(), None)
+        .map_err(|refusal| name_failure(refusal, "pick another"))?;
     let path = Config::path();
-    let config = match Config::load_from(&path) {
-        Ok(config) => config,
-        Err(e) => return config_failure(e).report(),
-    };
+    let config = Config::load_from(&path).map_err(config_failure)?;
     let Some(old) = config.preset(old).map(|found| found.name.as_str()) else {
-        return no_such_preset(old).report();
+        return Err(no_such_preset(old));
     };
     let op = PresetOp::Rename {
         from: old.to_string(),
         to: new.to_string(),
     };
-    match write_preset(g, &config, &path, op).await {
-        Ok(()) => {
-            eprintln!("svolder: renamed {old:?} to {new:?} in {}", path.display());
-            ExitCode::SUCCESS
-        }
-        Err(failure) => failure.report(),
-    }
+    write_preset(g, &config, &path, op).await?;
+    eprintln!("svolder: renamed {old:?} to {new:?} in {}", path.display());
+    Ok(ExitCode::SUCCESS)
 }
 
 /// Delete the preset `name` from the configuration file. Config only, no device.
@@ -599,50 +548,33 @@ pub async fn eq_rename(g: &Globals<'_>, old: &str, new: &str) -> ExitCode {
 /// `--yes`, a terminal is asked to confirm, as `passphrase` asks; a non-terminal stdin without
 /// `--yes` refuses outright, so a script cannot delete a preset by accident. A running daemon
 /// that reads this file is told to reload — see [`eq_rename`].
-pub async fn eq_delete(g: &Globals<'_>, name: &str, yes: bool) -> ExitCode {
+pub async fn eq_delete(g: &Globals<'_>, name: &str, yes: bool) -> Result<ExitCode, Failure> {
     if preset::is_builtin(name) {
-        return Failure::of(
+        return Err(Failure::of(
             Kind::Usage,
             format!("{name:?} is a built-in preset; it cannot be deleted"),
-        )
-        .report();
+        ));
     }
     let path = Config::path();
-    let config = match Config::load_from(&path) {
-        Ok(config) => config,
-        Err(e) => return config_failure(e).report(),
-    };
+    let config = Config::load_from(&path).map_err(config_failure)?;
     let Some(name) = config.preset(name).map(|found| found.name.as_str()) else {
-        return no_such_preset(name).report();
+        return Err(no_such_preset(name));
     };
     if !yes {
-        if std::io::stdin().is_terminal() {
-            match ask(&format!("Delete preset {name:?}? [y/N]")) {
-                Ok(true) => {}
-                Ok(false) => {
-                    eprintln!("svolder: cancelled");
-                    return ExitCode::from(1);
-                }
-                Err(e) => {
-                    eprintln!("svolder: {e}");
-                    return ExitCode::from(1);
-                }
-            }
-        } else {
-            eprintln!("svolder: refusing to delete a preset without confirmation; pass --yes");
-            return ExitCode::from(1);
+        if !std::io::stdin().is_terminal() {
+            let refusal = "refusing to delete a preset without confirmation; pass --yes";
+            return Err(refusal.to_string().into());
+        }
+        if !ask(&format!("Delete preset {name:?}? [y/N]")).map_err(|e| e.to_string())? {
+            return Err("cancelled".to_string().into());
         }
     }
     let op = PresetOp::Delete {
         name: name.to_string(),
     };
-    match write_preset(g, &config, &path, op).await {
-        Ok(()) => {
-            eprintln!("svolder: removed preset {name:?} from {}", path.display());
-            ExitCode::SUCCESS
-        }
-        Err(failure) => failure.report(),
-    }
+    write_preset(g, &config, &path, op).await?;
+    eprintln!("svolder: removed preset {name:?} from {}", path.display());
+    Ok(ExitCode::SUCCESS)
 }
 
 /// Read the Equalizer APO file `file` and save it as a preset: the file's name without its
@@ -655,30 +587,20 @@ pub async fn eq_import(
     file: &Path,
     name: Option<&str>,
     force: bool,
-) -> Result<ExitCode, String> {
-    let text = match read_text(file) {
-        Ok(text) => text,
-        Err(failure) => return Ok(failure.report()),
-    };
-    let parsed = match parse_text(file, &text) {
-        Ok(parsed) => parsed,
-        Err(failure) => return Ok(failure.report()),
-    };
+) -> Result<ExitCode, Failure> {
+    let parsed = read_correction(file)?;
     let named = match name {
         Some(name) => name.to_string(),
         None => preset::default_name(&file.file_stem().unwrap_or_default().to_string_lossy()),
     };
     let path = Config::path();
-    let config = match Config::load_from(&path) {
-        Ok(config) => config,
-        Err(e) => return Ok(config_failure(e).report()),
-    };
+    let config = Config::load_from(&path).map_err(config_failure)?;
     let skipped = parsed.notes.len();
     let imported = Imported {
         origin: None,
         correction: parsed.correction,
     };
-    Ok(import_and_report(g, &config, &path, &named, imported, skipped, force).await)
+    import_and_report(g, &config, &path, &named, imported, skipped, force).await
 }
 
 /// Say what the daemon saved, and one fit line per tone control: the preamp and the fits come
@@ -718,27 +640,20 @@ pub(super) async fn import_and_report(
     imported: Imported,
     skipped: usize,
     force: bool,
-) -> ExitCode {
+) -> Result<ExitCode, Failure> {
     let (filters, preamp) = (
         imported.correction.filters.len(),
         imported.correction.preamp_db,
     );
-    if let Err(failure) = refuse_if_daemon_misses(g, config, path).await {
-        return failure.report();
-    }
-    let (saved, exists) = match imported_preset(config, name, imported, force) {
-        Ok(made) => made,
-        Err(failure) => return failure.report(),
-    };
+    refuse_if_daemon_misses(g, config, path).await?;
+    let (saved, exists) = imported_preset(config, name, imported, force)?;
     // A daemon that reads this file is the one writer and reloads itself; with none, the file's
     // own writer writes it.
     let op = PresetOp::Save {
         preset: Box::new(saved.clone()),
         force: exists,
     };
-    if let Err(failure) = write_preset(g, config, path, op).await {
-        return failure.report();
-    }
+    write_preset(g, config, path, op).await?;
     eprintln!(
         "svolder: {}",
         saved_line(&saved.name, filters, Some(preamp), skipped)
@@ -748,7 +663,7 @@ pub(super) async fn import_and_report(
             eprintln!("svolder: {line}");
         }
     }
-    ExitCode::SUCCESS
+    Ok(ExitCode::SUCCESS)
 }
 
 /// The preset `imported` makes under `name` (trimmed), and whether the library already holds that

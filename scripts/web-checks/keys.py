@@ -35,8 +35,9 @@ visualizer card).
         mount, every press, every state of STATES) a file of the theme never has more of them
         on at once than `LISTENERS` of `scripts/theme-css-check.py` gives it lines for that
         event, `core/keys.js` has the binding's one for a table with a `run` entry and none
-        for a table without, and none is on whose adder is unknown (no script of the page in
-        its stack: added from a timer or through `bind`). The method wrapped is
+        for a table without, `core/idle-fade.js` has one (the `keydown` that wakes what faded) in
+        the themes of FADES and none in the others, and none is on whose adder is unknown (no
+        script of the page in its stack: added from a timer or through `bind`). The method wrapped is
         `EventTarget.prototype.addEventListener`, which the window's and the document's own
         name, `.call(window, ...)` and `Reflect.apply` all end in. So a listener the static
         rule cannot see fails here. What this cannot see: a handler property (`window.onkeydown
@@ -68,11 +69,9 @@ import sys
 import time
 
 import common
+from tally import BOOT, check, done, poller
 
 browser = sys.argv[1] if len(sys.argv) > 1 else 'chromium'
-fails = []
-passed = 0
-t0 = time.time()
 
 # The lines a theme's files may have a key listener on the window or the document for.
 _spec = importlib.util.spec_from_file_location(
@@ -82,6 +81,8 @@ _spec.loader.exec_module(_rules)
 ALLOWED = {}
 for _file, _event, _entry, _why in _rules.LISTENERS:
     ALLOWED[f'{_file} {_event}'] = ALLOWED.get(f'{_file} {_event}', 0) + 1
+# The themes that fade what they draw over a scene, through `core/idle-fade.js`.
+FADES = ('nightdrive', 'voidgarden')
 
 # Before the page's scripts: every key listener added to the window or the document is filed
 # under the script that added it (the first script of the page in the adder's stack) while it is
@@ -135,8 +136,6 @@ PEAK = "({ peak: window.__keyListeners?.peak ?? null, now: window.__keyListeners
 # whether the table the theme gave has an entry the binding dispatches
 BINDS = "__core.frame.keyTable().some((e) => typeof e.run === 'function' || e.__spied === true)"
 
-BOOT = """import(new URL('assets/core/boot.js', document.baseURI)).then(async (m) => {
-  await m.mounted; window.__core = m.core; return m.core.theme.id; })"""
 LISTED = "__core.registry.list().map((t) => t.id)"
 # The table as the frame gives it, each entry with whether it applies now and whether an element
 # of the page is in its zone.
@@ -270,15 +269,6 @@ HELP_SHOWN = """(() => { const pop = document.getElementById('popup-help');
 
 CLICK = "(() => { const el = document.querySelector(%s); if (!el) return false; el.click(); return true; })()"
 
-def check(name, cond, detail=''):
-    global passed
-    if cond:
-        passed += 1
-        print('ok  ', name)
-    else:
-        fails.append(name)
-        print('FAIL', name, detail)
-
 
 def make():
     if browser != 'chromium':
@@ -293,13 +283,7 @@ def make():
     return b
 
 
-def poll(read, secs=4.0):
-    got = read()
-    end = time.time() + secs
-    while not got and time.time() < end:
-        time.sleep(0.1)
-        got = read()
-    return got
+poll = poller(4.0)
 
 
 def press(b, name):
@@ -341,7 +325,7 @@ def mount(b, daemon, theme):
 
 def listeners(b, theme, who, when):
     """Hold the key listeners on the window and the document, as the page has had them on since
-    it loaded, to the lines the theme's files are allowed and to the binding's one."""
+    it loaded, to the lines the theme's files are allowed, the binding's one and the fade's one."""
     got = b.page(PEAK)
     tag = f'the_key_listeners_on_the_window_and_the_document_are_the_allowed_ones: {theme} for {who}, {when}'
     if got['peak'] is None:
@@ -356,6 +340,9 @@ def listeners(b, theme, who, when):
     bound_now = got['now'].get('core/keys.js keydown', 0)
     check(f'{tag}: the binding has {want} listener on the document', bound_now == want
           and got['peak'].get('core/keys.js keydown', 0) == want, got)
+    fade = {name: n for name, n in got['peak'].items() if name.startswith('core/idle-fade.js ')}
+    want = {'core/idle-fade.js keydown': 1} if theme in FADES else {}
+    check(f'{tag}: the fade has {len(want)} listener on the document', fade == want, got)
     nameless = sorted(name for name in got['peak'] if name.startswith('unknown '))
     check(f'{tag}: every key listener has a script of the page that added it', nameless == [], nameless)
 
@@ -685,5 +672,4 @@ finally:
     d.stop()
     g.stop()
     bare.stop()
-print(f'keys.py {browser}: {passed} passed, {len(fails)} failed in {time.time() - t0:.0f} s')
-sys.exit(1 if fails else 0)
+done(f'keys.py {browser}')

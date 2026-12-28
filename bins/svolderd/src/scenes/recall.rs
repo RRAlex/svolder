@@ -2,19 +2,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Recalling a scene: every part is planned first, the both-sides question is asked once, and
-//! then the computer and every device are changed at once, each by its own safe order.
+//! then the computer and every device are changed at once, each by its own safe order
+//! (docs/design/scenes.md, "Recall").
 //!
 //! - The computer's part goes through the controller's one composite change
 //!   ([`HostService::scene_recall`](crate::host::HostService::scene_recall)); a refusal leaves it
 //!   as it was.
-//! - A device's part goes through that device's writer, in arrival order: the tone as a recall
-//!   batch of one preset (the writer re-plans it when it starts and says what it clamped), the
-//!   built-in bands of a device with no tone control as a set of values, then each held control
-//!   as an ordered write that the writer leaves unsent only when the device reads the step and
-//!   nothing is in the line for the control. What a part holds is handed over whole, never
-//!   cut down to what differs from the readings of the moment: a write already in the line
-//!   could otherwise land after the recall and leave the device on another state than the
-//!   scene's, with the part answered done. No volume, gain select, mute or power is among them
+//! - A device's part goes through that device's writer, in arrival order. It is handed over
+//!   whole, never cut down to what differs from the readings of the moment: a write already in
+//!   the line could otherwise land after the recall and leave the device on another state than the
+//!   scene's, with the part answered done. No volume, gain select, mute or power is in it
 //!   ([`svolder_profiles::scene::held_controls`] is the one rule).
 //! - A part of a device that is not connected is left as it is, in words.
 //!

@@ -93,13 +93,7 @@ async fn settled(ctl: &Ctl, bound: Duration, want: impl Fn(&SystemdFacts) -> boo
 
 /// A daemon failure whose next step is the exact command that undoes it.
 fn daemon_failure(what: String, next: String) -> Failure {
-    Failure {
-        code: Kind::DaemonError.code(),
-        what,
-        next,
-        reason: None,
-        adapter_hint: None,
-    }
+    Failure::new(Kind::DaemonError.code(), what, next)
 }
 
 /// Stop `holder` and wait until it has let go of the device.

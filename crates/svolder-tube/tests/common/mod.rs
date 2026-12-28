@@ -41,6 +41,19 @@ pub fn sine(rate: u32, hz: f32, dbfs: f32, n: usize) -> Vec<f32> {
         .collect()
 }
 
+/// `n` samples of white noise between `-amp` and `amp`, the same for the same `seed`.
+pub fn noise(n: usize, seed: u32, amp: f32) -> Vec<f32> {
+    let mut x = seed | 1;
+    (0..n)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            (x as f32 / u32::MAX as f32 * 2.0 - 1.0) * amp
+        })
+        .collect()
+}
+
 /// The peak level in dBFS of each FFT bin of `sig` (bin 0 is DC and is not doubled).
 fn bin_levels(sig: &[f32]) -> Vec<f32> {
     let n = sig.len();

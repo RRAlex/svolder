@@ -23,6 +23,15 @@ pub struct ProfileFile {
     pub firmware_subsystems: Option<Vec<u8>>,
     /// Whether svolder offers the identify cue; unset inherits the parent's, and a root offers it.
     pub identify: Option<bool>,
+    /// How long after its last report of a function the device may ignore a write to it, in
+    /// milliseconds; unset inherits the parent's, and a root's ignores none.
+    pub write_settle_ms: Option<i64>,
+    /// How long the volume takes for each step on its way to the one written, in milliseconds;
+    /// unset inherits the parent's, and a root's is there at once.
+    pub walk_step_ms: Option<i64>,
+    /// Whether the device reports a write of the value it holds; unset inherits the parent's, and a
+    /// root's does.
+    pub echoes_unchanged: Option<bool>,
     #[serde(default, rename = "control")]
     pub controls: Vec<ControlDef>,
     pub eq: Option<EqDef>,

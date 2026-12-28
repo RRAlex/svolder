@@ -3,7 +3,7 @@
 
 //! The loudness stage following the computer's volume: the lifecycle (what keeps the chain), the
 //! glide and its cadence (one line a tick, nothing once it arrives), the level from the look and
-//! from a write's hint, and how the stage rides 0.36.11's lines, reverts, chases and rebuilds.
+//! from a write's hint, and how the stage rides the controller's lines, reverts, chases and rebuilds.
 //! The stage is cut-only, so every state any of these leaves plays at or under unity; these
 //! tests prove the stage is where the volume says, and that nothing loops or is left hanging.
 
@@ -17,20 +17,6 @@ fn level(pct: f64) -> SinkLevel {
         linear: (pct / 100.0).powi(3),
         muted: false,
         node: 1.0,
-    }
-}
-
-fn ld(on: bool) -> LoudnessEdit {
-    LoudnessEdit {
-        on: Some(on),
-        done: true,
-        ..LoudnessEdit::default()
-    }
-}
-
-async fn ticks(control: &mut EqControl, count: u64) {
-    for _ in 0..count {
-        control.tick().await;
     }
 }
 
@@ -159,22 +145,6 @@ fn target(pct: f64) -> f64 {
     ))
 }
 
-fn applies(chain: &FakeChain) -> usize {
-    chain
-        .calls()
-        .iter()
-        .filter(|call| matches!(call, ChainCall::Apply(_)))
-        .count()
-}
-
-fn removes(chain: &FakeChain) -> usize {
-    chain
-        .calls()
-        .iter()
-        .filter(|call| **call == ChainCall::Remove)
-        .count()
-}
-
 /// Tick until the stage plays the depth `want`, at most `limit` ticks; the ticks it took.
 async fn glide_to(control: &mut EqControl, want: f64, limit: u64) -> u64 {
     for n in 1..=limit {
@@ -260,9 +230,9 @@ async fn on_with_no_chain_applies_a_flat_chain_saves_it_and_sends_the_stage() {
     assert!(view.loudness.unwrap().following);
 
     // A fresh controller over the file reads it back on, the chain kept.
-    let again = EqControl::new(
-        Arc::new(FakeChain::with_state(saved)),
-        Box::new(FakeParams::new()),
+    let again = over(
+        &FakeChain::with_state(saved),
+        &FakeParams::new(),
         Keep::File(dir.state()),
     );
     assert!(again.view().loudness.unwrap().on);
@@ -291,10 +261,10 @@ async fn everything_off_removes_the_chain() {
 #[tokio::test]
 async fn the_eq_off_with_loudness_on_goes_flat_live() {
     let (mut control, chain, params) = eq_and_loudness_at(50.0).await;
-    let applied = applies(&chain);
+    let applied = apply_count(&chain);
     let lines = params.lines().len();
     control.set_on(false).await.unwrap();
-    assert_eq!(applies(&chain), applied, "no apply");
+    assert_eq!(apply_count(&chain), applied, "no apply");
     assert_eq!(removes(&chain), 0, "no remove");
     assert_eq!(params.lines().len(), lines + 1, "one line");
     let last = params.sent().last().unwrap().clone();
@@ -597,39 +567,18 @@ async fn an_owner_start_with_loudness_on_keeps_it_on_and_sends_it_at_the_first_l
     let state = HostEqState {
         on: true,
         name: "test".into(),
-        origin: None,
-        target: String::new(),
-        route: crate::eq::Route::Smart,
-        manager: crate::eq::Manager::Child,
-        previous_default: None,
-        preamp_db: 0.0,
-        filters: Vec::new(),
-        slots: Vec::new(),
-        crossfeed: None,
-        crossfeed_on: false,
         flat: true,
-        speakers: None,
-        speakers_on: false,
-        speakers_loaded: None,
-        crossfeed_loaded: None,
-        tube: None,
-        tube_on: false,
-        tube_loaded: false,
         loudness: Some(LoudnessSettings {
             on: true,
             ..LoudnessSettings::default()
         }),
-        bypass: None,
+        ..HostEqState::blank()
     };
     let chain = FakeChain::with_state(state);
     let params = FakeParams::new();
     params.with_loudness_ports();
     params.set_level(Some(level(50.0)));
-    let mut control = EqControl::new(
-        Arc::new(chain.clone()),
-        Box::new(params.clone()),
-        Keep::Memory,
-    );
+    let mut control = over(&chain, &params, Keep::Memory);
     assert!(!control.sync_running().await);
     assert!(control.view().loudness.unwrap().on);
     control.tick().await;
@@ -703,7 +652,7 @@ async fn a_chain_without_the_stage_is_rebuilt_once_at_turn_on() {
     control.set_on(true).await.unwrap();
     ticks(&mut control, 2).await;
     control.loudness(ld(true)).await.unwrap();
-    assert_eq!(applies(&chain), 2, "rebuilt once");
+    assert_eq!(apply_count(&chain), 2, "rebuilt once");
     let note = control.view().loudness.unwrap().note.unwrap_or_default();
     assert!(note.contains("rebuilt once to add loudness"), "{note}");
     // The rebuilt chain has the stage's controls.
@@ -711,7 +660,7 @@ async fn a_chain_without_the_stage_is_rebuilt_once_at_turn_on() {
     glide_to(&mut control, target(50.0), 100).await;
     control.loudness(ld(false)).await.unwrap();
     control.loudness(ld(true)).await.unwrap();
-    assert_eq!(applies(&chain), 2, "once");
+    assert_eq!(apply_count(&chain), 2, "once");
 }
 
 #[tokio::test]
@@ -743,9 +692,9 @@ async fn a_held_recall_lifted_once_idle_carries_the_stage_under_the_curves_own_p
         .unwrap();
     assert_eq!(control.view().note.as_deref(), Some(LEVEL_HELD_NOTE));
     params.set_playing(false);
-    let applied = applies(&chain);
+    let applied = apply_count(&chain);
     ticks(&mut control, IDLE_KEEP + 2 * WATCH_EVERY).await;
-    assert_eq!(applies(&chain), applied + 1, "applied again once idle");
+    assert_eq!(apply_count(&chain), applied + 1, "applied again once idle");
     // The new node starts from its config's identity stage; the line after the apply (marked by
     // the apply and, on the same tick, by the first look at the unvouched node) puts it back.
     let last = params.sent().last().unwrap().clone();
@@ -866,39 +815,18 @@ async fn adopting_a_flat_state_with_loudness_on_owes_no_removal() {
     let state = HostEqState {
         on: true,
         name: "test".into(),
-        origin: None,
-        target: String::new(),
-        route: crate::eq::Route::Smart,
-        manager: crate::eq::Manager::Child,
-        previous_default: None,
-        preamp_db: 0.0,
-        filters: Vec::new(),
-        slots: Vec::new(),
-        crossfeed: None,
-        crossfeed_on: false,
         flat: true,
-        speakers: None,
-        speakers_on: false,
-        speakers_loaded: None,
-        crossfeed_loaded: None,
-        tube: None,
-        tube_on: false,
-        tube_loaded: false,
         loudness: Some(LoudnessSettings {
             on: true,
             ..LoudnessSettings::default()
         }),
-        bypass: None,
+        ..HostEqState::blank()
     };
     let chain = FakeChain::with_state(state);
     let (mut control, params) = {
         let params = FakeParams::new();
         params.with_loudness_ports();
-        let control = EqControl::new(
-            Arc::new(chain.clone()),
-            Box::new(params.clone()),
-            Keep::Memory,
-        );
+        let control = over(&chain, &params, Keep::Memory);
         (control, params)
     };
     assert!(control.owed.is_none());
@@ -943,11 +871,7 @@ async fn a_node_left_holding_a_stage_while_loudness_is_off_is_sent_the_identity(
     params.with_loudness_ports();
     let ports: Vec<(&str, f64)> = left.iter().map(|(n, v)| (n.as_str(), *v)).collect();
     params.set_ports(&ports);
-    let mut control = EqControl::new(
-        Arc::new(chain),
-        Box::new(params.clone()),
-        Keep::File(dir.state()),
-    );
+    let mut control = over(&chain, &params, Keep::File(dir.state()));
     // The node plays the saved curve under its preamp: only its loudness stage is not the one
     // this controller vouches for.
     let mine: Vec<(String, f64)> = control
@@ -1072,30 +996,13 @@ async fn every_part_of_a_line_plays_the_stage_under_unity_both_ways() {
     let state = HostEqState {
         on: true,
         name: "test".into(),
-        origin: None,
-        target: String::new(),
-        route: crate::eq::Route::Smart,
-        manager: crate::eq::Manager::Child,
-        previous_default: None,
-        preamp_db: 0.0,
-        filters: Vec::new(),
-        slots: Vec::new(),
-        crossfeed: None,
-        crossfeed_on: false,
         flat: true,
-        speakers: None,
-        speakers_on: false,
-        speakers_loaded: None,
-        crossfeed_loaded: None,
-        tube: None,
-        tube_on: false,
-        tube_loaded: false,
         loudness: Some(LoudnessSettings {
             on: true,
             strength_pct: 100.0,
             reference_pct: 100.0,
         }),
-        bypass: None,
+        ..HostEqState::blank()
     };
     let params = FakeParams::new();
     params.with_loudness_ports();
@@ -1103,11 +1010,7 @@ async fn every_part_of_a_line_plays_the_stage_under_unity_both_ways() {
     let ports: Vec<(&str, f64)> = left.iter().map(|(n, v)| (n.as_str(), *v)).collect();
     params.set_ports(&ports);
     params.set_level(Some(level(3.0)));
-    let mut control = EqControl::new(
-        Arc::new(FakeChain::with_state(state)),
-        Box::new(params.clone()),
-        Keep::Memory,
-    );
+    let mut control = over(&FakeChain::with_state(state), &params, Keep::Memory);
     control.sync_running().await;
     ticks(&mut control, 100).await;
     assert!(!params.sent().is_empty());
@@ -1233,30 +1136,13 @@ fn over_a_node_left_deep() -> (EqControl, FakeParams, Vec<(String, f64)>) {
     let state = HostEqState {
         on: true,
         name: "test".into(),
-        origin: None,
-        target: String::new(),
-        route: crate::eq::Route::Smart,
-        manager: crate::eq::Manager::Child,
-        previous_default: None,
-        preamp_db: 0.0,
-        filters: Vec::new(),
-        slots: Vec::new(),
-        crossfeed: None,
-        crossfeed_on: false,
         flat: true,
-        speakers: None,
-        speakers_on: false,
-        speakers_loaded: None,
-        crossfeed_loaded: None,
-        tube: None,
-        tube_on: false,
-        tube_loaded: false,
         loudness: Some(LoudnessSettings {
             on: true,
             strength_pct: 100.0,
             reference_pct: 100.0,
         }),
-        bypass: None,
+        ..HostEqState::blank()
     };
     let params = FakeParams::new();
     params.with_loudness_ports();
@@ -1264,11 +1150,7 @@ fn over_a_node_left_deep() -> (EqControl, FakeParams, Vec<(String, f64)>) {
     let ports: Vec<(&str, f64)> = left.iter().map(|(n, v)| (n.as_str(), *v)).collect();
     params.set_ports(&ports);
     params.set_level(Some(level(3.0)));
-    let control = EqControl::new(
-        Arc::new(FakeChain::with_state(state)),
-        Box::new(params.clone()),
-        Keep::Memory,
-    );
+    let control = over(&FakeChain::with_state(state), &params, Keep::Memory);
     (control, params, left)
 }
 

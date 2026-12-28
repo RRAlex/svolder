@@ -26,16 +26,11 @@ mod tests;
 /// one — a script, a shell over SSH — it prints the summary [`summary::print`] draws and exits 0,
 /// because a program whose output is being read has no business taking the screen or asking a
 /// question.
-pub(crate) async fn front_door(g: &Globals<'_>) -> Result<ExitCode, String> {
+pub(crate) async fn front_door(g: &Globals<'_>) -> Result<ExitCode, Failure> {
     // A verb refuses a `--transport` naming nowhere to run before doing anything; with no verb
     // the refusal has to come first too, or a mistyped transport gets a summary instead.
-    if let Err(failure) = backend::known_transport(g.transport) {
-        return Ok(failure.report());
-    }
-    let config = match Config::load() {
-        Ok(config) => config,
-        Err(e) => return Ok(Failure::of(Kind::ConfigUnreadable, e.to_string()).report()),
-    };
+    backend::known_transport(g.transport)?;
+    let config = Config::load().map_err(|e| Failure::of(Kind::ConfigUnreadable, e.to_string()))?;
     backend::print_warnings(&config);
     if !std::io::stdout().is_terminal() {
         let reached = summary::reached(g, &config).await;
@@ -49,7 +44,7 @@ pub(crate) async fn front_door(g: &Globals<'_>) -> Result<ExitCode, String> {
     )
     .await
     {
-        Door::Wizard(note) => Ok(wizard::setup(g, note).await),
+        Door::Wizard(note) => wizard::setup(g, note).await,
         Door::Tui(note) => Ok(tui::run(
             g,
             tui::TuiOptions {

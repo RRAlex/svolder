@@ -23,17 +23,14 @@
 // again after it was lost): one request per device in view, whatever the readings do.
 //
 // A device's page also holds its settings (settings.js): the name, the profile, the passphrase,
-// *Make default* and *Remove…*, each in a place of its own that is put alone when its state
-// changes. Each is sent by its own control through `core.actions` (`renameDevice`, `setProfile`,
-// `setPassphrase`, `makeDefault`, `removeDevice`, the last after a question), naming the page's
-// device; the answer carries the devices and the profiles after the write, which the popup takes in
-// place of a second read. What is typed (the name, the passphrase's code) is kept by this wire: a
-// put takes the dirty fields of the page's device before it draws and gives them back after, so no
-// put or stream update takes it away (no `core.freeze`: a section the popup puts itself needs no
-// hold). The configuration is read again with the graphs while a device's page stands, so a setting
-// changed elsewhere (another tab, the TUI) reaches the page. Under the graphs are the device's
-// facts and *Identify* (facts.js) and the All readings disclosure (readings.js), each put in its
-// own place, and only when the page's own device's facts change.
+// *Make default* and *Remove…* (settings-wire.js, which hears their controls and sends them). What
+// is typed (the name, the passphrase's code) is kept by this wire: a put takes the dirty fields of
+// the page's device before it draws and gives them back after, so no put or stream update takes it
+// away (no `core.freeze`: a section the popup puts itself needs no hold). The configuration is read
+// again with the graphs while a device's page stands, so a setting changed elsewhere (another tab,
+// the TUI) reaches the page. Under the graphs are the device's facts and *Identify* (facts.js) and
+// the All readings disclosure (readings.js), each put in its own place, and only when the page's own
+// device's facts change.
 //
 // The last entry of the side list is *+ Add a device*, the daemon's device walk drawn (walk.js, and
 // walk-wire.js for the wire of it, which this file starts and stops with the page); while the popup
@@ -52,9 +49,6 @@
 
 import { get } from '../../api.js';
 import { mayWrite } from '../../write.js';
-import { NOT_CHANGED } from '../../device-config-actions.js';
-import { closeAsk, askQuestion } from '../../inline-ask.js';
-import { closeList, closeOf, openList } from '../../list.js';
 import { entryId } from '../frame.js';
 import {
   BODY_ID, CONFIG_ID, ENTRIES, NAME, NOTICE_ID, OVERVIEW, SHOW_ID, blockId, bodyHtml, configHtml,
@@ -64,11 +58,8 @@ import { FACTS_AGES, FACTS_ID, IDENTIFY_ID, factsHtml } from './facts.js';
 import {
   READINGS_AGES, READINGS_BODY_ID, READINGS_ID, readingsBodyHtml,
 } from './readings.js';
-import {
-  ASK_ID, PASSPHRASE_CHOICE_NAME, REMOVE_ASK_ID, SETTING_WORDS, SETTINGS, profileOptions,
-  refusalWords,
-  settingHtml, settingId,
-} from './settings.js';
+import { SETTING_WORDS } from './settings.js';
+import { createSettings, keyOf } from './settings-wire.js';
 import { ADD } from './walk.js';
 import { createWalk } from './walk-wire.js';
 
@@ -118,16 +109,8 @@ export function wire({ core, frame }) {
   let listing = 0;
   /** The profiles a device can be pinned to, as the daemon's last answer lists them. */
   let profiles = [];
-  /** The state of each device's settings by the device's key (`keyOf`): `{ name, profile,
-   * passphrase, default, remove }`, each `{ status, words, ... }` as settings.js says. Nothing
-   * typed is in it. */
-  const settings = new Map();
-  /** The profile list that is open, the passphrase question that is open, and what stops them. */
-  let pick = null;
-  let asking = null;
+  /** Stops what is open in the popup when it closes: a list, a question, the ages' ticker. */
   let stopping = new AbortController();
-  /** The id of the control that takes the focus when the next draw or put is done. */
-  let wantFocus = null;
   /** The line the Overview opens with after a removal (`null` when none): it goes when the pane
    * steps to a device's page. */
   let notice = null;
@@ -225,22 +208,12 @@ export function wire({ core, frame }) {
     });
   }
 
-  /** What a device's settings are kept by: its unit, which a rename does not change. */
-  const keyOf = (device) => device.unit ?? device.url;
-  const settingsOf = (device) => settings.get(keyOf(device)) ?? {};
-  /** Give `setting` of `device` a new state. */
-  function setState(device, setting, state) {
-    settings.set(keyOf(device), { ...settingsOf(device), [setting]: state });
-  }
   /** The page's device, as `devices()` has it now. */
   const pageDevice = () => devices().find((one) => one.url === deviceOf(page)) ?? null;
   const unitOfPage = () => {
     const device = pageDevice();
     return device ? keyOf(device) : null;
   };
-  /** The settings' states as the draw takes them. */
-  const settingsFor = () => Object.fromEntries(settings);
-
   /** The fields of the page's device that hold what is typed: id and value, for each one that
    * differs from what its markup says. */
   function typedFields() {
@@ -269,28 +242,6 @@ export function wire({ core, frame }) {
       }
     }
   }
-  /** Give the focus to the control `id`, if it is there and takes it. */
-  function focusOn(id) {
-    const el = id ? doc.getElementById(id) : null;
-    if (el && frame.el.contains(el) && !el.disabled) el.focus({ preventScroll: true });
-  }
-  /** The pending focus, once what it names is drawn. */
-  function giveFocus() {
-    if (wantFocus === null) return;
-    focusOn(wantFocus);
-    wantFocus = null;
-  }
-
-  /** Put the place of `setting` on `device`'s page (the profile's, not while its list is open:
-   * it is put when the list closes). */
-  function putSetting(device, setting) {
-    if (setting === 'profile' && pick) return;
-    keepTyped(() => frame.put(settingId(setting), settingHtml(
-      setting, device, profiles, settingsOf(device)[setting] ?? null,
-    )));
-  }
-  const putSettings = (device) => { for (const setting of SETTINGS) putSetting(device, setting); };
-
   /** Put what stands in the All readings disclosure's place: nothing while it is closed. The
    * `<details>` itself is never put, so it stays as the person left it. */
   function putReadings(device) {
@@ -333,11 +284,11 @@ export function wire({ core, frame }) {
       entries,
       page,
       body: pageHtml({
-        page, devices: list, error, profiles, settings: settingsFor(), notice, configChanged,
+        page, devices: list, error, profiles, settings: settings.states(), notice, configChanged,
         readings: { open: readingsOpen }, walk: reader ? '' : walkPart.html(), readOnly: reader,
       }),
     }));
-    giveFocus();
+    settings.giveFocus();
     ages?.tick();
   }
 
@@ -365,16 +316,13 @@ export function wire({ core, frame }) {
     if (bodyShape(list) !== body) {
       body = bodyShape(list);
       // the body's markup goes: a question or a list open in it goes first, as a draw does
-      closeAsk(frame.el);
-      closeList(frame.el);
-      pick = null;
-      asking = null;
+      settings.close();
       factsPut = factsKey(list.find((one) => one.url === deviceOf(page)));
       keepTyped(() => frame.put(BODY_ID, bodyHtml({
-        page, devices: list, error, profiles, settings: settingsFor(), notice, configChanged,
+        page, devices: list, error, profiles, settings: settings.states(), notice, configChanged,
         readings: { open: readingsOpen }, walk: reader ? '' : walkPart.html(), readOnly: reader,
       })));
-      giveFocus();
+      settings.giveFocus();
       ages?.tick();
       return;
     }
@@ -391,7 +339,7 @@ export function wire({ core, frame }) {
     const on = list.find((one) => one.url === deviceOf(page));
     if (on) {
       frame.put(SHOW_ID, showHtml(on));
-      if (!reader) putSettings(on);
+      if (!reader) settings.put(on);
       // the facts and the readings are put when the page's own device's facts changed, never for
       // another device's event: a put makes the ticker take the new element's arrival as now, and
       // every age would start again from the put
@@ -536,14 +484,10 @@ export function wire({ core, frame }) {
    * of the old one left (what was typed, asked or opened, the configured devices' list). */
   function changeMode() {
     const reader = readOnly();
-    closeAsk(frame.el);
-    closeList(frame.el);
-    pick = null;
-    asking = null;
-    settings.clear();
+    settings.close();
+    settings.forget();
     profiles = [];
     typedUnit = null;
-    wantFocus = null;
     notice = null;
     configChanged = null;
     error = null;
@@ -616,242 +560,62 @@ export function wire({ core, frame }) {
     list();
   }
 
-  // ---- the settings' controls ----
-
-  /** What a refusal says at its control: the daemon's own words for a name it refused (`invalid`
-   * or `taken`) when it gave some, else the draw's. */
-  function wordsOf(setting, answer) {
-    const own = setting === 'name' && ['invalid', 'taken'].includes(answer.reason)
-      && answer.error && answer.error !== NOT_CHANGED;
-    return own ? answer.error : refusalWords(setting, answer);
-  }
-
-  /** Save `setting` of the page's device `device` by `send()` (one of `core.actions`' writes,
-   * which names the device): the place says it is saving, the answer's devices and profiles take
-   * the place of a read, and the focus returns to `focus` (an id, or a function of the answer's
-   * success) once the place is drawn. Resolves the answer. */
-  async function save(device, setting, send, { focus, kept = {}, done = {} }) {
-    const mine = opening;
-    setState(device, setting, { ...kept, status: 'sending' });
-    putSetting(device, setting);
-    const answer = await send();
-    if (!open || mine !== opening) return answer;
-    const key = keyOf(device);
-    const now = devices().find((one) => keyOf(one) === key) ?? device;
-    wantFocus = focus(answer.ok);
-    if (answer.ok) {
-      setState(now, setting, { ...done, status: 'idle' });
-      if (setting === 'name' && device.shown) {
-        // the page behind follows the renamed device to its new address
-        const to = answer.devices?.find((row) => row.unit === device.unit)?.name;
-        if (to !== undefined) {
-          const target = fleetRow(to)?.url ?? segment(to);
-          core.stream.renamed(device.url, target);
-          // the daemon has reconciled when it answers: unless the person has shown another
-          // device meanwhile, the page behind moves at once (a stream reopened on the old
-          // address would not bring the fleet event), quietly, and the stream is told the devices
-          // it follows again; if the daemon does not list it yet the stream's own path recovers
-          if (store.shown() === device.url) {
-            awaiting = target;
-            core.actions.showDevice(target, { push: false, quiet: true }).then((shown) => {
-              if (!open || awaiting !== target || !shown.ok) return;
-              awaiting = null;
-              follow(devices());
-            });
-          }
-        }
-      }
-      const moved = take(answer);
-      if (!moved) giveFocus();
-    } else {
-      setState(now, setting, { ...kept, status: 'refused', words: wordsOf(setting, answer) });
-      putSetting(now, setting);
-      giveFocus();
-    }
-    return answer;
-  }
-
   /** The device the settings' controls are about: the page's, or none. */
   const mine = () => (open && !readOnly() ? pageDevice() : null);
 
-  /** The name: Enter or Save. */
-  function saveName(device, form) {
-    const field = form.querySelector('input');
-    const name = field.value.trim();
-    if (name === device.name) {
-      field.value = device.name;
-      return;
-    }
-    if (name === '') {
-      setState(device, 'name', {
-        status: 'refused', words: refusalWords('name', { reason: 'invalid' }),
+  /** A call that says whether the popup still stands since now. */
+  function sitting() {
+    const turn = opening;
+    return () => open && turn === opening;
+  }
+
+  /** The shown device at `url` was renamed to `name`: the page behind follows it to its new
+   * address. */
+  function renamed(url, name) {
+    const target = fleetRow(name)?.url ?? segment(name);
+    core.stream.renamed(url, target);
+    // the daemon has reconciled when it answers: unless the person has shown another
+    // device meanwhile, the page behind moves at once (a stream reopened on the old
+    // address would not bring the fleet event), quietly, and the stream is told the devices
+    // it follows again; if the daemon does not list it yet the stream's own path recovers
+    if (store.shown() === url) {
+      awaiting = target;
+      core.actions.showDevice(target, { push: false, quiet: true }).then((shown) => {
+        if (!open || awaiting !== target || !shown.ok) return;
+        awaiting = null;
+        follow(devices());
       });
-      putSetting(device, 'name');
-      focusOn(settingId('name', 'field'));
-      return;
     }
-    save(device, 'name', () => core.actions.renameDevice(name, { device: device.url }), {
-      focus: () => settingId('name', 'field'),
-    });
   }
 
-  /** The profile: the opener lists what the device can be pinned to. */
-  function chooseProfile(device, opener) {
-    if (closeOf(opener)) return;
-    const options = profileOptions(device, profiles);
-    pick = openList({
-      opener, label: SETTING_WORDS.labels.profile, options, signal: stopping.signal,
-      choose: (value) => {
-        const on = options.find((one) => one.on)?.value;
-        if (value === on) return;
-        save(device, 'profile', () => core.actions.setProfile(value === '' ? null : value,
-          { device: device.url }), { focus: () => settingId('profile', 'open') });
-      },
-      onClose: () => {
-        pick = null;
-        const now = pageDevice();
-        if (now) putSetting(now, 'profile');
-      },
-    });
-  }
-
-  /** The state of the passphrase's form now: what it keeps from the one before. */
-  const formState = (device, more = {}) => {
-    const was = settingsOf(device).passphrase ?? {};
-    const said = was.status === 'refused' ? { status: 'refused', words: was.words } : {};
-    return { open: true, revealed: was.revealed === true, choice: was.choice, ...said, ...more };
-  };
-
-  /** Close the passphrase question, if one is open. */
-  function dropAsk() {
-    closeAsk(frame.el);
-    asking = null;
-  }
-
-  /** The passphrase's form was sent: the choice, and the code when the code is chosen. */
-  function savePassphrase(device, form) {
-    const chosen = form.querySelector(`input[name="${PASSPHRASE_CHOICE_NAME}"]:checked`)?.value;
-    const typed = form.querySelector('input[name="device-passphrase"]');
-    const value = chosen === 'code' ? typed.value : chosen;
-    if (!value || (chosen === 'code' && !/^\d{4}$/.test(value))) {
-      setState(device, 'passphrase', formState(device, {
-        status: 'refused', words: refusalWords('passphrase', { reason: 'invalid' }),
-      }));
-      putSetting(device, 'passphrase');
-      focusOn(chosen === 'code' ? settingId('passphrase', 'field') : null);
-      return;
-    }
-    const kept = formState(device);
-    const run = () => save(device, 'passphrase',
-      () => core.actions.setPassphrase(value, { device: device.url }), {
-        kept,
-        done: {},
-        focus: (ok) => settingId('passphrase', ok ? 'change'
-          : (chosen === 'code' ? 'field' : 'save')),
+  /** `device` was removed, at the address `gone`, and `answer` lists the others: a page about it
+   * goes to the Overview, which opens with a line that says so. */
+  function removed(device, gone, answer) {
+    const there = unitOfPage() === keyOf(device) || deviceOf(page) === device.url;
+    // the device the page behind shows is the one removed: the page moves to the first
+    // device the answer lists at once, quietly, as a rename's does
+    const pick = store.shown() === gone ? answer.devices?.[0]?.name : undefined;
+    if (store.shown() === gone) holding.add(gone);
+    take(answer);
+    if (pick !== undefined) {
+      const target = fleetRow(pick)?.url ?? segment(pick);
+      core.actions.showDevice(target, { push: false, quiet: true }).then(() => {
+        if (open && releaseHeld()) follow(devices());
       });
-    dropAsk();
-    if (!device.playing) {
-      run();
-      return;
     }
-    // the device is playing: a wrong code stops the sound, so it is asked once
-    const opener = chosen === 'code' ? typed
-      : form.querySelector(`#${settingId('passphrase', 'save')}`);
-    asking = askQuestion({
-      within: doc.getElementById(ASK_ID),
-      text: SETTING_WORDS.playing(device.name),
-      yes: 'change', no: 'keep', words: SETTING_WORDS, signal: stopping.signal, opener,
-      go: async () => {
-        await run();
-        return { ok: true };
-      },
-      onClose: () => { asking = null; },
-    });
+    if (there) {
+      notice = SETTING_WORDS.removed(device.name);
+      settings.focusNext(NOTICE_ID);
+      showingNotice = true;
+      core.router.step(OVERVIEW);
+      showingNotice = false;
+    }
   }
 
-  /** The removal: ask once (the safe answer has the focus), then send it. On yes the list loses
-   * the device and the pane goes to the Overview, which opens with a line that says what was
-   * removed and takes the focus. A refusal is worded at the control, and the question stays. */
-  function askRemove(device, opener) {
-    dropAsk();
-    setState(device, 'remove', { status: 'idle' });
-    putSetting(device, 'remove');
-    const key = keyOf(device);
-    asking = askQuestion({
-      within: doc.getElementById(REMOVE_ASK_ID),
-      text: SETTING_WORDS.removeAsk(device.name, device.playing),
-      yes: 'remove', no: 'keep', words: SETTING_WORDS, signal: stopping.signal, opener,
-      go: async () => {
-        const turn = opening;
-        const named = () => devices().find((one) => keyOf(one) === key) ?? device;
-        setState(device, 'remove', { status: 'sending' });
-        putSetting(device, 'remove');
-        const answer = await core.actions.removeDevice({ device: named().url });
-        if (!open || turn !== opening) return answer;
-        if (!answer.ok) {
-          setState(named(), 'remove', { status: 'refused', words: wordsOf('remove', answer) });
-          putSetting(named(), 'remove');
-          return answer;
-        }
-        const there = unitOfPage() === key || deviceOf(page) === device.url;
-        settings.delete(key);
-        const gone = named().url;
-        // the device the page behind shows is the one removed: the page moves to the first
-        // device the answer lists at once, quietly, as a rename's does
-        const pick = store.shown() === gone ? answer.devices?.[0]?.name : undefined;
-        if (store.shown() === gone) holding.add(gone);
-        take(answer);
-        if (pick !== undefined) {
-          const target = fleetRow(pick)?.url ?? segment(pick);
-          core.actions.showDevice(target, { push: false, quiet: true }).then(() => {
-            if (open && releaseHeld()) follow(devices());
-          });
-        }
-        if (there) {
-          notice = SETTING_WORDS.removed(device.name);
-          wantFocus = NOTICE_ID;
-          showingNotice = true;
-          core.router.step(OVERVIEW);
-          showingNotice = false;
-        }
-        return answer;
-      },
-      onClose: () => { asking = null; },
-    });
-  }
-
-  /** A press on one of the settings' buttons: whether it was one. */
-  function pressed(button) {
-    const device = mine();
-    if (!device) return false;
-    const id = button.id;
-    if (id === settingId('profile', 'open')) {
-      chooseProfile(device, button);
-    } else if (id === settingId('remove', 'open')) {
-      askRemove(device, button);
-    } else if (id === settingId('passphrase', 'change')) {
-      setState(device, 'passphrase', { open: true, revealed: false });
-      wantFocus = null;
-      putSetting(device, 'passphrase');
-      focusOn(settingId('passphrase', 'kind-auto'));
-    } else if (id === settingId('passphrase', 'cancel')) {
-      dropAsk();
-      setState(device, 'passphrase', { status: 'idle' });
-      putSetting(device, 'passphrase');
-      focusOn(settingId('passphrase', 'change'));
-    } else if (id === settingId('passphrase', 'reveal')) {
-      const was = formState(device);
-      setState(device, 'passphrase', { ...was, revealed: !was.revealed });
-      putSetting(device, 'passphrase');
-    } else if (id === settingId('default', 'make')) {
-      save(device, 'default', () => core.actions.makeDefault({ device: device.url }), {
-        focus: (ok) => settingId('default', ok ? 'mark' : 'make'),
-      });
-    } else {
-      return false;
-    }
-    return true;
-  }
+  const settings = createSettings({
+    core, frame, devices, pageDevice, mine, profiles: () => profiles, keepTyped,
+    signal: () => stopping.signal, sitting, take, renamed, removed,
+  });
 
   // `toggle` does not bubble: it is caught on the way down. Opening the disclosure draws the table
   // and reads the facts afresh; closing it empties the place.
@@ -869,26 +633,6 @@ export function wire({ core, frame }) {
     }
   }, true);
 
-  frame.el.addEventListener('submit', (event) => {
-    const form = event.target.closest?.('form[data-setting]');
-    if (!form) return;
-    // stopped before anything else can return: a submit the browser took as its own would be a
-    // GET of the page with the form's fields, a passphrase among them, in the address
-    event.preventDefault();
-    const device = mine();
-    if (!device) return;
-    if (form.dataset.setting === 'name') saveName(device, form);
-    else if (form.dataset.setting === 'passphrase') savePassphrase(device, form);
-  });
-  frame.el.addEventListener('change', (event) => {
-    const radio = event.target;
-    const device = mine();
-    if (!device || radio.name !== PASSPHRASE_CHOICE_NAME) return;
-    dropAsk();
-    setState(device, 'passphrase', formState(device, { choice: radio.value }));
-    putSetting(device, 'passphrase');
-  });
-
   frame.el.addEventListener('click', (event) => {
     const identify = event.target.closest?.(`#${IDENTIFY_ID}`);
     if (identify && open) {
@@ -899,7 +643,7 @@ export function wire({ core, frame }) {
       return;
     }
     const control = event.target.closest?.('button[id^="popup-devices-set-"]');
-    if (control && open && pressed(control)) return;
+    if (control && open && settings.pressed(control)) return;
     const button = event.target.closest?.('[data-show]');
     if (!button || !open) return;
     // the switch is no entry of the history, and the popup stays
@@ -935,12 +679,9 @@ export function wire({ core, frame }) {
       offWalk = null;
       stopping.abort();
       ages = null;
-      pick = null;
-      asking = null;
-      settings.clear();
+      settings.forget();
       profiles = [];
       typedUnit = null;
-      wantFocus = null;
       notice = null;
       configChanged = null;
       readingsOpen = false;
@@ -966,6 +707,6 @@ export function wire({ core, frame }) {
       listed = '';
       body = '';
     },
-    onKey: (event) => Boolean(asking?.key(event) || pick?.key(event)),
+    onKey: settings.key,
   };
 }

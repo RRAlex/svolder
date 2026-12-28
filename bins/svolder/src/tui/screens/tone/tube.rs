@@ -10,10 +10,7 @@
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::style::Style;
-use ratatui::symbols::Marker;
-use ratatui::text::{Line, Span};
-use ratatui::widgets::{Axis, Block, Chart, Dataset, GraphType, Paragraph};
+use ratatui::text::Span;
 use svolder_host::eq::TubeView;
 use svolder_host::eq::tube::{TUBE_CURVE_DB, TUBE_RESERVE_DB, TubeSettings, tube_load_response_db};
 use svolder_ipc::host::{
@@ -27,16 +24,12 @@ use crate::tui::app::{App, Fold, ToneRow, TubeRow};
 use crate::tui::layout_tier::Tier;
 use crate::tui::mouse::{Hit, HitMap};
 use crate::tui::theme::{Role, Theme};
-use crate::tui::widgets::{self, CURSOR_WIDTH};
 
-use super::stages::{
-    Row, SIDE_MIN_HEIGHT, SIDE_WIDTH, edit_text, keys_line, line_of, put_rows, start, stepped,
-};
+use super::crossfeed::draw_chart;
+use super::stages::{PanelRow, Row, beside, keys_line, put_rows, side_box};
 
 /// Points of the curve, spread evenly over 20 Hz to 20 kHz on a log axis.
 const CURVE_POINTS: usize = 64;
-/// Cells of the bars beside the numbers.
-const BAR: usize = 10;
 /// The blanks a row inside a group is indented by.
 const INDENT: &str = "  ";
 
@@ -88,14 +81,6 @@ pub(super) fn tube_titles(app: &App, inner: Rect, wide: bool) -> (String, String
         usize::from(inner.width) + 2,
     );
     (title, right, keys)
-}
-
-/// The text of a number row's value.
-fn value_text(app: &App, row: TubeRow) -> String {
-    let Some((_, now)) = app.tube_range(row) else {
-        return String::new();
-    };
-    value_words(row, now).unwrap_or_default()
 }
 
 /// A knob's value written as the knobs' table says.
@@ -177,110 +162,52 @@ fn select_row(
     (value, note): (String, String),
     width: usize,
 ) -> Row {
-    let stale = app.stale();
-    let (mut built, focused, [_, lit, _]) = start(app, theme, ToneRow::Tube(row), &label_of(row));
-    let hit = Hit::Tube(row);
-    let typing = line_of(app, LineRow::Tube(row));
-    match typing {
-        Some(line) => built.put(edit_text(line), Style::default(), None),
-        None => stepped(
-            &mut built,
-            theme,
-            &value,
-            if focused { lit } else { Style::default() },
-            (hit, move |step| Hit::TubeStep(row, step)),
-        ),
+    let mut drawn = PanelRow::new(app, theme, width, ToneRow::Tube(row), &label_of(row));
+    if !drawn.edit_line(LineRow::Tube(row)) {
+        drawn.value(&value);
+        if !note.is_empty() {
+            drawn.note(&note);
+        }
     }
-    if typing.is_none() && !note.is_empty() {
-        let room = width.saturating_sub(built.col() + 2);
-        built.put(
-            format!("  {}", widgets::text::cut_to_cells(&note, room)),
-            theme.style(Role::Dim),
-            None,
-        );
-    }
-    let (line, spots) = built.finish_marked(focused, stale, theme, width);
-    (line, spots, Some(hit))
+    drawn.finish()
 }
 
 /// A number row: its value, a bar where it has one, and its note, or its edit line while open.
 fn number_row(app: &App, theme: &Theme, view: &TubeView, row: TubeRow, width: usize) -> Row {
-    let stale = app.stale();
     let Some((span, now)) = app.tube_range(row) else {
         return select_row(app, theme, row, (String::new(), String::new()), width);
     };
-    let (mut built, focused, [_, lit, _]) = start(app, theme, ToneRow::Tube(row), &label_of(row));
-    let hit = Hit::Tube(row);
-    match line_of(app, LineRow::Tube(row)) {
-        Some(line) => built.put(edit_text(line), Style::default(), None),
-        None => {
-            stepped(
-                &mut built,
-                theme,
-                &value_text(app, row),
-                if focused { lit } else { Style::default() },
-                (hit, move |step| Hit::TubeStep(row, step)),
-            );
-            if has_bar(row) {
-                built.put("  ", Style::default(), None);
-                let spans = widgets::rows::bar_spans(
-                    theme,
-                    now.round() as i64,
-                    (span.min.round() as i64, span.max.round() as i64),
-                    BAR,
-                    focused,
-                    |_| theme.style(Role::Bar),
-                );
-                built.put_spans(spans, BAR, Some(hit));
-            }
-            let note = note_text(app, view, row, now);
-            if !note.is_empty() {
-                let room = width.saturating_sub(built.col() + 2);
-                built.put(
-                    format!("  {}", widgets::text::cut_to_cells(&note, room)),
-                    theme.style(Role::Dim),
-                    None,
-                );
-            }
+    let mut drawn = PanelRow::new(app, theme, width, ToneRow::Tube(row), &label_of(row));
+    if !drawn.edit_line(LineRow::Tube(row)) {
+        drawn.value(&value_words(row, now).unwrap_or_default());
+        if has_bar(row) {
+            drawn.bar(now, (span.min, span.max), Hit::Tube(row));
+        }
+        let note = note_text(app, view, row, now);
+        if !note.is_empty() {
+            drawn.note(&note);
         }
     }
-    let (line, spots) = built.finish_marked(focused, stale, theme, width);
-    (line, spots, Some(hit))
+    drawn.finish()
 }
 
 /// The on/off row: `Tube ‹ on ›` and the reserve said once.
 fn on_row(app: &App, theme: &Theme, view: &TubeView, width: usize) -> Row {
-    let stale = app.stale();
-    let (mut built, focused, [_, lit, other]) =
-        start(app, theme, ToneRow::Tube(TubeRow::On), TubeRow::On.label());
-    let hit = Hit::Tube(TubeRow::On);
-    stepped(
-        &mut built,
-        theme,
-        if view.on { "on" } else { "off" },
-        if view.on || focused { lit } else { other },
-        (hit, |step| Hit::TubeStep(TubeRow::On, step)),
-    );
-    let note = match view.loaded {
+    let on = ToneRow::Tube(TubeRow::On);
+    let mut row = PanelRow::new(app, theme, width, on, TubeRow::On.label());
+    row.on_off(view.on);
+    row.note(&match view.loaded {
         true => format!(
             "the chain plays {:.1} dB lower: room for its peaks",
             view.reserve_db
         ),
         false => format!("turning it on lowers the chain {TUBE_RESERVE_DB:.1} dB"),
-    };
-    let room = width.saturating_sub(built.col() + 2);
-    built.put(
-        format!("  {}", widgets::text::cut_to_cells(&note, room)),
-        theme.style(Role::Dim),
-        None,
-    );
-    let (line, spots) = built.finish_marked(focused, stale, theme, width);
-    (line, spots, Some(hit))
+    });
+    row.finish()
 }
 
 /// The heading of a fold: `▸ Load` closed with its summary, `▾ Load` open with a hint.
 fn fold_row(app: &App, theme: &Theme, view: &TubeView, fold: Fold, width: usize) -> Row {
-    let stale = app.stale();
     let (row, name) = match fold {
         Fold::Load => (TubeRow::Load, "Load"),
         Fold::Imperfections => (TubeRow::Imperfections, "Imperfections"),
@@ -290,7 +217,8 @@ fn fold_row(app: &App, theme: &Theme, view: &TubeView, fold: Fold, width: usize)
         true => "\u{25be}",
         false => "\u{25b8}",
     };
-    let (mut built, focused, _) = start(app, theme, ToneRow::Tube(row), &format!("{mark} {name}"));
+    let label = format!("{mark} {name}");
+    let mut row = PanelRow::new(app, theme, width, ToneRow::Tube(row), &label);
     let settings = &view.settings;
     let text = match (fold, open) {
         (Fold::Load, false) => format!(
@@ -305,14 +233,8 @@ fn fold_row(app: &App, theme: &Theme, view: &TubeView, fold: Fold, width: usize)
             "100 % is a real amp's own \u{b7} 0 % is none \u{b7} Enter folds".to_string()
         }
     };
-    let room = width.saturating_sub(built.col() + 2);
-    built.put(
-        format!("  {}", widgets::text::cut_to_cells(&text, room)),
-        theme.style(Role::Dim),
-        None,
-    );
-    let (line, spots) = built.finish_marked(focused, stale, theme, width);
-    (line, spots, Some(Hit::Tube(row)))
+    row.note(&text);
+    row.finish()
 }
 
 /// The value of the knob `name` of `settings`, written as the knobs' table says.
@@ -410,22 +332,7 @@ pub(super) fn draw_tube(
     let Some(view) = app.tube() else {
         return;
     };
-    let side = match (tier.wide, inner.height >= SIDE_MIN_HEIGHT) {
-        (true, true) => Some(Rect {
-            x: inner.right().saturating_sub(SIDE_WIDTH + 1),
-            width: SIDE_WIDTH.min(inner.width.saturating_sub(1)),
-            height: inner.height.min(SIDE_MIN_HEIGHT.max(inner.height.min(9))),
-            ..inner
-        }),
-        _ => None,
-    };
-    let rows_area = match side {
-        Some(side) => Rect {
-            width: inner.width.saturating_sub(side.width + 1),
-            ..inner
-        },
-        None => inner,
-    };
+    let (rows_area, side) = beside(inner, tier.wide);
     let (_, start) = window(app, usize::from(inner.height));
     let all = rows(app, view, theme, usize::from(rows_area.width));
     let shown: Vec<Row> = all
@@ -451,36 +358,8 @@ fn draw_side(frame: &mut Frame, area: Rect, view: &TubeView, theme: &Theme) {
             (hz.log10(), db.clamp(TUBE_CURVE_DB[0], TUBE_CURVE_DB[1]))
         })
         .collect();
-    let block = Block::bordered()
-        .border_style(theme.style(Role::Dim))
-        .title(Span::styled(" The load's curve ", theme.style(Role::Dim)));
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    let key = Line::from(vec![
-        Span::raw(" ".repeat(CURSOR_WIDTH)),
-        Span::styled(bloom_text(view), theme.style(Role::CurveSum)),
-    ]);
-    frame.render_widget(Paragraph::new(key), Rect { height: 1, ..inner });
-    let axis = theme.style(Role::Axis);
-    let chart = Chart::new(vec![
-        Dataset::default()
-            .marker(Marker::Braille)
-            .graph_type(GraphType::Line)
-            .style(theme.style(Role::CurveSum))
-            .data(&data),
-    ])
-    .x_axis(
-        Axis::default()
-            .bounds([20f64.log10(), 20_000f64.log10()])
-            .style(axis),
-    )
-    .y_axis(Axis::default().bounds(TUBE_CURVE_DB).style(axis));
-    frame.render_widget(
-        chart,
-        Rect {
-            y: inner.y + 1,
-            height: inner.height.saturating_sub(1),
-            ..inner
-        },
-    );
+    let inner = side_box(frame, area, " The load's curve ", theme);
+    let style = theme.style(Role::CurveSum);
+    let key = vec![Span::styled(bloom_text(view), style)];
+    draw_chart(frame, inner, key, &[(style, data)], TUBE_CURVE_DB, theme);
 }

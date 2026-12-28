@@ -17,6 +17,9 @@
 
 import { attr, esc } from '../../html.js';
 import { dbText, fixedEven } from '../../words.js';
+import {
+  PLOT_H, PLOT_W, headSwitch, linePath, num, switchButton,
+} from '../sound/parts.js';
 
 /** The id of `part` of the Tube tab. */
 export const xid = (part) => `popup-sound-tb-${part}`;
@@ -179,17 +182,8 @@ export function valueAt(tb, name, at) {
   return Math.min(Math.max(Number(raw.toPrecision(3)), range.min), range.max);
 }
 
-/** The header's switch: a button that is a switch, with the state in words beside it. */
-export function switchHtml(tb) {
-  if (!tb) return '';
-  const on = tb.on === true;
-  return `<button type="button" class="fpx-switch${on ? ' on' : ''}" role="switch"`
-    + `${attr('id', IDS.switch)}${attr('aria-checked', String(on))}`
-    + `${attr('aria-label', WORDS.switchLabel)}`
-    + ` data-act="on"><span class="fpx-switch-track" aria-hidden="true">`
-    + '<span class="fpx-switch-knob"></span></span>'
-    + `<span class="fpx-switch-words">${esc(on ? WORDS.on : WORDS.off)}</span></button>`;
-}
+/** The header's switch. */
+export const switchHtml = (tb) => headSwitch(tb, IDS.switch, WORDS);
 
 /** One slider row: the label, the slider and the value in words. */
 function sliderRow(tb, name) {
@@ -239,33 +233,26 @@ function menuField({
     + `>${esc(text)}</button></div>`;
 }
 
-/** The load's curve: the host's `[Hz, dB]` points on the 20 Hz to 20 kHz log axis, the 0 dB line
- * dashed. Nothing without a curve. */
-const CURVE_W = 300;
-const CURVE_H = 120;
-const curveX = (hz, lo, hi) => (CURVE_W * Math.log(hz / lo)) / Math.log(hi / lo);
 /** The height of `db` in a curve drawn over the host's `[low, high]` range (`tb.curve_db`). */
 const curveY = (db, [low, high]) => ((high - Math.min(Math.max(db, low), high))
-  / (high - low)) * CURVE_H;
+  / (high - low)) * PLOT_H;
 
-/** The path of the curve of `tb`, or `''`. */
+/** The path of the load's curve, the host's `[Hz, dB]` points on the log axis, or `''`. */
 export function curveD(tb) {
   const points = tb?.curve ?? [];
   if (points.length < 2) return '';
-  const lo = points[0][0];
-  const hi = points.at(-1)[0];
-  return points.map(([hz, db], i) => `${i === 0 ? 'M' : 'L'}${fixedEven(curveX(hz, lo, hi), 1)} ${fixedEven(curveY(db, tb.curve_db), 1)}`).join('');
+  return linePath(points.map(([hz]) => hz), (i) => curveY(points[i][1], tb.curve_db));
 }
 
-/** The picture of the load's curve. */
+/** The picture of the load's curve, the 0 dB line dashed; nothing without a curve. */
 export function curveHtml(tb) {
   const d = curveD(tb);
   if (!d) return '';
-  const zero = fixedEven(curveY(0, tb.curve_db), 1);
+  const zero = num(curveY(0, tb.curve_db));
   return `<figure class="fpx-picture fpt-curve"${attr('id', IDS.curve)}>`
     + `<div class="fp-graph fpx-plot" role="img"${attr('aria-label', WORDS.curveLabel)}>`
-    + `<svg class="fpx-svg" viewBox="0 0 ${CURVE_W} ${CURVE_H}" aria-hidden="true">`
-    + `<path class="fpx-cross" d="M0 ${zero}H${CURVE_W}"/>`
+    + `<svg class="fpx-svg" viewBox="0 0 ${PLOT_W} ${PLOT_H}" aria-hidden="true">`
+    + `<path class="fpx-cross" d="M0 ${zero}H${PLOT_W}"/>`
     + `<path class="fpx-same"${attr('id', IDS.curveLine)}${attr('d', d)}/></svg></div>`
     + '<div class="fpx-axis" aria-hidden="true"><span>20 Hz</span>'
     + `<span>${esc(WORDS.curveKey(...tb.curve_db))}</span><span>20 kHz</span></div></figure>`;
@@ -321,11 +308,9 @@ export function pageHtml({
   out += sliderRow(tb, 'amount') + scaleHtml(tb);
   out += '<div class="fpt-follow">'
     + `<span class="fp-note">${esc(tb.drive_follows_volume ? WORDS.followOn : WORDS.followOff)}</span>`
-    + `<button type="button" class="fpx-switch${tb.drive_follows_volume ? ' on' : ''}" role="switch"`
-    + `${attr('id', IDS.follow)}${attr('aria-checked', String(tb.drive_follows_volume === true))}`
-    + ` data-act="follow"><span class="fpx-switch-track" aria-hidden="true">`
-    + '<span class="fpx-switch-knob"></span></span>'
-    + `<span class="fpx-switch-words">${esc(WORDS.follow)}</span></button></div>`;
+    + `${switchButton({
+      id: IDS.follow, on: tb.drive_follows_volume === true, act: 'follow', words: WORDS.follow,
+    })}</div>`;
   out += ESSENTIALS.filter((name) => name !== 'amount').map((name) => sliderRow(tb, name)).join('');
   out += `<div><button type="button" class="fi-btn"${attr('id', IDS.reset)} data-act="reset"`
     + `>${esc(WORDS.stock)}</button></div>`;

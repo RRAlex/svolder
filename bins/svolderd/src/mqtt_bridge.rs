@@ -38,10 +38,10 @@
 //! fit the device, which the daemon hands over at start and again on every reload; recalling
 //! one sends the writes [`crate::recall`] plans, in order, as one write under the select's key.
 //!
-//! The computer's EQ is a bridge-level unit of its own, `computer`: one switch and one preset
-//! sensor ([`svolder_mqtt::computer`]), published while the host reports an EQ and followed
-//! through its view ([`ComputerLink`]). Its command is never acted on when retained, and an ON
-//! with nothing kept to apply leaves the EQ off and says why in the log.
+//! The computer is a unit of its own, named by its host ([`svolder_mqtt::computer`]): the EQ, the
+//! stages beside it, the levels and the path to the DAC, published while the host reports an EQ and
+//! followed through its view ([`ComputerLink`]). Its commands are never acted on when retained, and
+//! an ON with nothing kept to apply leaves the EQ off and says why in the log.
 //!
 //! The scenes are a select to recall one and a text to save the current settings, on the computer's
 //! device ([`scenes`]), followed through the daemon's view ([`ScenesLink`]).
@@ -53,7 +53,7 @@
 //! The task's work is written in six children, each an `impl BridgeTask` block; this file holds
 //! the handle ([`Bridge`]) and the types they share:
 //! - [`commands`]: a message from the broker, parsed into a write, and the end of that write.
-//! - [`computer`]: the computer's EQ switch and sensor.
+//! - [`computer`]: the computer's entities and the commands on them.
 //! - [`connection`]: the task's loop and its farewell.
 //! - [`scenes`]: the scene select and text.
 //! - [`discovery`]: following the devices and presets, subscriptions, clearing a device.
@@ -101,13 +101,13 @@ const METERS_EVERY: Duration = Duration::from_secs(1);
 /// regardless.
 const STOP_WITHIN: Duration = svolder_ipc::BRIDGE_STOP_BOUND.saturating_sub(Duration::from_secs(1));
 
-/// What the bridge reaches the computer's EQ through: the host's view as it changes, and the
-/// switch that turns the EQ on and off.
+/// What the bridge reaches the computer's EQ through: the host's view as it changes, and what
+/// changes the EQ and the stages beside it.
 #[derive(Clone)]
 pub struct ComputerLink {
     /// The host's view.
     pub view: watch::Receiver<svolder_ipc::host::HostView>,
-    /// Turns the EQ on or off.
+    /// Takes the changes.
     pub switch: Arc<dyn EqSwitch>,
     /// Makes the slow hold on the route reads the bridge keeps while the computer's entities are
     /// published (one `pw-dump` every 30 s); `None` where nothing reads a route.
@@ -436,6 +436,8 @@ enum WriteOutcome {
     Planned(Control, Planned),
     /// A write ended: its control, and how it ended.
     Written(Control, Outcome),
+    /// A press of a volume button ended: the button, and how it ended.
+    Pressed(Control, Outcome),
     /// A recall a later pick replaced before it started, or a tube amount or loudness strength
     /// a newer value replaced before its turn came.
     Replaced,
@@ -520,6 +522,8 @@ struct PublishedDevice {
     diagnostics: BTreeMap<String, String>,
     /// The meters JSON last published, and when.
     meters: Option<(String, Instant)>,
+    /// Why the last press of a volume button was refused, if it was: said once for a run of them.
+    refused: Option<String>,
 }
 
 /// Tell the bridge each time one device's feed or its recall memory changes, until either goes
@@ -544,6 +548,19 @@ async fn watch_feed(
             }
         }
         if changes.send(unit.clone()).is_err() {
+            return;
+        }
+    }
+}
+
+/// Tell the bridge `what` each time `view` changes, until the view or the bridge goes.
+async fn watch_view<T>(
+    mut view: watch::Receiver<T>,
+    what: String,
+    changes: mpsc::UnboundedSender<String>,
+) {
+    while view.changed().await.is_ok() {
+        if changes.send(what.clone()).is_err() {
             return;
         }
     }

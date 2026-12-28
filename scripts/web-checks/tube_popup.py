@@ -56,14 +56,14 @@ With WEB_CHECK_SHOTS=<folder> a picture of the tab, `<theme>-tube-<wide|phone>-<
 there.
 Usage: python3 tube_popup.py chromium|firefox"""
 import os
-import sys
 import json
 import time
 
 import common
 import modal
 from modal import BODY, THEMES, check, load, poll
-from popups import DESK, PHONE, by_the_menu, centre, close_popup, rects
+from popups import (DESK, PHONE, by_the_menu, centre, close_popup, geometry, page_of)
+from tally import done
 
 browser = modal.browser
 
@@ -162,22 +162,6 @@ def press(b, selector):
     b.click(*centre(b, selector))
 
 
-def page_of(b):
-    return b.page('__core.router.state().page')
-
-
-def geometry(b, tag, state, before):
-    """`before` is the page's geometry read before the popup was opened."""
-    b.page(BODY)
-    r = rects(b, 'sound')
-    g = b.page(GEOMETRY)
-    check(f'geometry_at_1280_and_390 {tag}: {state}: nothing scrolls sideways, the bar and the page '
-          'are inside the window', r['over'] == [0, 0] and g['bar'] and g['body'], [r['over'], g['bar'], g['body']])
-    check(f'geometry_at_1280_and_390 {tag}: {state}: the page behind is where it was',
-          g['button'] == before['button'] and g['scroll'] == before['scroll'], [before['button'], g['button']])
-    return g
-
-
 def shot(b, theme, name):
     folder = os.environ.get('WEB_CHECK_SHOTS')
     if folder:
@@ -249,7 +233,7 @@ def case(b, theme):
     words = b.page("document.querySelector('#popup-sound .fpt-reserve').textContent")
     check(f'the_menu_row_opens_sound_and_the_tab_is_last {tag}: the reserve note says the host\'s figure',
           '4.5 dB lower' in words, words)
-    g = geometry(b, tag, 'wide, Tube', behind)
+    g = geometry(b, tag, 'wide, Tube', behind, GEOMETRY, 'geometry_at_1280_and_390')
     check(f'geometry_at_1280_and_390 {tag}: wide: every slider\'s hit area and every button is at least 44 px',
           min(g['sliders']) >= 44 and min(g['buttons']) >= 44, [g['sliders'], g['buttons']])
     shot(b, theme, 'wide-off')
@@ -432,7 +416,7 @@ def case(b, theme):
         close_popup(b, 'sound')
         b.resize(*DESK)
         return
-    g = geometry(b, tag, 'phone, Tube', behind)
+    g = geometry(b, tag, 'phone, Tube', behind, GEOMETRY, 'geometry_at_1280_and_390')
     check(f'geometry_at_1280_and_390 {tag}: phone: every slider\'s hit area and every button is at least 44 px',
           min(g['sliders']) >= 44 and min(g['buttons']) >= 44, [g['sliders'], g['buttons']])
     # the three words under Amount are clear of each other (4 px or more) and inside their cell at
@@ -448,7 +432,7 @@ def case(b, theme):
           and words['end'][1] <= words['cell'][1] + 1, words)
     press(b, '#popup-sound-tb-fold-imperf > summary')
     time.sleep(0.3)
-    g = geometry(b, tag, 'phone, Tube with a fold open', behind)
+    g = geometry(b, tag, 'phone, Tube with a fold open', behind, GEOMETRY, 'geometry_at_1280_and_390')
     shot(b, theme, 'phone-on')
     close_popup(b, 'sound')
     b.resize(*DESK)
@@ -672,8 +656,7 @@ def main():
                 b.close()
     finally:
         guest.stop()
-    print(f'tube_popup.py: {modal.passed} passed, {len(modal.fails)} failed')
-    sys.exit(1 if modal.fails else 0)
+    done('tube_popup.py', timed=False)
 
 
 if __name__ == '__main__':

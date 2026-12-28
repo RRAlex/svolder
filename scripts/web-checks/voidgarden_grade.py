@@ -25,7 +25,7 @@ MOODS = ['dusk', 'golden-hour', 'night', 'storm', 'dawn', 'overcast', 'aurora', 
          'blood-moon']
 CEILING = 8.0
 NIGHT = ['night', 'aurora', 'eclipse', 'nebula', 'blood-moon']
-ATMOS = ['storm', 'snow', 'ash:dim', 'ash:light', 'neonrain', 'noir', 'blacklight', 'sandstorm']  # ash runs both looks (ash random, half 0.45.4 light, user 12-17)
+ATMOS = ['storm', 'snow', 'ash:dim', 'ash:light', 'neonrain', 'noir', 'blacklight', 'sandstorm']  # ash runs both looks (ash random, half light)
 ASH_LIGHT_OLD = 47.0  # 0.45.4's own ash luma at the same seeds and moments, which the light look restores
 ASH_LIGHT_WITHIN = 0.10
 ONE = f"""(async (seed, t) => {{ const d = {DRIVER}; d.freeze(); d.hold(0, 60); const f = await d.frame(seed, t); return f.luma; }})"""

@@ -6,42 +6,14 @@
 
 use super::*;
 use crate::eq::ComputerPart;
-use crate::eq::live::OutputSink;
 use crate::eq::tube::{TubeOp, TubeSettings};
 use svolder_tube::params::Voicing;
-
-fn sink(name: &str) -> OutputSink {
-    OutputSink {
-        name: name.to_string(),
-        description: None,
-        rate_hz: Some(48_000),
-    }
-}
-
-fn applies(chain: &FakeChain) -> Vec<ApplyRequest> {
-    chain
-        .calls()
-        .into_iter()
-        .filter_map(|call| match call {
-            ChainCall::Apply(request) => Some(request),
-            _ => None,
-        })
-        .collect()
-}
-
-fn removes(chain: &FakeChain) -> usize {
-    chain
-        .calls()
-        .iter()
-        .filter(|call| **call == ChainCall::Remove)
-        .count()
-}
 
 /// A controller with the EQ on, the output `a` seen.
 async fn eq_on() -> (EqControl, FakeChain, FakeParams) {
     let (mut control, chain, params) = setup(Keep::Memory);
     chain.restarts_node_of(&params);
-    params.set_output(Some(sink("a")));
+    params.set_output(Some(bare_sink("a")));
     control.set_on(true).await.unwrap();
     (control, chain, params)
 }
@@ -182,7 +154,7 @@ async fn a_recall_that_turns_it_on_adds_the_node_when_it_is_not_loaded_yet() {
 async fn a_recall_with_only_the_stage_runs_a_flat_chain_for_it() {
     let (mut control, chain, params) = setup(Keep::Memory);
     chain.restarts_node_of(&params);
-    params.set_output(Some(sink("a")));
+    params.set_output(Some(bare_sink("a")));
     let mut part = control.computer_part();
     part.eq_on = false;
     part.tube_on = true;
@@ -238,7 +210,7 @@ async fn a_failed_load_leaves_the_rest_of_the_recall_in_place_and_says_so() {
 async fn a_recall_that_turns_everything_off_leaves_no_stale_tube_note() {
     let (mut control, chain, params) = setup(Keep::Memory);
     chain.restarts_node_of(&params);
-    params.set_output(Some(sink("a")));
+    params.set_output(Some(bare_sink("a")));
     let mut on = control.computer_part();
     on.eq_on = false;
     on.tube_on = true;

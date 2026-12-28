@@ -6,16 +6,14 @@
 // page's own ask shows the volume for 5 s. Trouble (the stream lost, a card, a fault, the page
 // reading again) holds the fade off, and trouble arriving while faded brings the top line back.
 
+import { createIdleFade, fadeAfter as keptFade, runLater } from '../../core/idle-fade.js';
 import { TITLE, statusOf } from '../../core/title.js';
 import { ASK_MS } from '../../core/volume-ask.js';
 import { CROSSFEED, LOUDNESS, SOUND, SPEAKERS, TUBE } from '../../core/popups/listed.js';
 import { eqMarkup, noVolumeMarkup } from './draw/hud.js';
-import { inertOf } from './inert.js';
+import { inertOf } from '../../core/page-mood.js';
 import { outrunVolume } from './draw/volume.js';
 import { eqLine, topLine, volumeOf } from './hud.js';
-
-/** The input that wakes the HUD. */
-const WAKERS = ['pointermove', 'pointerdown', 'keydown', 'wheel', 'touchstart', 'focusin'];
 
 /** How long a volume that moved elsewhere shows while the HUD is faded, ms. */
 export const SHOW_VOLUME_MS = 5000;
@@ -23,39 +21,17 @@ export const SHOW_VOLUME_MS = 5000;
 /** How long the HUD (and the dash with it) waits with no input before it fades, seconds. */
 export const FADE_AFTER_S = 15;
 
-/** The idle time the person kept, in seconds, 1 to 600, 15 when none or not a number. */
-export function fadeAfter(prefs) {
-  const kept = prefs?.get('fade-after', FADE_AFTER_S);
-  return typeof kept === 'number' && Number.isFinite(kept) ? Math.min(600, Math.max(1, kept)) : FADE_AFTER_S;
-}
+/** The idle time the person kept, in seconds, 15 when none. */
+export const fadeAfter = (prefs) => keptFade(prefs, FADE_AFTER_S);
 
 /**
- * The fade of `root` (its class `nd-faded`) after `after` seconds with none of `WAKERS` on `doc`.
- * `now()` is the clock in ms and `schedule(fn, ms)` runs `fn` later and gives the way to cancel it.
- * Returns `{ wake, hold, showVolume, faded, watch, stop }`: `hold(true)` keeps the HUD up (and shows it) until
- * `hold(false)`, `showVolume(ms)` shows the volume alone for `ms` while the rest is faded, `faded()` says
- * whether it is, `watch(fn)` calls `fn('fade')` when it fades and `fn('wake', event)` at every input that wakes it
- * (`event` is the input, absent for a wake from the code) after the state has changed.
+ * The fade of `root` (its class `nd-faded`, core/idle-fade.js `createIdleFade`), with `showVolume(ms)`
+ * beside it, which shows the volume alone for `ms` while the rest is faded.
  */
-export function createFade({
-  after,
-  root,
-  doc = globalThis.document,
-  now = () => globalThis.performance.now(),
-  schedule = (fn, ms) => {
-    const id = setTimeout(fn, ms);
-    return () => clearTimeout(id);
-  },
-}) {
-  const idle = after * 1000;
+export function createFade({ root, schedule = runLater, ...how }) {
   const classes = root.classList;
-  let last = now();
-  let held = false;
-  let faded = false;
-  let cancel = null;
+  const fade = createIdleFade({ root, schedule, cls: 'nd-faded', ...how });
   let cancelVolume = null;
-  const watchers = [];
-  const tell = (...args) => watchers.forEach((fn) => fn(...args));
 
   function endVolume(quick) {
     cancelVolume?.();
@@ -66,66 +42,16 @@ export function createFade({
     if (quick) classes.add('nd-vol-back');
   }
 
-  function arm() {
-    if (cancel || held || faded) return;
-    cancel = schedule(tick, Math.max(0, idle - (now() - last)));
-  }
-
-  function tick() {
-    cancel = null;
-    if (held || faded) return;
-    if (now() - last < idle) {
-      arm();
-      return;
-    }
-    faded = true;
+  fade.watch(() => {
     classes.remove('nd-vol-back');
-    classes.add('nd-faded');
-    tell('fade');
-  }
-
-  function wake(event) {
-    last = now();
-    if (faded) {
-      faded = false;
-      classes.remove('nd-faded', 'nd-vol-back');
-      endVolume(false);
-    }
-    tell('wake', event);
-    arm();
-  }
-
-  const listening = WAKERS.map((type) => {
-    const fn = (event) => wake(event);
-    doc?.addEventListener(type, fn, { capture: true, passive: true });
-    return [type, fn];
+    endVolume(false);
   });
-  arm();
 
   return {
-    wake,
-
-    faded: () => faded,
-
-    watch(fn) {
-      watchers.push(fn);
-    },
-
-    hold(on) {
-      if (on === held) return;
-      held = on;
-      if (on) {
-        cancel?.();
-        cancel = null;
-        wake();
-      } else {
-        last = now();
-        arm();
-      }
-    },
+    ...fade,
 
     showVolume(ms) {
-      if (!faded) return;
+      if (!fade.faded()) return;
       cancelVolume?.();
       classes.remove('nd-vol-back');
       classes.add('nd-vol-on');
@@ -136,13 +62,9 @@ export function createFade({
     },
 
     stop() {
-      for (const [type, fn] of listening) doc?.removeEventListener(type, fn, { capture: true });
-      cancel?.();
-      cancel = null;
+      fade.stop();
       endVolume(false);
-      held = false;
-      faded = false;
-      classes.remove('nd-faded', 'nd-vol-back');
+      classes.remove('nd-vol-back');
     },
   };
 }

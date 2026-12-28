@@ -179,6 +179,16 @@ impl App {
         }
     }
 
+    /// Put the keys on `row` of one of the computer's sound stages, the way a click on it does.
+    pub(super) fn focus_stage_row(&mut self, row: ToneRow) {
+        let from = self.cursor_id();
+        self.focus_tone_pane();
+        self.tone.xf_line = None;
+        self.tone.plays = None;
+        self.tone.row = row;
+        self.cursor_moved(from);
+    }
+
     /// Focus the tone control's Loudness half, as a click on its bar does: no toggle.
     pub(crate) fn focus_loudness(&mut self) {
         let from = self.cursor_id();

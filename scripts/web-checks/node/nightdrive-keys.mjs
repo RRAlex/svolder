@@ -5,7 +5,8 @@
 // the core's real binding (core/keys.js), as nightdrive.js does: a press steps the volume once and
 // keeps the page from scrolling, the system's own repeat is no second press, nothing steps while a
 // control has the focus, while something stands over the page, with a modifier or once another
-// listener has taken the key, and the release ends the held key. A jsdom page (apt `node-jsdom`).
+// listener has taken the key, and the release ends the held key. A key kept down says so to the volume's
+// asker, a notch of the wheel never. A jsdom page (apt `node-jsdom`).
 // Run: node nightdrive-keys.mjs
 import assert from 'node:assert/strict';
 import { page } from './dom.mjs';
@@ -116,14 +117,16 @@ ok('the_keys_go_with_the_mount', () => {
 
 /** Night drive's real dash over a fake core whose side the test changes; `steps` and `writes` are
  * what was asked of the computer and of the device. */
-function dashRig() {
+function dashRig({ walks = false } = {}) {
   const p = page('<div id="root"><div id="nightdrive"><span id="nd-switch"></span><div id="nd-dash"></div></div></div>');
   const { window, document } = p;
   Object.assign(globalThis, { document, window, AbortController: window.AbortController });
   Object.defineProperty(document, 'hidden', { value: false, configurable: true });
   const device = {
     name: 'D', url: 'D', family: 'dac', inert: false, playing: null, controls: [],
-    volume: { text: '40', unit: 'dB', muted: false, raw: 40, lo: 0, hi: 300, mute: 'mute' },
+    volume: {
+      text: '40', unit: 'dB', muted: false, raw: 40, lo: 0, hi: 300, mute: 'mute', ...(walks ? { walk_step_ms: 300 } : {}),
+    },
   };
   const model = {
     v: 1, viewer: { signed_in: true, guest: false, writes: true }, fleet: { devices: [{ url: 'D', family: 'dac' }], hops: [] },
@@ -203,5 +206,37 @@ for (const hand of ['pointer', 'arrow']) {
   n++;
   console.log('ok', 'a_held_enter_writes_nothing_to_the_device_once_the_side_has_changed');
 }
+
+for (const walks of [true, false]) {
+  const r = dashRig({ walks });
+  r.over.side = 'dac';
+  r.dash.volumeKey(new r.window.KeyboardEvent('keydown', { key: 'ArrowUp', cancelable: true }));
+  await later(900);
+  r.window.dispatchEvent(new r.window.KeyboardEvent('keyup', { key: 'ArrowUp' }));
+  if (walks) assert.deepEqual(r.writes, [41, 42], 'the device stands at 40');
+  else assert.ok(r.writes.length > 4 && r.writes.every((raw, i) => raw === 41 + i), `${r.writes}`);
+  r.stop();
+  n++;
+  console.log('ok', walks ? 'a_key_kept_down_stops_2_steps_ahead_of_a_device_that_walks'
+    : 'a_key_kept_down_asks_every_step_of_a_device_that_does_not_walk');
+}
+
+ok('a_notch_of_the_wheel_over_the_number_is_never_a_held_press', () => {
+  const p = page('<div id="nightdrive"><div class="nd-scene"><p class="nd-vol"><b class="nd-odb">−20</b></p></div></div>');
+  globalThis.AbortController = p.window.AbortController;
+  const mount = new p.window.AbortController();
+  const asked = [];
+  wireVolumeKeys({
+    page: p.document.getElementById('nightdrive'), nudge: (...args) => asked.push(args), writable: () => true,
+    wheelSteps: (rest, dy) => ({ steps: dy < 0 ? 1 : -1, rest: 0 }), covered: () => false, signal: mount.signal,
+  });
+  // jsdom lays nothing out: every box is the point 0, 0, which the wheel's is too
+  for (let i = 0; i < 5; i++) {
+    p.document.querySelector('.nd-odb').dispatchEvent(new p.window.WheelEvent('wheel', { deltaY: -100, bubbles: true, cancelable: true }));
+  }
+  assert.deepEqual(asked.map(([by, , held]) => [by, held === true]), Array(5).fill([1, false]));
+  mount.abort();
+  p.window.close();
+});
 
 console.log(`nightdrive-keys.mjs: ${n} passed`);

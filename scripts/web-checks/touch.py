@@ -16,19 +16,8 @@ import sys
 import time
 
 import common
-
-fails = []
-passed = 0
-
-
-def check(name, cond, detail=''):
-    global passed
-    if cond:
-        passed += 1
-        print('ok  ', name)
-    else:
-        fails.append(name)
-        print('FAIL', name, detail)
+import tally
+from tally import check
 
 
 HOOK = """(async () => {
@@ -152,5 +141,5 @@ try:
 finally:
     b.close()
     dac.stop()
-print(f'{passed} passed, {len(fails)} failed')
-sys.exit(1 if fails else 0)
+print(f'{tally.passed} passed, {len(tally.fails)} failed')
+sys.exit(1 if tally.fails else 0)

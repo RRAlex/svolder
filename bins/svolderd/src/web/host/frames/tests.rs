@@ -12,10 +12,10 @@ use tower::ServiceExt;
 
 use super::*;
 use crate::host::CaptureState;
-use crate::web::auth;
 use crate::web::router::router;
-use crate::web::test_support::{events_until, fake_daemon_playing, get, web_over, web_with};
-use svolder_ipc::config::{WebConfig, WebGuest};
+use crate::web::test_support::{
+    closed_page, events_until, fake_daemon_playing, get, guest_page, signed_in, web_over,
+};
 
 /// The test vectors of RFC 4648 (section 10), and what a byte string of every length mod 3 pads to.
 #[test]
@@ -126,14 +126,7 @@ impl Drop for Guard {
 async fn a_rotated_token_ends_a_stream_stuck_on_a_state_event() {
     use futures::StreamExt;
     let dac = crate::web::test_support::fake_daemon("gungnir2-v2", "dac").await;
-    let web = crate::web::test_support::web_with(
-        svolder_ipc::config::WebConfig {
-            enabled: true,
-            ..Default::default()
-        },
-        Arc::clone(&dac.fleet),
-        Some("a-test-token-0123456789abcdefghijklmn"),
-    );
+    let web = closed_page(Arc::clone(&dac.fleet));
     let released = Arc::new(AtomicBool::new(false));
     let guard = Guard(Arc::clone(&released));
     let events = futures::stream::iter((0..20).map(|n| {
@@ -427,22 +420,8 @@ async fn with_wave_streams_frames_that_carry_w() {
 /// viewer of the same page has it.
 #[tokio::test]
 async fn a_guest_never_gets_the_wave() {
-    const TOKEN: &str = "a-test-token-0123456789abcdefghijklmn";
     let dac = fake_daemon_playing("gungnir2-v2", "dac").await;
-    let web = web_with(
-        WebConfig {
-            enabled: true,
-            guest: WebGuest::Read,
-            ..WebConfig::default()
-        },
-        Arc::clone(&dac.fleet),
-        Some(TOKEN),
-    );
-    let cookie = format!(
-        "{}={}",
-        auth::cookie_name(8738),
-        auth::mint(TOKEN, auth::now_secs())
-    );
+    let web = guest_page(Arc::clone(&dac.fleet));
     for query in [
         "?with=wave",
         "?only=levels&with=wave",
@@ -450,12 +429,11 @@ async fn a_guest_never_gets_the_wave() {
         "?x=1&with=wave",
     ] {
         for signed in [false, true] {
-            let mut request = get(&format!("/api/v1/host/frames{query}"));
-            if signed {
-                request
-                    .headers_mut()
-                    .insert("cookie", cookie.parse().unwrap());
-            }
+            let request = get(&format!("/api/v1/host/frames{query}"));
+            let request = match signed {
+                true => signed_in(request),
+                false => request,
+            };
             let response = router(web.clone()).oneshot(request).await.unwrap();
             assert_eq!(response.status(), 200);
             let seen = events_until(response.into_body(), |seen| {

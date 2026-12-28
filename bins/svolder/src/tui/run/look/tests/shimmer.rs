@@ -206,6 +206,7 @@ fn a_reading_the_device_pushed_glows_its_row_and_sweeps_nothing() {
         Update::Status(ValueObject {
             heard_at_ms: None,
             kept: false,
+            on_way: None,
             id: cursor.to_string(),
             key: None,
             label: "?".into(),

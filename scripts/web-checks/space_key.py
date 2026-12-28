@@ -9,21 +9,10 @@ import sys
 
 import common
 import modal
+from tally import check, done
 
 browser = sys.argv[1] if len(sys.argv) > 1 else 'chromium'
-fails = []
-passed = 0
 THEMES = ('ember', 'paper', 'signal', 'nightdrive', 'voidgarden')
-
-
-def check(name, cond, detail=''):
-    global passed
-    if cond:
-        passed += 1
-        print('ok  ', name)
-    else:
-        fails.append(name)
-        print('FAIL', name, detail)
 
 
 # every POST is noted, with the path the page used (relative, no leading slash)
@@ -119,5 +108,4 @@ try:
 finally:
     off.stop()
 
-print(f'space_key.py: {passed} passed, {len(fails)} failed')
-sys.exit(1 if fails else 0)
+done('space_key.py', timed=False)

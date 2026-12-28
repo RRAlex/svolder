@@ -29,21 +29,16 @@ import sys
 import time
 
 import common
+import voidgarden_base as vb
+from voidgarden_base import BOOT, check, done, engine
 
-engine = sys.argv[1] if len(sys.argv) > 1 else 'chromium'
 CELLS = (sys.argv[2] if len(sys.argv) > 2 else 'webgl2,webgpu').split(',')
-fails = []
-passed = 0
-t0 = time.time()
 HERE = os.path.dirname(os.path.abspath(__file__))
 BASE_FILE = os.path.join(HERE, 'fixtures', 'voidgarden-centre-base.json')
 RECORD = os.environ.get('VG_CENTRE_RECORD')
 BASE = os.environ.get('VG_CENTRE_BASE') == '1'
 recorded = {}
 
-CHROMIUM_WEBGPU = ['--enable-unsafe-webgpu', '--enable-features=Vulkan',
-                   '--use-webgpu-adapter=swiftshader', '--use-angle=swiftshader']
-FIREFOX_WEBGPU = ['user_pref("dom.webgpu.enabled", true);']
 
 HOOK = """window.__vg = { logs: [], csp: [] };
 for (const k of ['warn', 'error']) { const o = console[k].bind(console);
@@ -54,15 +49,11 @@ window.__vg.info = [];
 addEventListener('securitypolicyviolation', (e) => window.__vg.csp.push(e.violatedDirective + ' ' + e.blockedURI));
 addEventListener('error', (e) => window.__vg.logs.push('error: ' + e.message));
 addEventListener('unhandledrejection', (e) => window.__vg.logs.push('rejection: ' + e.reason));"""
-BOOT = """import(new URL('assets/core/boot.js', document.baseURI)).then(async (m) => {
-  await m.mounted; window.__core = m.core; return m.core.theme.id; })"""
 
 # one gpu on a canvas of the page; `make(word, seed)` builds a layer stack (the `centre` option is ignored by a tree
 # that has no seam), `frame(layers, opts)` draws one frame from rest and returns the picture's hash and statistics
-SETUP = """(async () => {
-  const base = new URL('assets/themes/voidgarden/', document.baseURI).href;
-  const { createGpu } = await import(base + 'gpu.js');
-  const { createLayers } = await import(base + 'layers.js');
+SETUP = vb.page_js("""(async () => {
+  __IMPORTS__
   const { createRig } = await import(base + 'motion.js');
   const { createDirector } = await import(base + 'director.js');
   let centreMod = null;
@@ -111,30 +102,15 @@ SETUP = """(async () => {
   };
   window.__h = { gpu, make, frame, heroOf, centreMod, target, createDirector, createRig };
   return { tier: gpu.tier, seam: centreMod !== null };
-})()"""
-
-
-def check(name, cond, detail=''):
-    global passed
-    if cond:
-        passed += 1
-        print('ok  ', name)
-    else:
-        fails.append(name)
-        print('FAIL', name, detail)
+})()""")
 
 
 def make(cell):
-    if engine == 'chromium':
-        b = common.Chromium(size=(1280, 800), args=CHROMIUM_WEBGPU if cell == 'webgpu' else [])
-    else:
-        b = common.Firefox(size=(1280, 800), extra_prefs=FIREFOX_WEBGPU if cell == 'webgpu' else [])
-    b.preload(HOOK)
-    return b
+    return vb.make_cell(cell, hook=HOOK)
 
 
 def page_logs(b):
-    return (b.page('window.__vg.logs') or []) + [f'csp: {c}' for c in b.page('window.__vg.csp') or []]
+    return vb.page_logs(b)
 
 
 def js(b, body):
@@ -279,10 +255,8 @@ def every_kind_builds_at_the_phone_budget(b, cell):
 
 # one take on a page of its own: `mode` is prepared (the next world's pick is made ahead), cold (nothing is) or bare (the centre is
 # pinned to the sphere in both worlds, the next world is made ahead); world `ground` shows another kind, world `grid` the sphere
-RETURN = """(async (mode) => {
-  const base = new URL('assets/themes/voidgarden/', document.baseURI).href;
-  const { createGpu } = await import(base + 'gpu.js');
-  const { createLayers } = await import(base + 'layers.js');
+RETURN = vb.page_js("""(async (mode) => {
+  __IMPORTS__
   const { centreAt } = await import(base + 'layers/centre.js');
   const canvas = document.createElement('canvas'); canvas.width = 320; canvas.height = 200; document.body.append(canvas);
   const gpu = await createGpu({ canvas }); gpu.size(320, 200);
@@ -333,7 +307,7 @@ RETURN = """(async (mode) => {
   const out = { mode, seed, a, shownA, shownB: centre.shown, warm, ahead, atTake, total, parts, logs: window.__vg.logs.slice() };
   layers.dispose();
   return out;
-})"""
+})""")
 
 
 def poll_return(b, mode, limit=1500.0):
@@ -368,13 +342,10 @@ def a_returning_sphere_is_made_ahead(b, cell, url):
     return [t for m in got.values() for t in m['logs']]
 
 
-
 # one return inside a world on a page of its own: the sphere is hidden before it drew (the first pick of the section is another kind),
 # then the VJ's swap brings it back; `mode` warm (the host's own compile of the sphere's parts) or cold (no compile at all)
-VJRETURN = """(async (mode) => {
-  const base = new URL('assets/themes/voidgarden/', document.baseURI).href;
-  const { createGpu } = await import(base + 'gpu.js');
-  const { createLayers } = await import(base + 'layers.js');
+VJRETURN = vb.page_js("""(async (mode) => {
+  __IMPORTS__
   const { centreAt } = await import(base + 'layers/centre.js');
   const canvas = document.createElement('canvas'); canvas.width = 320; canvas.height = 200; document.body.append(canvas);
   const gpu = await createGpu({ canvas }); gpu.size(320, 200);
@@ -419,7 +390,7 @@ VJRETURN = """(async (mode) => {
   const out = { mode, seed, a, shownA, shownB: centre.shown, warm, ahead, atTake, pipes, builds, logs: window.__vg.logs.slice() };
   layers.dispose();
   return out;
-})"""
+})""")
 
 
 def poll_vj(b, mode, limit=1500.0):
@@ -453,14 +424,11 @@ def a_vj_return_to_the_sphere_is_made_ahead(b, cell, url):
     return [t for m in got.values() for t in m['logs']]
 
 
-
 # one world take on a page of its own: the next world (seed `to`, the ground) shows `kind` in the section it lands in; `mode` prepared (the
 # layers' prepare, waited for) or cold (none). The node builds the renderer makes from the take on, per layer of the stack (the hero is the
 # centre layer), and the first draw's ms
-WORLDTAKE = """(async (kind, mode, from, to) => {
-  const base = new URL('assets/themes/voidgarden/', document.baseURI).href;
-  const { createGpu } = await import(base + 'gpu.js');
-  const { createLayers } = await import(base + 'layers.js');
+WORLDTAKE = vb.page_js("""(async (kind, mode, from, to) => {
+  __IMPORTS__
   const { centreAt } = await import(base + 'layers/centre.js');
   const canvas = document.createElement('canvas'); canvas.width = 320; canvas.height = 200; document.body.append(canvas);
   const gpu = await createGpu({ canvas }); gpu.size(320, 200);
@@ -502,7 +470,7 @@ WORLDTAKE = """(async (kind, mode, from, to) => {
   const out = { kind, mode, s, shown: centre.shown, active: centre.active, ms, hero: first.hero || 0, land: first.land || 0, other: first.other || 0, all: first, logs: window.__vg.logs.slice() };
   layers.dispose();
   return out;
-})"""
+})""")
 
 
 def poll_worldtake(b, kind, mode, limit=1500.0):
@@ -541,7 +509,6 @@ def a_made_ahead_take_builds_no_centre_or_land_node(b, cell, url):
     return found
 
 
-
 def one_cell(cell, folder):
     d = common.Daemon('gungnir2-v2', host='fake')
     b = make(cell)
@@ -568,12 +535,7 @@ def one_cell(cell, folder):
         found += page_logs(b)
         check(f'[{cell}] no console error or warning, no CSP violation, no page error', found == [], found[:4])
     finally:
-        try:
-            b.goto(f'{d.url}assets/core/frame.css', settle=0.2)
-            b.page('localStorage.clear()')
-        finally:
-            b.close()
-            d.stop()
+        vb.end_cell(b, d)
 
 
 for cell in CELLS:
@@ -591,5 +553,4 @@ if RECORD:
         f.write('\n')
     print(f'voidgarden_centre.py {engine}: recorded {len(recorded)} cells to {RECORD}')
     sys.exit(0)
-print(f'voidgarden_centre.py {engine}: {passed} passed, {len(fails)} failed in {time.time() - t0:.0f} s')
-sys.exit(1 if fails else 0)
+done(f'voidgarden_centre.py {engine}')

@@ -3,73 +3,13 @@
 """Tuning probe (not a check): the stamp's look in the canvas's own pixels over several volume
 steps, numbers only (readPixels, never a picture of Smoke).
 Usage: python3 notes_tune.py [chromium|firefox]"""
-import math
+import functools
 import os
-import sys
 import time
-import urllib.request
 
 import common
-
-browser = sys.argv[1] if len(sys.argv) > 1 else 'chromium'
-fails = []
-passed = 0
-shown = 0
-
-
-def check(name, cond, detail=''):
-    global passed
-    if cond:
-        passed += 1
-        print('ok  ', name)
-    else:
-        fails.append(name)
-        print('FAIL', name, detail)
-
-
-def make(**kw):
-    if browser == 'chromium':
-        return common.Chromium(**kw)
-    return common.Firefox(**kw)
-
-
-def pg(b, expr):
-    """An expression's value in the page's own realm. Firefox's WebDriver scripts run in a sandbox
-    with module maps of their own, so there the expression goes through WebDriver BiDi
-    (script.evaluate in the page's realm, the value passed as JSON)."""
-    if browser == 'chromium':
-        return b.ev(expr)
-    return b.page(expr)
-
-
-def do(b, js):
-    """Run statements in the page's realm."""
-    return pg(b, f'(() => {{ {js} }})()')
-
-
-def val(b, expr, default=None):
-    """An expression's value, or `default` when it throws (a missing feature is a FAIL, not a
-    crash)."""
-    try:
-        return pg(b, expr)
-    except Exception as e:  # noqa: BLE001
-        global shown
-        if shown < 3:
-            shown += 1
-            print('      (error:', str(e)[:300].replace('\n', ' '), ')')
-        return default
-
-
-def errors(b):
-    """Page errors: Chromium's CDP events; Firefox's BiDi preload collector, read in the page's
-    realm (the collector lives there)."""
-    if browser == 'chromium':
-        return b.errors
-    try:
-        return b.errors + (pg(b, 'window.__errs || []') or [])
-    except Exception as e:  # noqa: BLE001
-        return b.errors + [f'collector unreadable: {e}']
-
+import smoke_base
+from smoke_base import dial, do, line, make, stroke, val
 
 PAGE = """
 window.__fx = null;
@@ -133,25 +73,7 @@ window.__thin = (atlas, gain) => {
     drawnBefore: 1 - Math.exp(-gain * mean(acc.g, 4)) };
 };
 """
-
-
-def load(b, url, wait=3.0):
-    b.goto(url, settle=0.8)
-    do(b, PAGE)
-    for _ in range(50):
-        if val(b, 'window.__fx !== null', False):
-            break
-        b.sleep(0.1)
-    b.sleep(wait)
-
-
-def notes(b):
-    """The smoke's note counters: stamped, live, last (or {} before the first)."""
-    return (val(b, 'window.__st()', None) or {}).get('notes') or {}
-
-
-def stamped(b):
-    return notes(b).get('stamped', -1)
+load = functools.partial(smoke_base.load, page=PAGE)
 
 
 def flick(b, secs=1.4, cx=640, cy=420, amp=340):
@@ -172,59 +94,6 @@ def brisk(b, secs=1.5):
     t_end = time.time() + secs
     while time.time() < t_end:
         stroke(b, line(300, 500, 900, 500, 40) + line(900, 500, 300, 500, 40), False, ms=16)
-
-
-def stroke(b, pts, pressed, ms=16):
-    """A pointer stroke through `pts` (viewport px): real pointer events, a button held when
-    `pressed`."""
-    if browser == 'chromium':
-        b.send('Input.dispatchMouseEvent', {'type': 'mouseMoved', 'x': pts[0][0], 'y': pts[0][1]})
-        if pressed:
-            b.send('Input.dispatchMouseEvent', {
-                'type': 'mousePressed', 'x': pts[0][0], 'y': pts[0][1],
-                'button': 'left', 'buttons': 1, 'clickCount': 1})
-        for x, y in pts[1:]:
-            b.send('Input.dispatchMouseEvent', {'type': 'mouseMoved', 'x': x, 'y': y,
-                                                'buttons': 1 if pressed else 0,
-                                                **({'button': 'left'} if pressed else {})})
-            b.sleep(ms / 1000)
-        if pressed:
-            b.send('Input.dispatchMouseEvent', {'type': 'mouseReleased', 'x': pts[-1][0],
-                                                'y': pts[-1][1], 'button': 'left', 'buttons': 0,
-                                                'clickCount': 1})
-        return
-    acts = [{'type': 'pointerMove', 'duration': 0, 'origin': 'viewport', 'x': int(pts[0][0]),
-             'y': int(pts[0][1])}]
-    if pressed:
-        acts.append({'type': 'pointerDown', 'button': 0})
-    for x, y in pts[1:]:
-        acts.append({'type': 'pointerMove', 'duration': ms, 'origin': 'viewport', 'x': int(x),
-                     'y': int(y)})
-    if pressed:
-        acts.append({'type': 'pointerUp', 'button': 0})
-    b._post('/actions', {'actions': [{'type': 'pointer', 'id': 'mouse',
-                                      'parameters': {'pointerType': 'mouse'}, 'actions': acts}]})
-
-
-def line(x0, y0, x1, y1, n):
-    return [(x0 + (x1 - x0) * i / n, y0 + (y1 - y0) * i / n) for i in range(n + 1)]
-
-
-def dial(b):
-    return b.ev("(() => { const k = document.querySelector('sv-knob').geometry();"
-                " return [k.cx, k.cy, k.radius]; })()")
-
-
-def knob(b):
-    return b.ev("(() => { const k = document.querySelector('sv-knob');"
-                " return { raw: k.raw, lo: k.lo, hi: k.hi }; })()")
-
-
-def dot_of(b):
-    """Where the knob's dot is now, from its own angle (as the page computes it)."""
-    return b.ev("(() => { const k = document.querySelector('sv-knob'), g = k.geometry();"
-                " const a = k.angle(k.raw) * Math.PI / 180;"
-                " return [g.cx + g.radius * Math.sin(a), g.cy - g.radius * Math.cos(a)]; })()")
 
 
 def run():

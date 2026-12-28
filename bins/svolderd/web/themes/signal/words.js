@@ -2,6 +2,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 // The fixed words of the theme Signal and the small lines worked out from the model's numbers.
 
+import { STATES as HELD } from '../../core/page-mood.js';
+
 /** The quiet line on a page whose computer the daemon does not watch. */
 export const NOT_WATCHED = 'the computer is not watched';
 
@@ -164,7 +166,7 @@ export const HOPS = {
   askRemove: (name) => `Remove ${name} from the line? Nothing on a device changes.`,
 };
 
-/** The open area of the player (P4) and of the computer (P5), and the page's states (P6). */
+/** The open area of the player and of the computer, and the page's states. */
 export const PLAYER = {
   title: 'Now playing',
   path: 'The way to the headphones',
@@ -219,13 +221,9 @@ export const POINTS = {
 
 /** The page's states: the stream lost, the page waiting or resting, a device's card. */
 export const STATES = {
-  reconnecting: 'Reconnecting to svolder…',
+  ...HELD,
   waiting: 'Reading the device again…',
-  waitingLine: 'reading the device again…',
   resting: 'Resting',
-  restingLine: 'Paused while the page is hidden; it reads the device again when shown.',
-  tryNow: 'Try now',
-  retryIn: (secs) => (secs > 0 ? `next try in ${secs} s` : 'trying again now'),
   last: 'Last heard, not live',
 };
 

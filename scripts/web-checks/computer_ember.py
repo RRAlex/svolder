@@ -31,6 +31,7 @@ controls, on a fake host (`SVOLDER_HOST=fake`: its sink and EQ live in memory, n
 Pictures of the computer side (desktop and phone) are saved under target/web-shots/ember/ (Chromium run).
 Usage: python3 computer_ember.py chromium|firefox [case ...]   (the cases named run alone: a `one(...)`
 name, or `touch`; mutate_ember.py runs it so)"""
+import functools
 import json
 import math
 import os
@@ -39,65 +40,21 @@ import time
 import urllib.request
 
 import common
+from tally import BOOT, check, done, poller
+from computer_base import (CARD, COMPUTER, FLEET, HOOK, POINTS, a_full_table, bare, errors, forget, gesture, hold, make, move, path_to,
+                           posts, press, release, seed, tap, wheel)
 
 os.environ.setdefault('SVOLDER_FAKE_COMPUTER_VOLUME', '42')
 
 browser = sys.argv[1] if len(sys.argv) > 1 else 'chromium'
 ONLY = set(sys.argv[2:])
-fails = []
-passed = 0
-t0 = time.time()
 SHOTS = f'{common.REPO}/target/web-shots/ember'
 
-
-def bare(body):
-    """A point write's body without its `slot` (which names the point and is checked on its own)."""
-    return {k: v for k, v in body.items() if k != 'slot'}
-
-
-def check(name, cond, detail=''):
-    global passed
-    if cond:
-        passed += 1
-        print('ok  ', name)
-    else:
-        fails.append(name)
-        print('FAIL', name, detail)
-
-
-FLEET = [('fake-amp', 'Amp', '1112131415161718')]
-HOOK = ("window.__posts = []; const f = window.fetch; window.fetch = (...a) => {"
-        " if (!(a[1] && a[1].method === 'POST')) return f(...a);"
-        " const entry = [String(a[0]), a[1].body, null, performance.now()]; window.__posts.push(entry);"
-        " return f(...a).then((r) => { entry[2] = r.status; return r; }); };")
-BOOT = """import(new URL('assets/core/boot.js', document.baseURI)).then(async (m) => {
-  await m.mounted; window.__core = m.core; return m.core.theme.id; })"""
-COMPUTER = '__core.model.page().host?.computer'
 TOGGLE = '#part-tone [data-comp="bypass"]'
-POINTS = f'{COMPUTER}.eq.points'
+
 TONE = 'JSON.stringify(__core.computer.toneOf(__core.model.page()).points.map((p) => [p.type, p.f, p.g, p.q]))'
-CARD = "document.querySelector('.ask')"
 
-
-def make(size=(1280, 1100)):
-    b = (common.Chromium if browser == 'chromium' else common.Firefox)(size=size)
-    b.preload(HOOK)
-    return b
-
-
-def errors(b):
-    """The page's errors, but for the console's lines about the refusal the question check makes on purpose."""
-    found = b.errors if browser == 'chromium' else b.collect_errors()
-    return [e for e in found if 'status of 409' not in e]
-
-
-def poll(read, secs=6.0):
-    got = read()
-    end = time.time() + secs
-    while not got and time.time() < end:
-        time.sleep(0.1)
-        got = read()
-    return got
+poll = poller(6.0)
 
 
 def load(b, d, query='?theme=ember&effects=off'):
@@ -107,43 +64,11 @@ def load(b, d, query='?theme=ember&effects=off'):
     time.sleep(0.4)
 
 
-def posts(b, route=None):
-    log = b.page('window.__posts.map((p) => [p[0], JSON.parse(p[1] || "null"), p[2], p[3]])')
-    return [p for p in log if route is None or p[0].startswith(route)]
-
-
-def forget(b):
-    b.page('window.__posts.length = 0')
-
-
-def tap(b, selector):
-    b.page(f"document.querySelector({json.dumps(selector)}).scrollIntoView({{ block: 'center' }})")
-    time.sleep(0.15)
-    x, y = common.center(b, selector)
-    b.click(x, y)
-    time.sleep(0.4)
-
-
 def flip(b, side):
     tap(b, f'#part-switch .opt[data-side="{side}"]')
     poll(lambda: b.page(f"!!document.querySelector('.view[data-side=\"{side}\"]')") if side == 'computer'
          else b.page("!document.querySelector('.view[data-side=\"computer\"]')"))
     time.sleep(0.3)
-
-
-def seed(b, count):
-    """The EQ holds `count` points (a spread of peaks and the two shelves), through the actions."""
-    plan = [('LSC', 105, 5.5, 0.7), ('PK', 180, -2.1, 0.9), ('PK', 1200, -1.8, 1.4),
-            ('PK', 2900, 3.2, 2.0), ('PK', 5600, -4.0, 3.1), ('PK', 8900, 2.4, 2.5),
-            ('HSC', 10000, -1.5, 0.7)]
-    extra = [('PK', round(40 * 1.28 ** i), 1.0 + (i % 3), 1.0) for i in range(9)]
-    have = b.page(f'{POINTS}.length')
-    for kind, f, g, q in (plan + extra)[have - 1:count - 1]:
-        b.page(f"__core.actions.computer.addPoint({{ type: {json.dumps(kind)}, f: {f}, g: {g}, q: {q} }}).then(() => 1)")
-        time.sleep(0.15)
-    poll(lambda: b.page(f'{POINTS}.length') >= count)
-    time.sleep(0.5)
-    forget(b)
 
 
 STATE = """(() => {
@@ -171,80 +96,6 @@ def state(b):
 
 
 # ------------------------------------------------------------------------------ pointer input
-
-def mouse_chromium(b, kind, x, y, button='left', buttons=0, **extra):
-    b.send('Input.dispatchMouseEvent', {'type': kind, 'x': x, 'y': y, 'button': button,
-                                        'buttons': buttons, 'clickCount': 1, **extra})
-
-
-def press(b, x, y, button='left'):
-    mouse_chromium(b, 'mouseMoved', x, y)
-    mouse_chromium(b, 'mousePressed', x, y, button, 1 if button == 'left' else 2)
-
-
-def move(b, x, y, button='left'):
-    mouse_chromium(b, 'mouseMoved', x, y, button, 1 if button == 'left' else 2)
-    b.sleep(0.03)
-
-
-def release(b, x, y, button='left'):
-    mouse_chromium(b, 'mouseReleased', x, y, button, 0)
-
-
-def path_to(x, y, to, step=4):
-    out = []
-    px, py = x, y
-    for tx, ty in to:
-        n = max(1, int(math.hypot(tx - px, ty - py) // step))
-        out += [(px + (tx - px) * i / n, py + (ty - py) * i / n) for i in range(1, n + 1)]
-        px, py = tx, ty
-    return out
-
-
-def gesture(b, x, y, to, button='left', step=4, pause=0.0):
-    """A press at (x, y), a move along `to` and a release; `pause` seconds between the moves."""
-    path = path_to(x, y, to, step)
-    if browser == 'chromium':
-        press(b, x, y, button)
-        for mx, my in path:
-            move(b, mx, my, button)
-        release(b, *path[-1], button)
-    else:
-        code = 0 if button == 'left' else 2
-        acts = [{'type': 'pointerMove', 'duration': 0, 'origin': 'viewport', 'x': int(x), 'y': int(y)},
-                {'type': 'pointerDown', 'button': code}]
-        for mx, my in path:
-            acts.append({'type': 'pointerMove', 'duration': 0, 'origin': 'viewport', 'x': int(mx), 'y': int(my)})
-            if pause:
-                acts.append({'type': 'pause', 'duration': int(pause * 1000)})
-        acts.append({'type': 'pointerUp', 'button': code})
-        b._post('/actions', {'actions': [{'type': 'pointer', 'id': 'mouse',
-                                          'parameters': {'pointerType': 'mouse'}, 'actions': acts}]})
-    b.sleep(1.2)
-
-
-def wheel(b, x, y, dy, rest=0.5):
-    if browser == 'chromium':
-        b.send('Input.dispatchMouseEvent', {'type': 'mouseMoved', 'x': x, 'y': y})
-        b.send('Input.dispatchMouseEvent', {'type': 'mouseWheel', 'x': x, 'y': y, 'deltaX': 0, 'deltaY': dy})
-    else:
-        b._post('/actions', {'actions': [{'type': 'wheel', 'id': 'wheel', 'actions': [
-            {'type': 'scroll', 'x': int(x), 'y': int(y), 'deltaX': 0, 'deltaY': int(dy),
-             'duration': 0, 'origin': 'viewport'}]}]})
-    b.sleep(rest)
-
-
-def hold(b, x, y, secs):
-    if browser == 'chromium':
-        press(b, x, y)
-        b.sleep(secs)
-        release(b, x, y)
-    else:
-        b._post('/actions', {'actions': [{'type': 'pointer', 'id': 'mouse', 'parameters': {'pointerType': 'mouse'}, 'actions': [
-            {'type': 'pointerMove', 'duration': 0, 'origin': 'viewport', 'x': int(x), 'y': int(y)},
-            {'type': 'pointerDown', 'button': 0}, {'type': 'pause', 'duration': int(secs * 1000)},
-            {'type': 'pointerUp', 'button': 0}]}]})
-    b.sleep(0.6)
 
 
 # ------------------------------------------------------------------------------------- the cases
@@ -470,31 +321,6 @@ def second_finger(b, d):
     b.page(f"(() => {{ const t = {touch}; t('pointerdown', {graph}, {x}, {y}, 5, true); t('pointerup', {graph}, {x}, {y}, 5, true); return 1; }})()")
     check(f'{name}: one finger alone still adds one', poll(lambda: b.page(f'{POINTS}.length') == n + 1) is True,
           b.page(f'{POINTS}.length'))
-
-
-def full_table(b, d):
-    """With sixteen points a tap on empty ground adds nothing and says how many the EQ holds at most."""
-    name = 'a_tap_on_a_full_table_says_so'
-    load(b, d)
-    flip(b, 'computer')
-    seed(b, 16)
-    s = state(b)
-    px, py, pw, ph = s['plot']
-    spot = None
-    for fx in (0.05, 0.12, 0.3, 0.45, 0.62, 0.78, 0.9, 0.97):
-        for fy in (0.06, 0.94, 0.12, 0.88, 0.25, 0.75):
-            x, y = px + fx * pw, py + fy * ph
-            if all(math.hypot(x - mx, y - my) > 20 for mx, my in s['marks'].values()):
-                spot = (x, y)
-                break
-        if spot:
-            break
-    most = b.page(f'{COMPUTER}.eq.max')
-    forget(b)
-    b.click(*spot)
-    said = poll(lambda: b.page("[...document.querySelectorAll('#toasts .toast')].map((t) => t.dataset.text)") or None)
-    check(f'{name}: a tap says the most the daemon holds', said == [f'{most} is the most'] and most is not None, [said, most])
-    check(f'{name}: and writes nothing', posts(b, 'api/v1/host/eq/points') == [], posts(b))
 
 
 def sorted_points(b, d):
@@ -1325,7 +1151,7 @@ one('the_pill_flips_volume_and_tone_together', pill)
 one('minus_plus_mute_set_the_computer_volume', volume)
 one('a_point_drag_posts_live_and_done_at_release', drag)
 one('a_tap_adds_a_point_and_x_removes_it', add_remove)
-one('a_tap_on_a_full_table_says_so', full_table)
+one('a_tap_on_a_full_table_says_so', functools.partial(a_full_table, load=load, flip=flip, state=state))
 one('a_second_finger_off_the_graph_makes_the_tap_no_tap', second_finger)
 one('the_mode_the_type_a_typed_value_and_the_presets_write', controls)
 one('the_points_are_listed_by_frequency_and_the_selection_follows', sorted_points)
@@ -1351,5 +1177,4 @@ if browser == 'chromium' and (not ONLY or 'touch' in ONLY):
 if browser == 'chromium' and not ONLY:
     pictures()
 still_run()
-print(f'computer_ember.py {browser}: {passed} passed, {len(fails)} failed in {time.time() - t0:.0f} s')
-sys.exit(1 if fails else 0)
+done(f'computer_ember.py {browser}')

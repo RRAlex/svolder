@@ -30,7 +30,7 @@ surprises over the pure scene, which `frame(seed, t)` and the stills never see. 
   of a visualizer, so it keeps no limit on flashes (the other themes keep the house rule; this theme
   is the exception). Every peak, every drop's entry, every eruption, hero pulse and accent the music
   calls for flashes at the music's rate, up to 200 bpm and beyond. What stays is the Motion level:
-  Calm has no flashes and gentle motion, Still is still, and `prefers-reduced-motion` starts on Calm.
+  Calm has no flashes and gentle motion, Still is still, and Full is where a page starts, whatever `prefers-reduced-motion` says: the menu's Motion decides.
   Accents are never drawn in Calm or while muted. Spacings that remain are for the look: one accent kind
   does not restart within 0.1 s of itself (its 0.09 s rise must read; different kinds play together, a
   hat's barcode beside a peak's mosh), two peaks are at least 0.8 of a beat apart (0.4 s at most, so a
@@ -50,7 +50,7 @@ surprises over the pure scene, which `frame(seed, t)` and the stills never see. 
 The VJ is one preallocated state `V` (`vj/state.js`) that the feed's VJ (`vj/conductor.js`) writes
 once a step, right after the director, and that the layers, the camera and the post chain read. No `V`
 is a neutral `V`: a still, a frame of a seed and `?vg-debug=vj:off` all draw as the scene did before
-the VJ. `V.level` is the Motion level (1 Full, 0.5 Calm, 0 Still or reduced motion): Calm softens,
+the VJ. `V.level` is the Motion level (1 Full, 0.5 Calm, 0 Still): Calm softens,
 Still stops every moment, hit, warp and drift. Void Garden keeps no flash limit.
 
 - **Names** (`vj/state.js`, frozen, imports nothing): the parts `build`, `drop`, `groove`, `break`,
@@ -140,7 +140,7 @@ director's `jump(index, cover)` is its one hand on the world (see "The seams" fo
   with none prepared a drop changes no world. A track change's fade and a user's pick prepare nothing; `vj-prepare` with
   `kind` null lets a world go (a new track sends it). Peaks and strong kicks in a build or a drop push `vj-accent` (amp = the onset).
   A track's `vj-title` (`titleChance`, 0.3 of the tracks, one draw from the seed; once, on the first downbeat in a
-  break or groove 30 s in) never fires at Still or reduced motion: the layer refuses it there too. Every cadence has a seeded spread
+  break or groove 30 s in) never fires at Still: the layer refuses it there too. Every cadence has a seeded spread
   and a music term; the draws happen on downbeats and events only, so the timeline is the same at 30, 60 and
   144 steps a second.
 - **The budget**: tokens cap 3, refill `0.5 + 2.5 x density` a minute (density = energy, flux and the hits'
@@ -159,8 +159,8 @@ director's `jump(index, cover)` is its one hand on the world (see "The seams" fo
   no drift); a rare special its roll allows is the pick, else the memory's. A world change takes, of the track's
   next 4 worlds, the one whose `kindsOf(seed)` (land, archetype, sky, flora, water) has the most kinds unseen in
   the hour; a new track, while its fade is out, the freshest of its first 4. `kindsOf` names what the world seed decides: the land, the archetype, the sky mood it starts in, the flora and the water; the palette is the track's pair and is left out. A forced word skips the budget's `afford`, so debugging can show a shed effect.
-- **Levels**: Calm halves strengths, stretches durations x1.5 and never picks the jerky kinds; Still and
-  reduced motion fire no moment, hit, warp, drift or accent, only parts and swaps. Nothing is spent while the
+- **Levels**: Calm halves strengths, stretches durations x1.5 and never picks the jerky kinds; Still
+  fires no moment, hit, warp, drift or accent, only parts and swaps. Nothing is spent while the
   music is silent (loudness under 0.08), paused or muted. A step gap over 1 s (`sdt`, or the input's `gapS`: the
   page clock since the last step, which the scene passes only when the page was away (hidden, paused) since the
   last draw or the gap is over 5 s, else 0, so a slow frame is no gap; the time a draw spent rebuilding the layers for a world change is left out of the next step, so the scene's own rebuild is no gap either) ends every effect at once, drops a held picture and performs a world change a
@@ -226,8 +226,8 @@ cost is under Costs below.
 | `blackout` (moment, the fog of war) | a bar of a dim, blurred, desaturated copy of the scene opened by the music's spots (web-voidgarden-atmospheres.md); back on the downbeat | 4 beats | x0.5 |
 
 `HIT_SPEC` holds the lengths in beats and the Calm gate (1 shown, 0 not); `hitEnvelope(kind, age, dur, level)` is the
-strength 0 to 1 (0 at the start and at `dur`, except the blackout, which holds; `V.hit.k` scales it). Still and
-reduced motion (`level` 0) draw nothing and hold nothing (no fog: the plain scene); Calm never shows the jerky ones (`strobe`, `tear`,
+strength 0 to 1 (0 at the start and at `dur`, except the blackout, which holds; `V.hit.k` scales it). Still
+(`level` 0) draws nothing and holds nothing (no fog: the plain scene); Calm never shows the jerky ones (`strobe`, `tear`,
 `freeze`), and the soft kinds are halved once, by `k` (the conductor writes 0.5 there; the envelope does not halve).
 
 The freeze burst is a shake, never a hung GPU: `freezePattern(seed, beatS, out)` makes 3 to 6 holds over about
@@ -258,7 +258,7 @@ half is the conductor's) times a life that is 0 at both ends, so a look starts a
 four heavy kinds (`HEAVY`: shatter, planet, screens, wire) and the three warps (streaks, portal, fold) obey the
 budget's `vjfx`, read once when the moment or the warp starts (`latchOf`): one that began with it on runs to its end,
 one that began without it draws nothing and takes no picture. No picture is held while a drift runs (`V.drift.on`; the
-drift owns the pair). `V.level` 0 (Still, reduced motion) draws none. `looksOf(V, vjfx, out)` is the pure half the stage
+drift owns the pair). `V.level` 0 (Still) draws none. `looksOf(V, vjfx, out)` is the pure half the stage
 reads.
 
 - **Shatter**: the frame as it was at the start (`held.capture()` once, in the stage's `render`) is cracked, then
@@ -377,7 +377,7 @@ The letters stand close (`MARKS.title`: the land letters 72 units ahead, up to 8
 across; the river lights 84), so they read large in the frame, and sit in the scene: the hues are the palette's (never
 white), the alpha is a little under 0.6, the letters on the land have a soft glowing edge, and the marks layer lights
 them with the sky's light and draws them through its fog (`look.z` of the glyph, 1 for the title only).
-Every piece has a world anchor ahead of the camera; Still, reduced motion and the budget's effects rung show none.
+Every piece has a world anchor ahead of the camera; Still and the budget's effects rung show none.
 `?vg-debug=title` asks for it.
 
 ## Beacons: range and kinds

@@ -13,22 +13,10 @@ import sys
 import common
 import parts
 from smoke_probe import PROBE
+import tally
+from parts import check
 
 browser = sys.argv[1] if len(sys.argv) > 1 else 'chromium'
-fails = []
-passed = 0
-
-
-def check(name, cond, detail='', timing=False):
-    global passed
-    if not parts.counts(timing):
-        return
-    if cond:
-        passed += 1
-        print('ok  ', name)
-    else:
-        fails.append(name)
-        print('FAIL', name, detail)
 
 
 def make(**kw):
@@ -93,8 +81,8 @@ def pace(b, secs=2.0):
 
 
 def summary():
-    print(f'effects_cycle {browser}{parts.part_tag()}: {passed} passed, {len(fails)} failed')
-    return 1 if fails else 0
+    print(f'effects_cycle {browser}{parts.part_tag()}: {tally.passed} passed, {len(tally.fails)} failed')
+    return 1 if tally.fails else 0
 
 
 def run():

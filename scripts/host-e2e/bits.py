@@ -66,6 +66,10 @@ import time
 import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)  # python -I leaves the script's directory out
+import instance  # noqa: E402
+from instance import STATE, Fail, cleanup, dump, node, say, spawn, stop, tool, wait_until  # noqa: E402
+
 LAUNCHER = os.path.join(HERE, 'private-pipewire.sh')
 RATE = 48000
 SECONDS = 2
@@ -76,16 +80,7 @@ SINK_BYTES = {'S16LE': 2, 'S24LE': 3, 'S32LE': 4}
 # pw-cat's stream formats: 16-bit samples, or 24-bit content in the top bits of 32 (as players send it).
 STREAM_FMT = {16: 's16', 24: 's32'}
 
-STATE = {'children': [], 'failed': []}
 FLIP = os.environ.get('HOST_E2E_BITS_FLIP') == '1'
-
-
-class Fail(Exception):
-    pass
-
-
-def say(line):
-    print(line, flush=True)
 
 
 def check(ok, what):
@@ -97,8 +92,7 @@ def check(ok, what):
 
 
 def refuse(why):
-    print('host-e2e-bits: refusing to run: ' + why, file=sys.stderr)
-    sys.exit(2)
+    instance.refuse('host-e2e-bits', why)
 
 
 # ---- the comparison (pure: the selftest runs it on made-up data) -----------------------------
@@ -243,79 +237,6 @@ def selftest():
     selftest_judge()
     selftest_capture()
     say('host-e2e-bits: selftest ok')
-
-
-# ---- the private instance --------------------------------------------------------------------
-
-def private_env():
-    run = os.environ.get('SVPW_RUN', '')
-    want = {
-        'XDG_RUNTIME_DIR': run, 'PIPEWIRE_RUNTIME_DIR': run, 'PIPEWIRE_REMOTE': 'svolder-e2e-0',
-        'XDG_CONFIG_HOME': run + '/config', 'XDG_STATE_HOME': run + '/state',
-        'XDG_DATA_HOME': run + '/data', 'XDG_CACHE_HOME': run + '/cache',
-        'DBUS_SESSION_BUS_ADDRESS': 'unix:path=' + run + '/no-bus',
-    }
-    if not (run.startswith('/tmp/svolder/pw.') and len(run) == len('/tmp/svolder/pw.XXXXXX')):
-        refuse('SVPW_RUN is not a private-pipewire.sh run directory (run through make host-e2e-bits)')
-    for k, v in want.items():
-        if os.environ.get(k) != v:
-            refuse('%s is not the private instance\'s (%r)' % (k, os.environ.get(k)))
-    return run
-
-
-def spawn(*argv, log=None):
-    out = open(log, 'w') if log else subprocess.DEVNULL
-    p = subprocess.Popen(list(argv), stdout=out, stderr=subprocess.STDOUT if log else subprocess.DEVNULL,
-                         stdin=subprocess.DEVNULL, start_new_session=True)
-    STATE['children'].append(p)
-    return p
-
-
-def stop(p, wait=5):
-    """End a process this run started, by its pid (it leads its own session, so its group is ours)."""
-    if p.poll() is None:
-        try:
-            os.killpg(p.pid, signal.SIGTERM)
-        except OSError:
-            pass
-        try:
-            p.wait(wait)
-        except subprocess.TimeoutExpired:
-            try:
-                os.killpg(p.pid, signal.SIGKILL)
-            except OSError:
-                pass
-            p.wait(3)
-
-
-def cleanup():
-    for p in STATE['children']:
-        stop(p)
-
-
-def tool(*argv, timeout=15):
-    return subprocess.run(list(argv), capture_output=True, text=True, timeout=timeout)
-
-
-def dump():
-    return json.loads(tool('pw-dump').stdout)
-
-
-def node(name, d=None):
-    for o in d if d is not None else dump():
-        if o['type'].endswith('Node') and (o.get('info') or {}).get('props', {}).get('node.name') == name:
-            return o
-    return None
-
-
-def wait_until(what, fn, deadline=15.0, every=0.1):
-    t0 = time.monotonic()
-    while time.monotonic() - t0 < deadline:
-        v = fn()
-        if v:
-            return v
-        time.sleep(every)
-    raise Fail('timed out waiting for ' + what)
 
 
 class Reader(threading.Thread):
@@ -894,7 +815,7 @@ def control_ok(c, res):
 
 
 def main():
-    run = private_env()
+    run = instance.private_env('host-e2e-bits')
     if not os.access(SVOLDER, os.X_OK):
         refuse('no %s (make host-e2e-bits builds it)' % SVOLDER)
     proof = tool('bash', LAUNCHER, 'proof')

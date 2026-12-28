@@ -15,7 +15,7 @@ use svolder_profiles::tone::preset::{self, On, Preset};
 use svolder_profiles::{EqParam, EqSpec, Profile, ProfileError};
 use svolder_proto::{FunctionId, Message};
 
-use crate::discovery::{Device, DiscoveryEntry, entity_envelope, round3, table_bounds};
+use crate::discovery::{Device, DiscoveryEntry, round3, table_bounds, value_envelope};
 use crate::{json_number, topics};
 
 /// The key the preset select is exposed under.
@@ -136,44 +136,33 @@ pub(crate) fn entries(
                 (false, _) => "sensor",
             };
             let topic = topics::discovery_config(discovery_prefix, component, device.unit_id, &key);
-            let mut payload = entity_envelope(base_topic, profile, device, &label, &key);
-            payload.insert(
-                "state_topic".into(),
-                topics::state(base_topic, device.unit_id).into(),
-            );
-            payload.insert(
-                "value_template".into(),
-                format!("{{{{ value_json.{key} }}}}").into(),
+            let value_topic = topics::state(base_topic, device.unit_id);
+            let mut payload = value_envelope(
+                base_topic,
+                profile,
+                device,
+                &label,
+                &key,
+                value_topic,
+                commands,
             );
             if commands {
-                payload.insert(
-                    "command_topic".into(),
-                    topics::command(base_topic, device.unit_id, &key).into(),
-                );
-                match target {
-                    Target::Preset => {
-                        let options = preset_options(presets).into_iter().map(Json::from);
-                        payload.insert("options".into(), Json::Array(options.collect()));
-                    }
-                    _ => {
-                        if let Some((min, max, step)) = bounds {
-                            payload.insert("min".into(), json_number(min));
-                            payload.insert("max".into(), json_number(max));
-                            payload.insert("step".into(), json_number(step));
-                        }
-                        if let Some(mode) = mode {
-                            payload.insert("mode".into(), mode.into());
-                        }
-                    }
+                if target == Target::Preset {
+                    payload["options"] = preset_options(presets).into();
+                }
+                if let Some((min, max, step)) = bounds {
+                    payload["min"] = json_number(min);
+                    payload["max"] = json_number(max);
+                    payload["step"] = json_number(step);
+                }
+                if let Some(mode) = mode {
+                    payload["mode"] = mode.into();
                 }
             }
             if let Some(unit) = unit {
-                payload.insert("unit_of_measurement".into(), unit.into());
+                payload["unit_of_measurement"] = unit.into();
             }
-            DiscoveryEntry {
-                topic,
-                payload: Json::Object(payload),
-            }
+            DiscoveryEntry { topic, payload }
         })
         .collect()
 }

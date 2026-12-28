@@ -8,6 +8,7 @@
 // words and the core says why nothing happens.
 
 import { askQuestion, closeAsk } from './ask.js';
+import { createControlHands } from '../../core/control-hands.js';
 import { AMP } from './words.js';
 
 /** Wire the amp's area in `root` until `signal` aborts; `keep` is the count of holds on the open
@@ -26,6 +27,10 @@ export function wireAmp({
     return device ? { hop, device, url: hop.url } : null;
   }
 
+  const hands = createControlHands({
+    core, act, keep, signal, device: () => current()?.device, target: () => current()?.url,
+  });
+
   // Another device is shown, or another hop chosen, or the amp left: the question closes.
   const away = () => {
     closeAsk();
@@ -41,12 +46,7 @@ export function wireAmp({
     if (!amp) return;
     const what = el.dataset.act;
     if (what === 'power' || what === 'power-toggle') {
-      const p = amp.device.power;
-      const target = what === 'power' ? p : (p?.toggles ?? []).find((t) => t.key === el.dataset.key);
-      if (target?.json) {
-        act.act(`control:${target.key}`, target.on !== true,
-          (a) => a.setControl(target.key, JSON.parse(target.json), { device: amp.url })).catch(() => {});
-      }
+      hands.press(el);
     } else if (what === 'amp-identify') {
       core.actions.identify({ device: amp.url });
     } else if (what === 'amp-unlink') {

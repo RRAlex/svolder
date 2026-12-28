@@ -19,20 +19,15 @@ use super::device::opened_for_a_cue;
 /// Exit 0 for a request sent and for one that went out within the last two seconds; a device
 /// that is not connected earns the usual exit 3, with the wait until the daemon tries it again
 /// where a daemon is asked. A direct session is closed before returning, on every path.
-pub async fn run(g: &Globals<'_>) -> ExitCode {
+pub async fn run(g: &Globals<'_>) -> Result<ExitCode, Failure> {
     let mut backend = match opened_for_a_cue(g).await {
         Ok(backend) => backend,
-        Err(failure) => return away(g, failure).await.report(),
+        Err(failure) => return Err(away(g, failure).await),
     };
     let outcome = identify_on(&mut backend).await;
     backend.close().await;
-    match outcome {
-        Ok(line) => {
-            println!("{line}");
-            ExitCode::SUCCESS
-        }
-        Err(failure) => failure.report(),
-    }
+    println!("{}", outcome?);
+    Ok(ExitCode::SUCCESS)
 }
 
 /// The failure of an open that found the device away. A daemon that has never found the device

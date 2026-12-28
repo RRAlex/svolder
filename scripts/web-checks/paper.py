@@ -65,25 +65,11 @@ import sys
 import time
 
 import common
+from tally import BOOT, check, done, poller
 
 browser = sys.argv[1] if len(sys.argv) > 1 else 'chromium'
-fails = []
-passed = 0
-t0 = time.time()
 
 
-def check(name, cond, detail=''):
-    global passed
-    if cond:
-        passed += 1
-        print('ok  ', name)
-    else:
-        fails.append(name)
-        print('FAIL', name, detail)
-
-
-BOOT = """import(new URL('assets/core/boot.js', document.baseURI)).then(async (m) => {
-  await m.mounted; window.__core = m.core; return m.core.theme.id; })"""
 # every change of `data-scheme` on any element, from before the page's own scripts run: the value
 # it had and the value it has
 WATCH = ("window.__schemes = []; new MutationObserver((records) => { for (const r of records) {"
@@ -121,13 +107,7 @@ def expect_error(b, fragment):
     return False
 
 
-def poll(read, secs=5.0):
-    got = read()
-    end = time.time() + secs
-    while not got and time.time() < end:
-        time.sleep(0.1)
-        got = read()
-    return got
+poll = poller(5.0)
 
 
 def load(b, d, query='?theme=paper'):
@@ -345,7 +325,7 @@ def the_menu(b, d):
 
 
 def dark_first(b, d):
-    """Review Focus 1: dark paper chosen, then a switch to Ember and back, then a reload: the
+    """Dark paper chosen, then a switch to Ember and back, then a reload: the
     first byte is dark and `data-scheme` never becomes light."""
     forget(b, d)
     load(b, d)
@@ -2353,5 +2333,4 @@ if browser == 'chromium':
     the_list_hold()
     drag_across_a_switch()
     graph_drag_across_a_switch()
-print(f'paper.py {browser}: {passed} passed, {len(fails)} failed in {time.time() - t0:.0f} s')
-sys.exit(1 if fails else 0)
+done(f'paper.py {browser}')

@@ -48,7 +48,7 @@ use crossterm::event::{
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
-use ratatui::layout::Rect;
+use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use serde_json::{Value, json};
 use svolder_ipc::{ColorDepth, DeviceConfig, TuiConfig, ValueObject};
@@ -59,7 +59,7 @@ use crate::tui::app::{App, Intent, Screen};
 use crate::tui::decoration::effects::Effects;
 use crate::tui::decoration::mascot::{Code, View};
 use crate::tui::mouse::HitMap;
-use crate::tui::render;
+use crate::tui::render::{self, FrameAreas};
 use crate::tui::terminal::{Claim, Guard};
 use crate::tui::theme::{Role, Theme};
 use crate::tui::widgets::surfaces::fade;
@@ -68,15 +68,18 @@ use crate::wizard::fake::{FakeEffects, seen_product};
 /// Every cell of `buffer`, one string per row.
 pub(crate) fn text(buffer: &Buffer) -> Vec<String> {
     (0..buffer.area.height)
-        .map(|y| {
-            (0..buffer.area.width)
-                .map(|x| {
-                    buffer
-                        .cell((x, y))
-                        .expect("a cell inside the buffer")
-                        .symbol()
-                })
-                .collect()
+        .map(|y| row_text(buffer, y))
+        .collect()
+}
+
+/// Every cell of row `y` of `buffer`.
+pub(crate) fn row_text(buffer: &Buffer, y: u16) -> String {
+    (0..buffer.area.width)
+        .map(|x| {
+            buffer
+                .cell((x, y))
+                .expect("a cell inside the buffer")
+                .symbol()
         })
         .collect()
 }
@@ -122,6 +125,7 @@ pub(crate) fn vo(id: &str, key: Option<&str>, raw: Value, display: &str) -> Valu
     ValueObject {
         heard_at_ms: None,
         kept: false,
+        on_way: None,
         id: id.into(),
         key: key.map(str::to_string),
         label: key.unwrap_or("?").to_string(),
@@ -138,6 +142,7 @@ pub(crate) fn plain_vo(id: &str, raw: i64) -> ValueObject {
     ValueObject {
         heard_at_ms: None,
         kept: false,
+        on_way: None,
         id: id.into(),
         key: None,
         label: "?".into(),
@@ -285,32 +290,17 @@ pub(crate) fn meter_reading(id: &str, raw: i64) -> ValueObject {
 /// show: no DAC profile has one.
 pub(crate) fn with_overcurrent(mut profile: Profile) -> Profile {
     profile.controls.push(svolder_profiles::Control {
-        id: "230.1".parse().expect("a function id"),
-        key: "fault_overcurrent".into(),
-        label: "Over-current".into(),
-        kind: svolder_profiles::ControlKind::Fault,
-        value_type: svolder_proto::ValueType::Bool,
-        values: Vec::new(),
-        range: None,
-        center: None,
-        unit: None,
-        convert: None,
-        channel: None,
-        floor: None,
-        tick: None,
-        log_scale: None,
         advice: Some(
             "Power-cycle the device. Check for shorts in speakers or headphones if it continues."
                 .into(),
         ),
-        only_while: None,
-        auto_off: false,
-        output_gain: false,
-        mutes_output: false,
-        powers_output: false,
-        asks_on_change: false,
-        key_reading: false,
-        reads: Vec::new(),
+        ..svolder_profiles::Control::new(
+            "230.1".parse().expect("a function id"),
+            "fault_overcurrent",
+            "Over-current",
+            svolder_profiles::ControlKind::Fault,
+            svolder_proto::ValueType::Bool,
+        )
     });
     profile
 }
@@ -343,18 +333,50 @@ pub(in crate::tui) fn fg(buffer: &Buffer, x: u16, y: u16) -> Color {
     buffer.cell((x, y)).expect("a cell inside the buffer").fg
 }
 
+/// One frame as a case reads it back.
+pub(crate) struct Drawn {
+    /// The cells it painted.
+    pub buffer: Buffer,
+    /// What a click on each of them asks for.
+    pub hits: HitMap,
+    /// Where it says it put its pieces.
+    pub areas: FrameAreas,
+    /// Where it left the terminal's own cursor.
+    pub cursor: Position,
+}
+
+/// One frame of `app` in a terminal of `size` (its width and height), drawn with `theme`.
+pub(crate) fn drawn_in(app: &App, size: (u16, u16), theme: &Theme) -> Drawn {
+    let mut terminal =
+        Terminal::new(TestBackend::new(size.0, size.1)).expect("a test terminal opens");
+    let mut hits = HitMap::default();
+    let mut areas = FrameAreas::default();
+    terminal
+        .draw(|f| areas = render::draw(f, app, theme, &mut hits))
+        .expect("the frame draws");
+    Drawn {
+        buffer: terminal.backend().buffer().clone(),
+        hits,
+        areas,
+        cursor: terminal.get_cursor_position().expect("the cursor"),
+    }
+}
+
+/// The rows of `area` as text: a box's own, border to border.
+pub(crate) fn boxed_rows(buffer: &Buffer, area: Rect) -> Vec<String> {
+    (area.top()..area.bottom())
+        .map(|y| {
+            (area.left()..area.right())
+                .filter_map(|x| buffer.cell((x, y)).map(|cell| cell.symbol()))
+                .collect()
+        })
+        .collect()
+}
+
 /// One frame of `app` in a terminal `width` by `height`, drawn with `theme` rather than the
 /// default 16-colour one, for the cases that check what a colour depth or accent draws.
 pub(crate) fn frame_with_theme(app: &App, width: u16, height: u16, theme: &Theme) -> Buffer {
-    let mut terminal =
-        Terminal::new(TestBackend::new(width, height)).expect("a test terminal opens");
-    let mut hits = HitMap::default();
-    terminal
-        .draw(|f| {
-            render::draw(f, app, theme, &mut hits);
-        })
-        .expect("the frame draws");
-    terminal.backend().buffer().clone()
+    drawn_in(app, (width, height), theme).buffer
 }
 
 /// One frame of `app` in a terminal `width` by `height`, drawn with the default 16-colour
@@ -466,6 +488,7 @@ pub(super) fn raw_reading(id: &str, raw: i64) -> ValueObject {
     ValueObject {
         heard_at_ms: None,
         kept: false,
+        on_way: None,
         id: id.into(),
         key: None,
         label: "?".into(),
@@ -676,15 +699,8 @@ pub(super) fn click(x: u16, y: u16) -> MouseEvent {
 /// One frame of `app` in a terminal `width` by `height`: the cells it drew and the hit
 /// map it filled.
 pub(super) fn drawn(app: &App, width: u16, height: u16) -> (Buffer, HitMap) {
-    let mut terminal =
-        Terminal::new(TestBackend::new(width, height)).expect("a test terminal opens");
-    let mut hits = HitMap::default();
-    terminal
-        .draw(|frame| {
-            render::draw(frame, app, &Theme::new(false), &mut hits);
-        })
-        .expect("the frame draws");
-    (terminal.backend().buffer().clone(), hits)
+    let shown = drawn_in(app, (width, height), &Theme::new(false));
+    (shown.buffer, shown.hits)
 }
 
 /// Run the animations `app`'s own settings ask for, the way the event loop does on a

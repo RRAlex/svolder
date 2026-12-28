@@ -4,6 +4,8 @@
 // the axis hold, the gain's zone at 0 dB, the snap to the nearest step past the plot's edges, the
 // right drag's and the pinch's Q, the wheel's steps, one write in flight per parameter with the
 // newest waiting, the release, Esc, a lost stream, a refusal, the mode toast and the label's place.
+// Also: a coordinate map of the drawing's own writes the same steps, and a hold of 0 turns off the
+// sticky 0 dB.
 // The writes are fakes that answer when the test says, so the order in flight is the test's.
 // Run: node tone-drag.mjs
 import assert from 'node:assert/strict';

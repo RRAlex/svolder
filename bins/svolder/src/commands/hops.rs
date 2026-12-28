@@ -24,8 +24,12 @@ use crate::reach::guarded;
 use crate::recovery::Kind;
 
 /// Carry out one of the `hops` sub-commands; a bare `hops` lists.
-pub(crate) async fn run(g: &Globals<'_>, json: bool, command: Option<HopsCommand>) -> ExitCode {
-    let outcome = match command {
+pub(crate) async fn run(
+    g: &Globals<'_>,
+    json: bool,
+    command: Option<HopsCommand>,
+) -> Result<ExitCode, Failure> {
+    match command {
         None => list(json),
         Some(HopsCommand::List { json }) => list(json),
         Some(HopsCommand::Add {
@@ -61,11 +65,8 @@ pub(crate) async fn run(g: &Globals<'_>, json: bool, command: Option<HopsCommand
         }
         Some(HopsCommand::Remove { id }) => remove(g, &id).await,
         Some(HopsCommand::Move { id, position }) => move_to(g, &id, position).await,
-    };
-    match outcome {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(failure) => failure.report(),
-    }
+    }?;
+    Ok(ExitCode::SUCCESS)
 }
 
 /// What `edit` was asked to change; every field left `None` stays as it is, and a note of

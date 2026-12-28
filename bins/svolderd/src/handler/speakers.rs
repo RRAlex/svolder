@@ -2,29 +2,23 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Virtual speakers' sets in the daemon: the one service that reaches the sets' sources, keeps the
-//! converted sets, and owns the jobs that fetch and import them.
+//! converted sets, and owns the jobs that fetch and import them (docs/design/virtual-speakers.md).
 //!
-//! Placement rule: as AutoEq's. [`Daemon`] holds the service in one field and routes
-//! `Request::Speakers` to it in one line of `handle_from` and one of `stream`; the web and MCP
-//! reach the family through `Fleet::request` and `Fleet::stream` only. A front end tells whether
-//! a daemon has the ops by the feature `speakers`.
-//!
-//! The service owns the speakers job slot ([`Slots::One`]: a fetch or an import at a time), the
-//! shared state of the ops ([`core`]: one store, one client, the write gate), serves the stream
-//! that follows its jobs, and is stopped first when the daemon stops. `catalogue` and `forget`
-//! are plain requests; `fetch` and `import` are jobs: the request answers with the job's id, a
-//! download's progress rides in the job's progress events and the saved set in its `done`.
+//! [`Daemon`] holds the service in one field and routes `Request::Speakers` to it; the web and MCP
+//! reach it through `Fleet::request` and `Fleet::stream`. `catalogue` and `forget` are plain
+//! requests; `fetch` and `import` are jobs, one at a time ([`Slots::One`]): the request answers
+//! with the job's id and the saved set rides in the job's `done`. A front end tells whether a
+//! daemon has the ops by the feature `speakers`.
 //!
 //! The store and the sets' base address are the ones the daemon is given
-//! ([`Daemon::with_speakers`]): main reads the environment variable and the state directory once,
-//! and a test hands in a temporary directory and a loopback server. A daemon given none answers
-//! every op with `internal`, so a test daemon never touches the person's sets.
+//! ([`Daemon::with_speakers`]). A daemon given none answers every op with `internal`, so a test
+//! daemon never touches the person's sets.
 //!
-//! The store is one `Arc` in the daemon: the service holds it, and the host service hands the
-//! same one to every real computer's EQ controller, which pins the sets its chain holds in it
-//! (two stores over one directory would each have a pin of their own, and a forget through one
-//! would remove a WAV that plays through the other). [`Daemon::link_speakers_to_host`] links the
-//! service to the computer that runs: the chosen set, and the call that says the sets changed.
+//! The store is one `Arc` in the daemon: [`Daemon::with_speakers`] gives it to the host service
+//! too, which hands it to every real computer's EQ controller, and that pins the sets its chain
+//! holds in it. Two stores over one directory would each have a pin of their own, and a forget
+//! through one would remove a WAV that plays through the other.
+//! [`Daemon::link_speakers_to_host`] links the chosen set and the call that says the sets changed.
 //!
 //! - `core`: the store, the client, the gate, and the blocking work of each op.
 
@@ -35,7 +29,6 @@ pub(crate) use self::core::room_of;
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
 
 use futures::StreamExt;
 use futures::stream::BoxStream;
@@ -47,7 +40,7 @@ use tokio::sync::mpsc;
 
 use self::core::{Core, Failure};
 use super::Daemon;
-use super::jobs::{JobCtx, JobError, Jobs, Slots};
+use super::jobs::{JobCtx, JobError, Jobs, Slots, result_json};
 use crate::writer::Origin;
 
 /// Pin in `store` the set a computer EQ chain left running holds, as `state` (the computer
@@ -75,7 +68,7 @@ fn import_dir_of(store: &Store) -> PathBuf {
 
 /// The speakers' jobs and the state their ops share.
 pub(super) struct SpeakersService {
-    jobs: Jobs,
+    pub(super) jobs: Jobs,
     core: Option<Arc<Core>>,
 }
 
@@ -104,12 +97,6 @@ impl SpeakersService {
         }
     }
 
-    /// Cancel the speakers jobs and wait for them no longer than `bound`; how many were given up
-    /// on.
-    pub(super) async fn shutdown(&self, bound: Duration) -> usize {
-        self.jobs.stop_all(bound).await
-    }
-
     /// The one store of converted sets, which the controller of the computer EQ shares (it pins
     /// the sets its chain holds and checks one before every apply).
     pub(super) fn store(&self) -> Option<&Arc<Store>> {
@@ -127,12 +114,6 @@ impl SpeakersService {
             Some(id) if core.store.check(&id).is_err() => answered.with_reason(Reason::Missing),
             _ => answered,
         }
-    }
-
-    /// The speakers' jobs, for the tests that start one.
-    #[cfg(test)]
-    pub(super) fn jobs(&self) -> &Jobs {
-        &self.jobs
     }
 
     #[allow(
@@ -355,13 +336,11 @@ fn stopped_unexpectedly() -> Failure {
 fn result_of(
     done: Result<Result<svolder_ipc::SpeakersSaved, Failure>, tokio::task::JoinError>,
 ) -> Result<serde_json::Value, JobError> {
-    let saved = match done {
-        Ok(Ok(saved)) => saved,
-        Ok(Err(failure)) => return Err(failure.job()),
-        Err(_) => return Err(stopped_unexpectedly().job()),
-    };
-    serde_json::to_value(saved)
-        .map_err(|error| JobError::failed(error.to_string(), Reason::Internal))
+    match done {
+        Ok(Ok(saved)) => result_json(saved),
+        Ok(Err(failure)) => Err(failure.job()),
+        Err(_) => Err(stopped_unexpectedly().job()),
+    }
 }
 
 #[cfg(test)]

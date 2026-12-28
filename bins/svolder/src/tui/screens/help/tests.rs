@@ -8,6 +8,7 @@ use crate::backend::DeviceRow;
 use crate::tui::test_support::{
     app_showing, frame, frame_with_theme as frame_with, profile_named, text,
 };
+use crate::tui::widgets::scroll::{MORE_DOWN, MORE_UP};
 
 use super::*;
 

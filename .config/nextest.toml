@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 the svolder authors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-# Read by `make test NEXTEST=1` only (CI and the 1.100 container run `cargo test`). nextest
+# Read by `make test NEXTEST=1` only (CI and the 1.101 container run `cargo test`). nextest
 # starts every test as its own process at once; svolder-host's lab and sweep tests each spawn
 # worker threads of their own, so uncapped they starve the real-time tests (the MQTT broker's
 # windows, the daemon's timeouts). The pool is 6 threads, and the heavy ones share a smaller one.

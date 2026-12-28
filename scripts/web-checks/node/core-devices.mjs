@@ -11,6 +11,7 @@
 // appears keeps the focus and what stands; *Show on the page* switches the shown device with no
 // entry pushed and the popup standing; the timed re-read; a reader has the popup read-only.
 // Run: node core-devices.mjs
+import { cases, n } from './tally.mjs';
 process.env.TZ = 'UTC';
 const { default: assert } = await import('node:assert/strict');
 const { readFileSync } = await import('node:fs');
@@ -22,15 +23,8 @@ const { DEVICES, POPUPS } = await import('../../../bins/svolderd/web/core/popups
 const draw = await import('../../../bins/svolderd/web/core/popups/devices/draw.js');
 const { OWNER, REREAD_MS } = await import('../../../bins/svolderd/web/core/popups/devices/wire.js');
 
-let n = 0;
 // WEB_CHECK_CASE=<part of a name> runs the cases whose name holds it (while working on one)
-const wanted = process.env.WEB_CHECK_CASE ?? '';
-const ok = async (name, fn) => {
-  if (!name.includes(wanted)) return;
-  await fn();
-  n++;
-  console.log('ok', name);
-};
+const { okLater: ok } = cases(process.env.WEB_CHECK_CASE);
 console.warn = () => {};
 
 const HOSTILE = '<img src=x onerror=alert(1)> "Q"';
@@ -747,7 +741,6 @@ await ok('a_reader_has_the_row_and_the_popup_by_the_router_and_by_the_address_re
   assert.deepEqual([listed.row.sees, listed.stays, POPUPS.indexOf(listed)], ['everyone', true, 0]);
   assert.equal(POPUPS.at(-1).name, 'help', 'Help stays the last row');
 });
-
 
 const WORDS = 'config: /home/u/config.toml changed since the last reload: svolder daemon reload (or SIGHUP)';
 

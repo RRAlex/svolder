@@ -61,10 +61,17 @@ pub(super) async fn run(
     // The notifier is stashed by the RX notify callback and used by the TX write callback.
     let notifier: Arc<tokio::sync::Mutex<Option<CharacteristicNotifier>>> =
         Arc::new(tokio::sync::Mutex::new(None));
-    let app = gatt_application(device.clone(), notifier.clone(), args.trace);
+    let written = Arc::new(tokio::sync::Notify::new());
+    let app = gatt_application(
+        device.clone(),
+        notifier.clone(),
+        written.clone(),
+        args.trace,
+    );
     let _app_handle = adapter.serve_gatt_application(app).await?;
 
     let signal_task = start_signal(args.signal, device.clone(), notifier.clone());
+    let walk_task = start_walk(device.clone(), notifier.clone(), written, args.trace);
     let controls_task = start_controls(device, notifier, args.trace);
 
     let stops = Stops::register()?;
@@ -104,6 +111,7 @@ pub(super) async fn run(
     if let Some(task) = signal_task {
         task.abort();
     }
+    walk_task.abort();
     controls_task.abort();
     // A device being switched off drops the links it holds. One bluetoothd serves both
     // sides of the e2e rig, so giving up this process's GATT application and advertisement
@@ -266,10 +274,12 @@ fn trace_stamp() -> String {
 }
 
 /// The GATT application: the Forkbeard service with its TX characteristic, which answers writes
-/// through `device`, and its RX characteristic, which stashes the subscriber in `notifier`.
+/// through `device` and says so on `written`, and its RX characteristic, which stashes the
+/// subscriber in `notifier`.
 fn gatt_application(
     device: Arc<Mutex<FakeDevice>>,
     notifier: Arc<tokio::sync::Mutex<Option<CharacteristicNotifier>>>,
+    written: Arc<tokio::sync::Notify>,
     trace: bool,
 ) -> Application {
     let notifier_for_notify = notifier.clone();
@@ -291,6 +301,7 @@ fn gatt_application(
                         method: CharacteristicWriteMethod::Fun(Box::new(move |value, req| {
                             let device = device_for_write.clone();
                             let notifier = notifier_for_write.clone();
+                            let written = written.clone();
                             async move {
                                 if trace {
                                     eprintln!(
@@ -305,6 +316,7 @@ fn gatt_application(
                                     let mut d = device.lock().expect("device mutex");
                                     d.handle(&value)
                                 };
+                                written.notify_one();
                                 let mut guard = notifier.lock().await;
                                 match guard.as_mut() {
                                     Some(n) => {
@@ -392,6 +404,43 @@ fn start_signal(
             }
         })
     })
+}
+
+/// Take the steps of a volume that walks (`--walk-ms`) as they come due and push the report of each
+/// on RX, for as long as the sim runs. A write, told by `written`, may send it on its way.
+fn start_walk(
+    device: Arc<Mutex<FakeDevice>>,
+    notifier: Arc<tokio::sync::Mutex<Option<CharacteristicNotifier>>>,
+    written: Arc<tokio::sync::Notify>,
+    trace: bool,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        loop {
+            let frame = next_step(&device, &written).await;
+            if trace {
+                eprintln!("{}svolder-sim: {}", trace_stamp(), describe_rx(&frame));
+            }
+            if let Some(n) = notifier.lock().await.as_mut() {
+                let _ = n.notify(frame).await;
+            }
+        }
+    })
+}
+
+/// The report of the next step the volume of `device` takes, once it has taken it.
+async fn next_step(device: &Mutex<FakeDevice>, written: &tokio::sync::Notify) -> Vec<u8> {
+    loop {
+        let due = device.lock().expect("device mutex").next_step();
+        let Some(due) = due else {
+            written.notified().await;
+            continue;
+        };
+        tokio::time::sleep_until(due.into()).await;
+        let now = tokio::time::Instant::now().into_std();
+        if let Some(frame) = device.lock().expect("device mutex").walk_on(now) {
+            return frame;
+        }
+    }
 }
 
 /// Start the stdin controls: each line is a change to a reading (`usb 1`, `spdif 0`,
@@ -642,6 +691,42 @@ mod tests {
         assert!(matches!(handle_line(&device, "usb 1"), Outcome::Push(_)));
         assert!(matches!(handle_line(&device, "usb 1"), Outcome::Said(s) if s == "usb 1 already"));
         assert!(matches!(handle_line(&device, "usb 0"), Outcome::Push(_)));
+    }
+
+    /// A volume that walks reports every step in its time, from the write that sends it on its way.
+    #[tokio::test]
+    async fn a_walk_reports_each_step() {
+        let volume = FunctionId::one(6);
+        let device = FakeDevice::from_profile(
+            svolder_profiles::Registry::builtin()
+                .expect("the built-in profiles")
+                .get("kara")
+                .expect("the Kara"),
+            "0102030405060708".parse().expect("a unit id"),
+            3,
+            Passphrase::NONE,
+        );
+        let device = Mutex::new(device.walk(Duration::from_millis(20)));
+        let from = device.lock().unwrap().reading(volume).unwrap().as_i64();
+        let to = from.expect("a level") + 2;
+        let written = tokio::sync::Notify::new();
+        let began = Instant::now();
+        let write = async {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            let command = Message::command(volume, Value::U8(to as u8));
+            let frame = encode_command(&command, Passphrase::NONE).unwrap();
+            assert!(device.lock().unwrap().handle(&frame).is_empty());
+            written.notify_one();
+        };
+        let (first, ()) = tokio::join!(next_step(&device, &written), write);
+        let second = next_step(&device, &written).await;
+        assert!(began.elapsed() >= Duration::from_millis(45));
+        let level = |frame: &[u8]| {
+            let report = svolder_proto::decode_notification(frame).expect("a report");
+            report.messages[0].value.as_i64().expect("a level")
+        };
+        assert_eq!((level(&first), level(&second)), (to - 1, to));
+        assert_eq!(device.lock().unwrap().next_step(), None, "it stands");
     }
 
     /// The reader passes every line on and ends at the end of its input, after a bad line too;

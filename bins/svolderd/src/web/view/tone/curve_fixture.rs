@@ -15,7 +15,7 @@ use svolder_profiles::tone::response::{self, PEAK_SHOWN_DB};
 use svolder_profiles::{EqMode, EqParam, EqSpec};
 use svolder_proto::FunctionId;
 
-use super::{POINTS, marker_db, own, peak_words, y};
+use super::{POINTS, marker_db, own, peak_words};
 use crate::test_support::profile_named;
 
 /// How far apart a number in the file and a number now may be.
@@ -31,6 +31,14 @@ const LICENCE: [&str; 2] = [
 /// x of frequency `hz` in the 1000-wide viewBox the page draws the curve in.
 fn x(hz: f64) -> f64 {
     1000.0 * (hz / response::F_MIN).ln() / (response::F_MAX / response::F_MIN).ln()
+}
+
+/// The curve's y range, ± dB.
+const RANGE_DB: f64 = 13.0;
+
+/// y of `db` in that viewBox.
+fn y(db: f64) -> f64 {
+    10.0 * (RANGE_DB - db.clamp(-RANGE_DB, RANGE_DB))
 }
 
 /// `M x y L x y …` through `ys` at the curve's frequencies.

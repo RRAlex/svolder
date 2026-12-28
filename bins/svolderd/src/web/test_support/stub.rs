@@ -47,28 +47,20 @@ impl Stub {
         let registry = svolder_profiles::Registry::builtin().unwrap();
         let profile = registry.get("gungnir2-v2").expect("a built-in").clone();
         let info = svolder_ipc::DeviceInfo {
-            signal: None,
             name: "dac".into(),
             unit: "0102030405060708".into(),
             product_id: 2,
-            product: None,
             firmware: 3,
-            profile: String::new(),
             connected,
-            stale: false,
             retry_in_secs: (!connected).then_some(12),
-            passphrase_note: None,
-            refused: false,
-            recalled: None,
-            key_readings: Vec::new(),
-            adapter_hint: None,
-            unreachable: None,
+            ..svolder_ipc::DeviceInfo::default()
         };
         let feed = Feed {
             heard_at: Default::default(),
             kept: Default::default(),
             overtaken: Default::default(),
             recounted: Default::default(),
+            headings: Default::default(),
             name: "dac".into(),
             unit: info.unit.clone(),
             profile: seen.then(|| Arc::new(profile.clone())),

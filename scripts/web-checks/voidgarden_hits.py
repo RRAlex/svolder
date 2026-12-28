@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 the svolder authors
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Void Garden's full-page hits in a browser (0.43.0 task 1.4): the hits stage (tsl/hits.js) in the
+"""Void Garden's full-page hits in a browser: the hits stage (tsl/hits.js) in the
 post chain, driven by a hand-made VJ state `V` handed to the layers as `frame.vj`, read back from
 the canvas in the draw's own task (statistics, never golden images and never a frame rate). A cell is
 one engine at one tier (`webgl2`: the stock browser; `webgpu`: the engine's WebGPU switches).
@@ -20,7 +20,6 @@ Usage: python3 voidgarden_hits.py chromium|firefox [webgl2,webgpu]
 import base64
 import os
 import sys
-import time
 
 import common
 import voidgarden_base as vb
@@ -29,17 +28,14 @@ from voidgarden_base import check
 CELLS = ([a for a in sys.argv[2:] if not a.startswith('--')] or ['webgl2,webgpu'])[0].split(',')
 SHOTS = os.environ.get('WEB_CHECK_SHOTS')
 
-CASES = """(async (shots) => {
-  const base = new URL('assets/themes/voidgarden/', document.baseURI).href;
-  const { createGpu } = await import(base + 'gpu.js');
-  const { createLayers } = await import(base + 'layers.js');
+CASES = vb.page_js("""(async (shots) => {
+  __IMPORTS__
   const { createV } = await import(base + 'vj/state.js');
   const { freezePattern, holdOf, PATTERN_SIZE } = await import(base + 'tsl/hits.js');
   const { createHoldGuard } = await import(base + 'scene-wire.js');
   const W = 640, H = 400;
   const out = { shots: {} };
-  const canvas = document.createElement('canvas'); canvas.width = W; canvas.height = H; document.body.append(canvas);
-  const gpu = await createGpu({ canvas }); gpu.size(W, H);
+  __GPU__
   const layers = createLayers(gpu, { seed: 7 });
   out.tier = gpu.tier;
   layers.build(7);
@@ -115,22 +111,11 @@ CASES = """(async (shots) => {
   }
   out.csp = window.__vg.csp;
   return out;
-})"""
+})""")
 
 
-def run_cases(b, limit=900.0):
-    b.page("(() => { window.__hDone = null; window.__hErr = null; (" + CASES + ")(" + ('true' if SHOTS else 'false')
-           + ").then((r) => { window.__hDone = r; }, (e) => { window.__hErr = String((e && e.stack) || e); }); return 1; })()")
-    end = time.time() + limit
-    while time.time() < end:
-        err = b.page('window.__hErr')
-        if err:
-            raise RuntimeError(err)
-        got = b.page('window.__hDone')
-        if got:
-            return got
-        time.sleep(1.0)
-    raise RuntimeError(f'the cases did not finish in {limit:.0f} s')
+def run_cases(b):
+    return vb.poll_cases(b, f"({CASES})({'true' if SHOTS else 'false'})", 'h', 900.0)
 
 
 def cases(b, cell):

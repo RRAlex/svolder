@@ -20,16 +20,14 @@ is made by the check, so nothing depends on the machine's pace.
   the_overlay_never_covers_the_menu_button   the point at the slot's centre is the menu button, in every mode
   no_console_error_warning_or_csp            the page: none
 Usage: python3 voidgarden_overlay.py chromium|firefox"""
-import sys
 import time
 
 import common
+from tally import poller
 import fakeclock
+import voidgarden_base as vb
+from voidgarden_base import BOOT, check, done, engine
 
-engine = sys.argv[1] if len(sys.argv) > 1 else 'chromium'
-fails = []
-passed = 0
-t0 = time.time()
 
 # console warnings and errors, CSP violations and page errors from the page's first script, and the
 # theme's `step` seam: the EventTarget the scene sends its steps on, and the last step's detail
@@ -52,30 +50,12 @@ addEventListener('unhandledrejection', (e) => window.__vg.logs.push('rejection: 
     }
     return add.call(this, type, fn, opt); }; })();"""
 
-BOOT = """import(new URL('assets/core/boot.js', document.baseURI)).then(async (m) => {
-  await m.mounted; window.__core = m.core; return m.core.theme.id; })"""
 DRIVER = '__core.theme.driver'
 NONE_CHROMIUM = ['--disable-3d-apis']
 NONE_FIREFOX = ['user_pref("webgl.disabled", true);', 'user_pref("dom.webgpu.enabled", false);']
 
 
-def check(name, cond, detail=''):
-    global passed
-    if cond:
-        passed += 1
-        print('ok  ', name)
-    else:
-        fails.append(name)
-        print('FAIL', name, detail)
-
-
-def poll(read, secs=10.0, every=0.2):
-    got = read()
-    end = time.time() + secs
-    while not got and time.time() < end:
-        time.sleep(every)
-        got = read()
-    return got
+poll = poller(10.0, 0.2)
 
 
 def make(size=(1280, 800)):
@@ -93,7 +73,7 @@ def load(b, d):
 
 
 def logs(b):
-    found = list(b.page('window.__vg.logs') or []) + [f'csp: {c}' for c in b.page('window.__vg.csp') or []]
+    found = vb.page_logs(b)
     errs = b.errors if engine == 'chromium' else b.collect_errors()
     return found + [e for e in errs if 'favicon' not in e]
 
@@ -262,7 +242,7 @@ WAKE = "document.dispatchEvent(new PointerEvent('pointermove', { bubbles: true }
 
 
 def the_panel_fades(d):
-    """0.40.0 3.10: the panel is the chrome's: gone 3 s after the last input (a transition of 0.6 s), back on a
+    """the panel is the chrome's: gone 3 s after the last input (a transition of 0.6 s), back on a
     pointer move, not woken by the scene's own cues; pinned from the menu it stays."""
     b = make()
     try:
@@ -477,5 +457,4 @@ def main():
 
 
 main()
-print(f'voidgarden_overlay.py {engine}: {passed} passed, {len(fails)} failed in {time.time() - t0:.0f} s')
-sys.exit(1 if fails else 0)
+done(f'voidgarden_overlay.py {engine}')

@@ -3,6 +3,7 @@
 
 //! The `[tui]` table: its on-disk shapes, [`tui`] that checks them, and the checks on its keys.
 
+use super::super::tui_config::EFFECT_KEYS;
 use super::super::{
     ColorDepth, ConfigError, CoverArt, EffectsConfig, FamilyAccents, GraphSpan, IntroEffect,
     LinkSpan, MeterGlow, Transition, TuiConfig, VisualizerMode, VisualizerPictures,
@@ -40,7 +41,8 @@ pub(super) struct RawTui {
     link_span: String,
     vu_reference: i64,
     device_split: f64,
-    effects: RawEffects,
+    #[serde(deserialize_with = "effects")]
+    effects: EffectsConfig,
 }
 
 impl Default for RawTui {
@@ -48,8 +50,7 @@ impl Default for RawTui {
     /// repeated here: no accent override, auto colour depth, not monochrome, the trace
     /// between screens, and mouse, intro, title meter, the quit question, host audio and the
     /// visualizer all on. `accents` and `spectrum` have no on-disk default of their own
-    /// beyond "empty", and `effects` collapses every enabled animation to the one switch a
-    /// file would write, so the three keep their own literals.
+    /// beyond "empty", so the two keep their own literals.
     fn default() -> Self {
         let TuiConfig {
             accent,
@@ -79,7 +80,7 @@ impl Default for RawTui {
             link_span,
             vu_reference,
             device_split,
-            effects: _,
+            effects,
         } = TuiConfig::default();
         RawTui {
             accent,
@@ -109,156 +110,54 @@ impl Default for RawTui {
             link_span: link_span.name().into(),
             vu_reference: i64::from(vu_reference),
             device_split,
-            effects: RawEffects::Switch(true),
+            effects,
         }
     }
 }
 
-/// The on-disk shape of `effects` under `[tui]`: the one switch every older file writes, or
-/// the table that names the animations one at a time.
-enum RawEffects {
-    /// `effects = true|false`: every animation at once.
-    Switch(bool),
-    /// `effects = { eased = false, ... }`: the defaults with these keys overridden.
-    Table(RawEffectsTable),
-}
+/// Read `effects` under `[tui]`: the one switch every older file writes, for every animation at
+/// once, or a table that starts from the defaults, whose keys are all among [`EFFECT_KEYS`] and
+/// whose values are all bools. Anything else is an error naming the key or the shape.
+fn effects<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<EffectsConfig, D::Error> {
+    struct Visitor;
 
-/// The keys an `effects` table takes, in the order the error message lists them.
-pub(in super::super) const EFFECT_KEYS: [&str; 12] = [
-    "enabled",
-    "eased",
-    "glow",
-    "shimmer",
-    "breathing",
-    "frames",
-    "fault_presence",
-    "peak_hold",
-    "hue_drift",
-    "spectrum_drift",
-    "list_fade",
-    "mascot",
-];
+    impl<'de> serde::de::Visitor<'de> for Visitor {
+        type Value = EffectsConfig;
 
-impl<'de> serde::Deserialize<'de> for RawEffects {
-    /// A bool, or a table whose keys are all among [`EFFECT_KEYS`] and whose values are all
-    /// bools; anything else is an error naming the key or the shape.
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct Visitor;
+        fn expecting(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            out.write_str("true, false or a table, [tui.effects]")
+        }
 
-        impl<'de> serde::de::Visitor<'de> for Visitor {
-            type Value = RawEffects;
+        fn visit_bool<E: serde::de::Error>(self, on: bool) -> Result<EffectsConfig, E> {
+            Ok(match on {
+                true => EffectsConfig::default(),
+                false => EffectsConfig::off(),
+            })
+        }
 
-            fn expecting(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                out.write_str("tui.effects to be true, false or a table")
+        fn visit_map<A: serde::de::MapAccess<'de>>(
+            self,
+            mut map: A,
+        ) -> Result<EffectsConfig, A::Error> {
+            use serde::de::Error;
+
+            let mut effects = EffectsConfig::default();
+            while let Some(key) = map.next_key::<String>()? {
+                let switch = effects.switch_mut(&key).ok_or_else(|| {
+                    A::Error::custom(format!(
+                        "tui.effects: unknown key {key:?}; the keys are {}",
+                        EFFECT_KEYS.join(", ")
+                    ))
+                })?;
+                *switch = map.next_value::<bool>().map_err(|_| {
+                    A::Error::custom(format!("tui.effects.{key} must be true or false"))
+                })?;
             }
-
-            fn visit_bool<E: serde::de::Error>(self, value: bool) -> Result<RawEffects, E> {
-                Ok(RawEffects::Switch(value))
-            }
-
-            fn visit_map<A: serde::de::MapAccess<'de>>(
-                self,
-                mut map: A,
-            ) -> Result<RawEffects, A::Error> {
-                use serde::de::Error;
-
-                let mut table = RawEffectsTable::default();
-                while let Some(key) = map.next_key::<String>()? {
-                    let slot = match key.as_str() {
-                        "enabled" => &mut table.enabled,
-                        "eased" => &mut table.eased,
-                        "glow" => &mut table.glow,
-                        "shimmer" => &mut table.shimmer,
-                        "breathing" => &mut table.breathing,
-                        "frames" => &mut table.frames,
-                        "fault_presence" => &mut table.fault_presence,
-                        "peak_hold" => &mut table.peak_hold,
-                        "hue_drift" => &mut table.hue_drift,
-                        "spectrum_drift" => &mut table.spectrum_drift,
-                        "list_fade" => &mut table.list_fade,
-                        "mascot" => &mut table.mascot,
-                        _ => {
-                            return Err(A::Error::custom(format!(
-                                "tui.effects: unknown key {key:?}; the keys are {}",
-                                EFFECT_KEYS.join(", ")
-                            )));
-                        }
-                    };
-                    *slot = map.next_value::<bool>().map_err(|_| {
-                        A::Error::custom(format!("tui.effects.{key} must be true or false"))
-                    })?;
-                }
-                Ok(RawEffects::Table(table))
-            }
-        }
-
-        deserializer.deserialize_any(Visitor)
-    }
-}
-
-/// The on-disk shape of an `effects` table, every key of it optional.
-struct RawEffectsTable {
-    enabled: bool,
-    eased: bool,
-    glow: bool,
-    shimmer: bool,
-    breathing: bool,
-    frames: bool,
-    fault_presence: bool,
-    peak_hold: bool,
-    hue_drift: bool,
-    spectrum_drift: bool,
-    list_fade: bool,
-    mascot: bool,
-}
-
-impl Default for RawEffectsTable {
-    /// The defaults a table starts from, which are [`EffectsConfig::default`]'s own.
-    fn default() -> Self {
-        RawEffectsTable::from(EffectsConfig::default())
-    }
-}
-
-impl From<EffectsConfig> for RawEffectsTable {
-    fn from(effects: EffectsConfig) -> Self {
-        RawEffectsTable {
-            enabled: effects.enabled,
-            eased: effects.eased,
-            glow: effects.glow,
-            shimmer: effects.shimmer,
-            breathing: effects.breathing,
-            frames: effects.frames,
-            fault_presence: effects.fault_presence,
-            peak_hold: effects.peak_hold,
-            hue_drift: effects.hue_drift,
-            spectrum_drift: effects.spectrum_drift,
-            list_fade: effects.list_fade,
-            mascot: effects.mascot,
+            Ok(effects)
         }
     }
-}
 
-impl From<RawEffects> for EffectsConfig {
-    fn from(raw: RawEffects) -> Self {
-        match raw {
-            RawEffects::Switch(true) => EffectsConfig::default(),
-            RawEffects::Switch(false) => EffectsConfig::off(),
-            RawEffects::Table(table) => EffectsConfig {
-                enabled: table.enabled,
-                eased: table.eased,
-                glow: table.glow,
-                shimmer: table.shimmer,
-                breathing: table.breathing,
-                frames: table.frames,
-                fault_presence: table.fault_presence,
-                peak_hold: table.peak_hold,
-                hue_drift: table.hue_drift,
-                spectrum_drift: table.spectrum_drift,
-                list_fade: table.list_fade,
-                mascot: table.mascot,
-            },
-        }
-    }
+    deserializer.deserialize_any(Visitor)
 }
 
 /// The on-disk shape of the `[tui.accents]` table, before validation.
@@ -279,21 +178,27 @@ struct RawSpectrum {
 
 /// The `[tui]` table, with `[tui.accents]`, `[tui.spectrum]` and `effects`.
 pub(super) fn tui(raw: RawTui) -> Result<TuiConfig, ConfigError> {
+    /// The `$kind` the raw key `$key` names.
+    macro_rules! word {
+        ($key:ident, $kind:ident) => {
+            one_of(stringify!($key), &raw.$key, &$kind::ALL, $kind::name)?
+        };
+    }
     let accent = raw.accent.filter(|value| is_named(value));
     let accents = FamilyAccents {
         dac: raw.accents.dac.filter(|value| is_named(value)),
         amp: raw.accents.amp.filter(|value| is_named(value)),
         preamp: raw.accents.preamp.filter(|value| is_named(value)),
     };
-    validate_palette(&raw.palette)?;
-    let transition = parse_transition(&raw.transition)?;
-    let intro_effect = parse_intro_effect(&raw.intro_effect)?;
-    let visualizer_mode = parse_visualizer_mode(&raw.visualizer_mode)?;
-    let meter_glow = parse_meter_glow(&raw.meter_glow)?;
-    let visualizer_pictures = parse_visualizer_pictures(&raw.visualizer_pictures)?;
-    let cover_art = parse_cover_art(&raw.cover_art)?;
-    let graph_span = parse_graph_span(&raw.graph_span)?;
-    let link_span = parse_link_span(&raw.link_span)?;
+    one_of("palette", &raw.palette, &PALETTES, |palette| palette)?;
+    let transition = word!(transition, Transition);
+    let intro_effect = word!(intro_effect, IntroEffect);
+    let visualizer_mode = word!(visualizer_mode, VisualizerMode);
+    let meter_glow = word!(meter_glow, MeterGlow);
+    let visualizer_pictures = word!(visualizer_pictures, VisualizerPictures);
+    let cover_art = word!(cover_art, CoverArt);
+    let graph_span = word!(graph_span, GraphSpan);
+    let link_span = word!(link_span, LinkSpan);
     validate_split(raw.device_split)?;
     for accent in [&accent, &accents.dac, &accents.amp, &accents.preamp]
         .into_iter()
@@ -362,7 +267,7 @@ pub(super) fn tui(raw: RawTui) -> Result<TuiConfig, ConfigError> {
         link_span,
         vu_reference: super::super::tui_settings::held_reference(vu_reference),
         device_split,
-        effects: effects.into(),
+        effects,
     })
 }
 
@@ -372,92 +277,21 @@ pub(in super::super) const PALETTES: [&str; 4] = ["amber", "ice", "red", "neon"]
 /// The palette a config that names none draws from.
 pub(in super::super) const DEFAULT_PALETTE: &str = "amber";
 
-/// A `[tui]` `palette` names one of the presets that ship.
-fn validate_palette(palette: &str) -> Result<(), ConfigError> {
-    if PALETTES.contains(&palette) {
-        return Ok(());
-    }
-    Err(ConfigError::Parse(format!(
-        "tui.palette must be one of {}",
-        PALETTES.join(", ")
-    )))
-}
-
-/// A `[tui]` `transition` names one of the four ways a screen gives way to the next.
-fn parse_transition(word: &str) -> Result<Transition, ConfigError> {
-    Transition::named(word).ok_or_else(|| {
-        let words: Vec<&str> = Transition::ALL.iter().map(|t| t.name()).collect();
-        ConfigError::Parse(format!(
-            "tui.transition must be one of {}",
-            words.join(", ")
-        ))
-    })
-}
-
-/// A `[tui]` `visualizer_mode` names one of the Visualizer tab's modes.
-fn parse_visualizer_mode(word: &str) -> Result<VisualizerMode, ConfigError> {
-    VisualizerMode::named(word).ok_or_else(|| {
-        let words: Vec<&str> = VisualizerMode::ALL.iter().map(|item| item.name()).collect();
-        ConfigError::Parse(format!(
-            "tui.visualizer_mode must be one of {}",
-            words.join(", ")
-        ))
-    })
-}
-
-/// A `[tui]` `meter_glow` names one of the ways the VU meters glow.
-fn parse_meter_glow(word: &str) -> Result<MeterGlow, ConfigError> {
-    MeterGlow::named(word).ok_or_else(|| {
-        let words: Vec<&str> = MeterGlow::ALL.iter().map(|item| item.name()).collect();
-        ConfigError::Parse(format!(
-            "tui.meter_glow must be one of {}",
-            words.join(", ")
-        ))
-    })
-}
-
-/// A `[tui]` `visualizer_pictures` names one of the two ways the Visualizer tab is drawn.
-fn parse_visualizer_pictures(word: &str) -> Result<VisualizerPictures, ConfigError> {
-    VisualizerPictures::named(word).ok_or_else(|| {
-        let words: Vec<&str> = VisualizerPictures::ALL
-            .iter()
-            .map(|item| item.name())
-            .collect();
-        ConfigError::Parse(format!(
-            "tui.visualizer_pictures must be one of {}",
-            words.join(", ")
-        ))
-    })
-}
-
-/// A `[tui]` `cover_art` names one of the two ways the cover art is shown.
-fn parse_cover_art(word: &str) -> Result<CoverArt, ConfigError> {
-    CoverArt::named(word).ok_or_else(|| {
-        let words: Vec<&str> = CoverArt::ALL.iter().map(|art| art.name()).collect();
-        ConfigError::Parse(format!("tui.cover_art must be one of {}", words.join(", ")))
-    })
-}
-
-/// A `[tui]` `intro_effect` names one of the effects that build the wordmark.
-fn parse_intro_effect(word: &str) -> Result<IntroEffect, ConfigError> {
-    IntroEffect::named(word).ok_or_else(|| {
-        let words: Vec<&str> = IntroEffect::ALL.iter().map(|e| e.name()).collect();
-        ConfigError::Parse(format!(
-            "tui.intro_effect must be one of {}",
-            words.join(", ")
-        ))
-    })
-}
-
-/// A `[tui]` `graph_span` names one of the fixed spans of the Telemetry and level graphs.
-fn parse_graph_span(word: &str) -> Result<GraphSpan, ConfigError> {
-    GraphSpan::named(word).ok_or_else(|| {
-        let words: Vec<&str> = GraphSpan::ALL.iter().map(|span| span.name()).collect();
-        ConfigError::Parse(format!(
-            "tui.graph_span must be one of {}",
-            words.join(", ")
-        ))
-    })
+/// The one of `all` that `word`, the value of the `[tui]` key `key`, names; or the error that
+/// lists the words the key takes.
+fn one_of<T: Copy>(
+    key: &str,
+    word: &str,
+    all: &[T],
+    name: fn(T) -> &'static str,
+) -> Result<T, ConfigError> {
+    all.iter()
+        .copied()
+        .find(|value| name(*value) == word)
+        .ok_or_else(|| {
+            let words: Vec<&str> = all.iter().map(|value| name(*value)).collect();
+            ConfigError::Parse(format!("tui.{key} must be one of {}", words.join(", ")))
+        })
 }
 
 /// A `[tui]` `device_split` is a share: a number from 0 to 1.
@@ -468,14 +302,6 @@ fn validate_split(split: f64) -> Result<(), ConfigError> {
     Err(ConfigError::Parse(
         "tui.device_split must be a number from 0 to 1".into(),
     ))
-}
-
-/// A `[tui]` `link_span` names one of the fixed spans of the connection strip.
-fn parse_link_span(word: &str) -> Result<LinkSpan, ConfigError> {
-    LinkSpan::named(word).ok_or_else(|| {
-        let words: Vec<&str> = LinkSpan::ALL.iter().map(|span| span.name()).collect();
-        ConfigError::Parse(format!("tui.link_span must be one of {}", words.join(", ")))
-    })
 }
 
 /// The 16 ANSI colour names, lowercase, without a `bright-` prefix.

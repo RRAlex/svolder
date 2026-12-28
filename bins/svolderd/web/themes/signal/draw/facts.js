@@ -5,7 +5,7 @@
 // readings and, for a writer, *Identify*. Pure: the model in, markup out.
 
 import { SHELF } from '../words.js';
-import { esc } from './esc.js';
+import { esc } from '../../../core/html.js';
 import { button, inertPage } from './word.js';
 
 /** The foot for `device`: *Device settings…*, or *Devices…* when the page may not write. */

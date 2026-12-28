@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Helpers several of the crate's test modules share: a temporary directory a case owns, the
-//! stub daemon a backend or a command talks to, the count of daemons a case left running and the
+//! options of a command line, the stub daemon a backend or a command talks to, the count of daemons a case left running and the
 //! one way a test writes a script it runs.
 //! A helper that several modules' tests use lives in the narrowest `test_support` module that
 //! covers them all; this is the one for the whole crate.
@@ -24,7 +24,15 @@ mod short_socket;
 pub(crate) use short_socket::short_socket;
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
+
+use futures::StreamExt;
+use futures::stream::BoxStream;
+use svolder_ipc::{Event, Handler, Request, Response};
+
+use crate::backend::Globals;
 
 /// A temporary runtime directory, removed when the test that made it ends.
 pub(crate) struct TempDir(pub(crate) PathBuf);
@@ -65,6 +73,18 @@ pub(crate) fn temp_dir(what: &str) -> TempDir {
     ));
     std::fs::create_dir_all(&dir).expect("the temporary directory is made");
     TempDir(dir)
+}
+
+/// The options of a command line that names a `transport` and, where the case has one, the
+/// daemon's `socket`, and nothing else.
+pub(crate) fn globals<'a>(transport: &'a str, socket: Option<&'a str>) -> Globals<'a> {
+    Globals {
+        transport,
+        adapter: None,
+        socket,
+        device: None,
+        verbose: false,
+    }
 }
 
 /// Like [`temp_dir`], for a case that binds a socket in it: the directory is short whatever
@@ -110,6 +130,64 @@ pub(crate) fn a_daemon_that_hangs_up(socket: &std::path::Path) {
     });
 }
 
+/// A daemon of [`serve_answers`], which ends when the case stops or drops it.
+pub(crate) struct Served {
+    stop: tokio::sync::oneshot::Sender<()>,
+    serving: tokio::task::JoinHandle<()>,
+}
+
+impl Served {
+    /// Stop the daemon and wait until its socket is free.
+    pub(crate) async fn stop(self) {
+        let _ = self.stop.send(());
+        let _ = self.serving.await;
+    }
+}
+
+/// Serve a daemon on `socket` that answers every request with what `answer` makes of it and has
+/// no event to tell, and wait until it listens.
+pub(crate) async fn serve_answers<F, A>(socket: &Path, answer: F) -> Served
+where
+    F: Fn(Request) -> A + Send + Sync + 'static,
+    A: Future<Output = Response> + Send + 'static,
+{
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let serving = tokio::spawn({
+        let socket = socket.to_path_buf();
+        async move {
+            let _ = svolder_ipc::serve(&socket, Arc::new(Answers(answer)), async {
+                let _ = stopped.await;
+            })
+            .await;
+        }
+    });
+    for _ in 0..500 {
+        if svolder_ipc::is_running(socket).await {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    Served { stop, serving }
+}
+
+/// The handler of [`serve_answers`].
+struct Answers<F>(F);
+
+#[async_trait::async_trait]
+impl<F, A> Handler for Answers<F>
+where
+    F: Fn(Request) -> A + Send + Sync + 'static,
+    A: Future<Output = Response> + Send + 'static,
+{
+    async fn handle(&self, request: Request) -> Response {
+        (self.0)(request).await
+    }
+
+    async fn subscribe(&self, _device: Option<String>) -> BoxStream<'static, Event> {
+        futures::stream::pending().boxed()
+    }
+}
+
 /// What a [`a_daemon_with_a_job`] does once a front end follows its job.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Follow {
@@ -133,7 +211,7 @@ pub(crate) enum Follow {
 /// A daemon on `socket` that starts whatever job it is asked for and then does `follow`.
 pub(crate) fn a_daemon_with_a_job(socket: &std::path::Path, follow: Follow) {
     use svolder_ipc::socket::protocol::Reply;
-    use svolder_ipc::{Event, JobEvent, JobState, Response};
+    use svolder_ipc::{JobEvent, JobState};
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
     let reply_line =
         |reply: &Reply| serde_json::to_string(reply).expect("a reply serialises") + "\n";
@@ -180,7 +258,7 @@ pub(crate) fn a_daemon_with_a_job(socket: &std::path::Path, follow: Follow) {
                     held.push(stream);
                 } else {
                     if matches!(follow, Follow::CancelsAndStopsSlowly) {
-                        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                        tokio::time::sleep(Duration::from_millis(500)).await;
                         held.clear();
                     }
                     let _ = stream.write_all(answer(Response::Ack).as_bytes()).await;

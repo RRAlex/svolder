@@ -66,11 +66,8 @@ pub(super) fn draw_adapter_box(
     ));
     let height = u16::try_from(lines.len() + 2).unwrap_or(u16::MAX);
     let box_area = boxed(area, width, height);
-    let block =
-        widgets::surfaces::modal_block(Block::bordered(), " Bluetooth adapter ", app, theme);
-    let inner = block.inner(box_area);
-    widgets::surfaces::modal_ground(frame, box_area, theme);
-    frame.render_widget(Paragraph::new(lines).block(block), box_area);
+    let block = modal_block(" Bluetooth adapter ", app, theme);
+    let inner = surfaces::draw_modal(frame, box_area, block, lines, theme);
     for (index, line) in rows_at.into_iter().enumerate() {
         let y = inner.y + u16::try_from(line).unwrap_or(u16::MAX);
         if y < inner.bottom() {

@@ -46,13 +46,11 @@ import sys
 import time
 
 import common
+from tally import BOOT, check, done, poller
 
 os.environ.setdefault('SVOLDER_FAKE_COMPUTER_VOLUME', '42')
 
 browser = sys.argv[1] if len(sys.argv) > 1 else 'chromium'
-fails = []
-passed = 0
-t0 = time.time()
 SHOTS = f'{common.REPO}/target/web-shots/signal'
 
 FLEET = [('fake-amp', 'Amp', '1112131415161718')]
@@ -97,23 +95,11 @@ window.requestAnimationFrame = (cb) => {
   return nativeRaf(cb);
 };"""
 NO_STORAGE = "Object.defineProperty(window, 'localStorage', { get() { throw new Error('denied'); } });"
-BOOT = """import(new URL('assets/core/boot.js', document.baseURI)).then(async (m) => {
-  await m.mounted; window.__core = m.core; return m.core.theme.id; })"""
 HOP = '#sg-line [data-hop="computer"]'
 DEVICE_HOP = '#sg-line [data-hop="device:Gungnir%202"]'
 AREA = '#sg-cvu'
 LEFT = f'{AREA} .sg-vneedle[data-needle="L"]'
 RIGHT = f'{AREA} .sg-vneedle[data-needle="R"]'
-
-
-def check(name, cond, detail=''):
-    global passed
-    if cond:
-        passed += 1
-        print('ok  ', name)
-    else:
-        fails.append(name)
-        print('FAIL', name, detail)
 
 
 def make(size=(1280, 1100), storage=True, reduced=False):
@@ -128,13 +114,7 @@ def errors(b):
     return b.errors if browser == 'chromium' else b.collect_errors()
 
 
-def poll(read, secs=6.0):
-    got = read()
-    end = time.time() + secs
-    while not got and time.time() < end:
-        time.sleep(0.1)
-        got = read()
-    return got
+poll = poller(6.0)
 
 
 def load(b, d, side='computer'):
@@ -595,5 +575,4 @@ if not os.environ.get('VU_STILLS_ONLY'):
     run('guest', guest, web='guest = "read"')
 if browser == 'chromium':
     pictures()
-print(f'signal_vu.py {browser}: {passed} passed, {len(fails)} failed in {time.time() - t0:.0f} s')
-sys.exit(1 if fails else 0)
+done(f'signal_vu.py {browser}')

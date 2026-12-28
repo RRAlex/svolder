@@ -35,8 +35,7 @@
 
 use super::*;
 use crate::eq::crossfeed::{CrossfeedChange, held};
-use crate::eq::manage::config_stage_cost_db;
-use crate::eq::speakers::OffReason as SpeakersOff;
+use crate::eq::headroom::config_stage_cost_db;
 
 /// What the view says when the stage was found on at the owner's start.
 const RESTART_NOTE: &str = "crossfeed turned off: it is off after a restart";
@@ -84,14 +83,11 @@ impl EqControl {
     pub(super) fn crossfeed_gain(&self) -> f64 {
         // The stage the last line put on the node, worked out at the rate of that line: it plays
         // until a line carries another, whatever the rate or the settings say since.
-        let sent = self
-            .stage_sent
-            .as_ref()
-            .map_or(0.0, |(settings, at)| config_stage_cost_db(settings, *at));
+        let sent = self.sent_stage_cost();
         if !self.stage_may_play() {
             return sent;
         }
-        let rate = self.sent.rate.unwrap_or(CONFIG_RATE_HZ);
+        let rate = self.sent_rate();
         let mut cache = crate::locked(&self.gain_cache);
         if let Some((settings, at, db)) = cache.as_ref()
             && *at == rate
@@ -180,17 +176,12 @@ impl EqControl {
         if !self.xf_on {
             return;
         }
-        match self.xf_for.as_deref() {
-            Some(was) if was != now.name => {
-                let name = now.description.clone().unwrap_or(now.name);
-                self.reset_xf(
-                    OffReason::OutputChanged,
-                    format!("crossfeed turned off: the output changed to {name}"),
-                    true,
-                );
-            }
-            Some(_) => {}
-            None => self.xf_for = Some(now.name),
+        if let Some(name) = changed_from(&mut self.xf_for, &now) {
+            self.reset_xf(
+                OffReason::OutputChanged,
+                format!("crossfeed turned off: the output changed to {name}"),
+                true,
+            );
         }
     }
 
@@ -284,14 +275,10 @@ impl EqControl {
             && !self.sp.conf_on
             && self.stage_by_live()
             && (self.xf_ports || self.sp.ports)
+            && self.send_stage().await
         {
-            self.stage_dirty = true;
-            self.look_first = true;
-            if self.send_dirty().await {
-                let _ = self.save().await;
-                return true;
-            }
-            self.stage_dirty = false;
+            let _ = self.save().await;
+            return true;
         }
         match self.apply().await {
             Ok(()) => {
@@ -312,10 +299,7 @@ impl EqControl {
     pub async fn shutdown(&mut self) {
         // A pass-through chain kept for a stream goes with the stop.
         if self.passthrough() && self.owed.is_none() {
-            self.owed = Some(Owed {
-                plays: false,
-                tried: None,
-            });
+            self.owe(false);
         }
         if self.xf_on {
             self.reset_xf(
@@ -326,7 +310,7 @@ impl EqControl {
         }
         if self.sp.on {
             self.reset_sp(
-                SpeakersOff::Stopped,
+                OffReason::Stopped,
                 "virtual speakers turned off: svolder stopped".to_string(),
                 true,
             );
@@ -351,10 +335,7 @@ impl EqControl {
 
     /// The crossfeed as a screen shows it.
     pub(super) fn crossfeed_view(&self) -> CrossfeedView {
-        let output = self
-            .output
-            .as_ref()
-            .map(|out| out.description.clone().unwrap_or_else(|| out.name.clone()));
+        let output = self.output.as_ref().map(OutputSink::label);
         let mut view = CrossfeedView::of(
             &self.xf,
             self.xf_on,
@@ -364,29 +345,61 @@ impl EqControl {
         );
         view.off_reason = self.xf_reason.map(|why| why.word().to_string());
         view.unavailable = self
-            .chain
-            .unavailable()
-            .map(|failure| format!("computer controls unavailable: {}", failure.what))
-            .or_else(|| self.legacy.then(|| LEGACY_NOTE.to_string()))
-            .or_else(|| self.held.then(|| HELD_NOTE.to_string()));
+            .chain_unavailable()
+            .or_else(|| self.chain_joins_nothing());
         view
     }
 
     /// Look at the graph once: the node (so the next sends find it) and the output it plays into.
     pub(super) async fn look_output(&mut self) {
-        self.params.forget_node();
-        let _ = self.params.node().await;
+        let _ = self.fresh_node().await;
         if let Some(output) = self.params.output() {
             self.output = Some(output);
         }
     }
 
+    /// The `node.name` of the output the last look saw.
+    pub(super) fn output_name(&self) -> Option<String> {
+        self.output.as_ref().map(|out| out.name.clone())
+    }
+
+    /// Send the stage, on or off, by a live line from a fresh look: whether it went.
+    pub(super) async fn send_stage(&mut self) -> bool {
+        self.stage_dirty = true;
+        self.look_first = true;
+        let sent = self.send_dirty().await;
+        if !sent {
+            self.stage_dirty = false;
+        }
+        sent
+    }
+
+    /// Send the stage that is due to a chain that takes live lines; when the send does not take,
+    /// the chain is applied again and holds the stage in its config instead.
+    pub(super) async fn send_stage_or_apply(&mut self) -> Result<(), EqFailure> {
+        if self.stage_dirty && self.stage_by_live() && !self.send_dirty().await {
+            self.stage_dirty = false;
+            self.force_conf = true;
+            self.apply().await?;
+        }
+        Ok(())
+    }
+
+    /// Remove the chain that a change which failed had applied; one that cannot be removed now
+    /// is owed its removal. `plays` says whether a stage may be on it.
+    pub(super) async fn take_chain_back(&mut self, plays: bool) {
+        if self.turn_off().await.is_err() {
+            self.owed = Some(Owed {
+                plays,
+                tried: Some(self.ticks),
+            });
+        }
+    }
+
     /// Whether the running chain has the stage's controls.
     pub(super) async fn has_ports(&mut self) -> bool {
-        self.params.forget_node();
         let ports = self
-            .params
-            .node()
+            .fresh_node()
             .await
             .is_some_and(|node| node.has_crossfeed_controls());
         self.xf_ports = ports;
@@ -422,20 +435,8 @@ impl EqControl {
                 "Name on, a model, a preset or a value",
             ));
         }
-        if let Some(failure) = self.chain.unavailable() {
+        if let Some(failure) = self.cannot_join("crossfeed") {
             return Err(failure);
-        }
-        if self.legacy {
-            return Err(refusal(
-                "an older svolder's computer EQ is playing, and crossfeed cannot join it",
-                "Turn the computer EQ off and on, which replaces it",
-            ));
-        }
-        if self.held {
-            return Err(refusal(
-                HELD_NOTE,
-                "Turn the computer EQ off, or change the output",
-            ));
         }
         let rate = self.rate();
         let next = self.xf.change(&change, rate).map_err(|why| {
@@ -554,18 +555,13 @@ impl EqControl {
             self.stage_dirty = false;
             self.force_conf = false;
             // A flat chain applied for this start goes again, so the EQ the user had turned off
-            // stays off; one that cannot be removed now is owed its removal.
+            // stays off.
             let applied_flat = !before.3 && self.runs;
             (self.xf, self.xf_kept, self.flat, self.runs) = before;
             if applied_flat {
                 self.runs = true;
                 self.flat = true;
-                if self.turn_off().await.is_err() {
-                    self.owed = Some(Owed {
-                        plays: true,
-                        tried: Some(self.ticks),
-                    });
-                }
+                self.take_chain_back(true).await;
             }
         }
         result
@@ -573,7 +569,7 @@ impl EqControl {
 
     /// A crossfeed start that turned the speakers off failed: they play again as they were when
     /// the chain still holds their set, and stay off in words when it was rebuilt without it.
-    fn speakers_back(&mut self, before: (Option<String>, Option<SpeakersOff>, Option<String>)) {
+    fn speakers_back(&mut self, before: (Option<String>, Option<OffReason>, Option<String>)) {
         if self.sp.loaded.is_some() && self.sp.loaded == self.sp.chosen && self.sp.ports {
             self.sp.on = true;
             (self.sp.note, self.sp.reason, self.sp.for_output) = before;
@@ -583,7 +579,7 @@ impl EqControl {
         self.sp.note = Some(
             "virtual speakers turned off: the computer EQ chain was rebuilt without them".into(),
         );
-        self.sp.reason = Some(SpeakersOff::ChainRestarted);
+        self.sp.reason = Some(OffReason::ChainRestarted);
         let _ = self.save_state();
     }
 
@@ -603,15 +599,10 @@ impl EqControl {
             }
         }
         self.look_output().await;
-        self.xf_for = self.output.as_ref().map(|out| out.name.clone());
+        self.xf_for = self.output_name();
         // The stage goes to the chain by a live send unless the config holds it.
         self.stage_dirty = !self.xf_conf;
-        if self.stage_dirty && self.stage_by_live() && !self.send_dirty().await {
-            // The send did not take: the chain holds the stage in its config instead.
-            self.stage_dirty = false;
-            self.force_conf = true;
-            self.apply().await?;
-        }
+        self.send_stage_or_apply().await?;
         self.save().await
     }
 
@@ -635,10 +626,8 @@ impl EqControl {
             // as from any chain that stays.
             let was_for = self.xf_for.take();
             self.xf_on = false;
-            match self.keep_passthrough().await {
-                Ok(true) => return Ok(()),
-                Ok(false) => {}
-                Err(failure) => return Err(failure),
+            if self.keep_passthrough().await? {
+                return Ok(());
             }
             // Removes the chain, then says off in the state; the stage is off in the settings
             // first, so the removal is not told as a reset.
@@ -653,13 +642,12 @@ impl EqControl {
         // back up after it.
         self.xf_on = false;
         self.xf_for = None;
-        if !self.conf_holds_stage() && self.stage_by_live() && self.has_ports().await {
-            self.stage_dirty = true;
-            self.look_first = true;
-            if self.send_dirty().await {
-                return self.save().await;
-            }
-            self.stage_dirty = false;
+        if !self.conf_holds_stage()
+            && self.stage_by_live()
+            && self.has_ports().await
+            && self.send_stage().await
+        {
+            return self.save().await;
         }
         match self.apply().await {
             Ok(()) => self.save().await,

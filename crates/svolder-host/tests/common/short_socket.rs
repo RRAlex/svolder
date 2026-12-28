@@ -20,8 +20,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 /// to spare (73 + 26 = 99). `make test`'s 24-byte scratch is under it.
 const SHORT_TMPDIR: usize = 26;
 
-/// The longest directory name a case makes under the base: the longest the cases make is the
-/// backend cases' `<svbe 4>-<pid 7>-<seq 3>-<time 16>` plus a suffix of up to 20, 53 bytes.
+/// The longest directory name a case may make under the base. The longest the cases make is
+/// `short_unique`'s `<label 20>-<pid 7>-<seq 3>-<time 16>`, 49 bytes.
 const MAX_NAME: usize = 59;
 
 /// The longest label a name carries; the pid, counter and time make the name unique.

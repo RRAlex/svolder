@@ -8,25 +8,13 @@ import sys
 
 import common
 import parts
+from parts import check
+from tally import done
 
 browser = sys.argv[1] if len(sys.argv) > 1 else 'chromium'
-fails = []
-passed = 0
 # the bounds of sources.py's long glide and hard stroke, which a short stroke stays well under
 MAX_V = 75  # cells a second
 MAX_DYE = 1
-
-
-def check(name, cond, detail='', timing=False):
-    global passed
-    if not parts.counts(timing):
-        return
-    if cond:
-        passed += 1
-        print('ok  ', name)
-    else:
-        fails.append(name)
-        print('FAIL', name, detail)
 
 
 def make(**kw):
@@ -92,5 +80,4 @@ def run():
 
 
 run()
-print(f'smoke_quick.py {browser}{parts.part_tag()}: {passed} passed, {len(fails)} failed')
-sys.exit(1 if fails else 0)
+done(f'smoke_quick.py {browser}{parts.part_tag()}', timed=False)

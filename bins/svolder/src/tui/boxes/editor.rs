@@ -13,6 +13,7 @@ use crossterm::event::KeyCode;
 use svolder_ipc::DeviceConfig;
 
 use crate::tui::app::{App, Intent, cycled, stepped};
+use crate::tui::boxes::typing;
 use crate::tui::widgets::passphrase_row::PassphraseRow;
 
 /// One row of the editor, in the order it draws them.
@@ -100,18 +101,11 @@ impl DeviceEditor {
         self.caret = self.typed_len();
     }
 
-    /// Change the focused row one step: the cursor along the name, the passphrase round `none`,
-    /// `auto` and the code, the next profile round the list, and the default-device switch the
-    /// other way.
+    /// Change the row the arrows step one place: the next profile round the list, and the
+    /// default-device switch the other way.
     fn step(&mut self, dir: isize) {
         match self.focused() {
-            EditorRow::Name => {
-                self.caret = match dir < 0 {
-                    true => self.caret.saturating_sub(1),
-                    false => (self.caret + 1).min(self.typed_len()),
-                };
-            }
-            EditorRow::Passphrase => self.passphrase.step(dir),
+            EditorRow::Name | EditorRow::Passphrase => {}
             EditorRow::Profile => {
                 let at = self
                     .profiles
@@ -125,37 +119,6 @@ impl DeviceEditor {
         }
     }
 
-    /// Type `letter` on the rows that take typing: a name takes whatever is typed where the
-    /// cursor is, and the passphrase takes digits, in order, after the ones already there.
-    fn typed(&mut self, letter: char) {
-        match self.focused() {
-            EditorRow::Name => {
-                let at = byte_at(&self.device.name, self.caret);
-                self.device.name.insert(at, letter);
-                self.caret += 1;
-            }
-            EditorRow::Passphrase => self.passphrase.type_digit(letter),
-            EditorRow::Profile | EditorRow::Default => {}
-        }
-    }
-
-    /// Delete the character before the cursor in the name, or take back the passphrase's last
-    /// digit.
-    fn erase(&mut self) {
-        match self.focused() {
-            EditorRow::Name => {
-                if self.caret == 0 {
-                    return;
-                }
-                let at = byte_at(&self.device.name, self.caret - 1);
-                self.device.name.remove(at);
-                self.caret -= 1;
-            }
-            EditorRow::Passphrase => self.passphrase.erase(),
-            EditorRow::Profile | EditorRow::Default => {}
-        }
-    }
-
     /// How many characters the focused row's line holds, and none at all on a row that takes no
     /// line: the passphrase is typed in order, with no cursor to place.
     fn typed_len(&self) -> usize {
@@ -164,13 +127,6 @@ impl DeviceEditor {
             EditorRow::Passphrase | EditorRow::Profile | EditorRow::Default => 0,
         }
     }
-}
-
-/// Where character `at` of `text` starts, in bytes, and its end for a cursor past the last one.
-fn byte_at(text: &str, at: usize) -> usize {
-    text.char_indices()
-        .nth(at)
-        .map_or(text.len(), |(index, _)| index)
 }
 
 /// Open the editor on the device the list has focused, or say why there is nothing to edit.
@@ -284,21 +240,18 @@ pub(in crate::tui) fn key(app: &mut App, code: KeyCode) -> Vec<Intent> {
         KeyCode::Esc => app.devices.editor = None,
         KeyCode::Up => editor.move_row(-1),
         KeyCode::Down => editor.move_row(1),
+        KeyCode::Enter => return save(app),
+        code if editor.focused() == EditorRow::Name => {
+            typing::key(&mut editor.device.name, &mut editor.caret, code, usize::MAX);
+        }
+        // `b` asks the device being edited to show itself wherever the row takes no letters.
+        KeyCode::Char('b') => return vec![Intent::Identify(Some(editor.original.clone()))],
+        code if editor.focused() == EditorRow::Passphrase => {
+            editor.passphrase.key(code);
+        }
         KeyCode::Left => editor.step(-1),
         KeyCode::Right => editor.step(1),
         KeyCode::Char(' ') if editor.focused() == EditorRow::Default => editor.step(1),
-        KeyCode::Tab if editor.focused() == EditorRow::Passphrase => {
-            editor.passphrase.key(KeyCode::Tab);
-        }
-        // `b` asks the device being edited to show itself wherever the row takes no letters.
-        KeyCode::Char('b') if editor.focused() != EditorRow::Name => {
-            return vec![Intent::Identify(Some(editor.original.clone()))];
-        }
-        KeyCode::Char(letter) => editor.typed(letter),
-        KeyCode::Backspace => editor.erase(),
-        KeyCode::Home => editor.caret = 0,
-        KeyCode::End => editor.caret = editor.typed_len(),
-        KeyCode::Enter => return save(app),
         _ => {}
     }
     Vec::new()

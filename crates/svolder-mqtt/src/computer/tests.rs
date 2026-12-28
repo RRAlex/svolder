@@ -693,8 +693,8 @@ fn the_path_entities_are_cleared_with_the_computer_and_an_empty_prefix_has_none(
             assert!(topics.contains(&entry.topic), "{}", entry.topic);
         }
     }
-    assert!(path::topics_of(&desk(), "").is_empty());
-    assert!(path::entries(&desk(), "svolder", "").is_empty());
+    assert!(topics_of(&desk(), "", true).is_empty());
+    assert!(entries_of(&desk(), "svolder", "", true, &EqView::default()).is_empty());
 }
 
 #[test]
@@ -773,8 +773,8 @@ fn the_config_payload_is_none_for_an_unjudged_state_never_empty() {
     assert_eq!(path::config_unjudged().payload(), "None");
 }
 
-/// The topics the releases before per-computer ids announced, written out from the old code's
-/// `topics_of` (unit `computer`), not built from the current functions.
+/// The discovery topics a broker may still hold under the unit `computer`, written out by hand,
+/// not built from the functions under test.
 fn old_topics(commands: bool) -> Vec<String> {
     let (switch, select, number) = match commands {
         true => ("switch", "select", "number"),

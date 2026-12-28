@@ -11,13 +11,11 @@
 //! topic last said, which is an option the select holds, so it never reads as unknown. A
 //! crossfeed that turned itself off (a reset) is no entity of its own: the switch goes `OFF`.
 
-use serde_json::Value as Json;
 use svolder_host::eq::CrossfeedView;
 use svolder_host::eq::crossfeed::ModelView;
 
-use super::{Computer, OFF, ON, envelope};
+use super::{Entity, Kind, Place, on_word};
 use crate::discovery::DiscoveryEntry;
-use crate::topics;
 
 /// The crossfeed switch's key.
 pub const SWITCH_KEY: &str = "computer_crossfeed";
@@ -45,84 +43,15 @@ pub enum Choice {
     },
 }
 
-/// The discovery topics of the two entities, for `commands`, whatever the view holds.
-pub(super) fn topics_of(
-    computer: &Computer,
-    discovery_prefix: &str,
-    commands: bool,
-) -> Vec<String> {
-    if discovery_prefix.is_empty() {
-        return Vec::new();
-    }
-    vec![
-        topics::discovery_config(
-            discovery_prefix,
-            switch_component(commands),
-            computer.unit(),
-            SWITCH_KEY,
-        ),
-        topics::discovery_config(
-            discovery_prefix,
-            preset_component(commands),
-            computer.unit(),
-            PRESET_KEY,
-        ),
-    ]
-}
-
-fn switch_component(commands: bool) -> &'static str {
-    if commands { "switch" } else { "binary_sensor" }
-}
-
-fn preset_component(commands: bool) -> &'static str {
-    if commands { "select" } else { "sensor" }
-}
+pub(super) static ENTITIES: [Entity; 2] = [
+    Entity::new(SWITCH_KEY, "Crossfeed", Kind::Switch),
+    Entity::new(PRESET_KEY, "Crossfeed preset", Kind::Select),
+];
 
 /// The two entries, for a computer whose controller serves crossfeed (`view` is its view).
-pub(super) fn entries(
-    computer: &Computer,
-    base_topic: &str,
-    discovery_prefix: &str,
-    commands: bool,
-    view: &CrossfeedView,
-) -> Vec<DiscoveryEntry> {
-    let mut switch = envelope(computer, base_topic, "Crossfeed", SWITCH_KEY);
-    switch.insert(
-        "state_topic".into(),
-        topics::diagnostic(base_topic, computer.unit(), SWITCH_KEY).into(),
-    );
-    switch.insert("payload_on".into(), ON.into());
-    switch.insert("payload_off".into(), OFF.into());
-    let mut preset = envelope(computer, base_topic, "Crossfeed preset", PRESET_KEY);
-    preset.insert(
-        "state_topic".into(),
-        topics::diagnostic(base_topic, computer.unit(), PRESET_KEY).into(),
-    );
-    if commands {
-        switch.insert(
-            "command_topic".into(),
-            topics::command(base_topic, computer.unit(), SWITCH_KEY).into(),
-        );
-        preset.insert(
-            "command_topic".into(),
-            topics::command(base_topic, computer.unit(), PRESET_KEY).into(),
-        );
-        preset.insert(
-            "options".into(),
-            Json::Array(options(&view.models).into_iter().map(Json::from).collect()),
-        );
-    }
-    let topics = topics_of(computer, discovery_prefix, commands);
-    vec![
-        DiscoveryEntry {
-            topic: topics[0].clone(),
-            payload: Json::Object(switch),
-        },
-        DiscoveryEntry {
-            topic: topics[1].clone(),
-            payload: Json::Object(preset),
-        },
-    ]
+pub(super) fn entries(at: &Place, view: &CrossfeedView) -> [DiscoveryEntry; 2] {
+    let [switch, preset] = &ENTITIES;
+    [switch.entry(at), preset.select(at, options(&view.models))]
 }
 
 /// The label of `preset` of `model`: the model alone when it has the one preset.
@@ -152,7 +81,6 @@ pub fn options(models: &[ModelView]) -> Vec<String> {
 /// is [`CUSTOM`] for settings no preset stands for. The preset is told while the crossfeed is
 /// off too, as the settings it will play when turned on.
 pub fn state(view: &CrossfeedView) -> (&'static str, String) {
-    let on = if view.on { ON } else { OFF };
     let preset = view
         .preset
         .as_deref()
@@ -163,7 +91,7 @@ pub fn state(view: &CrossfeedView) -> (&'static str, String) {
                 .map_or_else(|| name.to_string(), |model| label(model, name))
         })
         .unwrap_or_else(|| CUSTOM.to_string());
-    (on, preset)
+    (on_word(view.on), preset)
 }
 
 /// Parse a command on the preset select against the view's options, in any case, blanks aside.

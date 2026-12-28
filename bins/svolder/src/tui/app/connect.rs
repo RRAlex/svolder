@@ -16,6 +16,7 @@ use svolder_ipc::token::TokenSource;
 
 use super::{App, ConnChange, Intent, SettingsBox};
 use crate::tui::boxes::connections::{AdapterList, Field, Line, Modal, TokenView};
+use crate::tui::boxes::typing;
 use crate::tui::boxes::web_box::{self, WebBox, WebRow};
 use crate::tui::screens::settings::{self, Setting};
 
@@ -366,27 +367,13 @@ impl App {
         let Some(Modal::Editing(line)) = self.overlays.conn.modal.as_mut() else {
             return Vec::new();
         };
-        let len = line.text.chars().count();
         match code {
             KeyCode::Tab if line.field == Field::Password => {
                 self.overlays.conn.password_shown = !self.overlays.conn.password_shown;
             }
             KeyCode::Esc => self.overlays.conn.modal = None,
-            KeyCode::Left => line.caret = line.caret.saturating_sub(1),
-            KeyCode::Right => line.caret = (line.caret + 1).min(len),
-            KeyCode::Home => line.caret = 0,
-            KeyCode::End => line.caret = len,
-            KeyCode::Backspace if line.caret > 0 => {
-                let at = byte_at(&line.text, line.caret - 1);
-                line.text.remove(at);
-                line.caret -= 1;
-            }
-            KeyCode::Char(letter) if len < line.field.max() && !letter.is_control() => {
-                let at = byte_at(&line.text, line.caret);
-                line.text.insert(at, letter);
-                line.caret += 1;
-            }
-            _ => {}
+            KeyCode::Char(letter) if letter.is_control() => {}
+            code => typing::key(&mut line.text, &mut line.caret, code, line.field.max()),
         }
         Vec::new()
     }
@@ -473,11 +460,4 @@ impl App {
         self.warn(why);
         Vec::new()
     }
-}
-
-/// Where character `at` of `text` starts, in bytes, and its end for a cursor past the last one.
-fn byte_at(text: &str, at: usize) -> usize {
-    text.char_indices()
-        .nth(at)
-        .map_or(text.len(), |(index, _)| index)
 }

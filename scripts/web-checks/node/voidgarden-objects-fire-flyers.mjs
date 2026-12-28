@@ -1,12 +1,13 @@
 /* SPDX-FileCopyrightText: 2026 the svolder authors */
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-// Node harness for the fire and flyers groups of Void Garden's objects (0.43.0 task 3.3): fireworks on the beat,
+// Node harness for the fire and flyers groups of Void Garden's objects: fireworks on the beat,
 // spark fountains, lava geysers, torches; the drone show, fireflies, manta rays, paper planes, hot-air balloons
 // and the flock's flapping birds (layers/objects/fire.js, flyers.js). Each case names what it guards and fails on
 // the stubs before the task. Run: node voidgarden-objects-fire-flyers.mjs
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { scanModule, stepBodies, helperBody, allocations } from './fixtures/alloc-scan.mjs';
+import { cases, n, failed } from './tally.mjs';
 
 const WEB = '../../../bins/svolderd/web/themes/voidgarden/';
 const PLAN = await import(`${WEB}layers/objects-plan.js`);
@@ -19,18 +20,7 @@ const FIRE_KINDS = ['fireworks', 'fountains', 'geysers', 'torches'];
 const FLY_KINDS = ['drones', 'fireflies', 'mantas', 'paperplanes', 'balloons'];
 const ALL = [...FIRE_KINDS, ...FLY_KINDS];
 
-let n = 0;
-let failed = 0;
-const ok = (name, fn) => {
-  try {
-    fn();
-    n++;
-    console.log('ok', name);
-  } catch (e) {
-    failed++;
-    console.log('FAIL', name, '-', String(e.message).split('\n')[0]);
-  }
-};
+const { tried: ok } = cases();
 
 const WORLD = { riverX: () => 0, half: () => 6, ground: () => 0 };
 const live = { running: true, silent: false, features: { l: 0.5, r: 0.5, loud: 0.5 } };
@@ -405,7 +395,7 @@ ok('calm_softens_the_motion_of_every_kind', () => {
 });
 
 ok('still_and_reduced_motion_start_nothing_new_while_beats_keep_coming', () => {
-  // u.light is 0 in Still and under reduced motion: the beat events change nothing (drones hold their shape, no
+  // u.light is 0 in Still: the beat events change nothing (drones hold their shape, no
   // rocket goes up), so a run with beat events equals a run without
   for (const k of ['fireworks', 'drones']) {
     const still = rig(21, k, { light: 0 });
@@ -546,7 +536,7 @@ ok('a_drone_show_with_no_beat_events_holds_one_shape_for_thirty_seconds', () => 
   }
 });
 
-// ---- L2.3: the drone show as a swarm (0.43.0 task L2.3)
+// ---- the drone show as a swarm
 
 /** Drone lights of a show over `seconds`: per frame `{ pos: [x, y, z]*n, lit: [..] }`, the camera on `cam`. */
 const swarm = (seed, seconds, opts = {}) => {

@@ -13,6 +13,7 @@ after a release starts a drag, a wheel notch after a release is the readings' Q,
 starts again from a Q set by someone else.
 Numbers from the page, no pictures.
 Usage: python3 tone_drag.py chromium|firefox"""
+import functools
 import json
 import math
 import sys
@@ -21,20 +22,11 @@ import urllib.parse
 import urllib.request
 
 import common
+from tally import check, done
+import computer_base
+from computer_base import gesture, move, press, release
 
 browser = sys.argv[1] if len(sys.argv) > 1 else 'chromium'
-fails = []
-passed = 0
-
-
-def check(name, cond, detail=''):
-    global passed
-    if cond:
-        passed += 1
-        print('ok  ', name)
-    else:
-        fails.append(name)
-        print('FAIL', name, detail)
 
 
 # What the page records for the checks: every write it posts, every popup that appeared, the last
@@ -88,65 +80,8 @@ def seen(b):
       toasts: window.__toasts.slice(), drag: document.querySelectorAll('.dlab').length })""")
 
 
-# ------------------------------------------------------------------------------ pointer input
-
-def mouse_chromium(b, kind, x, y, button='left', buttons=0, **extra):
-    b.send('Input.dispatchMouseEvent', {'type': kind, 'x': x, 'y': y, 'button': button,
-                                        'buttons': buttons, 'clickCount': 1, **extra})
-
-
-def press(b, x, y, button='left'):
-    """Chromium only: the button goes down at (x, y) and stays down."""
-    mouse_chromium(b, 'mouseMoved', x, y)
-    mouse_chromium(b, 'mousePressed', x, y, button, 1 if button == 'left' else 2)
-
-
-def move(b, x, y, button='left'):
-    mouse_chromium(b, 'mouseMoved', x, y, button, 1 if button == 'left' else 2)
-    b.sleep(0.03)
-
-
-def release(b, x, y, button='left'):
-    mouse_chromium(b, 'mouseReleased', x, y, button, 0)
-
-
-def gesture(b, x, y, to, button='left', step=4):
-    """A press at (x, y), moves in about `step` px steps through the points of `to` (a list), a
-    release at the last one."""
-    path = []
-    px, py = x, y
-    for tx, ty in to:
-        n = max(1, int(math.hypot(tx - px, ty - py) // step))
-        path += [(px + (tx - px) * i / n, py + (ty - py) * i / n) for i in range(1, n + 1)]
-        px, py = tx, ty
-    if browser == 'chromium':
-        press(b, x, y, button)
-        for mx, my in path:
-            move(b, mx, my, button)
-        release(b, *path[-1], button)
-    else:
-        acts = [{'type': 'pointerMove', 'duration': 0, 'origin': 'viewport', 'x': int(x),
-                 'y': int(y)}, {'type': 'pointerDown', 'button': 0 if button == 'left' else 2}]
-        for mx, my in path:
-            acts.append({'type': 'pointerMove', 'duration': 0, 'origin': 'viewport',
-                         'x': int(mx), 'y': int(my)})
-        acts.append({'type': 'pointerUp', 'button': 0 if button == 'left' else 2})
-        b._post('/actions', {'actions': [{'type': 'pointer', 'id': 'mouse',
-                                          'parameters': {'pointerType': 'mouse'},
-                                          'actions': acts}]})
-    b.sleep(1.2)
-
-
-def wheel(b, x, y, dy):
-    if browser == 'chromium':
-        b.send('Input.dispatchMouseEvent', {'type': 'mouseMoved', 'x': x, 'y': y})
-        b.send('Input.dispatchMouseEvent', {'type': 'mouseWheel', 'x': x, 'y': y,
-                                            'deltaX': 0, 'deltaY': dy})
-    else:
-        b._post('/actions', {'actions': [{'type': 'wheel', 'id': 'wheel', 'actions': [
-            {'type': 'scroll', 'x': int(x), 'y': int(y), 'deltaX': 0, 'deltaY': int(dy),
-             'duration': 0, 'origin': 'viewport'}]}]})
-    b.sleep(0.4)
+# a wheel step here needs a shorter rest than the computer's graph
+wheel = functools.partial(computer_base.wheel, rest=0.4)
 
 
 def raw_of(steps, band, param, words):
@@ -855,5 +790,4 @@ if browser == 'chromium':
         b.close()
         gone.stop()
 
-print(f'tone_drag.py: {passed} passed, {len(fails)} failed')
-sys.exit(1 if fails else 0)
+done('tone_drag.py', timed=False)

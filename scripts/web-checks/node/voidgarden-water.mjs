@@ -1,6 +1,6 @@
 /* SPDX-FileCopyrightText: 2026 the svolder authors */
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-// Node harness for Void Garden's underwater and mirror worlds (0.43.0 task 2.6: worlds/underwater.js,
+// Node harness for Void Garden's underwater and mirror worlds (worlds/underwater.js,
 // worlds/mirror.js, tsl/underwater.js, tsl/mirror.js): the seabed is the land's own river-less ground sunk, the kelp strands are a
 // pure function of the seed and a window that follows the camera without allocating, the dive and the flip hand the
 // camera through continuously and end where they began, the mirror's horizon follows the camera's pitch (y down),
@@ -24,15 +24,9 @@ import { createRig } from '../../../bins/svolderd/web/themes/voidgarden/motion.j
 import { FORMS, createTerrain, dryForm, formOf, wetLine } from '../../../bins/svolderd/web/themes/voidgarden/layers/land.js';
 import { readFileSync } from 'node:fs';
 import { WATER_MOODS, linearOf, waterLook } from '../../../bins/svolderd/web/themes/voidgarden/worlds/looks.js';
+import { cases, n } from './tally.mjs';
 
-let n = 0;
-const only = process.argv[2];
-const ok = (name, fn) => {
-  if (only && !name.includes(only)) return;
-  fn();
-  n++;
-  console.log('ok', name);
-};
+const { ok } = cases(process.argv[2]);
 
 /** A stand-in for the vendored namespaces: every call, member and construction answers another stand-in, so a
  * module's build runs without a GPU. */
@@ -198,7 +192,7 @@ ok('the_sea_grade_darkens_the_drawn_colours_to_at_most_sixty_percent', () => {
   assert.equal((world.match(/lifeColour\(S, /g) ?? []).length, 4, 'the bubbles, kelp, jellyfish and flecks are graded');
   assert.match(fillTsl, /lifeColour\(S, tone\.mul/, 'the glints are graded');
   // the colour the seabed draws (waterColour on real land colours, in each mood's water, over the distances the fog covers),
-  // against the same call with the old grade (nothing kept: the wave base's formula) and the mood's own deep colour
+  // against the same call with the old grade (nothing kept) and the mood's own deep colour
   const pal = [['#3050a0', '#e0a040'], ['#802040', '#40c0a0'], ['#204030', '#c0c0ff']];
   const land = [[0.05, 0.12, 0.06], [0.3, 0.25, 0.15], [0.7, 0.6, 0.4], [0.15, 0.2, 0.35]];
   const draw = (grade, m, p, colour, dist) => {

@@ -6,9 +6,9 @@
 use std::io::IsTerminal;
 use std::process::ExitCode;
 
-use crate::backend::Globals;
+use crate::backend::{Failure, Globals};
 
-use super::{ask, open};
+use super::{ask, opened};
 
 /// Set the device's passphrase to `code` (four digits, or `none` to clear it), the only
 /// sanctioned path to function 250.
@@ -17,38 +17,27 @@ use super::{ask, open};
 /// passphrase will be cleared); anything but `y`/`yes` cancels with exit 1. A non-TTY stdin
 /// without `--yes` refuses outright, so a script cannot change the passphrase by accident. A
 /// direct session is closed before returning, on every path.
-pub async fn passphrase_set(g: &Globals<'_>, code: &str, yes: bool) -> Result<ExitCode, String> {
+pub async fn passphrase_set(g: &Globals<'_>, code: &str, yes: bool) -> Result<ExitCode, Failure> {
     let clearing = code.trim() == "none";
     if !yes {
-        if std::io::stdin().is_terminal() {
-            if !confirm(code, clearing).map_err(|e| e.to_string())? {
-                eprintln!("svolder: cancelled");
-                return Ok(ExitCode::from(1));
-            }
-        } else {
-            eprintln!(
-                "svolder: refusing to change the passphrase without confirmation; pass --yes"
-            );
-            return Ok(ExitCode::from(1));
+        if !std::io::stdin().is_terminal() {
+            let refusal =
+                "refusing to change the passphrase without confirmation; pass --yes".to_string();
+            return Err(refusal.into());
+        }
+        if !confirm(code, clearing).map_err(|e| e.to_string())? {
+            return Err("cancelled".to_string().into());
         }
     }
-    let mut backend = match open(g).await {
-        Ok(backend) => backend,
-        Err(exit) => return Ok(exit),
-    };
+    let mut backend = opened(g, true).await?;
     let outcome = backend.passphrase(code).await;
     backend.close().await;
-    match outcome {
-        Ok(()) => {
-            if clearing {
-                eprintln!("svolder: passphrase cleared");
-            } else {
-                eprintln!("svolder: passphrase set; tell the Forkbeard app the same code");
-            }
-            Ok(ExitCode::SUCCESS)
-        }
-        Err(e) => Ok(e.failure().report()),
+    outcome.map_err(|e| e.failure())?;
+    match clearing {
+        true => eprintln!("svolder: passphrase cleared"),
+        false => eprintln!("svolder: passphrase set; tell the Forkbeard app the same code"),
     }
+    Ok(ExitCode::SUCCESS)
 }
 
 /// Ask on stderr and read one line from stdin; true only for `y`/`yes`, case-insensitive.

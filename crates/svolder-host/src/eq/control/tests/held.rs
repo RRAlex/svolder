@@ -7,37 +7,6 @@
 //! own preamp once nothing has played through it for the idle time.
 
 use super::*;
-use crate::eq::live::OutputSink;
-
-fn applies(chain: &FakeChain) -> Vec<ApplyRequest> {
-    chain
-        .calls()
-        .into_iter()
-        .filter_map(|call| match call {
-            ChainCall::Apply(request) => Some(request),
-            _ => None,
-        })
-        .collect()
-}
-
-fn removes(chain: &FakeChain) -> usize {
-    chain
-        .calls()
-        .iter()
-        .filter(|call| **call == ChainCall::Remove)
-        .count()
-}
-
-async fn ticks(control: &mut EqControl, count: u64) {
-    for _ in 0..count {
-        control.tick().await;
-    }
-}
-
-/// A boost that needs about -10 dB of preamp.
-fn hot() -> Correction {
-    correction(vec![pk(100.0, 10.0, 1.0)], 0.0)
-}
 
 /// A boost that needs about -2 dB.
 fn gentle() -> Correction {
@@ -57,11 +26,7 @@ async fn recall(control: &mut EqControl, name: &str, curve: Correction) {
 async fn hot_playing(keep: Keep) -> (EqControl, FakeChain, FakeParams, f64) {
     let (mut control, chain, params) = setup_curve(keep);
     chain.restarts_node_of(&params);
-    params.set_output(Some(OutputSink {
-        name: "a".into(),
-        description: None,
-        rate_hz: Some(48_000),
-    }));
+    params.set_output(Some(bare_sink("a")));
     recall(&mut control, "Hot", hot()).await;
     params.set_playing(true);
     let cap = control.view().preamp_db;
@@ -283,11 +248,7 @@ async fn a_daemon_stopped_while_held_keeps_the_curve_and_the_next_start_plays_it
 
     // The chain played on (a manager that outlives the daemon): the next start finds it holding
     // the held preamp, plays under it while the stream plays, and lifts it once idle.
-    let mut control = EqControl::new(
-        Arc::new(chain.clone()),
-        Box::new(params.clone()),
-        Keep::File(dir.state()),
-    );
+    let mut control = over(&chain, &params, Keep::File(dir.state()));
     let sends = params.sent().len();
     ticks(&mut control, 2 * WATCH_EVERY).await;
     assert_eq!(control.view().note.as_deref(), Some(LEVEL_HELD_NOTE));
@@ -307,11 +268,7 @@ async fn a_daemon_stopped_while_held_keeps_the_curve_and_the_next_start_plays_it
 async fn a_stage_that_covers_the_gap_for_a_while_keeps_the_lift() {
     let (mut control, chain, params) = setup_curve(Keep::Memory);
     chain.restarts_node_of(&params);
-    params.set_output(Some(OutputSink {
-        name: "a".into(),
-        description: None,
-        rate_hz: Some(48_000),
-    }));
+    params.set_output(Some(bare_sink("a")));
     recall(&mut control, "Gentle", gentle()).await;
     params.set_playing(true);
     let cap = control.view().preamp_db;
@@ -384,11 +341,7 @@ async fn a_pass_through_line_that_failed_is_put_right_by_the_next_line() {
 async fn applied(curve: Correction) -> (EqControl, FakeChain, FakeParams) {
     let (mut control, chain, params) = setup_curve(Keep::Memory);
     chain.restarts_node_like_pipewire(&params);
-    params.set_output(Some(OutputSink {
-        name: "a".into(),
-        description: None,
-        rate_hz: Some(48_000),
-    }));
+    params.set_output(Some(bare_sink("a")));
     recall(&mut control, "First", curve).await;
     params.set_playing(true);
     (control, chain, params)

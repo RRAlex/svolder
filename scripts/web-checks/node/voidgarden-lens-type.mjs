@@ -7,19 +7,13 @@
 // Run: node voidgarden-lens-type.mjs [part of a case's name]. `VG_THEME` points the harness at another copy of the theme.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { cases, n } from './tally.mjs';
 
 const THEME = process.env.VG_THEME ?? new URL('../../../bins/svolderd/web/themes/voidgarden/', import.meta.url).href;
 const load = (path) => import(`${THEME}${path}`);
 const read = (path) => readFileSync(new URL(path, THEME), 'utf8');
 
-let n = 0;
-const only = process.argv[2];
-const ok = async (name, fn) => {
-  if (only && !name.includes(only)) return;
-  await fn();
-  n++;
-  console.log('ok', name);
-};
+const { okLater: ok } = cases(process.argv[2]);
 
 const { STYLES, pickLens, createLens } = await load('layers/lens.js');
 const { createGlyphFeed, TEXT_STYLES, TYPE } = await load('layers/glyph-lens.js');

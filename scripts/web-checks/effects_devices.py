@@ -3,22 +3,9 @@
 """A device switch, a history step and a theme mounted again with the effects layer, in Chromium: the second device is
 a card-only screen (not found: no dial, away), so this also covers the layer's fallback place and
 its away look. Usage: python3 effects_devices.py"""
-import sys
 
 import common
-
-fails = []
-passed = 0
-
-
-def check(name, cond, detail=''):
-    global passed
-    if cond:
-        passed += 1
-        print('ok  ', name)
-    else:
-        fails.append(name)
-        print('FAIL', name, detail)
+from tally import check, done
 
 
 GLOW = """(() => { const g = document.querySelector('.glow').getBoundingClientRect();
@@ -93,5 +80,4 @@ try:
 finally:
     b.close()
     d.stop()
-print(f'effects_devices.py: {passed} passed, {len(fails)} failed')
-sys.exit(1 if fails else 0)
+done('effects_devices.py', timed=False)

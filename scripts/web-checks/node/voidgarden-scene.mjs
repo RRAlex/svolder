@@ -939,17 +939,16 @@ await ok('the_spectrum_is_64_log_bins_from_the_bands_and_a_lit_band_lights_its_o
   for (const v of bins) assert.ok(v >= 0 && v <= 1);
 });
 
-await ok('the_motion_levels_pace_and_reduced_motion_start_on_calm', async () => {
+await ok('the_motion_levels_pace_and_nothing_picked_is_full', async () => {
   assert.equal(paceOf({ motion: 'full' }), 0);
   assert.equal(paceOf({ motion: 'calm' }), 100);
   assert.equal(paceOf({ motion: 'still' }), 1000);
   assert.equal(paceOf({ motion: 'full', silent: true, coarse: true }), 1000 / 30);
   assert.equal(paceOf({ motion: 'full', silent: true, coarse: false }), 0);
   const prefs = (v) => ({ get: (k, f) => (k === 'motion' && v ? v : f) });
-  assert.equal(motionOf(prefs(null), true), 'calm');
-  assert.equal(motionOf(prefs(null), false), 'full');
-  assert.equal(motionOf(prefs('still'), true), 'still');
-  assert.equal(motionOf(prefs('nonsense'), false), 'full');
+  assert.equal(motionOf(prefs(null)), 'full');
+  assert.equal(motionOf(prefs('still')), 'still');
+  assert.equal(motionOf(prefs('nonsense')), 'full');
   assert.equal(keepFrame({ sinceMs: 5, frameMs: 8, paceMs: 33 }), false);
   assert.equal(keepFrame({ sinceMs: 30, frameMs: 8, paceMs: 33 }), true);
   assert.equal(rendererOf({ get: () => 'webgl2' }, ''), 'webgl2');
@@ -1200,8 +1199,8 @@ await ok('every_webgl2_compute_pass_is_followed_by_a_gl_flush_and_the_webgpu_tie
 
 // Firefox notices finished GPU work (the canvas's copy, a map) only when the device is polled: at a
 // submit or on its 100 ms timer; a frame whose GPU work outlasts a display frame then waits for the
-// timer (3.11: 20 a second at 19.6 ms of GPU). Firefox's WebGPU tier submits an empty list while it
-// draws; no other browser does (4.2 review), and a lost device ends it for good.
+// timer (20 a second at 19.6 ms of GPU). Firefox's WebGPU tier submits an empty list while it
+// draws; no other browser does, and a lost device ends it for good.
 await ok('the_webgpu_tier_polls_its_device_with_empty_submits_while_it_draws_and_stops_when_idle', async () => {
   for (const [tier, firefox, lose] of [['webgpu', true, false], ['webgl2', true, false], ['webgpu', false, false], ['webgpu', true, true]]) {
     const submits = [];

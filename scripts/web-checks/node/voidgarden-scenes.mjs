@@ -33,7 +33,7 @@ const DIP_IN_S_MIN = 0.6;
 function walk(kind, opts, { force = null, motion = 'full', rate = 30 } = {}) {
   const song = songOf(kind, opts);
   const feed = createFeed({ force });
-  const level = levelOf(motion, false);
+  const level = levelOf(motion);
   feed.director.state.seed = 12.34;
   const jumps = [];
   const starts = [];
@@ -428,7 +428,7 @@ ok('the_dip_fades_through_black_and_never_on_a_drop', () => {
   let dur = 0;
   let switchAt = 0;
   let jumpAge = -1;
-  const level = levelOf('full', false);
+  const level = levelOf('full');
   for (const step of song.steps(30)) {
     const evs = feed.director.step(step.dt, {
       frame: step.frame, raw: step.raw, values: step.values, now: step.t * 1000, offsetMs: 0, mute: false, pause: false,
@@ -466,7 +466,7 @@ ok('the_dip_at_calm_is_slower_but_still_goes_to_full_black', () => {
   const feed = createFeed({ force: { warp: 'dip' } });
   const song = songOf('edm', { seed: 3, bars: 112 });
   feed.director.state.seed = 12.34;
-  const level = levelOf('calm', false);
+  const level = levelOf('calm');
   let seen = null;
   for (const step of song.steps(30)) {
     const evs = feed.director.step(step.dt, {

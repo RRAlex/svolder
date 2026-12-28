@@ -31,6 +31,7 @@ use svolder_profiles::{EqParam, EqSpec};
 use svolder_proto::FunctionId;
 
 use super::presets;
+use crate::tui::app::crossfeed::number;
 use crate::tui::app::{App, Intent, ToneRow, cycled};
 
 /// The parameters the three fields hold, in the order the line draws them and `Tab` moves
@@ -443,12 +444,7 @@ fn already_at(eq: &EqSpec, band: usize, targets: [Option<u8>; 3]) -> String {
 /// them (see [`frequency_text`]), and one between a step written that way and the step itself
 /// goes to the step; a gain and a Q are taken inside the range the profile gives them.
 fn step_of(eq: &EqSpec, band: usize, param: EqParam, text: &str) -> Result<u8, String> {
-    let typed = text
-        .trim()
-        .replace(',', ".")
-        .parse::<f64>()
-        .ok()
-        .filter(|value| value.is_finite());
+    let typed = number(text);
     match param {
         EqParam::Frequency => {
             let edge = |raw| {

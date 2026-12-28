@@ -145,25 +145,14 @@ impl<O: Open> Opener<O> {
         // The screen shown and mouse capture are the session's own, which no configuration
         // answers for; how the app draws comes from the loop's own [`Look`] via [`install`].
         let mut carried = false;
-        if let Some(keep) = keep {
+        if let Some(mut keep) = keep {
             app.screen = keep.screen;
-            app.mouse = keep.mouse;
-            // The host is the session's, not the device's, so its state carries over too. What
-            // a daemon said of it is asked again of this backend's own daemon below.
-            app.host = keep.host;
-            app.side = keep.side;
-            app.side_picked = keep.side_picked;
-            app.session.touched = keep.touched;
-            app.host.daemon = None;
-            app.mascot = keep.mascot.reopened();
-            app.session.daemon_version_warned = keep.daemon_version_warned;
-            app.session.config_changed_told = keep.config_changed_told;
-            app.overlays.held_accents = keep.held_accents;
             if keep.unit.is_some() && keep.unit == app.session.unit {
-                app.readings.histories = keep.histories;
-                app.readings.link = keep.link;
+                app.readings.histories = std::mem::take(&mut keep.histories);
+                app.readings.link = std::mem::take(&mut keep.link);
                 carried = true;
             }
+            keep.hand_to(&mut app);
         }
         if !carried && let Some((now_ms, series)) = readings {
             app.readings.histories.seed(&series, Instant::now(), now_ms);
@@ -204,27 +193,12 @@ impl<O: Open> Opener<O> {
             app.warn(warnings.join("; "));
         }
         Ok(Watching {
-            reload_owed: None,
-            give_up_asked: false,
             backend: Some(backend),
-            app: Box::new(app),
             device: name.map(str::to_string),
             feed_open: true,
             daemon_version,
-            view_ask: None,
-            view_off: false,
-            web_code: None,
-            web_check: None,
-            adapters_scan: None,
-            web_copy: None,
-            web_copy_next: None,
-            setup: Box::default(),
-            reconnect: None,
-            host_refresh: None,
             host_wanted: host,
-            host: HostLink::none(),
-            jobs: Box::default(),
-            computer: Box::default(),
+            ..Watching::on(app)
         })
     }
 }
@@ -570,19 +544,10 @@ impl<O: Open> Opener<O> {
         app.session.daemon = backend.as_ref().is_some_and(Backend::through_daemon);
         let mut kept_screen = None;
         if let Some(keep) = keep {
-            app.mouse = keep.mouse;
             // Whether there is a computer to show is asked below by the session's own setting.
             app.tui.host_audio = keep.host_audio;
-            app.host = keep.host;
-            app.side = keep.side;
-            app.side_picked = keep.side_picked;
-            app.session.touched = keep.touched;
-            app.host.daemon = None;
-            app.mascot = keep.mascot.reopened();
-            app.session.daemon_version_warned = keep.daemon_version_warned;
-            app.session.config_changed_told = keep.config_changed_told;
-            app.overlays.held_accents = keep.held_accents;
             kept_screen = Some(keep.screen);
+            keep.hand_to(&mut app);
         }
         if let Some(view) = view {
             app.host.fold_daemon(view, Instant::now());
@@ -625,27 +590,12 @@ impl<O: Open> Opener<O> {
             }
         });
         Watching {
-            reload_owed: None,
-            give_up_asked: false,
             backend,
-            app: Box::new(app),
             device,
             feed_open,
             daemon_version,
-            view_ask: None,
-            view_off: false,
-            web_code: None,
-            web_check: None,
-            adapters_scan: None,
-            web_copy: None,
-            web_copy_next: None,
-            setup: Box::default(),
-            reconnect: None,
-            host_refresh: None,
             host_wanted: host,
-            host: HostLink::none(),
-            jobs: Box::default(),
-            computer: Box::default(),
+            ..Watching::on(app)
         }
     }
 }

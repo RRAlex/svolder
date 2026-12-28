@@ -181,7 +181,7 @@ async fn readings_carry_when_they_were_heard() {
 /// stamp is the one a later read answers with.
 #[tokio::test(start_paused = true)]
 async fn a_volunteered_status_is_stamped_when_it_arrives() {
-    let (actor, _handle) = actor_and_handle().await;
+    let (mut actor, _handle) = actor_and_handle().await;
     let mut events = actor.events.subscribe();
     let volume = actor.profile.control_by_key("volume").expect("a volume").id;
     clock_at(3_000_000);

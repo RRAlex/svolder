@@ -884,7 +884,11 @@ Set one control's value, or recall or save one of the device's own presets. The 
 number, a name (for named controls), a unit-suffixed number, `min`, `max`, or `up`/`down` to adjust
 by steps. Without `--no-wait`, the command waits for the device's own report of that control
 received after the write; when none arrives within 2 seconds it says `sent, not confirmed` with the
-device's last report and exits with code 4 (`svolder get KEY` or `svolder status` reads it back).
+device's last report and exits with code 4 (`svolder get KEY` or `svolder status` reads it back). A
+Kara walks its volume a step at a time: the command ends with the first step that comes closer and
+prints where the volume is and where it ends, as in `98 (-18.3 dB), on its way to 109 (-11.3 dB)`.
+On a key that repeats while it is held, `svolder set volume up` stays two steps ahead of the Kara at
+most, so the volume stops soon after you let go.
 
 ```
 Set one control's value, or recall or save a preset
@@ -2398,7 +2402,7 @@ svolder: recording every frame for 2 s; press the device's buttons now (Ctrl-C e
 capture.txt
 $ head -4 capture.txt
 svolder capture
-svolder 0.48.0
+svolder 0.49.0
 taken 2026-10-23 07:33:02 UTC, frame window 2 s
 unit ids, passphrase bytes, the home directory and Bluetooth addresses are scrubbed (--keep-ids keeps them)
 $ grep -A5 '== adverts' capture.txt

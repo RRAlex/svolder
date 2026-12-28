@@ -37,25 +37,15 @@ import sys
 import time
 
 import common
+import tally
+from tally import check
 
 browser = sys.argv[1] if len(sys.argv) > 1 else 'chromium'
-fails = []
-passed = 0
 shots = os.environ.get('VIZ_SHOTS')
 
 HINT = 'tap to change the look'
 LOOKS = ['spectrogram', 'lumibars', 'lumibars-soft']
 NAMES = {'spectrogram': 'Spectrogram', 'lumibars': 'lumiBars', 'lumibars-soft': 'lumiBars soft'}
-
-
-def check(name, cond, detail=''):
-    global passed
-    if cond:
-        passed += 1
-        print('ok  ', name)
-    else:
-        fails.append(name)
-        print('FAIL', name, detail)
 
 
 # Every page: the page's visibility is a switch the check holds (`window.__hidden`; a page that
@@ -193,7 +183,7 @@ SEED = """try { if (localStorage.getItem('svolder.viz.2') === null) {
   localStorage.setItem('svolder.viz.2', JSON.stringify({ look: 'spectrogram', graph: %s,
     hinted: false })); } } catch (e) {}"""
 GRAPH_OFF = SEED % 'false'
-# What an earlier 0.29.0 card kept (its look and graph, the hint seen): the page never reads it.
+# What an earlier version's card kept (its look and graph, the hint seen): the page never reads it.
 EARLIER = """try { localStorage.setItem('svolder.viz', JSON.stringify({ look: 'spectrogram',
   graph: true, hinted: true })); } catch (e) {}"""
 
@@ -1240,5 +1230,5 @@ finally:
     b.close()
     guest.stop()
 
-print(f'{browser}: {passed} checks passed, {len(fails)} failed')
-sys.exit(1 if fails else 0)
+print(f'{browser}: {tally.passed} checks passed, {len(tally.fails)} failed')
+sys.exit(1 if tally.fails else 0)

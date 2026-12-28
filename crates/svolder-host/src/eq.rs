@@ -10,7 +10,11 @@
 //! the state file. [`Host`] is what decides what to do with the text: it writes the files, runs
 //! the programs and keeps the chain running.
 //!
-//! - `manage`: [`Host`], the manager of the chain, with [`ApplyRequest`] and [`Status`].
+//! - `manage`: [`Host`], the manager of the chain, with [`ApplyRequest`].
+//! - `conf`: the request checked, and the config text it asks for.
+//! - `headroom`: the preamp under which nothing plays above unity, and what cannot be played.
+//! - `status`: [`Status`], what `host eq status` says.
+//! - `failure`: [`EqFailure`], what could not be done and the step that follows.
 //! - `process`: the process manager's plumbing: finding, starting and stopping the chain.
 //! - `systemd`: [`UserSystemd`], `systemctl --user`.
 //! - `paths`: [`EqPaths`], and the lookup of the programs the manager runs.
@@ -39,7 +43,9 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use svolder_profiles::tone::apo::{Correction, FilterKind, SourceFilter};
+#[cfg(test)]
+use svolder_profiles::tone::apo::FilterKind;
+use svolder_profiles::tone::apo::{Correction, SourceFilter};
 
 /// How the filter chain is put in front of the target sink.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -159,6 +165,7 @@ fn quoted(text: &str) -> String {
     out
 }
 
+#[cfg(test)]
 /// The `type` a filter kind has in `param_eq`.
 fn builtin_type(kind: FilterKind) -> &'static str {
     match kind {
@@ -479,6 +486,107 @@ pub struct HostEqState {
 }
 
 impl HostEqState {
+    /// A state that says nothing yet: off, no name, target or point, the preamp at 0 dB, no
+    /// setting kept, on the smart route under this process.
+    pub fn blank() -> HostEqState {
+        HostEqState {
+            on: false,
+            name: String::new(),
+            origin: None,
+            target: String::new(),
+            route: Route::Smart,
+            manager: Manager::Child,
+            previous_default: None,
+            preamp_db: 0.0,
+            filters: Vec::new(),
+            slots: Vec::new(),
+            crossfeed: None,
+            crossfeed_on: false,
+            crossfeed_loaded: None,
+            tube: None,
+            tube_on: false,
+            tube_loaded: false,
+            flat: false,
+            speakers: None,
+            speakers_on: false,
+            speakers_loaded: None,
+            loudness: None,
+            bypass: None,
+        }
+    }
+
+    /// The state after an apply of `request`, whose checked points are `held`, over `previous`: a
+    /// chain in front of `target` on `route` under `manager`.
+    pub(crate) fn applied(
+        previous: Option<&HostEqState>,
+        request: &ApplyRequest,
+        held: &Points,
+        target: String,
+        route: Route,
+        manager: Manager,
+        previous_default: Option<String>,
+    ) -> HostEqState {
+        HostEqState {
+            on: true,
+            name: request.name.clone(),
+            origin: request.origin.clone(),
+            target,
+            route,
+            manager,
+            previous_default,
+            preamp_db: request.correction.preamp_db,
+            filters: held.filters.clone(),
+            slots: held.slots.clone(),
+            // The crossfeed's settings stay across an apply; the chain it starts has the stage
+            // off unless the request holds it in the config.
+            crossfeed: request
+                .crossfeed
+                .clone()
+                .or_else(|| previous.and_then(|s| s.crossfeed.clone())),
+            crossfeed_on: request.crossfeed.is_some(),
+            crossfeed_loaded: request.crossfeed.clone(),
+            flat: request.flat,
+            // The chosen set stays across an apply; a config that holds the convolvers is one a
+            // start loads the WAV from, which `speakers_on` tells the next owner to turn off.
+            speakers: request
+                .speakers
+                .as_ref()
+                .map(|speakers| speakers.id.clone())
+                .or_else(|| previous.and_then(|s| s.speakers.clone())),
+            speakers_on: request.speakers.is_some(),
+            speakers_loaded: request
+                .speakers
+                .as_ref()
+                .map(|speakers| speakers.id.clone()),
+            // The loudness's settings stay across an apply.
+            loudness: previous.and_then(|s| s.loudness),
+            // The tube's settings stay; a chain starts with the node off, and holds it only
+            // when the request has it and the plugin was written.
+            tube: request
+                .tube
+                .as_ref()
+                .map(|conf| conf.settings)
+                .or_else(|| previous.and_then(|s| s.tube)),
+            tube_on: false,
+            tube_loaded: request.tube.is_some(),
+            // The bypass's held set stays too: a start over it drops it when a stage is on.
+            bypass: previous.and_then(|s| s.bypass),
+        }
+    }
+
+    /// Record that the chain is removed. With no chain there is no stage, no convolver and no flat
+    /// EQ: the settings and the chosen set stay.
+    pub(crate) fn lose_chain(&mut self) {
+        self.on = false;
+        self.crossfeed_on = false;
+        self.flat = false;
+        self.speakers_on = false;
+        self.speakers_loaded = None;
+        self.crossfeed_loaded = None;
+        self.tube_on = false;
+        self.tube_loaded = false;
+    }
+
     /// The correction this state applies.
     pub fn correction(&self) -> Correction {
         Correction {
@@ -490,14 +598,7 @@ impl HostEqState {
     /// The state at `path`: `None` when there is no file, and an error naming the file when it
     /// cannot be read or is not a state.
     pub fn load(path: &Path) -> Result<Option<HostEqState>, String> {
-        let text = match std::fs::read_to_string(path) {
-            Ok(text) => text,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(format!("{}: {e}", path.display())),
-        };
-        toml::from_str(&text)
-            .map(Some)
-            .map_err(|e| format!("{}: {e}", path.display()))
+        load_toml(path)
     }
 
     /// The keys of the `[tube]` table at `path` (a state file or a settings file) that the tube
@@ -518,8 +619,7 @@ impl HostEqState {
 
     /// Write the state to `path`, atomically, creating its directory.
     pub fn save(&self, path: &Path) -> Result<(), String> {
-        let text = toml::to_string_pretty(self).map_err(|e| format!("{}: {e}", path.display()))?;
-        write_atomically(path, text.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))
+        save_toml(self, path)
     }
 }
 
@@ -555,15 +655,7 @@ impl HostEqSettings {
     /// to refuse to start: a caller carries on with none and shows the reason where it can. The
     /// crate prints nothing (a terminal front end is in raw mode).
     pub fn load(state: &Path) -> Result<Option<HostEqSettings>, String> {
-        let path = Self::path(state);
-        let text = match std::fs::read_to_string(&path) {
-            Ok(text) => text,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(format!("{}: {e}", path.display())),
-        };
-        toml::from_str(&text)
-            .map(Some)
-            .map_err(|e| format!("{}: {e}", path.display()))
+        load_toml(&Self::path(state))
     }
 
     /// Why the settings file beside `state` is ignored, `None` when it reads (or is not there).
@@ -633,9 +725,26 @@ impl HostEqSettings {
                 Err(e) => Err(format!("{}: {e}", path.display())),
             };
         }
-        let text = toml::to_string_pretty(self).map_err(|e| format!("{}: {e}", path.display()))?;
-        write_atomically(&path, text.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))
+        save_toml(self, &path)
     }
+}
+
+/// What the TOML file at `path` holds: `None` when there is no file, and an error naming the file
+/// when it cannot be read or does not hold a `T`.
+fn load_toml<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>, String> {
+    let named = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
+    match std::fs::read_to_string(path) {
+        Ok(text) => toml::from_str(&text).map(Some).map_err(|e| named(&e)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(named(&e)),
+    }
+}
+
+/// Write `value` to `path` as TOML, atomically, creating its directory.
+fn save_toml(value: &impl Serialize, path: &Path) -> Result<(), String> {
+    let named = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
+    let text = toml::to_string_pretty(value).map_err(|e| named(&e))?;
+    write_atomically(path, text.as_bytes()).map_err(|e| named(&e))
 }
 
 /// Write `bytes` to `path` through a temporary file beside it that is renamed over it, so a
@@ -695,8 +804,11 @@ impl Drop for Staged {
     }
 }
 
+mod conf;
 mod control;
 pub mod crossfeed;
+mod failure;
+mod headroom;
 #[cfg(test)]
 mod lab;
 pub mod levels;
@@ -710,9 +822,11 @@ mod pty;
 pub mod scene;
 pub mod session;
 pub mod speakers;
+mod status;
 mod systemd;
 pub mod tube;
 
+pub(crate) use conf::checked_request;
 pub use control::{
     CUSTOM, CrossfeedEdit, Edit, EqControl, EqView, Keep, LEGACY_NOTE, LEVEL_CLIMB_DB_PER_TICK,
     LEVEL_HELD_NOTE, LIVE_NOTE, LevelHint, LoudnessEdit, PASSTHROUGH_NOTE, PointView, Recalled,
@@ -722,22 +836,21 @@ pub use crossfeed::{
     CrossfeedSettings, CrossfeedView, Model as CrossfeedModel, Stage as CrossfeedStage,
     StageResponse, stage_response,
 };
+pub use failure::EqFailure;
+pub use headroom::{check_playable, lowered_note, played_preamp, safe_preamp};
 pub use levels::{BypassView, ChainLevels, HeldStages};
-pub use live::{LiveNode, NodeKey, PREAMP, PreampCarrier, SHAPE, SlotShape};
+pub use live::{LiveNode, NodeKey};
 pub use loudness::{
     Level, LoudnessChange, LoudnessSettings, LoudnessView, Stage as LoudnessStage,
     stage as loudness_stage,
 };
-pub(crate) use manage::checked_request;
-pub use manage::{
-    ApplyRequest, Chain, EqFailure, Host, SpeakersConf, Status, UNIT, check_playable, lowered_note,
-    played_preamp, safe_preamp,
-};
+pub use manage::{ApplyRequest, Chain, Host, SpeakersConf, UNIT};
 pub use paths::EqPaths;
 pub use points::{Change, HAND, HandRanges, Points, hold};
 pub use scene::ComputerPart;
 pub use session::{Params, PwCliSession};
 pub use speakers::{Irs, SetInfo, SpeakersResponse, SpeakersView, speakers_response};
+pub use status::Status;
 pub use svolder_speakers::Store as SpeakersStore;
 pub use systemd::UserSystemd;
 pub use tube::{TubeConf, TubeOp, TubePreset, TubeSettings, TubeView};

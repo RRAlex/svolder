@@ -627,8 +627,7 @@ alone.
   card is below the fold ..." and "scrolled out of view again ...". Hand-run mutants, each killed:
   a grace of 0 (2 checks), a card that keeps animating when hidden (1 check).
 - A page hidden for more than 2 s rests: its device stream and its frames stream are both closed
-  after the grace (the daemon then stops reading the route for it: `the_stream_carries_now_playing_
-  and_holds_the_route_reads` holds that the stream's end lets go), a rest does not read as a fault
+  after the grace (the daemon then stops reading the route for it: `only_a_subscription_holds_the_route_reads` holds that the stream's end lets go), a rest does not read as a fault
   (no `lost`, the screen not inert, no notice), nothing opens again while it stays hidden, and a
   page shown again opens one stream whose snapshot puts a change made while hidden on screen within
   2 s; a hide and show inside the grace opens and closes nothing; a page loaded hidden opens no
@@ -777,8 +776,8 @@ drawn. Each is proved in node, on fakes for the stream, the clock, storage and t
   `node/core-computer.mjs` (`the_side_is_kept_per_viewer_and_defaults_to_the_dac`,
   `no_switch_without_a_dac_or_without_the_computer`, `flipping_writes_nothing`, `the_curve_reads_shelves`,
   `the_steps_span_the_hand_ranges`, `a_tap_adds_a_pk_at_the_spot_clamped`, `add_point_goes_to_the_widest_gap`,
-  `the_lone_point_keeps_its_remove`, `a_point_edit_that_ends_follows_the_points_to_their_sorted_place`,
-  `a_released_hold_goes_when_the_point_is_listed_elsewhere`, `the_preamp_line_reads_points_and_preamp`,
+  `the_lone_point_keeps_its_remove`, `a_point_is_followed_a_while_after_its_hold_goes_so_a_late_sort_is_seen`,
+  `a_hold_follows_its_point_to_its_new_row_and_is_told`, `the_preamp_line_reads_points_and_preamp`,
   `a_drag_posts_at_most_twenty_a_second_and_the_release_always`, `a_host_update_mid_drag_keeps_the_dragged_value`,
   `a_tap_on_a_point_beyond_the_hand_range_writes_nothing`, `a_guest_flips_and_writes_nothing`,
   `each_action_reaches_its_route_with_one_based_points`, `the_volume_is_capped_stepped_and_inert_before_its_first_read`,
@@ -801,7 +800,7 @@ drawn. Each is proved in node, on fakes for the stream, the clock, storage and t
   `the_bypass_round_trips` (`setBypass`: nothing playing is refused in words, the EQ on is turned off and held, `bypassOf` and
   `levelsOf` say so, and off brings the EQ back; the node cases `levelsOf_gives_the_stages_the_total_and_the_daemons_words`,
   `bypassOf_says_on_can_and_the_held_stages_and_setBypass_round_trips` (both orders of the answer and the model) and
-  `the_contract_does_not_list_bypass_until_the_themes_draw_it` are in `node/core-computer.mjs`),
+  `the_contract_lists_bypass_after_mode_while_the_model_has_one` are in `node/core-computer.mjs`),
   `a_stale_place_still_lands_on_the_point_dragged` (another viewer's add moves the places: the write lands on the point dragged and its neighbour is untouched; a point that is gone is one 409, one toast and no more writes),
   `unavailable_hides_nothing_but_says_why` (`SVOLDER_FAKE_HOST_EQ=off`), `the_question_is_asked_with_keys_and_buttons`
   (`core.ask`: Yes and No at 44 px, the focus on No, Escape and `n` say No, `y` and a click say Yes),
@@ -900,6 +899,18 @@ drawn. Each is proved in node, on fakes for the stream, the clock, storage and t
   also the pointer leaving the button or the button losing the capture); a viewer who may not write
   gets one step, no repeat; a context menu over the held button is prevented; `onStart`/`onEnd`
   bracket it once (`node/core-repeat.mjs`).
+- A held `+` before a device that walks its volume (`walk_step_ms`): it stays 2 steps ahead of where the
+  device stands, also in a climb, stops within them after the release and is no slower till then; taps,
+  the wheel's notches and a `−` are never held back (`node/core-volume-held.mjs`); a device that does not
+  walk is sent the same posts held or tapped, a climb's and a slow device's too
+  (`node/core-volume-press.mjs`). That a button, a key and
+  Enter kept down say that they are held, in every theme and the Device controls popup:
+  `node/core-volume-wires.mjs`, `node/voidgarden-dash.mjs`, `node/nightdrive-keys.mjs` (`↑`, and the wheel, which
+  does not), `node/ember-keys.mjs` and `node/core-popups-controls.mjs`; which clicks are Enter's repeats:
+  `node/core-repeat.mjs`. The field from the profile: `the_volume_says_how_long_the_device_takes_for_a_step`
+  (`web/model/tests.rs`). In every theme and both browsers, the mouse (Paper's `+` steps on a
+  click alone) and Enter kept down on `+` before a fake Kara, and Space, which is one step: `contract.py`,
+  `a_held_plus_keeps_pace`.
 
 - The core's markup helpers: `esc` escapes the five markup characters (the ampersand once), reads `null`
   and `undefined` as empty and other values as their text; `attr` writes ` name="value"` escaped, a true
@@ -955,7 +966,6 @@ drawn. Each is proved in node, on fakes for the stream, the clock, storage and t
   "the_arrows_go_round_the_ends_past_a_disabled_and_a_hidden_row", "the_menu_has_no_device_row_with_one_device_or_with_two",
   "escape_and_q_close_the_menu_and_the_focus_is_back_on_the_button",
   "a_tab_out_of_the_menu_closes_it_and_leaves_the_focus_where_it_went",
-  "a_modal_opened_over_the_menu_closes_it_and_owns_the_keys",
   "tab_goes_round_inside_a_modal_and_between_its_controls_it_is_the_browsers"). In a browser the same keys are
   held by `effects_menu.py` and `modal.py`.
 - A node harness that needs jsdom never passes without it (`node/dom.mjs`): it prints `SKIPPED` and exits 77,
@@ -988,12 +998,12 @@ drawn. Each is proved in node, on fakes for the stream, the clock, storage and t
   "the_list_takes_its_keys_from_the_popup_and_a_pick_or_escape_closes_the_list_alone" (the panel in the page
   pane with no `within`),
   "back_closes_it_and_never_changes_the_device", "back_from_a_page_entered_from_the_list_is_the_list_and_the_back_button_too",
-  "a_click_beside_the_box_closes_it_and_one_inside_does_not", "an_open_ask_goes_with_a_step_to_another_page",
+  "the_veil_closes_it_only_when_the_press_and_the_release_are_both_on_it", "an_open_ask_goes_with_a_step_to_another_page",
   "a_redraw_over_an_open_ask_or_list_closes_it_and_the_first_escape_closes_the_popup" (the frame's `draw`,
   `loading` and `failed` close the ask and the list of their own popup, the focus stays in it, and a `put`
   closes neither).
   The lazy loading (`core.popups.add`, the router's `load`, `loading`, `failed`):
-  "a_page_has_no_popup_until_one_is_added_and_a_name_is_added_once",
+  "a_page_has_the_listed_popups_until_one_is_added_and_a_name_is_added_once",
   "entries_given_as_the_popup_is_added_stand_beside_the_loading_line",
   "the_frame_shows_at_once_with_the_loading_line_and_draws_when_the_module_arrives",
   "the_loader_runs_once_for_two_opens", "open_and_close_before_the_import_resolves_draws_nothing_and_holds_no_want",
@@ -1071,7 +1081,7 @@ drawn. Each is proved in node, on fakes for the stream, the clock, storage and t
   "every_string_is_escaped", "the_ids_are_of_the_part_and_hold_across_a_rename". Not checked anywhere yet: the
   disclosure in a browser (no wire), the ticker on its cells, the table's look in each theme.
 
-- The settings part of a device's page, drawn (`core/popups/devices/settings.js`; no wire calls it yet):
+- The settings part of a device's page, drawn (`core/popups/devices/settings.js`, its writes in `settings-wire.js`):
   `node/core-device-settings.mjs`, 18 cases, strings only. The words:
   "every_reason_reads_as_words_at_every_setting" (each of `DEVICE_REFUSALS` at each of the four settings),
   "taken_names_that_another_device_has_the_name", "invalid_says_what_is_wrong_for_that_setting",
@@ -1133,7 +1143,7 @@ drawn. Each is proved in node, on fakes for the stream, the clock, storage and t
   px, the page behind unmoved), a press -> a request -> the view, the keyboard and Escape, the frame
   tokens, and a guest's daemon with no row (`WEB_CHECK_SHOTS=<folder>` writes
   `<theme>-crossfeed-<wide|phone>-<on|off>.png`). The Tube tab (`core/popups/tube/`, the lane
-  `setTube` of `core/computer-actions.js`, the held key `tube`; the last tab of the strip, left out
+  `setTube` of `core/computer-tube.js`, the held key `tube`; the last tab of the strip, left out
   while the host offers no `eq.tube`), in `core-tube.mjs` (30 cases on the real core over a jsdom
   page and a fake host): the draws from views (off, on, a custom preset, a capped bloom, a note,
   none, a hostile name escaped, the raw constants never drawn), the preset name, the load summary
@@ -1239,17 +1249,6 @@ drawn. Each is proved in node, on fakes for the stream, the clock, storage and t
   overlay of the shown device, not of the computer), `node/nightdrive-budget.mjs` (the layer goes second, comes back
   before the wet road, is skipped while none is wanted). In a browser `tone_overlay.py` (28 checks in the three themes
   with a graph, 6 in Night drive) and `nightdrive_timing.py`'s `what_a_draw_costs_with_the_overlay`.
-  The checks that pinned the fold-outs' facts and what became of each: Ember `node/ember-parts.mjs` facts cases
-  (moved to `core-device-facts.mjs`; the fold-out's own cases stay), `node/facts.mjs` `overtaken` (gone with the
-  fold-out's read; the popup keeps the newer part, `core-device-wire.mjs`), Paper `paper-draw.mjs`
-  `every_fact_is_on_the_sheet` / `the_device_is_folded_unless_the_view_says_it_is_open` (replaced by the foot case;
-  facts moved), `paper-fold.mjs` (gone with Paper's fold), `paper.py` `the_spec` / `the_device_fold` /
-  `the_device_fold_without_storage` (replaced by `the_device_word`; facts moved), Signal `signal-draw.mjs`
-  `the_facts_start_folded` / `the_fold_is_kept…` (replaced by the foot case) and `signal_theme.py` `the_facts`
-  (replaced), Night drive `nightdrive-draw.mjs` `the_facts_start_folded` (replaced) and `nightdrive_sheet.py`
-  `the_facts_unfold…` / `identify_says_the_daemons_words` (replaced by the foot case; Identify's words are
-  `devices_popup.py`'s), `completeness.py` (the facts are reached through the popup, closed before the theme's cover),
-  `mutate_effects.py` / `mutate_signal.sh` mutants of the fold (the first retargeted at the core's driver, the second removed).
 
 - The Devices popup's *+ Add a device* (`core/walk-actions.js`, `popups/devices/walk.js`, `walk-wire.js`):
   `node/core-device-walk.mjs`, 49 cases. The calls: "start_is_a_post_that_answers_the_job",
@@ -1275,7 +1274,7 @@ drawn. Each is proved in node, on fakes for the stream, the clock, storage and t
   a_walk` (a reload, a walk of the socket read-only and left running), `add_the_first_device_of_a_fresh_install`, and a
   guest's and a read-only page's no add page (no walk request).
 
-- The settings of a device's page, wired (`core/popups/devices/wire.js`, `settings.js`, `core.stream.renamed`):
+- The settings of a device's page, wired (`core/popups/devices/settings-wire.js`, `settings.js`, `core.stream.renamed`):
   `node/core-device-wire.mjs`, 51 cases (6 of them a reader's: no POST, no read of the list and no settings through every gesture; the model and the fleet event in either order; a device gone said once with no retry loop; a put leaves the ages; a viewer changed under the popup draws again; the add address opens the Overview) (2 of them the config line: a write's answer clears it in either order with the fleet read, a closed popup forgets it) (19 for the settings, 7 for Remove…, 5 for the facts and Identify, 4 for All
   readings), every one with another device on show than the page's:
   "a_devices_page_has_its_settings_above_the_graphs_and_the_overview_has_none",
@@ -1374,8 +1373,7 @@ drawn. Each is proved in node, on fakes for the stream, the clock, storage and t
   `node/core-router.mjs`, on two loads of one history,
   "after_a_switch_under_a_staying_popup_and_a_reload_back_keeps_the_device_shown" and
   "a_new_chain_of_loads_takes_no_device_a_staying_popup_carried_in_the_one_before" (an entry with no state
-  between two loads: the carried base is dropped). Shown red first: on the tree
-  before, the first case fails (`popup-stay` is gone after `showDevice`).
+  between two loads: the carried base is dropped).
 
 - The Help popup (`core/popups/help/`, its entry in `core/popups/listed.js`, the `?` of `core/frame.js`):
   `node/core-help.mjs`, 30 cases. Draws, as strings: a key's row (keycaps, a gesture's name plain, hostile
@@ -1575,7 +1573,7 @@ drawn. Each is proved in node, on fakes for the stream, the clock, storage and t
   "a_popup_its_viewer_may_not_open_opens_by_no_path_and_says_so_once_per_ask". `node/core-menu-rows.mjs`:
   "a_listed_popups_row_stands_before_the_device_for_who_sees_it",
   "the_list_refuses_a_popup_without_its_row_and_a_name_twice",
-  "the_pages_list_is_one_the_core_can_read_and_holds_no_popup_yet"; `node/core-menu.mjs`:
+  "the_pages_list_is_one_the_core_can_read_and_holds_help"; `node/core-menu.mjs`:
   "a_listed_popups_row_is_in_the_menu_and_opens_its_popup"; `node/core-keys.mjs`:
   "the_cores_keys_hold_the_frames_own_list_beside_the_tables_hands" (`core.keys.frame`, with `?` listed
   once the page has a Help popup); `node/core-inline-ask.mjs`:
@@ -1679,7 +1677,7 @@ read the same DOM.
 
 - The link is a dot after the shown device's name (the part is `#part-link`, drawn in the switcher by
   the shell and again by the `link` part): `node/ember-parts.mjs` "the_link_dot_follows_the_shown_devices_name_for_everyone"
-  and "a_guests_sign_in_shares_the_side_with_the_slot_and_the_link_is_beside_the_name" against the frozen
+  and "a_guests_sign_in_is_in_the_side_and_the_link_is_beside_the_name" against the frozen
   fixture; in the browser `ember_link.py` ("the_link_is_a_green_dot_beside_the_name",
   "the_dot_is_named_and_not_focusable", "trouble_shows_its_word_and_changes_the_dot", both browsers,
   a desktop and a phone), and `effects_menu.py` "the button stays where it is when the link changes".
@@ -1791,9 +1789,10 @@ read the same DOM.
 ## The theme contract and the core's own rows
 
 - The conventions every theme keeps (`docs/design/web-themes.md`, "What every theme does the same way"):
-  the menu button in the top-right corner of every theme and nothing right of it in Ember's header
-  (`frame_button.py`, both browsers: "the_menu_button_is_in_the_top_right_corner_in_every_theme",
-  "ember_keeps_nothing_right_of_the_button"); the cover of the track is a fact of
+  the menu button is 44 by 44, 8 px from the top and the right in every theme, and nothing the theme draws
+  stands under it
+  (`frame_button.py`, both browsers: "the_menu_button_is_the_same_in_every_theme",
+  "nothing_stands_under_the_menu_button"); the cover of the track is a fact of
   `themeFactsOf(device)`, the facts every theme shows itself (`node/contract.mjs`
   "theme_facts_name_what_stays_in_every_theme"; `completeness.py`, on every theme, "the cover is
   a fact" on the Gungnir 2 and "theme facts (the theme's driver): all N are reached and shown with
@@ -1821,8 +1820,11 @@ to prove it. They judge what the fake daemon holds and what the theme shows, nev
   "mute", "a_band_change" (band 2's gain), "a_preset_applied" (Warm), "the_device_lost_and_back"
   (the device dropped on the check's cue, the daemon restarted), "a_refused_write" (a step sent to a
   device that went out of reach while the page's stream was closed: the daemon's words are shown and
-  nothing changes), "resting_and_waking" (a change made while the page rests shows within 2 s of its
-  waking), "the_menu_button_is_present_and_t_opens_the_picker_also_after_a_fade" (where the driver left the theme's
+  nothing changes), "a_refused_write_keeps_the_volume" and "a_refused_write_keeps_the_meters" (what the
+  page reads after the refusal differs from what it showed: another hand has lowered the volume, an
+  Aegir 2's meters have moved on; the volume and both meters are still on the page, in Ember
+  `#part-volume` and `#part-meters`), "resting_and_waking" (a change made while the page rests shows
+  within 2 s of its waking), "the_menu_button_is_present_and_t_opens_the_picker_also_after_a_fade" (where the driver left the theme's
   own sheet open, Night drive's, T opens nothing over it and opens the picker once Escape has closed it),
   "theme_query_switches_and_is_kept" (`?theme=` and its cookie) and the guest's pass (no request,
   "Sign in to change this"). The core's members are pinned (`core` has the listed members and no
@@ -1831,7 +1833,8 @@ to prove it. They judge what the fake daemon holds and what the theme shows, nev
   scrolled to its top: Ember's button sits in its header). Proved by `contract.py` in both browsers.
   Mutants: the core losing a member, a step down that raises, a band step down that steps up, the
   lost card not the lost state, the toasts never shown, the page never resting, the volume shown
-  as its number only, the button hidden or too small.
+  as its number only, the button hidden or too small, Ember's volume and meters swapped by id as its
+  other parts are.
 - Completeness: every `targetsOf` target of a Gungnir 2 with a player, a fake amp with a signal, a
   fake five-meter amp, a fake mono amp, a Loki Max and an Aegir 2 (the one device of the fleet with a
   power switch, which is turned off and on again on every theme, and whose power readouts are shown
@@ -1920,7 +1923,7 @@ proved by node harnesses; its light and dark and its first frame by `paper.py` i
   "the_state_fades_or_stills_the_sheet_and_rewrites_the_title").
 - Keeping the sheet current: a part draws only the sections that show it, a model or the shown
   device replaced draws all, another device's part nothing, a held section waits and is drawn once
-  from the newest model when released (Review Focus 2), readings are heard until the mount ends. Proved
+  from the newest model when released, readings are heard until the mount ends. Proved
   by `node/paper-live.mjs` ("a_part_draws_only_the_sections_that_show_it",
   "a_held_section_waits_and_is_drawn_from_the_newest_model_when_released",
   "readings_are_heard_until_the_signal_aborts", "a_stopped_sheet_listens_to_nothing"). Mutant (run
@@ -1934,7 +1937,7 @@ proved by node harnesses; its light and dark and its first frame by `paper.py` i
   moves the browser's colours; Auto follows the system (Chromium's emulated setting, a Firefox profile
   that says dark). Proved by `paper.py` ("the_button_is_the_ink_circle_over_the_slot",
   "the_menu_offers_auto_light_and_dark_and_keeps_the_choice", "auto_follows_the_system").
-- Dark paper from the first byte (Review Focus 1): dark chosen, a switch to Ember and back by the
+- Dark paper from the first byte: dark chosen, a switch to Ember and back by the
   picker, a reload: the served page carries `data-scheme="dark"` and its theme colour, and a
   `MutationObserver` set before the module ran never sees the scheme become light. Proved by
   `paper.py` "dark_paper_is_painted_dark_from_the_first_byte".
@@ -1953,8 +1956,8 @@ proved by node harnesses; its light and dark and its first frame by `paper.py` i
   ("the_amp_draws_power_and_a_needle_per_meter": amp, five, mono) and `paper.py`
   ("an_amp_shows_power_meters_and_its_readouts": needle within 0.05 of the model's fraction in the same
   tick, power off and on written).
-- The device's facts are the Devices popup's; the sheet ends in one written word, `Device settings…`, for a
-  viewer who may write. Proved by `node/paper-draw.mjs` ("the_sheet_ends_in_device_settings_and_draws_no_fact", every
+- The device's facts are the Devices popup's; the sheet ends in one written word: `Device settings…` for a
+  viewer who may write, `Devices…` for a reader or a guest. Proved by `node/paper-draw.mjs` ("the_sheet_ends_in_device_settings_or_for_a_reader_device_and_draws_no_fact", every
   fixture) and `paper.py` ("the_device_word_opens_the_devices_page": a real click opens the popup at the device's page).
   The facts, Identify and All readings moved to `core-device-facts.mjs`, `core-device-wire.mjs` and `devices_popup.py`.
 - The card and the states: a lost link or a fault is the red note under the title (`p.pn.red.card`),
@@ -1967,7 +1970,7 @@ proved by node harnesses; its light and dark and its first frame by `paper.py` i
   stopped (the sheet inert, an open form keeping its text, usable again on wake), and restarted, hidden 3 s then shown; the red note reads at AA in both papers).
 - Another device is one tap away: `also here: Amp` shows the amp at `?device=Amp`. Proved by `paper.py`
   "a_second_device_is_one_tap_away".
-- Review Focus 4, long words at 390 px: a DAC with nine presets (one 40 characters unbroken), a
+- Long words at 390 px: a DAC with nine presets (one 40 characters unbroken), a
   120-character track title, a fleet device named `Desk / Left` (shown too), an amp and a Loki Max, in
   light and dark paper: no sideways scroll and every written word inside the width. Proved by
   `paper.py` "no_sideways_scroll_at_390_with_long_words".
@@ -2002,7 +2005,7 @@ proved by node harnesses; its light and dark and its first frame by `paper.py` i
   Proved by `contract.py` in Chromium and Firefox for Paper (volume up and down, mute, a band change,
   a preset, the device lost and back, a refused write, resting and waking, the menu button and `T`
   after a fade, `?theme=` kept, and the guest pass: every `operate` posts nothing and toasts
-  `Sign in to change this`, Review Focus 3) and by `completeness.py` for Paper on the Gungnir 2 with
+  `Sign in to change this`) and by `completeness.py` for Paper on the Gungnir 2 with
   its player, the amp with a signal, the five-meter and mono amps and the Loki Max: every target
   reached, operated and read back from the model route (one write each), every fact shown with the
   model's words. Each pass takes under 5 minutes per theme. Both passes now run over every listed
@@ -2027,7 +2030,7 @@ proved by node harnesses; its light and dark and its first frame by `paper.py` i
   `place` setting nothing (killed by "the_needle_sits_at_its_value"), the system's dark overriding a
   person's Light (the dark block's `:not([data-scheme="light"])` dropped; killed by "auto_follows_the_system:
   a person's Light beats a dark system", Chromium's emulated dark system), a held section drawn anyway
-  (Review Focus 2; killed by the held-needle and held-point checks), the log empty (never `from this
+  (killed by the held-needle and held-point checks), the log empty (never `from this
   browser`; killed by "from_this_browser_only_for_this_pages_change" and
   "a_control_change_reaches_the_last_change_note"), a meter's needle at its class-A
   share (killed by "a meter's first draw puts the needle at its fraction", which draws the section
@@ -2043,7 +2046,7 @@ proved by node harnesses; its light and dark and its first frame by `paper.py` i
   no box; it comes back), "no_cover_leaves_no_gap" (`SVOLDER_FAKE_COVER_GONE_AFTER_MS`),
   "the_bar_shows_the_cover_on_a_phone". Each of those was killed by a mutant made by hand once: no
   cover drawn, an address with no version, no hidden handler.
-  The player's area (added in 0.34.3, no hand mutants yet):
+  The player's area (no hand mutants):
   "the_player_cover_is_right_of_the_transport_when_wide" (top-aligned, square, 200 to 300 px, glow,
   no size attributes; a title with no break points wraps before the cover; a 404 or no cover leaves
   one column), "the_player_cover_is_above_the_title_on_a_phone" (240 px, transport on the first
@@ -2076,18 +2079,18 @@ later tasks through `openers`.
   y 60, one horizontal listbox, no `style` attribute in the markup),
   `declared_hops_are_rings_and_live_ones_dots` (the colours of the dots, the ring's italic words),
   `a_click_moves_the_box` (a click on a label or a dot), `left_right_move_the_choice` (arrows, Home,
-  End, the focus and the one tab stop), `a_hop_that_leaves_gives_the_box_back` (Review Focus 1: a hop
+  End, the focus and the one tab stop), `a_hop_that_leaves_gives_the_box_back` (a hop
   removed from the model, a device switch), `no_host_starts_the_line_at_the_device`,
   `an_amp_no_hop_links_stands_alone`, `a_draw_between_press_and_release` (the line is drawn again
   between the press and the release of a click on a hop, on the computer and on a declared hop: the
   one click still chooses it, and the hop element is the same one before and after, so the draw keeps
   the elements of the line; fails on the page that replaced them, 6 of 6), `a_draw_in_a_drag` (a draw
   while a finger drags the strip's track keeps the drag class and the track where the finger has it).
-- The dots (Review Focus 4): `the_dots_move_while_playing_and_stop_on_pause` (the dashes' offset
+- The dots: `the_dots_move_while_playing_and_stop_on_pause` (the dashes' offset
   changes only while the track plays), `the_dots_stand_still_under_reduced_motion` (the player plays,
   the offset never changes, the dashes are drawn once), `no_frame_while_hidden` (no change of the
   offset while the page is hidden, movement again once it shows).
-- The DAC's first screen (Task 3). `node/signal-draw.mjs`: `the_volume_reads_the_devices_db_with_its_unit`
+- The DAC's first screen. `node/signal-draw.mjs`: `the_volume_reads_the_devices_db_with_its_unit`
   (the number and the unit, the track's slider values, the three buttons, `muted` after a mute),
   `the_volume_shows_the_step_asked_for_until_it_is_read_back`, `the_cap_is_marked_on_the_track`,
   `the_curve_has_one_point_per_band` (a point at each band's marker, the curve's 181 points, Flat
@@ -2108,11 +2111,11 @@ later tasks through `openers`.
   press on another chip while it waits is not lost to the redraw, a recall), `a_guests_tap_posts_nothing` (a real guest page, `guest = "read"`: every control inert, a tap on volume, mute, input, mode, preset and a point and the keys post nothing; a guest gets no transport at all) and
   `the_bottom_bar_plays_and_pauses` (the buttons press the player, the dots stop with the player paused
   through the bar and start when it plays, the time moves).
-- The rest of a device, the shelf, and the slim bar (Task 4). `node/signal-draw.mjs`:
+- The rest of a device, the shelf, and the slim bar. `node/signal-draw.mjs`:
   `the_shelf_lists_every_control_the_model_has` (every fake fixture: each control but the input, which
   the first screen draws, once, whatever its kind; every band's three values with their steppers,
   the loudness, every preset, slot and setting), `the_band_table_has_typed_values_and_steppers` (a
-  guest's fields read-only), `the_shelf_ends_in_device_settings_for_a_viewer_who_may_have_the_popup_and_draws_no_fact`,
+  guest's fields read-only), `the_shelf_ends_in_device_settings_or_for_a_reader_device_and_draws_no_fact`,
   `a_loki_max_shows_its_slots_and_settings` (in the middle column, no band table, a guest cannot save),
   `the_presets_have_save_as_rename_and_delete_for_a_writer_only`, `a_shelf_without_a_device_is_nothing`,
   `the_slim_bar_names_the_hops_and_rings_the_chosen_one` (escaped, the volume beside the shown device),
@@ -2132,13 +2135,13 @@ later tasks through `openers`.
   `the_slim_bar_pins_when_the_line_scrolls_away` (64 px at the top, under the frame's layer, the same
   hops as the line, the chosen one with the DAC's volume, gone at the top) and
   `a_slim_bar_tap_chooses_and_scrolls_up` (and no bar on a phone). The guest check also taps the shelf.
-- Fix round 1 of Task 4: the shelf draws the device's power (the switch, its switches, its readouts) for
+- The shelf draws the device's power (the switch, its switches, its readouts) for
   every family; the completeness test also walks every `targetsOf` target of every fixture;
   `the_power_switch_writes` (a Hati's shelf, a tap writes the opposite); the host and fleet events
   arriving while a question is open leave it open; `the_slim_bar_sits_at_the_safe_area_and_the_focus_keeps_clear_of_both_bars`
   (node: the stylesheet's safe-area top and the scroll margins) and `focus_clear` in the browser (the
   last shelf control and a band field focused on a 600 px window are fully visible between the bars).
-- A live amp (Task 5): `node/signal-draw.mjs` `an_amp_opens_power_meters_and_faults` (power first with its
+- A live amp: `node/signal-draw.mjs` `an_amp_opens_power_meters_and_faults` (power first with its
   switch, switches and readouts, a scale per channel with the class A share shaded and a needle at the
   reading, the amp's name, Identify, Unlink with the hop's id, an amp not read, in standby and warming up,
   a followed amp not read yet), `the_amp_has_its_power_once_per_page_and_the_shelf_leaves_it_out`,
@@ -2157,14 +2160,14 @@ later tasks through `openers`.
   (a question open for it closes, nothing written to the gone URL), `unlink_removes_the_hop_and_the_amp_stands_alone`
   (asks once, Keep sends nothing, one removal by the hop's id, the amp alone on its line when shown) and
   `a_guest_cannot_unlink_or_switch_an_amp`.
-- Task 5 fix round 1: the amp's area draws its faults (`an_amp_opens_power_meters_and_faults`:
+- The amp's area draws its faults (`an_amp_opens_power_meters_and_faults`:
   the `fault` fixture's Over-temperature / Over-current rows and the card's advice, none for none; browser: a `fake-amp` fleet draws each fault row with the device's words), the chosen DAC's name
   carries a caret and `aria-haspopup` only with another device to list
   (`the_chosen_dacs_name_shows_that_it_opens_the_device_list`), the device list closes on a fleet change and on
   another choice, and the completeness test checks each preset's and setting's own button.
 - `contrast_on_the_ground`: every kind of text (names, the chosen name, ring names and words, the
   green and yellow words, the quiet word) reads at 4.5 or more on both ends of the ground.
-- The test driver (`themes/signal/driver.js`, Task 9): `reach` chooses the hop that holds the target as a person taps it on
+- The test driver (`themes/signal/driver.js`): `reach` chooses the hop that holds the target as a person taps it on
   the line (the shown device's own, or a linked amp's when the control is the amp's, so its writes carry `{ device: url }`),
   scrolls to the word, scale, chip or field (`#sg-vtrack`, `[data-act=...]`, `[data-key]`, `.sg-scale`), `operate` taps it, presses the arrow keys on a scale, types nothing but steps a band
   with its `-` and `+`, picks an option of the list a chip opens (a longer choice, the slot to save over, then the
@@ -2175,10 +2178,8 @@ later tasks through `openers`.
   with the model's words) on the Gungnir 2 (36 targets, 36 facts), the amp (3, 14), the five-meter amp (3, 17), the mono
   amp (3, 14) and the Loki Max (19, 15). The lists are the core's and hold no theme (`targetsOf`, `deviceFactsOf` and
   `themeFactsOf` take the device's model alone, `node/contract.mjs`), so every theme is asked for the same targets and facts.
-- The four hands-on passes of 0.31.4 (checks written after the code; each new check was run against the page of
-  `1219166c` and fails there, by the browser run of `the_mode_has_its_place`, `the_loudness_buttons_step_the_strength`,
-  `holding_a_band_stepper_repeats`, `the_menu_row_adds_a_device`, `the_tab_title_names_the_device_and_the_connection` and
-  `the_menu_button_is_fixed_on_a_phone`; `other_themes_pin_the_button_too` holds on both pages, as it should):
+- The menu button, the DAC's choices and Loudness (`other_themes_pin_the_button_too` holds Paper's and Ember's
+  button too):
   - The menu button on a phone (`signal_theme.py`, both browsers): `the_menu_button_is_fixed_on_a_phone` (the frame is
     `fixed`, position fixed, and the button keeps its place against the pinned strip across scroll steps 0, 150, 400, 700
     and back; at 1280 px it is pinned too, 8 px from the top after a scroll) and
@@ -2190,12 +2191,12 @@ later tasks through `openers`.
     redrawing both ways, the mode drawn once, no sideways scroll; `the_first_screen_has_h6s_columns` (two columns from
     1020 px) and `the_curve_has_a_row_of_its_own_in_the_middle_layout`.
   - One write per tap on the input chips, now in the shelf (`an_input_chip_sets_the_input` counts the posts;
-    `completeness.py` found the double write the shelf's own click handler added, fixed in `controls-wire.js`).
+    `completeness.py` holds that the shelf adds no second write).
   - Loudness (`node/signal-draw.mjs` `the_loudness_chip_carries_round_steppers_while_loudness_is_on`; browser
     `the_loudness_buttons_step_the_strength`): the wrap `#sg-loud.sg-loudw` with round `−`/`+` over the chip's ends and the
     strength under its name, no separate box for a DAC, a click is one step, the strength follows, held it repeats and a
     release stops it, a key is one step, and the wrap is under the curve at 390 px.
-  - Review round: an amp's shelf keeps its Loudness box in the middle column after the controls and a DAC without an
+  - An amp's shelf keeps its Loudness box in the middle column after the controls and a DAC without an
     input draws no empty choices section (`node/signal-draw.mjs`); the Loudness round buttons answer a touch anywhere in
     a 44 px square at 390 px (a pseudo-element grows the 38 px disc; `the_loudness_buttons_step_the_strength`); the Add
     device row is offered only when the sheet can open (node); a held stepper also ends on a move reporting no button
@@ -2215,14 +2216,14 @@ later tasks through `openers`.
   and `signal-line.mjs` `the_line_runs_player_computer_dac_then_its_hops_in_file_order`), a declared hop drawn live
   (`signal-line.mjs` `a_linked_hop_is_live_only_when_listed`), a chosen hop that disappears staying chosen (`signal-line.mjs`
   `a_choice_that_disappears_goes_back_to_the_shown_device`), the computer's hop gaining a write
-  (`signal-draw.mjs` `the_computer_opens_the_routes_facts_read_only`), the strip not centring the chosen hop
+  (`signal-draw.mjs` `the_computer_keeps_its_facts_under_the_controls`), the strip not centring the chosen hop
   (`signal-draw.mjs` `the_strip_is_the_same_hops_a_step_apart_with_the_wire_under_them`).
 - Mutants of Signal's page, run by hand with `mutate_signal.py` (one worker, `signal_theme.py` in Chromium; each killed by
   the check named): an amp control written without `{ device: url }` (`an_amp_control_writes_to_the_amps_url`), the dots
   ignoring reduced motion (`the_dots_stand_still_under_reduced_motion`), the slim bar never pinning (`the_slim_bar` "scrolled
   past the line, it is shown" and `a_slim_bar_tap_chooses_and_scrolls_up`), the Add to the chain row opening the sheet for a guest
   (the core refuses a guest's post, so the sheet's opening is what is mutated; killed by `a_guest_cannot_add_or_edit_a_hop`), the strip not centring (`the_strip_centres_the_chosen_hop`).
-- Declared hops (Task 6): `node/signal-draw.mjs` `the_sheet_offers_unlinked_amps_first` (the amps no hop links as
+- Declared hops: `node/signal-draw.mjs` `the_sheet_offers_unlinked_amps_first` (the amps no hop links as
   `<name> (connected)` before Amp / Headphones / Speakers / Other, the first chosen with its own name; none left: an
   Amp, declared), `a_linked_hop_edits_only_its_note` (the Edit form of a hop that links a device has the note field
   and no name or kind; a declared hop's has all three; a live linked amp's tools have no Remove),
@@ -2241,12 +2242,12 @@ later tasks through `openers`.
   `a_chosen_hop_removed_elsewhere_gives_the_box_back` (with the Edit form open, with a Remove question open; nothing
   posted) and `a_guest_cannot_add_or_edit_a_hop` (a real guest: the menu's Add to the chain… row refuses, every button inert, the core's words, nothing
   posted).
-- The player, the computer and the states (Task 7). `node/signal-draw.mjs`: `the_player_opens_the_track_and_the_verdict`
+- The player, the computer and the states. `node/signal-draw.mjs`: `the_player_opens_the_track_and_the_verdict`
   (the title, the byline, the progress that moves, the transport, the path's hops and its verdict in the colour of its
   class, nothing playing, paused offers Play), `the_player_goes_inert_for_a_viewer_who_may_not_write`,
-  `the_computer_opens_the_routes_facts_read_only` (the sink's words, rate and format, PipeWire's volume, muted, the host
-  EQ off / on / on with its escaped preset, the other streams, the path verdict; no button, input, link, tabindex, data-act
-  or role in it), `the_computer_says_route_not_read_before_the_route_arrives`, `a_lost_link_breaks_the_line_at_the_dac`
+  `the_computer_keeps_its_facts_under_the_controls` (the sound card, rate and format, other streams and the
+  sound's way; no button, input, link, tabindex, data-act or role in the computer's screen; `route not read`
+  before the route arrives), `a_lost_link_breaks_the_line_at_the_dac`
   (a hollow red ring, the stretch after it still and the dashes before it moving, what follows dimmed, amber for waiting and
   resting, no ring for a lost stream), `the_lost_card_offers_try_now_and_the_seconds` (Try now, the seconds, none for a
   refusal, the fault advice, inert for a viewer who may not write, the waiting and resting cards),
@@ -2260,11 +2261,11 @@ later tasks through `openers`.
   moving, the last heard volume and curve dimmed and inert, Try now posts connect, the device back clears it),
   `a_lost_stream_greys_the_line_and_makes_the_page_inert` (`Reconnecting to svolder…`, faded, inert, the dots still, back
   after a restart) and `a_refused_write_toasts` (a rename onto a taken name: the core toasts, nothing renamed, the page
-  usable). Fix round 1: a card means a down link only for lost / looking / refused / waiting / resting (the ring, the still
+  usable). A card means a down link only for lost / looking / refused / waiting / resting (the ring, the still
   stretch, the dimmed inert columns); `a_fault_on_a_connected_device_keeps_its_controls_live` (a red ring, the line goes on,
   the controls live; the browser harness cannot fault a fake device, so node only); the lost-stream check waits for the dash
   and its movement first; a lost card under reduced motion and hidden.
-- The phone (Task 8, under 720 px). `node/signal-draw.mjs`: `the_strip_is_the_same_hops_a_step_apart_with_the_wire_under_them`
+- The phone (under 720 px). `node/signal-draw.mjs`: `the_strip_is_the_same_hops_a_step_apart_with_the_wire_under_them`
   (the hops of the line and no other, a step of 110 px, the wire's dots on the same step, the dash loops and the yellow
   stretch, one line of words, the box, a ring chosen boxed dashed, an escaped name, no `style` attribute),
   `a_lost_link_on_the_strip_draws_the_same_ring_and_dims_what_follows`,
@@ -2281,16 +2282,15 @@ later tasks through `openers`.
   `Left/Right Cans`, at 390 and 1100 px: the page does not scroll sideways, also with the long hop chosen; at 1100 px the labels
   stay inside the page and clear of each other) and `the_said_and_stub_do_not_overlap` (host off and the stream lost, 1280, 720
   and 390 px). The floating `+` is gone: Add to the chain… is a row of the frame's menu.
-  Fix round 1: the frame's menu button is 44 px on a phone, sized by Signal's `--frame-btn-size` token (the frame is not
-  edited), and keeps the page's right 60 px to itself (its hit area reaches 7 px past it); the strip is centred in the
-  rest. `the_menu_button_clears_the_strip` (360, 390 and 719 px, with the first, the DAC and the last hop chosen: the
+  The frame's menu button is 44 px on a phone, sized by Signal's `--frame-btn-size` token, and keeps the page's
+  right 60 px to itself (its hit area reaches 7 px past it); the strip is centred in the rest. `the_menu_button_clears_the_strip` (360, 390 and 719 px, with the first, the DAC and the last hop chosen: the
   button's rect and hit area against the box, dots, wire and every point of every hop), `the_strips_dots_stop` (reduced motion; hidden, then shown),
   `focus_clears_the_pinned_block_with_both_lines` (the scroll-margin follows the pinned block's real height), the 44 px
   measure also on a declared hop's area, an amp's, the lost card (Try now), and on the frame's button (its size comes from
   Signal's token, so Signal's check owns it).
-- Final pass (0.31.4, after the whole-branch review). A page open at shutdown never hears the computer go: the daemon stops
+- At shutdown and for a linked amp. A page open at shutdown never hears the computer go: the daemon stops
   the web server before the host service (Rust test `a_page_open_at_shutdown_never_hears_the_host_go` in
-  `web/tests.rs`, which fails on the old order with the `host: null` event in the stream), and `a_lost_stream_greys_the_line_and_makes_the_page_inert`
+  `web/tests.rs`: no `host: null` event in the stream), and `a_lost_stream_greys_the_line_and_makes_the_page_inert`
   now names `host === null` and the flow stretches in the detail of its `dots stand still` check. A linked amp shown on its own page
   (`node/signal-line.mjs` `a_linked_amp_shown_alone_has_the_dac_its_row_names_before_it`, also the amp whose DAC is not listed and the
   computer hop without words on a page that holds no route; `node/signal-draw.mjs`
@@ -2305,7 +2305,7 @@ later tasks through `openers`.
   chosen box is narrower than a step (the clearance sweep of `no_sideways_scroll_with_long_hop_names` and
   `the_menu_button_clears_the_strip` still pass). Mutants: `node/mutate_signal.sh` has two more (a linked amp losing its DAC, an
   amp's faults picked by their words); `mutate_signal.py` counts a kill only when the mutant's own check fails.
-- The user's pass (0.31.4), each proved by a check that failed on the page before the change.
+- The buttons, the transport, the window and the pinch:
   `node/signal-draw.mjs` and `signal_theme.py`: `the_volume_buttons_are_in_embers_order` (`−`, Mute,
   `+`; a device with no mute key keeps `−` and `+`) and `muted_shows_minus_infinity` (the number
   `−∞` with the unit `dB`, Unmute pressed, the slider's value text `muted`; the slim bar's and the
@@ -2362,8 +2362,9 @@ dash and the sheet come with the later tasks.
   button over it), `contrast_on_the_scene` (each text token on `#0a0018` and on the panel over the
   dusk at the horizon at 4.5 or more).
 - The sky's rare events (`node/nightdrive-sky.mjs`), by the clock and never by the frame:
-  `rays_need_the_bass_held_high_for_3_s` (0.7 for 2.9 s none, 3.0 s one, a dip starts the hold again),
-  `rays_come_at_most_once_a_minute` (10 minutes of high bass, 9 or 10 rays, 60 s apart),
+  `rays_need_the_bass_held_high_in_its_range_for_3_s` (a build of 2 s none, one of 5 s one; a short dip only drains the count, a long one
+  clears it; a steady level gives none),
+  `rays_come_at_most_once_a_minute` (a 10 s build every 20 s for 10 minutes, 9 or 10 rays, 60 s apart),
   `the_rays_fade_in_2_s_hold_6_s_fade_out_4_s` (0.5 at 1 s, 1 at 5 s, 0.5 at 10 s, 0 at 12 s, peak
   alpha 0.55), `a_star_needs_a_strong_transient` (steady highs no star, a jump of 0.3 one, 0.15 and a
   faint rise under the floor of the range none), `a_star_has_its_place_and_lasts_0_8_s`, `stars_come_at_most_one_every_5_s` (a
@@ -2380,15 +2381,15 @@ dash and the sheet come with the later tasks.
   `the_dice_is_rolled_for_a_transient_not_for_a_frame`, `the_limits_hold_at_any_frame_rate`
   (200 s at 30, 60 and 144 steps a second, and with a 2 s gap, the same firings
   within one), `nothing_fires_when_off`, `the_log_keeps_the_last_20`.
-- Motion (`node/nightdrive-sky.mjs`): `reduced_motion_starts_on_calm_unless_a_level_is_kept`,
+- Motion (`node/nightdrive-sky.mjs`): `it_starts_on_full_unless_a_level_is_kept`,
   `the_pace_of_each_level_and_of_silence_and_the_idle_pace_is_the_phones_alone` (Full 0, Calm 100, Still 1000 ms; on a
   coarse pointer only, silent or paused at least 125; fine and coarse across the three levels and playing, paused and silent). In a browser (`nightdrive_theme.py`, both): `the_menu_has_motion_full_calm_still` (three
   radios, Full checked), `motion_is_kept_per_browser` (Calm under `svolder.theme.nightdrive.motion`,
   still Calm after a load), `calm_stops_the_road` (no new floor row in 2 s, draws go on, Full rolls
   it again), `still_draws_about_one_frame_a_second` (3 to 7 draws in 5 s, counted on a fake clock),
   The timing cases, in `nightdrive_timing.py` (both browsers, the gate's serial lane),
-  are `a_paused_player_on_a_desktop_keeps_its_levels_own_pace` (the draws go on at the rate they had, the asked pace under 125 ms), `a desktop starts with the wet road allowed by the budget` (the budget, fed the real draws, allows the wet road at the start), `reduced_motion_starts_on_calm_and_full_can_be_picked` (the system asks for less: pace 100, Full
-  picked: draws keep coming) and `what_a_draw_costs` (below).
+  are `a_paused_player_on_a_desktop_keeps_its_levels_own_pace` (the draws go on at the rate they had, the asked pace under 125 ms), `a desktop starts with the wet road allowed by the budget` (the budget, fed the real draws, allows the wet road at the start), `reduced_motion_changes_nothing_and_calm_can_be_picked` (the system asks for less: Full checked,
+  draws keep Full's pace; Calm picked: pace 100) and `what_a_draw_costs` (below).
 - What it costs (`nightdrive_theme.py`): `the_analysis_is_held_while_shown_and_let_go_when_hidden_or_unmounted`
   (one holder of the core's analysis while shown, still held inside the core's grace, none after it,
   held again once shown, none after a switch to Paper) and `a_switch_away_and_back_leaves_one_loop` (the page's frame requests for each frame of the browser
@@ -2640,7 +2641,7 @@ dash and the sheet come with the later tasks.
   Escape in a field writing the value, a list's Escape choosing an option.
 - The rest of a device on the sheet, amps and other kinds (`node/nightdrive-draw.mjs`):
   `the_sheet_lists_every_control_the_model_has` (every control of every fixture once: a toggle a pill, a slider a
-  scale with a knob and its centre, a readout its words, the power key and its switches), `the_sheet_ends_in_device_settings_for_a_viewer_who_may_have_the_popup_and_draws_no_fact`,
+  scale with a knob and its centre, a readout its words, the power key and its switches), `the_sheet_ends_in_device_settings_or_for_a_reader_device_and_draws_no_fact`,
   `a_loki_max_shows_its_slots_and_settings`, `an_amps_dash_has_power_and_temperature_gauges` (arcs filled by the
   state and the number, the model's minus read), `an_amp_never_morphs` (no bands, nothing tunable),
   `faults_are_listed_with_their_advice_and_turn_the_top_red` (the top line's tone is `bad`). In a browser
@@ -2711,8 +2712,8 @@ dash and the sheet come with the later tasks.
 - Mutants of Night drive's page, run by hand with `mutate_nightdrive.py` (one worker, Chromium; each run names the cases it needs and runs them unmutated first,
   and a kill is a failure of a check the mutant names): focus not waking the faded HUD (`the_faded_hud_stays_in_the_tab_order_and_focus_wakes_it`), trouble letting the fade
   go on (`trouble_while_faded_shows_the_top_line`, `a_card_while_faded_wakes_the_top`), the analysis kept while hidden
-  (`the_analysis_is_held_while_shown_and_let_go_when_hidden_or_unmounted`), reduced motion starting on Full
-  (`reduced_motion_starts_on_calm_and_full_can_be_picked`, in `nightdrive_timing.py`), Still at the screen's rate (`still_draws_about_one_frame_a_second`), a dash hold that never
+  (`the_analysis_is_held_while_shown_and_let_go_when_hidden_or_unmounted`), reduced motion starting on Calm
+  (`reduced_motion_changes_nothing_and_calm_can_be_picked`, in `nightdrive_timing.py`), Still at the screen's rate (`still_draws_about_one_frame_a_second`), a dash hold that never
   repeats (`holding_plus_repeats_and_the_release_ends_it`), a diamond drag that writes nothing (`dragging_a_diamond_sets_q`), a pinch on band 1
   (`a_pinch_sets_the_q_of_the_band_nearest_the_fingers`), hit tests in canvas pixels (`a_bubble_is_grabbed_at_dpr_2`, `a_diamond_is_grabbed_at_dpr_2`), a device
   switch that lets a drag go on and write to the new device (`a_device_switch_mid_drag_writes_nothing_to_the_new_device`), a guest's tap that morphs the mountains
@@ -2725,7 +2726,7 @@ dash and the sheet come with the later tasks.
   read-only page's call go out (`a_guests_tap_posts_nothing`, `a_guests_sheet_is_inert_in_a_browser`, `a_guest_tap_on_the_mountains_says_why`: a request brings the sign-in, so those
   checks read the page going away as a request that went out), a switch that writes and a first touch that grabs. Twenty-two mutants, 17 minutes 40 seconds in all.
 
-## The sweeps (0.33.0)
+## The sweeps
 
 - Contrast. `contrast.py` (both engines, every theme and scheme the page lists, every state of `sweep_states.py`; in the full gate only): text on its
   ground at 4.5:1 (3:1 large, 3:1 for a disabled control), control edges, the focus ring after a Tab and the graph's series, target,
@@ -2787,9 +2788,8 @@ unit of halo weight inside a wide band (-0.6 to -0.02), which a fit near zero ca
   on the one it ends on; a press elsewhere on the ruler moves the needle there; `louder +`,
   `- quieter`, `mute` and `unmute` write; the arrows, Page Up and Page Down move the needle, Home
   goes to the bottom and End posts nothing; a drag past a cap held in the config posts no step above
-  it, settles at it and stops the needle at the cap's mark (Review Focus 5); a reading from elsewhere
-  during a drag leaves the needle under the pointer and is shown within 3 s of the release (Review
-  Focus 2, Chromium); Paper to Ember and back leaves one listener, one tap one write. Proved by
+  it, settles at it and stops the needle at the cap's mark; a reading from elsewhere
+  during a drag leaves the needle under the pointer and is shown within 3 s of the release (Chromium); Paper to Ember and back leaves one listener, one tap one write. Proved by
   `paper.py` ("the_needle_sits_at_its_value", "dragging_the_needle_writes_its_steps",
   "the_written_volume_words_write", "the_needle_takes_the_arrow_keys",
   "dragging_past_the_cap_writes_the_cap",
@@ -2806,7 +2806,7 @@ unit of halo weight inside a wide band (-0.6 to -0.02), which a fit near zero ca
   preset (escaped; `no preset` when none is on) as words that open lists, the loudness strength
   with its two steppers only in Loudness with a reading, the band table with a `-` and a `+`
   round every frequency, gain and Q; no `style` attribute in any section of any fixture; and on a
-  guest's or a read-only sheet every acting word is `quiet` and `aria-disabled` (Review Focus 3).
+  guest's or a read-only sheet every acting word is `quiet` and `aria-disabled`.
   Proved by `node/paper-draw.mjs` ("the_points_sit_at_each_bands_marker",
   "a_band_not_read_in_full_draws_no_point", "the_curve_is_dashed_in_flat",
   "the_curve_path_is_the_responses_line_in_the_plot", "the_heading_names_the_mode_and_the_preset",
@@ -2821,7 +2821,7 @@ unit of halo weight inside a wide band (-0.6 to -0.02), which a fit near zero ca
   press outside closes it and the word toggles it; the preset word lists the presets and a choice
   applies it; the strength's steppers write one step; a change from elsewhere during a point drag
   leaves the dragged point and the others where they were and is drawn within 3 s of the release
-  (Review Focus 2, Chromium). Proved by `paper.py` ("a_band_point_drag_writes_the_steps",
+  (Chromium). Proved by `paper.py` ("a_band_point_drag_writes_the_steps",
   "the_band_table_steps_write", "the_mode_list_chooses_and_closes",
   "the_preset_list_applies_a_preset", "the_loudness_strength_steps",
   "a_tone_update_waits_for_the_point_drag"). Mutant (run by hand): the drag not taking the hold,
@@ -2851,8 +2851,7 @@ unit of halo weight inside a wide band (-0.6 to -0.02), which a fit near zero ca
   typed text; a Loki Max's slot save asks `Save the bands to Preset 2? What the device holds there is
   replaced.` and posts `{"slot": 2, "confirm": true}` only after `save` (keep and cancel post
   nothing), a built-in setting applies and lights; an open paper list keeps its place and focus while
-  another section and its own section's reading change, and Escape then shows the newest (Review
-  Focus 2, Chromium); a control's list holds the controls the same way (Chromium); on a phone a
+  another section and its own section's reading change, and Escape then shows the newest (Chromium); a control's list holds the controls the same way (Chromium); on a phone a
   touch beside a point is the page's scroll and writes nothing, a touch on the point's own area drags
   it (Chromium). Proved by `paper.py` ("a_choice_word_writes_its_option", "a_toggle_word_flips",
   "the_balance_scale_drags_and_centres",
@@ -2885,13 +2884,15 @@ unit of halo weight inside a wide band (-0.6 to -0.02), which a fit near zero ca
   scroll at 390; the stills `target/web-shots/paper/computer-{desktop,phone}.png`). `contract.py` and
   `completeness.py` drive Paper's computer targets (every theme has a computer driver).
 
-## Void Garden (0.40.0)
-The theme's browser checks: `voidgarden_theme.py` (the page, rows, kept choices, keys, dash, driver, reduced motion, fade),
-`voidgarden_states.py` (card, lost, reading again and resting, no capture, guest, refused write, card while faded), `voidgarden_phone.py`
-(layout rules at phone widths in each panel mode and side, with the 0.40.0 phone layout's contracts: compact top panel, 44 px keys in one row, 4.5:1 text, one HUD module, the media query read as PHONE_QUERY, Tab in the Host module; a finger's first tap; a phone starts capped), `voidgarden_timing.py` (serial
-lane: hidden, the levels' paces as ceilings, a held key's pace; the 15 s idle time is on a fake clock in `voidgarden_theme.py`) `voidgarden_perf.py` (the post chain draws the scene once per frame, the `vg-debug` switches do what they say) and the layer checks of wave 2 (`voidgarden_gpu.py` the
-tier matrix, `_overlay`, `_land`, `_hero`, `_fx`), all in `run-all.sh`. `contract.py`, `completeness.py`, `keys.py`, `modal.py` (and so the
-popup, contrast, phone and menu-row checks), `playing.py`, `space_key.py`, `effects_menu.py` and the picker lists run all five themes.
-That no pixel of the scene can take the picture over, and that no water or world draws one too bright: `voidgarden_bright.py`.
-What a look change would move is the baselines and the stills, never a check: the contrast pairs, the phone sweep's known failures, and the
-pictures of `make voidgarden-shots`. Not covered in a browser: that every peak flashes with no limit (`node/voidgarden-director.mjs` and `node/voidgarden-fx.mjs` prove it; the fake host's frames fire no flash) and the first-tap rule on Firefox (no touch in WebDriver: `node/voidgarden-dash.mjs`). contract and completeness load Void Garden with 3D off in Chromium (a live scene on software rendering made every driver call take seconds); the live scene is driven by the theme, states, gpu and layer checks on both engines, and Firefox's contract.
+## Void Garden
+
+The theme's browser checks are `voidgarden_*.py`, and
+[web-voidgarden-checks.md](../../docs/design/web-voidgarden-checks.md) says what each holds and on which cells.
+`contract.py`, `completeness.py`, `keys.py`, `modal.py` (and so the popup, contrast, phone and menu-row checks),
+`playing.py`, `space_key.py`, `effects_menu.py` and the picker lists run all five themes; contract and completeness
+load Void Garden with 3D off in Chromium (a live scene on software rendering makes every driver call take seconds),
+and the live scene is driven by its own checks on both engines and Firefox's contract.
+What a look change would move is the baselines and the stills, never a check: the contrast pairs, the phone sweep's
+known failures, and the pictures of `make voidgarden-shots`. Not covered in a browser: that every peak flashes with no
+limit (`node/voidgarden-director.mjs` and `node/voidgarden-fx.mjs` prove it; the fake host's frames fire no flash)
+and the first-tap rule on Firefox (no touch in WebDriver: `node/voidgarden-dash.mjs`).

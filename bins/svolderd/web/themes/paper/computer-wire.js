@@ -13,7 +13,8 @@
 // the values it asks for; a cell being typed in holds it too, so a read of the computer meanwhile
 // does not take the typing away.
 
-import { askForm, askQuestion, closeAsk } from './ask.js';
+import { closeAsk, sectionAsks } from './ask.js';
+import { placeLabel } from '../../core/band-hand.js';
 import { CROSSFEED, LOUDNESS, SOUND, SPEAKERS, TUBE } from '../../core/popups/listed.js';
 import { heldCurve, valueWords } from './draw/computer.js';
 import { dragAlong, sliderKeys } from '../../core/gestures.js';
@@ -31,7 +32,6 @@ export function wireComputer({
 }) {
   const comp = core.computer;
   const actions = core.actions.computer;
-  const { labelAt } = core.eq.bands;
   const { markersIn } = core.eq.points;
   const page = () => core.model.page();
   const on = () => comp.side() === 'computer';
@@ -326,11 +326,7 @@ export function wireComputer({
         graph.append(words);
       }
       words.textContent = `${valueWords.f(values.f)}, ${valueWords.g(values.g)}`;
-      const spot = labelAt({ x: point.x * rect.width, y: point.y * rect.height },
-        { width: rect.width, height: rect.height },
-        { width: words.offsetWidth, height: words.offsetHeight });
-      words.style.left = `${spot.x.toFixed(1)}px`;
-      words.style.top = `${spot.y.toFixed(1)}px`;
+      placeLabel(words, { x: point.x * rect.width, y: point.y * rect.height }, rect);
     }
 
     /** The graph and the row drawn from the values a drag asks for, in place. The section holds
@@ -460,85 +456,22 @@ export function wireComputer({
       closeAsk();
       pkeep.reset();
     });
-    const within = () => pbox.querySelector('.p-ask');
-    /** Paper's own question for a preset the daemon says two sides would play: resolves true on
-     * `apply`, false on `keep` or Escape. */
-    const asker = (words) => new Promise((resolve) => {
-      let said = false;
-      pkeep.around(() => askQuestion({
-        within: within(),
-        words,
-        yes: 'apply',
-        no: 'keep',
-        signal,
-        onClose: () => {
-          pkeep.release();
-          resolve(said);
-        },
-        go: async () => {
-          said = true;
-          return { ok: true };
-        },
-      }));
-    });
+    const asks = sectionAsks({ box: pbox, keep: pkeep, signal });
     const target = () => ({ device: core.model.shown() });
     pbox.addEventListener('click', (event) => {
       const el = event.target.closest?.('[data-act^="c-"]');
       if (!el || !on()) return;
       if (el.dataset.act === 'c-preset') {
         if (el.getAttribute('aria-disabled') === 'true' && !quiet()) return;
-        actions.recallPreset(el.dataset.name, { asker }).catch(nothing);
+        actions.recallPreset(el.dataset.name, { asker: asks.bothSides(el, core.ask) }).catch(nothing);
       } else if (el.dataset.act === 'c-save') {
-        pkeep.around(() => askForm({
-          within: within(),
-          kind: 'save',
-          value: '',
-          signal,
-          opener: el,
-          onClose: () => pkeep.release(),
-          submit: (text) => actions.savePreset(text),
-        }));
+        asks.save(el, (text) => actions.savePreset(text));
       } else if (el.dataset.act === 'c-edit') {
-        if (closeOf(el)) return;
         const opened = target();
-        const own = (tone()?.presets ?? []).filter((r) => !r.built_in);
-        const options = own.flatMap((r) => [
-          { value: `rename:${r.name}`, text: WORDS.rename(r.name), on: false },
-          { value: `delete:${r.name}`, text: WORDS.remove(r.name), on: false },
-        ]);
-        pkeep.around(() => openList({
-          opener: el,
-          label: WORDS.editList,
-          options,
-          signal,
-          onClose: () => pkeep.release(),
-          choose: (value) => {
-            const [kind, ...rest] = value.split(':');
-            const from = rest.join(':');
-            if (kind === 'rename') {
-              pkeep.around(() => askForm({
-                within: within(),
-                kind: 'rename',
-                value: from,
-                signal,
-                opener: el,
-                onClose: () => pkeep.release(),
-                submit: (text) => actions.renamePreset(from, text, opened),
-              }));
-            } else {
-              pkeep.around(() => askQuestion({
-                within: within(),
-                words: WORDS.askDelete(from),
-                yes: 'delete',
-                no: 'keep',
-                signal,
-                opener: el,
-                onClose: () => pkeep.release(),
-                go: () => actions.deletePreset(from, opened),
-              }));
-            }
-          },
-        }));
+        asks.edit(el, tone()?.presets, {
+          rename: (from, text) => actions.renamePreset(from, text, opened),
+          remove: (from) => actions.deletePreset(from, opened),
+        });
       }
     }, { signal });
   }

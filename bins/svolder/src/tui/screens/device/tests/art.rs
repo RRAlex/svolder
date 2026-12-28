@@ -421,7 +421,7 @@ fn the_status_pane_is_its_rows_and_in_the_tall_tier_a_blank_row() {
     );
 }
 
-/// The rows the Status pane no longer takes for a cover stay with the panes above: every
+/// The Status pane takes no row from the panes above for a cover: every
 /// non-blank line they draw without a cover they draw with one, and the Kraken's Host group,
 /// the computer side's path and the Crossfeed row all show on a big terminal.
 #[test]

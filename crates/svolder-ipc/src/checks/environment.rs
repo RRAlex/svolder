@@ -4,8 +4,8 @@
 //! The checks on the config file, the container, PipeWire and WirePlumber.
 
 use super::{
-    BluezFacts, CONFIG, CONTAINER, EnvFacts, Fix, Outcome, PIPEWIRE, PIPEWIRE_PACKAGES,
-    PipewireFacts, SETUP, State, SystemdFacts, WIREPLUMBER, first_line, pass,
+    BluezFacts, CONFIG, CONTAINER, EnvFacts, Outcome, PIPEWIRE, PIPEWIRE_PACKAGES, PipewireFacts,
+    SETUP, SystemdFacts, WIREPLUMBER, fail, first_line, note, pass, warn,
 };
 use crate::config::Config;
 
@@ -22,29 +22,15 @@ pub(super) fn config(
     profiles: &[String],
     profiles_error: Option<&str>,
 ) -> Outcome {
-    let setup = || {
-        Some(Fix {
-            command: SETUP.into(),
-            applies_itself: true,
-        })
-    };
     let config = match config {
         None => {
-            return Outcome {
-                check: CONFIG,
-                state: State::Warn,
-                reason: "there is no config file yet, so no device is configured".into(),
-                fix: setup(),
-            };
+            return warn(
+                CONFIG,
+                "there is no config file yet, so no device is configured",
+            )
+            .fix_to_run(SETUP);
         }
-        Some(Err(message)) => {
-            return Outcome {
-                check: CONFIG,
-                state: State::Fail,
-                reason: message.clone(),
-                fix: None,
-            };
-        }
+        Some(Err(message)) => return fail(CONFIG, message.as_str()),
         Some(Ok(config)) => config,
     };
     let named_profile = config
@@ -54,51 +40,33 @@ pub(super) fn config(
     for (device, profile) in named_profile {
         if let Some(why) = profiles_error {
             if !profiles.iter().any(|known| known == profile) {
-                return Outcome {
-                    check: CONFIG,
-                    state: State::Fail,
-                    reason: format!(
+                return fail(
+                    CONFIG,
+                    format!(
                         "the profiles could not be loaded from {}; device {device:?} names profile \
                          {profile:?}, which the unreadable directory may hold",
                         first_line(why)
                     ),
-                    fix: None,
-                };
+                );
             }
         } else if !profiles.is_empty() && !profiles.iter().any(|known| known == profile) {
-            return Outcome {
-                check: CONFIG,
-                state: State::Fail,
-                reason: format!(
-                    "device {device:?} names profile {profile:?}, which does not exist"
-                ),
-                fix: None,
-            };
+            return fail(
+                CONFIG,
+                format!("device {device:?} names profile {profile:?}, which does not exist"),
+            );
         }
     }
     if let Some(why) = profiles_error {
-        return Outcome {
-            check: CONFIG,
-            state: State::Fail,
-            reason: format!("the profiles could not be loaded from {}", first_line(why)),
-            fix: None,
-        };
+        return fail(
+            CONFIG,
+            format!("the profiles could not be loaded from {}", first_line(why)),
+        );
     }
     if let Some(duplicate) = config.dropped_duplicates.first() {
-        return Outcome {
-            check: CONFIG,
-            state: State::Warn,
-            reason: duplicate.clone(),
-            fix: None,
-        };
+        return warn(CONFIG, duplicate.as_str());
     }
     if config.devices.is_empty() {
-        return Outcome {
-            check: CONFIG,
-            state: State::Warn,
-            reason: "no device is configured".into(),
-            fix: setup(),
-        };
+        return warn(CONFIG, "no device is configured").fix_to_run(SETUP);
     }
     let names = config
         .devices
@@ -123,18 +91,16 @@ pub(super) fn config(
 /// Whether the computer's own sound can be used, asked where svolder is used with nothing else:
 /// PipeWire and the tools svolder runs are there, and nothing holds host audio off.
 pub(super) fn pipewire(facts: &PipewireFacts, config: &Config) -> Outcome {
-    let (state, reason) = match facts {
-        PipewireFacts::Off => (
-            State::Warn,
+    match facts {
+        PipewireFacts::Off => warn(
+            PIPEWIRE,
             "SVOLDER_HOST=off holds host audio off, and this computer's sound is all there is \
-             to use"
-                .to_string(),
+             to use",
         ),
-        _ if !config.host.enabled => (
-            State::Warn,
+        _ if !config.host.enabled => warn(
+            PIPEWIRE,
             "`enabled = false` under [host] in config.toml keeps the daemon from this \
-             computer's sound, which is all there is to use"
-                .to_string(),
+             computer's sound, which is all there is to use",
         ),
         PipewireFacts::Missing(tools) => {
             let mut missing = String::new();
@@ -146,41 +112,30 @@ pub(super) fn pipewire(facts: &PipewireFacts, config: &Config) -> Outcome {
                 });
                 missing.push_str(&format!("no {tool}"));
             }
-            (
-                State::Fail,
+            fail(
+                PIPEWIRE,
                 format!("{missing} on this computer: install {PIPEWIRE_PACKAGES}"),
             )
         }
-        PipewireFacts::Silent => (
-            State::Fail,
+        PipewireFacts::Silent => fail(
+            PIPEWIRE,
             "PipeWire does not answer in this session: `systemctl --user status pipewire \
-             wireplumber` says whether it runs"
-                .to_string(),
+             wireplumber` says whether it runs",
         ),
-        PipewireFacts::Answers => {
-            return pass(
-                PIPEWIRE,
-                "PipeWire answers, and the tools svolder runs are here",
-            );
-        }
-    };
-    Outcome {
-        check: PIPEWIRE,
-        state,
-        reason,
-        fix: None,
+        PipewireFacts::Answers => pass(
+            PIPEWIRE,
+            "PipeWire answers, and the tools svolder runs are here",
+        ),
     }
 }
 
 /// What a container needs from its host: the system bus, an adapter, and no systemd of its own.
 pub(super) fn container(bluez: &BluezFacts, systemd: &SystemdFacts) -> Outcome {
     if let Some(why) = bluez.unreadable.as_deref() {
-        return Outcome {
-            check: CONTAINER,
-            state: State::Warn,
-            reason: format!("in a container, and the system bus could not be read: {why}"),
-            fix: None,
-        };
+        return warn(
+            CONTAINER,
+            format!("in a container, and the system bus could not be read: {why}"),
+        );
     }
     // A bus that does not answer is a missing mount; a bus that answers with no adapter behind
     // it is a user the host's bluetoothd will not talk to. The fix names the one that is
@@ -213,15 +168,11 @@ pub(super) fn container(bluez: &BluezFacts, systemd: &SystemdFacts) -> Outcome {
                  visible; {systemd_line}"
             ),
         ),
-        Some((reason, command)) => Outcome {
-            check: CONTAINER,
-            state: State::Warn,
-            reason: format!("in a container: {reason}; {systemd_line}"),
-            fix: Some(Fix {
-                command: command.to_string(),
-                applies_itself: false,
-            }),
-        },
+        Some((reason, command)) => warn(
+            CONTAINER,
+            format!("in a container: {reason}; {systemd_line}"),
+        )
+        .fix_to_type(command),
     }
 }
 
@@ -229,50 +180,37 @@ pub(super) fn container(bluez: &BluezFacts, systemd: &SystemdFacts) -> Outcome {
 /// is configured in.
 pub(super) fn wireplumber(env: &EnvFacts) -> Outcome {
     let Some(version) = env.wireplumber_version.as_deref() else {
-        return Outcome {
-            check: WIREPLUMBER,
-            state: State::Note,
-            reason: "WirePlumber is not installed".into(),
-            fix: None,
-        };
+        return note(WIREPLUMBER, "WirePlumber is not installed");
     };
     match env.wireplumber_midi_disabled {
         Some(true) => pass(
             WIREPLUMBER,
             format!("WirePlumber {version} has the BLE MIDI monitor disabled"),
         ),
-        None => Outcome {
-            check: WIREPLUMBER,
-            state: State::Note,
-            reason: format!(
+        None => note(
+            WIREPLUMBER,
+            format!(
                 "WirePlumber {version} is installed; its BLE MIDI monitor's state could not be read"
             ),
-            fix: None,
-        },
-        Some(false) if version.starts_with("0.4") => Outcome {
-            check: WIREPLUMBER,
-            state: State::Warn,
-            reason: format!(
+        ),
+        Some(false) if version.starts_with("0.4") => warn(
+            WIREPLUMBER,
+            format!(
                 "WirePlumber {version} has the BLE MIDI monitor enabled, and 0.4 is configured \
                  in Lua rather than by the 0.5 drop-in: disable the monitor in \
                  /etc/wireplumber/bluetooth.lua.d/"
             ),
-            fix: None,
-        },
-        Some(false) => Outcome {
-            check: WIREPLUMBER,
-            state: State::Warn,
-            reason: format!("WirePlumber {version} has the BLE MIDI monitor enabled"),
-            fix: Some(Fix {
-                command: format!(
-                    "sudo install -d /etc/wireplumber/wireplumber.conf.d && \
-                     printf 'wireplumber.profiles = {{\\n  main = {{\\n    \
-                     monitor.bluez-midi = disabled\\n  }}\\n}}\\n' | \
-                     sudo tee {WIREPLUMBER_DROP_IN} >/dev/null && \
-                     systemctl --user restart wireplumber"
-                ),
-                applies_itself: false,
-            }),
-        },
+        ),
+        Some(false) => warn(
+            WIREPLUMBER,
+            format!("WirePlumber {version} has the BLE MIDI monitor enabled"),
+        )
+        .fix_to_type(format!(
+            "sudo install -d /etc/wireplumber/wireplumber.conf.d && \
+             printf 'wireplumber.profiles = {{\\n  main = {{\\n    \
+             monitor.bluez-midi = disabled\\n  }}\\n}}\\n' | \
+             sudo tee {WIREPLUMBER_DROP_IN} >/dev/null && \
+             systemctl --user restart wireplumber"
+        )),
     }
 }

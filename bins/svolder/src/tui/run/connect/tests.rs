@@ -1102,7 +1102,7 @@ async fn the_lists_scan_comes_back_as_rows() {
     let opener = opener_on_nothing(path);
 
     adapters::list(&opener, &mut watching);
-    let found = adapters::recv(&mut watching.adapters_scan)
+    let found = recv(&mut watching.adapters_scan)
         .await
         .expect("the scan answered")
         .expect("the fake transport lists its adapters");

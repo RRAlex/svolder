@@ -27,7 +27,6 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use futures::StreamExt;
-use svolder_ipc::socket::daemon_version::{VERSION_WAIT, version_on};
 use svolder_ipc::{
     CODE_USAGE, Client, Config, DEFAULT_REQUEST_TIMEOUT, Event, FEATURE_SCENES, IpcError,
     PartOutcome, PartStatus, Request, Response, SceneOp, SceneRow, ScenesView, socket,
@@ -36,6 +35,7 @@ use svolder_profiles::tone::preset::same_name;
 
 use crate::backend::Globals;
 use crate::cli::SceneCommand;
+use crate::reach::daemon_with;
 use crate::recovery::{Failure, Kind};
 
 /// How long a recall, which writes to every connected device, waits for the daemon's answer.
@@ -70,28 +70,24 @@ pub(crate) struct Asking<'a> {
 }
 
 /// `svolder scene [--json] [VERB]`.
-pub(crate) async fn run(g: &Globals<'_>, json: bool, command: Option<SceneCommand>) -> ExitCode {
-    let config = match Config::load() {
-        Ok(config) => config,
-        Err(e) => return Failure::of(Kind::ConfigUnreadable, e.to_string()).report(),
-    };
+pub(crate) async fn run(
+    g: &Globals<'_>,
+    json: bool,
+    command: Option<SceneCommand>,
+) -> Result<ExitCode, Failure> {
+    let config = Config::load().map_err(|e| Failure::of(Kind::ConfigUnreadable, e.to_string()))?;
     let socket = socket::path::resolve(g.socket, config.socket.as_deref());
     let mut ask = crate::commands::device::ask;
     let mut asking = Asking {
         terminal: std::io::IsTerminal::is_terminal(&std::io::stdin()),
         ask: &mut ask,
     };
-    match answer(&socket, &config, json, command, &mut asking).await {
-        Ok(answer) => {
-            answer.out.iter().for_each(|line| println!("{line}"));
-            answer
-                .err
-                .iter()
-                .for_each(|line| eprintln!("svolder: {line}"));
-            ExitCode::from(answer.code)
-        }
-        Err(failure) => failure.report(),
-    }
+    let said = answer(&socket, &config, json, command, &mut asking).await?;
+    said.out.iter().for_each(|line| println!("{line}"));
+    said.err
+        .iter()
+        .for_each(|line| eprintln!("svolder: {line}"));
+    Ok(ExitCode::from(said.code))
 }
 
 /// What `command` (`list`, with none) does and says over the daemon on `socket`.
@@ -147,62 +143,22 @@ pub(crate) async fn answer(
 
 /// The failure of a verb that needs a daemon when none runs.
 fn no_daemon() -> Failure {
-    Failure {
-        code: Kind::NoDaemon.code(),
-        what: "scenes are kept by the daemon, and none is running".to_string(),
-        next: "Start it with `svolder daemon install`, then try again".to_string(),
-        reason: None,
-        adapter_hint: None,
-    }
+    Failure::needs_a_daemon("scenes are kept by the daemon, and none is running")
 }
 
 /// A refusal in `words` alone, with the usage exit code.
 fn refused(words: &str) -> Failure {
-    Failure {
-        code: CODE_USAGE,
-        what: words.to_string(),
-        next: String::new(),
-        reason: None,
-        adapter_hint: None,
-    }
+    Failure::new(CODE_USAGE, words, "")
 }
 
 /// Whether a daemon answers on `socket`: `Ok(false)` when none does, a failure for one that
 /// cannot be tried, does not say what it is, or keeps no scenes (no scene request is sent behind
 /// it).
 async fn gate(socket: &Path) -> Result<bool, Failure> {
-    let mut client = match Client::connect_if_any(socket).await {
-        Ok(Some(client)) => client,
-        Ok(None) => return Ok(false),
-        Err(why) => {
-            return Err(Failure::of(
-                Kind::Usage,
-                format!(
-                    "cannot reach the daemon's socket {}: {why}",
-                    socket.display()
-                ),
-            ));
-        }
-    };
-    let info = match tokio::time::timeout(VERSION_WAIT, version_on(&mut client)).await {
-        Ok(Ok(reply)) => reply.info,
-        Ok(Err(_)) | Err(_) => {
-            return Err(Failure::of(
-                Kind::DaemonError,
-                format!(
-                    "the daemon on {} did not say what it is: svolder daemon status",
-                    socket.display()
-                ),
-            ));
-        }
-    };
-    match info.supports(FEATURE_SCENES) {
-        true => Ok(true),
-        false => Err(Failure::of(
-            Kind::DaemonTooOld,
-            format!("this daemon ({}) has no scenes", info.version),
-        )),
-    }
+    let too_old = |version: &str| format!("this daemon ({version}) has no scenes");
+    Ok(daemon_with(socket, FEATURE_SCENES, too_old)
+        .await?
+        .is_some())
 }
 
 /// The daemon's view of the scenes: the first `scenes` event of a subscription.
@@ -469,13 +425,11 @@ fn find<'v>(view: &'v ScenesView, name: &str) -> Result<&'v SceneRow, Failure> {
 
 /// The refusal for a name no scene has.
 fn no_such_scene(name: &str) -> Failure {
-    Failure {
-        code: CODE_USAGE,
-        what: format!("no scene named {:?}", name.trim()),
-        next: "List them with `svolder scene list`".to_string(),
-        reason: None,
-        adapter_hint: None,
-    }
+    Failure::new(
+        CODE_USAGE,
+        format!("no scene named {:?}", name.trim()),
+        "List them with `svolder scene list`",
+    )
 }
 
 /// The note that says which scene is on is not known yet.

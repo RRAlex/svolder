@@ -109,7 +109,7 @@ fn a_daemon_that_does_not_know_the_request_is_too_old() {
         svolder_ipc::CODE_UNKNOWN_REQUEST,
         "no such request",
     ));
-    let refused = Refused::of(reply);
+    let refused = SETS.refused(reply);
     assert!(refused.too_old);
     assert!(refused.message.contains("cannot"), "{}", refused.message);
 }

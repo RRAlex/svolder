@@ -11,13 +11,12 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::Duration;
 
-use svolder_ipc::{Client, McpStatus, Request, Response};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use serde_json::json;
+use svolder_ipc::{Client, McpStatus, Request, Response, VersionInfo};
 use tokio::net::TcpStream;
 
-use common::{CONFIG, POLL, POLLS, STEP_BUDGET, TEST_TIMEOUT, connect, spawn_daemon_isolated};
-
-const TOOLS_LIST: &str = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"test","version":"1"},"io.modelcontextprotocol/clientCapabilities":{}}}}"#;
+use common::mcp::{NEWER, post, token_in, wait_listening};
+use common::{CONFIG, TEST_TIMEOUT, connect, spawn_daemon_isolated};
 
 /// The config with `[mcp]` on, on a port the system picks, plus `extra` keys.
 fn with_mcp(extra: &str) -> String {
@@ -31,7 +30,7 @@ async fn mcp_status(client: &mut Client) -> McpStatus {
         .await
         .expect("a version reply")
     {
-        Response::Version { mcp: Some(mcp), .. } => mcp,
+        Response::Version(VersionInfo { mcp: Some(mcp), .. }) => mcp,
         other => panic!("no MCP status in {other:?}"),
     }
 }
@@ -52,25 +51,14 @@ async fn failure(client: &mut Client) -> (SocketAddr, String) {
     }
 }
 
-/// A `tools/list` over a raw connection, with `token` as the bearer when given; the HTTP
-/// status it was answered with.
+/// A `tools/list` with `token` as the bearer when given.
+async fn list(addr: SocketAddr, token: Option<&str>) -> std::io::Result<String> {
+    post(addr, token, (NEWER, json!({})), "tools/list", json!({})).await
+}
+
+/// The HTTP status a `tools/list` with `token` is answered with.
 async fn list_status(addr: SocketAddr, token: Option<&str>) -> u16 {
-    let auth = token
-        .map(|t| format!("Authorization: Bearer {t}\r\n"))
-        .unwrap_or_default();
-    let request = format!(
-        "POST /mcp HTTP/1.1\r\nHost: {addr}\r\n{auth}Content-Type: application/json\r\n\
-         Accept: application/json, text/event-stream\r\nMCP-Protocol-Version: 2026-07-28\r\n\
-         Mcp-Method: tools/list\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{TOOLS_LIST}",
-        TOOLS_LIST.len()
-    );
-    let mut stream = TcpStream::connect(addr)
-        .await
-        .expect("connect to the server");
-    stream.write_all(request.as_bytes()).await.expect("send");
-    let mut raw = Vec::new();
-    stream.read_to_end(&mut raw).await.expect("read");
-    let text = String::from_utf8_lossy(&raw);
+    let text = list(addr, token).await.expect("an answer of the server");
     text.split(' ')
         .nth(1)
         .and_then(|s| s.parse().ok())
@@ -80,52 +68,16 @@ async fn list_status(addr: SocketAddr, token: Option<&str>) -> u16 {
 /// Whether the MCP server answers a `tools/list` with `token` at `addr`: false when nothing
 /// accepts there, or what does is not that server; a listener that hangs fails the test.
 async fn serves_mcp(addr: SocketAddr, token: &str) -> bool {
-    tokio::time::timeout(Duration::from_secs(5), async {
-        let request = format!(
-            "POST /mcp HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\n\
-             Content-Type: application/json\r\n\
-             Accept: application/json, text/event-stream\r\n\
-             MCP-Protocol-Version: 2026-07-28\r\nMcp-Method: tools/list\r\n\
-             Content-Length: {}\r\nConnection: close\r\n\r\n{TOOLS_LIST}",
-            TOOLS_LIST.len()
-        );
-        let mut stream = TcpStream::connect(addr).await.ok()?;
-        stream.write_all(request.as_bytes()).await.ok()?;
-        let mut raw = Vec::new();
-        stream.read_to_end(&mut raw).await.ok()?;
-        Some(String::from_utf8_lossy(&raw).starts_with("HTTP/1.1 200"))
-    })
-    .await
-    .expect("whatever holds the port answers or refuses within 5 s")
-    .unwrap_or(false)
-}
-
-/// The generated token, once the daemon has written it.
-fn generated_token(state_home: &Path) -> String {
-    std::fs::read_to_string(state_home.join("svolder").join("mcp-token"))
-        .expect("the generated token file")
-        .trim()
-        .to_string()
+    tokio::time::timeout(Duration::from_secs(5), list(addr, Some(token)))
+        .await
+        .expect("whatever holds the port answers or refuses within 5 s")
+        .is_ok_and(|answer| answer.starts_with("HTTP/1.1 200"))
 }
 
 async fn daemon_with(config: &str) -> (common::ChildGuard, Client) {
     let (mut child, socket) = spawn_daemon_isolated(config, &[]);
     let client = connect(&mut child, &socket).await;
     (child, client)
-}
-
-/// Wait for the server to be listening: it starts beside the socket, not before it.
-async fn wait_listening(client: &mut Client, child: &common::ChildGuard) -> SocketAddr {
-    for _ in 0..POLLS {
-        if let McpStatus::Listening { listen, .. } = mcp_status(client).await {
-            return listen;
-        }
-        tokio::time::sleep(POLL).await;
-    }
-    panic!(
-        "the server never listened within {STEP_BUDGET:?}; the daemon said: {:?}",
-        child.said()
-    );
 }
 
 /// The daemon's directory is the state home: `spawn_daemon_isolated` points every XDG home there.
@@ -158,7 +110,7 @@ async fn the_daemon_serves_mcp_to_a_request_with_the_token() {
             .mode()
             & 0o777;
         assert_eq!(mode, 0o600);
-        let token = generated_token(&state_home(&child));
+        let token = token_in(&child);
 
         assert_eq!(list_status(addr, None).await, 401);
         assert_eq!(list_status(addr, Some("not-the-token")).await, 401);
@@ -176,7 +128,7 @@ async fn the_token_never_reaches_the_log_or_the_status() {
     tokio::time::timeout(TEST_TIMEOUT, async {
         let (child, mut client) = daemon_with(&with_mcp("")).await;
         let addr = wait_listening(&mut client, &child).await;
-        let token = generated_token(&state_home(&child));
+        let token = token_in(&child);
         list_status(addr, Some(&token)).await;
         list_status(addr, Some("not-the-token")).await;
         list_status(addr, None).await;
@@ -245,7 +197,7 @@ async fn a_reload_retries_a_server_that_failed_to_bind() {
             "{reloaded:?}"
         );
         assert_eq!(listening(&mut client).await, taken);
-        let token = generated_token(&state_home(&child));
+        let token = token_in(&child);
         assert_eq!(list_status(taken, Some(&token)).await, 200);
     })
     .await
@@ -257,7 +209,7 @@ async fn a_reload_that_turns_mcp_off_closes_the_port() {
     tokio::time::timeout(TEST_TIMEOUT, async {
         let (child, mut client) = daemon_with(&with_mcp("")).await;
         let addr = wait_listening(&mut client, &child).await;
-        let token = generated_token(&state_home(&child));
+        let token = token_in(&child);
         assert_eq!(list_status(addr, Some(&token)).await, 200);
 
         std::fs::write(child.config_path(), CONFIG).expect("turn [mcp] off");
@@ -281,7 +233,7 @@ async fn a_reload_that_turns_mcp_off_closes_the_port() {
             .await
             .expect("a reload reply");
         let again = listening(&mut client).await;
-        let token = generated_token(&state_home(&child));
+        let token = token_in(&child);
         assert_eq!(list_status(again, Some(&token)).await, 200);
     })
     .await

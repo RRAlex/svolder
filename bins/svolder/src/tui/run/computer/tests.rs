@@ -353,7 +353,7 @@ async fn a_joined_tui_sends_the_volume_and_the_mute_to_the_daemon() {
 /// the link looks once, writing nothing, and the view says off.
 #[tokio::test]
 async fn a_direct_tui_never_shows_the_eq_on_with_no_chain() {
-    use svolder_host::eq::{HostEqState, Manager, Route};
+    use svolder_host::eq::HostEqState;
     use svolder_profiles::tone::apo::{FilterKind, SourceFilter};
     let dir = std::env::temp_dir().join(format!("svolder-link-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -368,12 +368,7 @@ async fn a_direct_tui_never_shows_the_eq_on_with_no_chain() {
     HostEqState {
         on: true,
         name: "Saved".into(),
-        origin: None,
         target: "sink".into(),
-        route: Route::Smart,
-        manager: Manager::Child,
-        previous_default: None,
-        preamp_db: 0.0,
         filters: vec![SourceFilter {
             kind: FilterKind::Peaking,
             f: 100.0,
@@ -381,18 +376,7 @@ async fn a_direct_tui_never_shows_the_eq_on_with_no_chain() {
             q: 1.0,
         }],
         slots: vec![1],
-        crossfeed: None,
-        crossfeed_on: false,
-        flat: false,
-        speakers: None,
-        speakers_on: false,
-        speakers_loaded: None,
-        crossfeed_loaded: None,
-        tube: None,
-        tube_on: false,
-        tube_loaded: false,
-        loudness: None,
-        bypass: None,
+        ..HostEqState::blank()
     }
     .save(&path)
     .unwrap();

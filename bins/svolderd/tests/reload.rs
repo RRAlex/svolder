@@ -11,7 +11,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use futures::StreamExt;
-use svolder_ipc::{Client, Event, Request, Response};
+use svolder_ipc::{Client, Event, Request, Response, VersionInfo};
 
 use common::{
     CONFIG, POLL, POLLS, STEP_BUDGET, TEST_TIMEOUT, connect, daemon, device_names, spawn_daemon,
@@ -32,7 +32,7 @@ async fn the_daemon_reports_the_version_it_was_built_at() {
             .await
             .expect("a version reply");
         assert!(
-            matches!(&answer, Response::Version { version, .. } if version == env!("CARGO_PKG_VERSION")),
+            matches!(&answer, Response::Version(VersionInfo { version, .. }) if version == env!("CARGO_PKG_VERSION")),
             "got {answer:?}"
         );
     })
@@ -427,7 +427,7 @@ async fn a_handed_over_socket_is_served_and_left_behind() {
             .await
             .expect("a version reply");
         assert!(
-            matches!(&answer, Response::Version { version, .. } if version == env!("CARGO_PKG_VERSION")),
+            matches!(&answer, Response::Version(VersionInfo { version, .. }) if version == env!("CARGO_PKG_VERSION")),
             "got {answer:?}"
         );
 

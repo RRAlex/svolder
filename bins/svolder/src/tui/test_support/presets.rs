@@ -27,6 +27,7 @@ fn reading(id: FunctionId, raw: i64) -> ValueObject {
     ValueObject {
         heard_at_ms: None,
         kept: false,
+        on_way: None,
         id: id.to_string(),
         key: None,
         label: "?".into(),

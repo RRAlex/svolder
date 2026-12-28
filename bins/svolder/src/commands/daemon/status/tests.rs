@@ -4,19 +4,16 @@
 //! `daemon status` against a fake `systemctl` and daemons that answer on a socket, or never do.
 
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::Duration;
 
-use futures::StreamExt;
 use svolder_ipc::socket::daemon_version::{Skew, mismatch_line, skew};
-use svolder_ipc::{Event, Handler, MqttProblem};
+use svolder_ipc::{MqttProblem, VersionInfo};
 
 use super::*;
-use crate::commands::daemon::POLL;
 use crate::commands::daemon::test_support::{
-    FAKE_LOG, FakeDaemon, Tools, VERSION, a_daemon_on, installed_units, no_units,
+    FAKE_LOG, Tools, VERSION, a_daemon_on, fake_daemon, installed_units, no_units,
 };
-use crate::test_support::short_dir;
+use crate::test_support::{Served, serve_answers, short_dir};
 
 /// A device's line names the product either way, and says how long the daemon is leaving
 /// a device that is away alone for when the daemon reports a wait. A daemon too old to
@@ -24,7 +21,6 @@ use crate::test_support::short_dir;
 #[test]
 fn a_device_line_says_how_long_the_daemon_is_waiting_before_it_tries_again() {
     let mut device = DeviceInfo {
-        signal: None,
         name: "bf3".into(),
         unit: "0102030405060708".into(),
         product_id: 3,
@@ -32,14 +28,7 @@ fn a_device_line_says_how_long_the_daemon_is_waiting_before_it_tries_again() {
         firmware: 1,
         profile: "gungnir-2".into(),
         connected: true,
-        stale: false,
-        retry_in_secs: None,
-        passphrase_note: None,
-        refused: false,
-        recalled: None,
-        key_readings: Vec::new(),
-        adapter_hint: None,
-        unreachable: None,
+        ..DeviceInfo::default()
     };
     assert_eq!(device_line(&device), "device bf3: connected (Gungnir 2)");
 
@@ -68,7 +57,6 @@ fn a_device_line_says_how_long_the_daemon_is_waiting_before_it_tries_again() {
 #[test]
 fn a_device_line_says_that_bluetooth_is_missing() {
     let mut device = DeviceInfo {
-        signal: None,
         name: "bf3".into(),
         unit: "0102030405060708".into(),
         product_id: 3,
@@ -76,14 +64,9 @@ fn a_device_line_says_that_bluetooth_is_missing() {
         firmware: 1,
         profile: "bifrost-3".into(),
         connected: false,
-        stale: false,
         retry_in_secs: Some(5),
-        passphrase_note: None,
-        refused: false,
-        recalled: None,
-        key_readings: Vec::new(),
-        adapter_hint: None,
         unreachable: Some("the Bluetooth service is not running".into()),
+        ..DeviceInfo::default()
     };
     let said = "device bf3: not connected, Bluetooth cannot be reached: the Bluetooth service is \
                 not running (Bifrost 3)";
@@ -246,22 +229,7 @@ async fn status_prints_the_unit_states_and_what_the_daemon_answers() {
     let tools = Tools::new(&installed_units("/run/user/1000/svolder.sock"));
     let dir = short_dir("daemon-status");
     let socket = dir.0.join("svolder.sock");
-    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let served = tokio::spawn({
-        let socket = socket.clone();
-        async move {
-            let _ = svolder_ipc::serve(&socket, Arc::new(FakeDaemon), async {
-                let _ = stopped.await;
-            })
-            .await;
-        }
-    });
-    for _ in 0..100 {
-        if svolder_ipc::is_running(&socket).await {
-            break;
-        }
-        tokio::time::sleep(POLL).await;
-    }
+    let served = serve_answers(&socket, fake_daemon).await;
 
     let lines = status_lines(&tools.ctl(), &socket, &dir.0.join("svolderd.log"), &[]).await;
     assert!(
@@ -334,8 +302,7 @@ async fn status_prints_the_unit_states_and_what_the_daemon_answers() {
         "where the daemon says it logs: {lines:?}"
     );
 
-    let _ = stop.send(());
-    let _ = served.await;
+    served.stop().await;
 }
 
 /// Without a daemon answering, `status` names the log a daemon nobody installed writes.
@@ -370,86 +337,31 @@ async fn status_prints_the_log_a_daemon_reports_else_the_fallback() {
         let tools = Tools::new(&no_units());
         let dir = short_dir("daemon-status-log");
         let socket = dir.0.join("svolder.sock");
-        let (stop, served) = a_logging_daemon(&socket, reported).await;
+        let served = a_logging_daemon(&socket, reported).await;
 
         let lines = status_lines(&tools.ctl(), &socket, Path::new(fallback), &[]).await;
         let found: Vec<&String> = lines.iter().filter(|l| l.starts_with("log:")).collect();
         assert_eq!(found, [&expected], "{lines:?}");
 
-        let _ = stop.send(());
-        let _ = served.await;
+        served.stop().await;
     }
 }
 
-/// A daemon of a given version that answers a `version` naming `log` as where it writes.
-struct LogDaemon(&'static str, Option<&'static str>);
-
-#[async_trait::async_trait]
-impl Handler for LogDaemon {
-    async fn handle(&self, _request: Request) -> Response {
-        Response::Version {
-            version: self.0.to_string(),
-            mqtt: None,
-            mcp: None,
-            config: None,
-            log: self.1.map(str::to_string),
-            mcp_token: None,
-            web: None,
-            web_token: None,
-            features: Vec::new(),
-            config_changed: false,
-            config_missing: false,
-            adapter: None,
-            adapter_pinned: false,
-            activity: None,
-        }
-    }
-
-    async fn subscribe(
-        &self,
-        _device: Option<String>,
-    ) -> futures::stream::BoxStream<'static, Event> {
-        futures::stream::pending().boxed()
-    }
-}
-
-/// Serve a [`LogDaemon`] of the test version on `socket` until the returned sender fires.
-async fn a_logging_daemon(
-    socket: &Path,
-    log: Option<&'static str>,
-) -> (
-    tokio::sync::oneshot::Sender<()>,
-    tokio::task::JoinHandle<()>,
-) {
+/// Serve a daemon of the test version that names `log` as where it writes.
+async fn a_logging_daemon(socket: &Path, log: Option<&'static str>) -> Served {
     a_daemon_of(socket, VERSION, log).await
 }
 
-/// Serve a [`LogDaemon`] of `version` on `socket` until the returned sender fires.
-async fn a_daemon_of(
-    socket: &Path,
-    version: &'static str,
-    log: Option<&'static str>,
-) -> (
-    tokio::sync::oneshot::Sender<()>,
-    tokio::task::JoinHandle<()>,
-) {
-    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let served = tokio::spawn({
-        let socket = socket.to_path_buf();
-        async move {
-            let _ = svolder_ipc::serve(&socket, Arc::new(LogDaemon(version, log)), async {
-                let _ = stopped.await;
-            })
-            .await;
-        }
-    });
-    for _ in 0..100 {
-        if svolder_ipc::is_running(socket).await {
-            break;
-        }
-        tokio::time::sleep(POLL).await;
-    }
-    (stop, served)
+/// Serve a daemon of `version` that names `log` as where it writes.
+async fn a_daemon_of(socket: &Path, version: &'static str, log: Option<&'static str>) -> Served {
+    serve_answers(socket, move |_| async move {
+        Response::Version(VersionInfo {
+            version: version.to_string(),
+            log: log.map(str::to_string),
+            ..VersionInfo::default()
+        })
+    })
+    .await
 }
 
 /// Every other svolderd of this user's is named after the daemon this session reaches,
@@ -476,10 +388,9 @@ async fn status_names_every_other_svolderd_of_this_user_and_what_stops_each() {
         },
     ];
 
-    let (stop, served) = a_logging_daemon(&socket, Some(FAKE_LOG)).await;
+    let served = a_logging_daemon(&socket, Some(FAKE_LOG)).await;
     let lines = status_lines(&tools.ctl(), &socket, &dir.0.join("svolderd.log"), &running).await;
-    let _ = stop.send(());
-    let _ = served.await;
+    served.stop().await;
     let also: Vec<&String> = lines
         .iter()
         .filter(|line| line.starts_with("also running:"))
@@ -542,57 +453,19 @@ fn skew_compares_versions_in_semver_order() {
 /// A daemon of this svolder's own version earns no mismatch line.
 #[tokio::test]
 async fn status_prints_no_mismatch_for_a_daemon_of_its_own_version() {
-    struct Same;
-    #[async_trait::async_trait]
-    impl Handler for Same {
-        async fn handle(&self, request: Request) -> Response {
-            match request {
-                Request::Version => Response::Version {
-                    version: env!("CARGO_PKG_VERSION").to_string(),
-                    mqtt: None,
-                    mcp: None,
-                    config: None,
-                    log: None,
-                    mcp_token: None,
-                    web: None,
-                    web_token: None,
-                    features: Vec::new(),
-                    config_changed: false,
-                    config_missing: false,
-                    adapter: None,
-                    adapter_pinned: false,
-                    activity: None,
-                },
-                _ => Response::Ack,
-            }
-        }
-
-        async fn subscribe(
-            &self,
-            _device: Option<String>,
-        ) -> futures::stream::BoxStream<'static, Event> {
-            futures::stream::pending().boxed()
-        }
-    }
     let tools = Tools::new(&no_units());
     let dir = short_dir("daemon-status-same");
     let socket = dir.0.join("svolder.sock");
-    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let served = tokio::spawn({
-        let socket = socket.clone();
-        async move {
-            let _ = svolder_ipc::serve(&socket, Arc::new(Same), async {
-                let _ = stopped.await;
-            })
-            .await;
+    let served = serve_answers(&socket, |request| async move {
+        match request {
+            Request::Version => Response::Version(VersionInfo {
+                version: env!("CARGO_PKG_VERSION").to_string(),
+                ..VersionInfo::default()
+            }),
+            _ => Response::Ack,
         }
-    });
-    for _ in 0..500 {
-        if svolder_ipc::is_running(&socket).await {
-            break;
-        }
-        tokio::time::sleep(POLL).await;
-    }
+    })
+    .await;
 
     let lines = status_lines(&tools.ctl(), &socket, &dir.0.join("svolderd.log"), &[]).await;
     assert!(
@@ -603,8 +476,7 @@ async fn status_prints_no_mismatch_for_a_daemon_of_its_own_version() {
         !lines.iter().any(|line| line.starts_with("mismatch:")),
         "{lines:?}"
     );
-    let _ = stop.send(());
-    let _ = served.await;
+    served.stop().await;
 }
 
 /// A daemon of this svolder's own version that names no log writes no file: `status` says so
@@ -621,12 +493,11 @@ async fn status_says_a_current_daemon_that_names_no_log_writes_no_file() {
         let tools = Tools::new(&no_units());
         let dir = short_dir("daemon-status-nofile");
         let socket = dir.0.join("svolder.sock");
-        let (stop, served) = a_daemon_of(&socket, version, None).await;
+        let served = a_daemon_of(&socket, version, None).await;
         let lines = status_lines(&tools.ctl(), &socket, Path::new(fallback), &[]).await;
         let found: Vec<&String> = lines.iter().filter(|l| l.starts_with("log:")).collect();
         assert_eq!(found, [&expected], "{version}: {lines:?}");
-        let _ = stop.send(());
-        let _ = served.await;
+        served.stop().await;
     }
 }
 
@@ -689,22 +560,10 @@ async fn status_gives_up_on_a_daemon_that_never_lists_its_devices() {
     // connection never gets its answer.
     silent_daemon(
         &socket,
-        Some(svolder_ipc::Response::Version {
+        Some(svolder_ipc::Response::Version(svolder_ipc::VersionInfo {
             version: VERSION.into(),
-            mqtt: None,
-            mcp: None,
-            config: None,
-            log: None,
-            mcp_token: None,
-            web: None,
-            web_token: None,
-            features: Vec::new(),
-            config_changed: false,
-            config_missing: false,
-            adapter: None,
-            adapter_pinned: false,
-            activity: None,
-        }),
+            ..svolder_ipc::VersionInfo::default()
+        })),
     );
 
     let lines = tokio::time::timeout(
@@ -726,7 +585,7 @@ async fn status_in_a_container_names_the_containers_log() {
     let tools = Tools::new(&no_units());
     let dir = short_dir("daemon-status-container");
     let socket = dir.0.join("svolder.sock");
-    let (stop, served) = a_daemon_of(&socket, env!("CARGO_PKG_VERSION"), None).await;
+    let served = a_daemon_of(&socket, env!("CARGO_PKG_VERSION"), None).await;
     let ctl = tools.ctl().in_container();
     let lines = status_lines(&ctl, &socket, Path::new("/nowhere/svolderd.log"), &[]).await;
     let found: Vec<&String> = lines.iter().filter(|l| l.starts_with("log:")).collect();
@@ -738,47 +597,15 @@ async fn status_in_a_container_names_the_containers_log() {
         ],
         "{lines:?}"
     );
-    let _ = stop.send(());
-    let _ = served.await;
+    served.stop().await;
 }
 
 /// A daemon that answers `version` with `config` and `config_changed`, and nothing else.
+#[derive(Clone, Copy)]
 struct Says {
     config: Option<&'static str>,
     config_changed: bool,
     config_missing: bool,
-}
-
-#[async_trait::async_trait]
-impl Handler for Says {
-    async fn handle(&self, request: Request) -> Response {
-        match request {
-            Request::Version => Response::Version {
-                version: env!("CARGO_PKG_VERSION").to_string(),
-                mqtt: None,
-                mcp: None,
-                config: self.config.map(str::to_string),
-                log: None,
-                mcp_token: None,
-                web: None,
-                web_token: None,
-                features: Vec::new(),
-                config_changed: self.config_changed,
-                config_missing: self.config_missing,
-                adapter: None,
-                adapter_pinned: false,
-                activity: None,
-            },
-            _ => Response::Ack,
-        }
-    }
-
-    async fn subscribe(
-        &self,
-        _device: Option<String>,
-    ) -> futures::stream::BoxStream<'static, Event> {
-        futures::stream::pending().boxed()
-    }
 }
 
 /// `status` for a daemon that says what it says of its file.
@@ -786,25 +613,21 @@ async fn status_of(tag: &str, says: Says) -> Vec<String> {
     let tools = Tools::new(&no_units());
     let dir = short_dir(tag);
     let socket = dir.0.join("svolder.sock");
-    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let served = tokio::spawn({
-        let socket = socket.clone();
-        async move {
-            let _ = svolder_ipc::serve(&socket, Arc::new(says), async {
-                let _ = stopped.await;
-            })
-            .await;
+    let served = serve_answers(&socket, move |request| async move {
+        match request {
+            Request::Version => Response::Version(VersionInfo {
+                version: env!("CARGO_PKG_VERSION").to_string(),
+                config: says.config.map(str::to_string),
+                config_changed: says.config_changed,
+                config_missing: says.config_missing,
+                ..VersionInfo::default()
+            }),
+            _ => Response::Ack,
         }
-    });
-    for _ in 0..500 {
-        if svolder_ipc::is_running(&socket).await {
-            break;
-        }
-        tokio::time::sleep(POLL).await;
-    }
+    })
+    .await;
     let lines = status_lines(&tools.ctl(), &socket, &dir.0.join("svolderd.log"), &[]).await;
-    let _ = stop.send(());
-    let _ = served.await;
+    served.stop().await;
     lines
 }
 
@@ -865,71 +688,32 @@ async fn status_says_a_changed_config_with_the_daemons_file_and_the_reload() {
     );
 }
 
-/// A daemon that answers a `version` with both servers listening and the given activity.
-struct ClientsDaemon(Option<svolder_ipc::Activity>);
-
-#[async_trait::async_trait]
-impl Handler for ClientsDaemon {
-    async fn handle(&self, _request: Request) -> Response {
-        Response::Version {
+/// `status` lines of a daemon with both servers listening that reports `activity`.
+async fn status_with_activity(tag: &str, activity: Option<svolder_ipc::Activity>) -> Vec<String> {
+    let tools = Tools::new(&no_units());
+    let dir = short_dir(tag);
+    let socket = dir.0.join("svolder.sock");
+    let served = serve_answers(&socket, move |_| async move {
+        Response::Version(VersionInfo {
             version: VERSION.to_string(),
-            mqtt: None,
             mcp: Some(McpStatus::Listening {
                 listen: "127.0.0.1:8737".parse().unwrap(),
                 auth: svolder_ipc::config::McpAuth::Token,
                 writes: false,
             }),
-            config: None,
-            log: None,
-            mcp_token: None,
             web: Some(WebStatus::Listening {
                 listen: "127.0.0.1:8738".parse().unwrap(),
                 auth: svolder_ipc::config::WebAuth::Token,
                 writes: true,
                 guest: svolder_ipc::config::WebGuest::None,
             }),
-            web_token: None,
-            features: Vec::new(),
-            config_changed: false,
-            config_missing: false,
-            adapter: None,
-            adapter_pinned: false,
-            activity: self.0,
-        }
-    }
-
-    async fn subscribe(
-        &self,
-        _device: Option<String>,
-    ) -> futures::stream::BoxStream<'static, Event> {
-        futures::stream::pending().boxed()
-    }
-}
-
-/// `status` lines of a daemon that reports `activity`.
-async fn status_with_activity(tag: &str, activity: Option<svolder_ipc::Activity>) -> Vec<String> {
-    let tools = Tools::new(&no_units());
-    let dir = short_dir(tag);
-    let socket = dir.0.join("svolder.sock");
-    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let served = tokio::spawn({
-        let socket = socket.clone();
-        async move {
-            let _ = svolder_ipc::serve(&socket, Arc::new(ClientsDaemon(activity)), async {
-                let _ = stopped.await;
-            })
-            .await;
-        }
-    });
-    for _ in 0..100 {
-        if svolder_ipc::is_running(&socket).await {
-            break;
-        }
-        tokio::time::sleep(POLL).await;
-    }
+            activity,
+            ..VersionInfo::default()
+        })
+    })
+    .await;
     let lines = status_lines(&tools.ctl(), &socket, &dir.0.join("svolderd.log"), &[]).await;
-    let _ = stop.send(());
-    let _ = served.await;
+    served.stop().await;
     lines
 }
 

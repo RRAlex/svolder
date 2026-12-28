@@ -1,21 +1,25 @@
 # SPDX-FileCopyrightText: 2026 the svolder authors
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""What the Void Garden browser checks share (voidgarden_theme.py, voidgarden_states.py,
-voidgarden_phone.py, voidgarden_timing.py): the engine chosen on the command line, the cells
-(one engine at one tier: `none` has both 3D APIs off, `webgl2` is the stock browser, `webgpu` the
-engine's WebGPU switches), the pass and fail counts, the page hook that records console warnings
-and errors, CSP violations and page errors from the first script on, and the helpers that load the
-page and read the theme's driver. Not run by itself."""
+"""What the Void Garden browser checks share (not run by itself): the engine chosen on the command line, the
+cells (one engine at one tier: `none` has both 3D APIs off, `webgl2` is the stock browser, `webgpu` the
+engine's WebGPU switches), the page hooks that record console warnings and errors, CSP violations and page
+errors from the first script on, and the helpers that load the page and read the theme's driver. Counting,
+`poll` and the last line come from tally.py.
+
+The checks that drive the theme use `make`, `load`, `poll`, `logs` and `forget`. The checks that build
+the layers themselves on the paper theme's page use `make_cell`, `poll_cases`, `saver`, `clean_log` and
+`end_cell`."""
+import base64
 import json
+import os
 import sys
 import time
 
 import common
+import tally
+from tally import BOOT, check, poller
 
 engine = sys.argv[1] if len(sys.argv) > 1 else 'chromium'
-fails = []
-passed = 0
-t0 = time.time()
 
 CHROMIUM_FLAGS = {
     'none': ['--disable-3d-apis'],
@@ -29,12 +33,14 @@ FIREFOX_PREFS = {
     'webgpu': ['user_pref("dom.webgpu.enabled", true);'],
 }
 
-HOOK = """window.__vg = { logs: [], csp: [], steps: 0 };
+PAGE_HOOK = """window.__vg = { logs: [], csp: [] };
 for (const k of ['warn', 'error']) { const o = console[k].bind(console);
   console[k] = (...a) => { window.__vg.logs.push(k + ': ' + a.map(String).join(' ').slice(0, 300)); o(...a); }; }
 addEventListener('securitypolicyviolation', (e) => window.__vg.csp.push(e.violatedDirective + ' ' + e.blockedURI));
 addEventListener('error', (e) => window.__vg.logs.push('error: ' + e.message));
-addEventListener('unhandledrejection', (e) => window.__vg.logs.push('rejection: ' + e.reason));
+addEventListener('unhandledrejection', (e) => window.__vg.logs.push('rejection: ' + e.reason));"""
+# the same, and the theme's step events: counted, the last one kept
+HOOK = PAGE_HOOK.replace('csp: [] };', 'csp: [], steps: 0 };') + """
 (() => { const add = EventTarget.prototype.addEventListener;
   EventTarget.prototype.addEventListener = function (type, fn, opt) {
     if (type === 'step' && this !== window && this !== document && !window.__vgSteps) {
@@ -58,8 +64,6 @@ NO_STORAGE = """(() => { const no = () => { throw new DOMException('blocked', 'S
 STILL = """try { if (localStorage.getItem('svolder.theme.voidgarden.motion') === null)
   localStorage.setItem('svolder.theme.voidgarden.motion', '"still"'); } catch (e) {}"""
 
-BOOT = """import(new URL('assets/core/boot.js', document.baseURI)).then(async (m) => {
-  await m.mounted; window.__core = m.core; return m.core.theme.id; })"""
 # the page's visibility is a switch the check holds (the stream rests when it is hidden)
 HIDE = """(() => { Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
   Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
@@ -68,7 +72,24 @@ SHOW = """(() => { delete document.hidden; delete document.visibilityState;
   document.dispatchEvent(new Event('visibilitychange')); })()"""
 DRIVER = '__core.theme.driver'
 DEVICE = 'Gungnir 2'
+CHROMIUM_WEBGPU = CHROMIUM_FLAGS['webgpu']
+FIREFOX_WEBGPU = FIREFOX_PREFS['webgpu']
 
+
+# what the cases that build the layers on their own canvas start with, by the mark that stands for it
+PAGE_JS = {
+    '__IMPORTS__': (
+        "  const base = new URL('assets/themes/voidgarden/', document.baseURI).href;\n"
+        "  const { createGpu } = await import(base + 'gpu.js');\n"
+        "  const { createLayers } = await import(base + 'layers.js');\n"),
+    '__GPU__': (
+        "  const canvas = document.createElement('canvas'); canvas.width = W; canvas.height = H; document.body.append(canvas);\n"
+        '  const gpu = await createGpu({ canvas }); gpu.size(W, H);\n'),
+    '__GRAB__': (
+        "  const grab = () => { const c = document.createElement('canvas'); c.width = W; c.height = H; const x = c.getContext('2d'); x.drawImage(canvas, 0, 0); return [c, x.getImageData(0, 0, W, H).data]; };\n"),
+    '__DIFF__': (
+        '  const diff = (a, b) => { let s = 0; for (let i = 0; i < W * H * 4; i += 4) s += Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]); return s / (W * H * 3); };\n'),
+}
 
 # the step count that has given up `WHAT` (and `VALUE` of it, when one is asked for), read from the budget's own ladder
 # at the page's base scale (the rungs before the backdrop's do not depend on it): `driver.hold(n)` holds n steps spent
@@ -84,23 +105,7 @@ def rung(b, what, value=None):
     return got
 
 
-def check(name, cond, detail=''):
-    global passed
-    if cond:
-        passed += 1
-        print('ok  ', name)
-    else:
-        fails.append(name)
-        print('FAIL', name, detail)
-
-
-def poll(read, secs=10.0, every=0.1):
-    got = read()
-    end = time.time() + secs
-    while not got and time.time() < end:
-        time.sleep(every)
-        got = read()
-    return got
+poll = poller(10.0)
 
 
 def longer(b, promise):
@@ -136,9 +141,14 @@ def forget(b, d):
       document.cookie = 'svolder_theme=; Max-Age=0; Path=/'; return 1; })()""")
 
 
+def page_logs(b):
+    """What the page itself recorded: console warnings and errors, page errors and CSP violations."""
+    return list(b.page('window.__vg.logs') or []) + [f'csp: {c}' for c in b.page('window.__vg.csp') or []]
+
+
 def logs(b):
     """Every console warning or error, CSP violation and page error since the page began."""
-    found = list(b.page('window.__vg.logs') or []) + [f'csp: {c}' for c in b.page('window.__vg.csp') or []]
+    found = page_logs(b)
     errs = b.errors if engine == 'chromium' else b.collect_errors()
     return found + [e for e in errs if 'favicon' not in e]
 
@@ -179,5 +189,73 @@ def pref(b, name):
 
 def done(script):
     """Print the totals and exit 1 on a failure."""
-    print(f'{script}: {passed} passed, {len(fails)} failed in {time.time() - t0:.0f} s')
-    sys.exit(1 if fails else 0)
+    tally.done(script)
+
+
+def page_js(js):
+    """`js` with each mark of PAGE_JS replaced by its lines."""
+    for mark, lines in PAGE_JS.items():
+        js = js.replace(f'  {mark}\n', lines)
+    return js
+
+
+def make_cell(cell, size=(1280, 800), hook=PAGE_HOOK):
+    """A browser of the cell (`webgl2` or `webgpu`) with the hook that records what the page logs."""
+    if engine == 'chromium':
+        b = common.Chromium(size=size, args=CHROMIUM_WEBGPU if cell == 'webgpu' else [])
+    else:
+        b = common.Firefox(size=size, extra_prefs=FIREFOX_WEBGPU if cell == 'webgpu' else [])
+    b.preload(hook)
+    return b
+
+
+def poll_cases(b, js, tag, limit=1500.0, retry=False):
+    """The value of the promise `js`, started in the page and asked for every second: a software
+    renderer draws a frame in seconds, and one call of the page is cut off after 60 s. With `retry`,
+    a call that times out (a page busy in one long draw) is made again until `limit`: after an info
+    line and a second's wait, or, with `retry='silent'`, at once and without a line."""
+    b.page(f"(() => {{ window.__{tag}Done = null; window.__{tag}Err = null; ({js}).then((r) => {{ window.__{tag}Done = r; }}, "
+           f"(e) => {{ window.__{tag}Err = String((e && e.stack) || e); }}); return 1; }})()")
+    end = time.time() + limit
+    while time.time() < end:
+        try:
+            err = b.page(f'window.__{tag}Err')
+            if err:
+                raise RuntimeError(err)
+            got = b.page(f'window.__{tag}Done')
+            if got:
+                return got
+        except TimeoutError:
+            if not retry:
+                raise
+            if retry == 'silent':
+                continue
+            print(f'info retry: asking the page for {tag} timed out, asking again', flush=True)
+        time.sleep(1.0)
+    raise RuntimeError(f'the cases did not finish in {limit:.0f} s')
+
+
+def saver(folder):
+    """`save(name, data_url)`: the picture of the URL written to `folder` as name.png."""
+    def save(name, data_url):
+        os.makedirs(folder, exist_ok=True)
+        with open(f'{folder}/{name}.png', 'wb') as f:
+            f.write(base64.b64decode(data_url.split(',')[1]))
+        print('still', f'{folder}/{name}.png')
+    return save
+
+
+def clean_log(b, cell, before=()):
+    """The case every cell ends on: nothing warned or failed in the page, nor in the pages `before`."""
+    found = [*before, *logs(b)]
+    check(f'[{cell}] no console error or warning, no CSP violation, no page error', found == [], found[:4])
+
+
+def end_cell(b, d):
+    """The cell's browser and daemon ended, the page's storage cleared first."""
+    try:
+        b.goto(f'{d.url}assets/core/frame.css', settle=0.2)
+        b.page('localStorage.clear()')
+    finally:
+        b.close()
+        d.stop()

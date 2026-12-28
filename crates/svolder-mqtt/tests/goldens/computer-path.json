@@ -1,0 +1,74 @@
+[
+  {
+    "payload": {
+      "availability": [
+        {
+          "topic": "svolder/bridge/reframe/availability"
+        },
+        {
+          "topic": "svolder/computer_reframe/availability"
+        }
+      ],
+      "availability_mode": "all",
+      "device": {
+        "identifiers": [
+          "svolder_computer_reframe"
+        ],
+        "manufacturer": "svolder",
+        "model": "Computer",
+        "name": "Reframe"
+      },
+      "device_class": "problem",
+      "json_attributes_topic": "svolder/computer_reframe/computer_config/attributes",
+      "name": "PipeWire config",
+      "origin": {
+        "name": "svolder",
+        "sw_version": "{version}"
+      },
+      "payload_off": "OFF",
+      "payload_on": "ON",
+      "state_topic": "svolder/computer_reframe/computer_config/state",
+      "unique_id": "svolder_computer_reframe_computer_config"
+    },
+    "topic": "homeassistant/binary_sensor/svolder_computer_reframe/computer_config/config"
+  },
+  {
+    "payload": {
+      "availability": [
+        {
+          "topic": "svolder/bridge/reframe/availability"
+        },
+        {
+          "topic": "svolder/computer_reframe/availability"
+        }
+      ],
+      "availability_mode": "all",
+      "device": {
+        "identifiers": [
+          "svolder_computer_reframe"
+        ],
+        "manufacturer": "svolder",
+        "model": "Computer",
+        "name": "Reframe"
+      },
+      "device_class": "enum",
+      "json_attributes_topic": "svolder/computer_reframe/computer_path/attributes",
+      "name": "Path",
+      "options": [
+        "untouched",
+        "changed",
+        "not_this_dac",
+        "other_input",
+        "unknown",
+        "not_read"
+      ],
+      "origin": {
+        "name": "svolder",
+        "sw_version": "{version}"
+      },
+      "state_topic": "svolder/computer_reframe/computer_path/state",
+      "unique_id": "svolder_computer_reframe_computer_path"
+    },
+    "topic": "homeassistant/sensor/svolder_computer_reframe/computer_path/config"
+  }
+]

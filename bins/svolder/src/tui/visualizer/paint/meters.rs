@@ -15,23 +15,10 @@ use crate::tui::host::vu::Channel;
 use crate::tui::theme::Rgb;
 use crate::tui::visualizer::palette::VisPalette;
 use crate::tui::visualizer::raster::Canvas;
+use crate::tui::visualizer::text::meters::{LABELS, MARKS};
 
 /// Half the angle the scale spans, in radians (50 degrees).
 const SPAN: f32 = 50.0 * std::f32::consts::PI / 180.0;
-
-/// The reading marks on the scale, in VU.
-const MARKS: [i32; 11] = [-20, -10, -7, -5, -3, -2, -1, 0, 1, 2, 3];
-
-/// The marks that are labelled and drawn with a long tick, with their labels.
-const LABELS: [(i32, &str); 7] = [
-    (-20, "-20"),
-    (-10, "-10"),
-    (-7, "-7"),
-    (-5, "-5"),
-    (-3, "-3"),
-    (0, "0"),
-    (3, "+3"),
-];
 
 /// Pixel widths of the strokes.
 const ARC_WIDTH: f32 = 1.4;

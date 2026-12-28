@@ -24,8 +24,8 @@
 //
 // Everything that launches rolls on the step's events: a kick makes a ring (and its ripple), a beat a few streaks, a phrase
 // boundary (a `section` event, or the `GRID_BARS`th bar start after one, counted off the beats as the lenses do) may change the form, open a window
-// or turn the bend. Nothing launches while `live` is false (silent, paused or muted) or `level` is 0 (Still, reduced
-// motion), and what is on show then ends; Calm's `level` 0.5 halves every launch.
+// or turn the bend. Nothing launches while `live` is false (silent, paused or muted) or `level` is 0 (Still),
+// and what is on show then ends; Calm's `level` 0.5 halves every launch.
 
 import { GRID_BARS } from '../layers/lens.js';
 

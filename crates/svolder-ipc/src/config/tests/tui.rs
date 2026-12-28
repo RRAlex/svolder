@@ -44,16 +44,13 @@ fn tui_defaults_when_the_block_is_absent() {
 }
 
 /// The transition is the trace while the file says nothing, and each of the four words
-/// reads as its own transition, is written back as that word where a hand edit would put
-/// it, and reads back as itself.
+/// reads as its own transition.
 #[test]
-fn the_transition_word_round_trips_through_the_file() {
+fn the_transition_reads_each_word() {
     assert_eq!(
         Config::parse("schema = 1\n").unwrap().tui.transition,
         Transition::Trace
     );
-    let dir = temp_dir("config-writer");
-    let path = dir.join("config.toml");
     for (word, transition) in [
         ("none", Transition::None),
         ("trace", Transition::Trace),
@@ -66,41 +63,7 @@ fn the_transition_word_round_trips_through_the_file() {
             transition,
             "{word}"
         );
-
-        // A file that says another word, so the saved word is a change to write.
-        let other = if word == "melt" { "none" } else { "melt" };
-        std::fs::write(
-            &path,
-            format!("schema = 1\n[tui]\ntransition = \"{other}\"\n"),
-        )
-        .unwrap();
-        let tui = TuiConfig {
-            transition,
-            ..TuiConfig::default()
-        };
-        Config::update_tui(&path, |t| *t = tui.clone()).unwrap();
-        let saved = std::fs::read_to_string(&path).unwrap();
-        assert!(
-            saved.contains(&format!("\ntransition = \"{word}\"\n")),
-            "{word} was not written as its own word:\n{saved}"
-        );
-        assert_eq!(Config::parse(&saved).unwrap().tui, tui, "{saved}");
     }
-
-    // Written over the template, the word lands where the template shows it.
-    let fresh = temp_dir("config-writer");
-    let templated = fresh.join("config.toml");
-    Config::create_from_template(&templated).unwrap();
-    let tui = TuiConfig {
-        transition: Transition::Melt,
-        ..TuiConfig::default()
-    };
-    Config::update_tui(&templated, |t| *t = tui.clone()).unwrap();
-    let saved = std::fs::read_to_string(&templated).unwrap();
-    assert!(
-        saved.contains("noise or melt.\ntransition = \"melt\"\n"),
-        "the word was not written where the template shows it:\n{saved}"
-    );
 }
 
 /// A word that names none of the four transitions is a configuration error that names
@@ -145,14 +108,6 @@ fn effects_accept_a_bool_or_a_table() {
             && d.list_fade
             && d.mascot
     );
-}
-
-/// The template documents the mascot switch among the effects.
-#[test]
-fn the_template_documents_the_mascot_switch() {
-    assert!(Config::template().contains(
-        "# mascot: Ratatoskr, the squirrel that comes out when called.\n# mascot = true\n"
-    ));
 }
 
 /// What is written back reads as what was read: `effects` in whichever of its three shapes
@@ -230,173 +185,6 @@ fn the_tui_block_is_written_in_the_shape_the_file_writes_it() {
         some,
         "the table did not read back as what wrote it"
     );
-}
-
-#[test]
-fn intro_defaults_on_and_can_be_switched_off() {
-    assert!(Config::parse("schema = 1\n").unwrap().tui.intro);
-    assert!(
-        !Config::parse("schema = 1\n[tui]\nintro = false\n")
-            .unwrap()
-            .tui
-            .intro
-    );
-}
-
-/// The intro sound is off while the file says nothing, the key turns it on, a word that is no
-/// bool is refused, and the switch is written alone and reads back as itself.
-#[test]
-fn the_intro_sound_is_off_by_default_and_the_key_turns_it_on() {
-    assert!(!Config::parse("schema = 1\n").unwrap().tui.intro_sound);
-    assert!(
-        Config::parse("schema = 1\n[tui]\nintro_sound = true\n")
-            .unwrap()
-            .tui
-            .intro_sound
-    );
-    assert!(Config::parse("schema = 1\n[tui]\nintro_sound = \"yes\"\n").is_err());
-
-    let dir = temp_dir("config-writer");
-    let path = dir.join("config.toml");
-    let original = "schema = 1\n\n[tui]\nintro = true\n";
-    std::fs::write(&path, original).unwrap();
-    Config::update_tui(&path, |t| t.intro_sound = true).unwrap();
-    let saved = std::fs::read_to_string(&path).unwrap();
-    assert!(saved.contains("intro_sound = true"), "{saved}");
-    assert!(Config::parse(&saved).unwrap().tui.intro_sound);
-}
-
-/// The template comments the key beside `intro`, and `docs/usage/config.md` carries the same line
-/// and the same comment.
-#[test]
-fn the_template_and_usage_name_the_intro_sound_alike() {
-    let template = Config::template();
-    let block = "# Whether a short sound plays with the wordmark intro, through PipeWire's pw-play.\n# intro_sound = false\n";
-    assert!(template.contains(block), "{template}");
-    let at = |key: &str| template.find(key).unwrap();
-    assert!(at("# intro = true") < at("# intro_sound = false"));
-    let usage = std::fs::read_to_string(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/usage/config.md"),
-    )
-    .expect("docs/usage/config.md reads");
-    assert!(
-        usage.contains(block),
-        "usage/config.md's template block lacks the intro sound"
-    );
-}
-
-/// The theme background is on while the file says nothing, one word turns it off, a word that
-/// is no bool is refused, and the switch is written alone and reads back as itself.
-#[test]
-fn the_theme_background_defaults_on_and_round_trips_through_the_file() {
-    assert!(Config::parse("schema = 1\n").unwrap().tui.theme_background);
-    assert!(
-        !Config::parse("schema = 1\n[tui]\ntheme_background = false\n")
-            .unwrap()
-            .tui
-            .theme_background
-    );
-    assert!(Config::parse("schema = 1\n[tui]\ntheme_background = \"yes\"\n").is_err());
-    let dir = temp_dir("config-writer");
-    let path = dir.join("config.toml");
-    std::fs::write(&path, "schema = 1\n[tui]\nmouse = false\n").unwrap();
-    Config::update_tui(&path, |t| t.theme_background = false).unwrap();
-    let text = std::fs::read_to_string(&path).unwrap();
-    assert_eq!(
-        text, "schema = 1\n[tui]\nmouse = false\ntheme_background = false\n",
-        "{text}"
-    );
-    assert!(!Config::parse(&text).unwrap().tui.theme_background);
-    assert!(Config::template().contains(
-        "# Whether each palette paints its own dark greys under the screen, its panes and its boxes.\n\
-             # theme_background = true\n"
-    ));
-}
-
-/// The title meter is on while the file says nothing, and one word turns it off.
-#[test]
-fn the_title_meter_defaults_on_and_can_be_switched_off() {
-    assert!(Config::parse("schema = 1\n").unwrap().tui.title_meter);
-    assert!(
-        !Config::parse("schema = 1\n[tui]\ntitle_meter = false\n")
-            .unwrap()
-            .tui
-            .title_meter
-    );
-}
-
-/// The switch is written where a hand edit would put it and reads back as itself.
-#[test]
-fn the_title_meter_round_trips_through_the_file() {
-    let dir = temp_dir("config-writer");
-    let path = dir.join("config.toml");
-    std::fs::write(&path, "schema = 1\n").unwrap();
-    let tui = TuiConfig {
-        title_meter: false,
-        ..TuiConfig::default()
-    };
-    Config::update_tui(&path, |t| *t = tui.clone()).unwrap();
-    let text = std::fs::read_to_string(&path).unwrap();
-    assert!(text.contains("title_meter = false"), "{text}");
-    assert_eq!(Config::parse(&text).unwrap().tui, tui, "{text}");
-}
-
-/// The quit question is on while the file says nothing, one word turns it off, and the
-/// switch is written where a hand edit would put it and reads back as itself.
-#[test]
-fn the_quit_question_defaults_on_and_round_trips_through_the_file() {
-    assert!(Config::parse("schema = 1\n").unwrap().tui.confirm_quit);
-    assert!(
-        !Config::parse("schema = 1\n[tui]\nconfirm_quit = false\n")
-            .unwrap()
-            .tui
-            .confirm_quit
-    );
-    let dir = temp_dir("config-writer");
-    let path = dir.join("config.toml");
-    Config::create_from_template(&path).unwrap();
-    let tui = TuiConfig {
-        confirm_quit: false,
-        ..TuiConfig::default()
-    };
-    Config::update_tui(&path, |t| *t = tui.clone()).unwrap();
-    let text = std::fs::read_to_string(&path).unwrap();
-    assert!(
-        text.contains("Ctrl-C quits at once either way.\nconfirm_quit = false\n"),
-        "the switch was not written where the template shows it:\n{text}"
-    );
-    assert_eq!(Config::parse(&text).unwrap().tui, tui, "{text}");
-}
-
-/// Host audio and the visualizer are on while the file says nothing, one word turns each
-/// off, and each switch is written where the template shows it and reads back as itself.
-#[test]
-fn host_audio_and_the_visualizer_default_on_and_round_trip_through_the_file() {
-    let defaults = Config::parse("schema = 1\n").unwrap().tui;
-    assert!(defaults.host_audio && defaults.visualizer);
-    let off = Config::parse("schema = 1\n[tui]\nhost_audio = false\nvisualizer = false\n")
-        .unwrap()
-        .tui;
-    assert!(!off.host_audio && !off.visualizer);
-    let dir = temp_dir("config-writer");
-    let path = dir.join("config.toml");
-    Config::create_from_template(&path).unwrap();
-    let tui = TuiConfig {
-        host_audio: false,
-        visualizer: false,
-        ..TuiConfig::default()
-    };
-    Config::update_tui(&path, |t| *t = tui.clone()).unwrap();
-    let text = std::fs::read_to_string(&path).unwrap();
-    assert!(
-        text.contains("with its volume and transport.\nhost_audio = false\n"),
-        "host_audio was not written where the template shows it:\n{text}"
-    );
-    assert!(
-        text.contains("a spectrum of what the host plays.\nvisualizer = false\n"),
-        "visualizer was not written where the template shows it:\n{text}"
-    );
-    assert_eq!(Config::parse(&text).unwrap().tui, tui, "{text}");
 }
 
 #[test]
@@ -518,7 +306,9 @@ fn a_non_boolean_effects_value_names_its_key() {
         .unwrap_err()
         .to_string();
     assert!(
-        err.contains("expected tui.effects to be true, false or a table"),
+        err.contains(
+            "tui.effects must be true, false or a table, [tui.effects], not a whole number"
+        ),
         "{err}"
     );
 }
@@ -551,8 +341,7 @@ fn effects_still_take_a_switch_or_a_table_of_known_keys() {
     );
 }
 
-/// Every key the effects table names in its error message is one the parser takes: the list
-/// and the visitor's match arms cannot drift apart.
+/// Every key the effects table names in its error message is one the parser takes.
 #[test]
 fn every_effect_key_parses() {
     for key in super::super::parse::EFFECT_KEYS {
@@ -562,9 +351,9 @@ fn every_effect_key_parses() {
 }
 
 /// The graphs are on, spanning five minutes and twelve hours, while the file says nothing;
-/// each key reads as itself, is written where the template shows it, and only when it changed.
+/// each key reads as itself.
 #[test]
-fn the_graph_keys_default_read_and_round_trip_through_the_file() {
+fn the_graph_keys_default_and_read() {
     let defaults = Config::parse("schema = 1\n").unwrap().tui;
     assert!(defaults.graphs);
     assert_eq!(defaults.graph_span, GraphSpan::M5);
@@ -585,27 +374,6 @@ fn the_graph_keys_default_read_and_round_trip_through_the_file() {
     assert!(!set.graphs);
     assert_eq!(set.graph_span, GraphSpan::M15);
     assert_eq!(set.link_span, LinkSpan::H6);
-
-    let template = Config::template();
-    for line in [
-        "# graphs = true",
-        "# graph_span = \"5m\"",
-        "# link_span = \"12h\"",
-    ] {
-        assert!(template.contains(line), "the template lacks {line}");
-    }
-
-    let dir = temp_dir("config-writer");
-    let path = dir.join("config.toml");
-    Config::create_from_template(&path).unwrap();
-    Config::update_tui(&path, |t| t.graph_span = GraphSpan::M60).unwrap();
-    let text = std::fs::read_to_string(&path).unwrap();
-    assert!(text.contains("\ngraph_span = \"60m\"\n"), "{text}");
-    assert!(
-        !text.contains("\ngraphs = ") && !text.contains("\nlink_span = "),
-        "{text}"
-    );
-    assert_eq!(Config::parse(&text).unwrap().tui.graph_span, GraphSpan::M60);
 }
 
 /// A span outside its fixed set is a configuration error that names the set.
@@ -699,36 +467,6 @@ fn the_intro_effect_defaults_to_random_and_reads_each_word() {
     );
 }
 
-/// The key is written alone, sits between the intro and its sound in the template, and
-/// docs/usage/config.md carries the same two lines.
-#[test]
-fn the_intro_effect_is_written_alone_and_sits_between_the_intro_and_its_sound() {
-    let dir = temp_dir("config-writer");
-    let path = dir.join("config.toml");
-    std::fs::write(&path, "schema = 1\n[tui]\nintro = true\n").unwrap();
-    Config::update_tui(&path, |t| t.intro_effect = IntroEffect::Particles).unwrap();
-    let text = std::fs::read_to_string(&path).unwrap();
-    assert_eq!(
-        text, "schema = 1\n[tui]\nintro = true\nintro_effect = \"particles\"\n",
-        "{text}"
-    );
-    let template = Config::template();
-    let block = "# Which effect builds the wordmark intro: random, fade or particles.\n\
-                 # intro_effect = \"random\"\n";
-    assert!(template.contains(block), "{template}");
-    let at = |key: &str| template.find(key).unwrap();
-    assert!(at("# intro = true") < at("# intro_effect = "));
-    assert!(at("# intro_effect = ") < at("# intro_sound = "));
-    let usage = std::fs::read_to_string(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/usage/config.md"),
-    )
-    .expect("docs/usage/config.md reads");
-    assert!(
-        usage.contains(block),
-        "usage/config.md's template block lacks the intro effect"
-    );
-}
-
 /// `get` and `set` reach the field of each family, and only that one.
 #[test]
 fn family_accents_are_read_and_written_by_family() {
@@ -750,60 +488,6 @@ fn family_accents_are_read_and_written_by_family() {
     assert_eq!(accents.get(Family::Dac), Some("#111111"));
 }
 
-/// Tooltips are on while the file says nothing, one word turns them off, and the switch is
-/// written where the template shows it and reads back as itself.
-#[test]
-fn tooltips_default_on_and_round_trip_through_the_file() {
-    assert!(Config::parse("schema = 1\n").unwrap().tui.tooltips);
-    assert!(
-        !Config::parse("schema = 1\n[tui]\ntooltips = false\n")
-            .unwrap()
-            .tui
-            .tooltips
-    );
-    let dir = temp_dir("config-writer");
-    let path = dir.join("config.toml");
-    Config::create_from_template(&path).unwrap();
-    let tui = TuiConfig {
-        tooltips: false,
-        ..TuiConfig::default()
-    };
-    Config::update_tui(&path, |t| *t = tui.clone()).unwrap();
-    let text = std::fs::read_to_string(&path).unwrap();
-    assert!(
-        text.contains("shows a one-line tip.\ntooltips = false\n"),
-        "the switch was not written where the template shows it:\n{text}"
-    );
-    assert_eq!(Config::parse(&text).unwrap().tui, tui, "{text}");
-}
-
-/// Scrolling long lines is on while the file says nothing, one word turns it off, and the switch
-/// is written where the template shows it and reads back as itself.
-#[test]
-fn scroll_long_lines_defaults_on_and_round_trips_through_the_file() {
-    assert!(Config::parse("schema = 1\n").unwrap().tui.scroll_long_lines);
-    assert!(
-        !Config::parse("schema = 1\n[tui]\nscroll_long_lines = false\n")
-            .unwrap()
-            .tui
-            .scroll_long_lines
-    );
-    let dir = temp_dir("config-writer");
-    let path = dir.join("config.toml");
-    Config::create_from_template(&path).unwrap();
-    let tui = TuiConfig {
-        scroll_long_lines: false,
-        ..TuiConfig::default()
-    };
-    Config::update_tui(&path, |t| *t = tui.clone()).unwrap();
-    let text = std::fs::read_to_string(&path).unwrap();
-    assert!(
-        text.contains("too long for their row.\nscroll_long_lines = false\n"),
-        "the switch was not written where the template shows it:\n{text}"
-    );
-    assert_eq!(Config::parse(&text).unwrap().tui, tui, "{text}");
-}
-
 /// The cover art is automatic while the file says nothing, each of the two words reads as its
 /// own setting, and any other word is refused with both named.
 #[test]
@@ -822,36 +506,6 @@ fn the_cover_art_defaults_to_auto_and_reads_each_word() {
     assert!(
         error.contains("tui.cover_art must be one of auto, off"),
         "{error}"
-    );
-}
-
-/// The key is written alone, sits after the visualizer in the template, and docs/usage/config.md
-/// carries the same two lines.
-#[test]
-fn the_cover_art_is_written_alone_and_sits_after_the_visualizer() {
-    let dir = temp_dir("config-writer");
-    let path = dir.join("config.toml");
-    std::fs::write(&path, "schema = 1\n[tui]\nvisualizer = true\n").unwrap();
-    Config::update_tui(&path, |t| t.cover_art = CoverArt::Off).unwrap();
-    let text = std::fs::read_to_string(&path).unwrap();
-    assert_eq!(
-        text, "schema = 1\n[tui]\nvisualizer = true\ncover_art = \"off\"\n",
-        "{text}"
-    );
-    let template = Config::template();
-    let block = "# Whether the Now playing row shows the track's cover art: auto (the best the \
-                 terminal draws) or off.\n# cover_art = \"auto\"\n";
-    assert!(template.contains(block), "{template}");
-    let at = |key: &str| template.find(key).unwrap();
-    assert!(at("# visualizer = ") < at("# cover_art = "));
-    assert!(at("# cover_art = ") < at("# graphs = "));
-    let usage = std::fs::read_to_string(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/usage/config.md"),
-    )
-    .expect("docs/usage/config.md reads");
-    assert!(
-        usage.contains(block),
-        "usage/config.md's template block lacks the cover art"
     );
 }
 
@@ -934,10 +588,10 @@ fn the_visualizer_mode_steps_and_wraps() {
     }
 }
 
-/// The keys are written alone into a file, after the visualizer and before the cover art, in
-/// the template with their comment lines, and docs/usage/config.md carries the same lines.
+/// Keys a table does not carry yet go in after the ones it does, in the template's order, and no
+/// other key with them.
 #[test]
-fn the_visualizer_keys_are_written_alone_and_sit_in_the_templates_order() {
+fn the_visualizer_keys_are_written_alone_and_in_the_templates_order() {
     let dir = temp_dir("config-writer");
     let path = dir.join("config.toml");
     std::fs::write(&path, "schema = 1\n[tui]\nvisualizer = true\n").unwrap();
@@ -954,28 +608,6 @@ fn the_visualizer_keys_are_written_alone_and_sit_in_the_templates_order() {
          meter_glow = \"backlight\"\nvisualizer_pictures = \"off\"\n",
         "{text}"
     );
-    let template = Config::template();
-    let usage = std::fs::read_to_string(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/usage/config.md"),
-    )
-    .expect("docs/usage/config.md reads");
-    let lines = [
-        "# Which mode the Visualizer tab opens on: studio, scope, bars, waterfall, meters or auto.\n\
-         # visualizer_mode = \"studio\"\n",
-        "# How the Visualizer tab's VU meters glow: subtle, filament or backlight.\n\
-         # meter_glow = \"subtle\"\n",
-        "# Whether the Visualizer tab draws kitty pictures where the terminal takes them: auto or off.\n\
-         # visualizer_pictures = \"auto\"\n",
-    ];
-    for block in lines {
-        assert!(template.contains(block), "{block}\n{template}");
-        assert!(usage.contains(block), "usage/config.md lacks {block}");
-    }
-    let at = |key: &str| template.find(key).unwrap();
-    assert!(at("# visualizer = ") < at("# visualizer_mode = "));
-    assert!(at("# visualizer_mode = ") < at("# meter_glow = "));
-    assert!(at("# meter_glow = ") < at("# visualizer_pictures = "));
-    assert!(at("# visualizer_pictures = ") < at("# cover_art = "));
 }
 
 /// The split of the device screen is an even one while the file says nothing, reads a number
@@ -1009,10 +641,9 @@ fn the_device_split_reads_validates_and_round_trips() {
 }
 
 /// The VU reference is -18 while the file says nothing, reads a whole number, is held to -30 to
-/// -6 when the file names a number outside it, refuses what is no whole number, and is written as
-/// a number where the template shows it.
+/// -6 when the file names a number outside it, and refuses what is no whole number.
 #[test]
-fn the_vu_reference_reads_clamps_and_round_trips() {
+fn the_vu_reference_reads_and_clamps() {
     assert_eq!(Config::parse("").unwrap().tui.vu_reference, -18);
     for (text, held) in [
         ("-17", -17),
@@ -1032,14 +663,4 @@ fn the_vu_reference_reads_clamps_and_round_trips() {
         let text = format!("schema = 1\n[tui]\nvu_reference = {bad}\n");
         assert!(Config::parse(&text).is_err(), "{bad} was accepted");
     }
-    let dir = temp_dir("config-writer");
-    let templated = dir.join("config.toml");
-    Config::create_from_template(&templated).unwrap();
-    let template = std::fs::read_to_string(&templated).unwrap();
-    assert!(template.contains("\n# vu_reference = -18\n"), "{template}");
-    Config::update_tui(&templated, |t| t.vu_reference = -17).unwrap();
-    let saved = std::fs::read_to_string(&templated).unwrap();
-    assert!(saved.contains("\nvu_reference = -17\n"), "{saved}");
-    assert!(!saved.contains("# vu_reference"), "{saved}");
-    assert_eq!(Config::parse(&saved).unwrap().tui.vu_reference, -17);
 }

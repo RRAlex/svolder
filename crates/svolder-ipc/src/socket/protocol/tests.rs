@@ -120,22 +120,11 @@ fn the_mqtt_status_round_trips_through_a_version_reply() {
         ),
     ] {
         assert_eq!(serde_json::to_string(&mqtt).unwrap(), line);
-        let reply = Response::Version {
+        let reply = Response::Version(VersionInfo {
             version: "0.6.0".into(),
             mqtt: Some(mqtt),
-            mcp: None,
-            config: None,
-            log: None,
-            mcp_token: None,
-            web: None,
-            web_token: None,
-            features: Vec::new(),
-            config_changed: false,
-            config_missing: false,
-            adapter: None,
-            adapter_pinned: false,
-            activity: None,
-        };
+            ..VersionInfo::default()
+        });
         let back: Response = serde_json::from_str(&serde_json::to_string(&reply).unwrap())
             .expect("the reply decodes");
         assert_eq!(back, reply);
@@ -152,22 +141,11 @@ fn the_mqtt_field_is_one_an_older_client_ignores_and_an_older_daemon_leaves_out(
     enum OlderResponse {
         Version { version: String },
     }
-    let newer = serde_json::to_string(&Response::Version {
+    let newer = serde_json::to_string(&Response::Version(VersionInfo {
         version: "0.6.0".into(),
         mqtt: Some(MqttStatus::Off),
-        mcp: None,
-        config: None,
-        log: None,
-        mcp_token: None,
-        web: None,
-        web_token: None,
-        features: Vec::new(),
-        config_changed: false,
-        config_missing: false,
-        adapter: None,
-        adapter_pinned: false,
-        activity: None,
-    })
+        ..VersionInfo::default()
+    }))
     .unwrap();
     assert!(newer.contains(r#""mqtt":{"state":"off"}"#), "{newer}");
     let OlderResponse::Version { version } =
@@ -179,43 +157,20 @@ fn the_mqtt_field_is_one_an_older_client_ignores_and_an_older_daemon_leaves_out(
     let newer_state = r#"{"result":"version","version":"0.7.0","mqtt":{"state":"refused","host":"broker","port":1883}}"#;
     assert_eq!(
         serde_json::from_str::<Response>(newer_state).expect("the newer state decodes"),
-        Response::Version {
+        Response::Version(VersionInfo {
             version: "0.7.0".into(),
             mqtt: Some(MqttStatus::Unknown),
-            mcp: None,
-            config: None,
-            log: None,
-            mcp_token: None,
-            web: None,
-            web_token: None,
-            features: Vec::new(),
-            config_changed: false,
-            config_missing: false,
-            adapter: None,
-            adapter_pinned: false,
-            activity: None,
-        }
+            ..VersionInfo::default()
+        })
     );
 
     let older = r#"{"result":"version","version":"0.5.0"}"#;
     assert_eq!(
         serde_json::from_str::<Response>(older).expect("the older reply decodes"),
-        Response::Version {
+        Response::Version(VersionInfo {
             version: "0.5.0".into(),
-            mqtt: None,
-            mcp: None,
-            config: None,
-            log: None,
-            mcp_token: None,
-            web: None,
-            web_token: None,
-            features: Vec::new(),
-            config_changed: false,
-            config_missing: false,
-            adapter: None,
-            adapter_pinned: false,
-            activity: None,
-        }
+            ..VersionInfo::default()
+        })
     );
 }
 
@@ -223,22 +178,11 @@ fn the_mqtt_field_is_one_an_older_client_ignores_and_an_older_daemon_leaves_out(
 /// and an older reply without it decodes to none.
 #[test]
 fn the_config_path_is_additive() {
-    let reply = Response::Version {
+    let reply = Response::Version(VersionInfo {
         version: "0.13.0".into(),
-        mqtt: None,
-        mcp: None,
         config: Some("/config/svolder/config.toml".into()),
-        log: None,
-        mcp_token: None,
-        web: None,
-        web_token: None,
-        features: Vec::new(),
-        config_changed: false,
-        config_missing: false,
-        adapter: None,
-        adapter_pinned: false,
-        activity: None,
-    };
+        ..VersionInfo::default()
+    });
     let line = serde_json::to_string(&reply).unwrap();
     assert!(
         line.contains(r#""config":"/config/svolder/config.toml""#),
@@ -248,22 +192,10 @@ fn the_config_path_is_additive() {
     let without = r#"{"result":"version","version":"0.12.0"}"#;
     assert_eq!(
         serde_json::from_str::<Response>(without).unwrap(),
-        Response::Version {
+        Response::Version(VersionInfo {
             version: "0.12.0".into(),
-            mqtt: None,
-            mcp: None,
-            config: None,
-            log: None,
-            mcp_token: None,
-            web: None,
-            web_token: None,
-            features: Vec::new(),
-            config_changed: false,
-            config_missing: false,
-            adapter: None,
-            adapter_pinned: false,
-            activity: None,
-        }
+            ..VersionInfo::default()
+        })
     );
 }
 
@@ -291,63 +223,29 @@ fn the_mcp_field_is_additive() {
         ),
     ] {
         assert_eq!(serde_json::to_string(&mcp).unwrap(), line);
-        let reply = Response::Version {
+        let reply = Response::Version(VersionInfo {
             version: "0.13.0".into(),
-            mqtt: None,
             mcp: Some(mcp),
-            config: None,
-            log: None,
-            mcp_token: None,
-            web: None,
-            web_token: None,
-            features: Vec::new(),
-            config_changed: false,
-            config_missing: false,
-            adapter: None,
-            adapter_pinned: false,
-            activity: None,
-        };
+            ..VersionInfo::default()
+        });
         let back: Response = serde_json::from_str(&serde_json::to_string(&reply).unwrap())
             .expect("the reply decodes");
         assert_eq!(back, reply);
     }
-    let without = serde_json::to_string(&Response::Version {
+    let without = serde_json::to_string(&Response::Version(VersionInfo {
         version: "0.13.0".into(),
-        mqtt: None,
-        mcp: None,
-        config: None,
-        log: None,
-        mcp_token: None,
-        web: None,
-        web_token: None,
-        features: Vec::new(),
-        config_changed: false,
-        config_missing: false,
-        adapter: None,
-        adapter_pinned: false,
-        activity: None,
-    })
+        ..VersionInfo::default()
+    }))
     .unwrap();
     assert!(!without.contains("mcp"), "{without}");
     let newer = r#"{"result":"version","version":"0.14.0","mcp":{"state":"oidc","issuer":"x"}}"#;
     assert_eq!(
         serde_json::from_str::<Response>(newer).expect("the newer state decodes"),
-        Response::Version {
+        Response::Version(VersionInfo {
             version: "0.14.0".into(),
-            mqtt: None,
             mcp: Some(McpStatus::Unknown),
-            config: None,
-            log: None,
-            mcp_token: None,
-            web: None,
-            web_token: None,
-            features: Vec::new(),
-            config_changed: false,
-            config_missing: false,
-            adapter: None,
-            adapter_pinned: false,
-            activity: None,
-        }
+            ..VersionInfo::default()
+        })
     );
 }
 
@@ -376,64 +274,30 @@ fn the_web_field_is_additive() {
         ),
     ] {
         assert_eq!(serde_json::to_string(&web).unwrap(), line);
-        let reply = Response::Version {
+        let reply = Response::Version(VersionInfo {
             version: "0.22.0".into(),
-            mqtt: None,
-            mcp: None,
-            config: None,
-            log: None,
-            mcp_token: None,
             web: Some(web),
-            web_token: None,
-            features: Vec::new(),
-            config_changed: false,
-            config_missing: false,
-            adapter: None,
-            adapter_pinned: false,
-            activity: None,
-        };
+            ..VersionInfo::default()
+        });
         let back: Response = serde_json::from_str(&serde_json::to_string(&reply).unwrap())
             .expect("the reply decodes");
         assert_eq!(back, reply);
     }
     // A daemon with nothing to say about the web UI leaves the key out, as an older one does.
-    let silent = Response::Version {
+    let silent = Response::Version(VersionInfo {
         version: "0.22.0".into(),
-        mqtt: None,
-        mcp: None,
-        config: None,
-        log: None,
-        mcp_token: None,
-        web: None,
-        web_token: None,
-        features: Vec::new(),
-        config_changed: false,
-        config_missing: false,
-        adapter: None,
-        adapter_pinned: false,
-        activity: None,
-    };
+        ..VersionInfo::default()
+    });
     let line = serde_json::to_string(&silent).unwrap();
     assert!(!line.contains("\"web"), "{line}");
     let newer = r#"{"result":"version","version":"0.23.0","web":{"state":"tunnelled","via":"x"}}"#;
     assert_eq!(
         serde_json::from_str::<Response>(newer).expect("the newer state decodes"),
-        Response::Version {
+        Response::Version(VersionInfo {
             version: "0.23.0".into(),
-            mqtt: None,
-            mcp: None,
-            config: None,
-            log: None,
-            mcp_token: None,
             web: Some(WebStatus::Unknown),
-            web_token: None,
-            features: Vec::new(),
-            config_changed: false,
-            config_missing: false,
-            adapter: None,
-            adapter_pinned: false,
-            activity: None,
-        }
+            ..VersionInfo::default()
+        })
     );
 }
 
@@ -633,7 +497,6 @@ fn sample_response_replies() -> Vec<(&'static str, Reply)> {
     let vo = ValueObject::from_reading(&svolder_profiles::describe(profile, &m), &m);
 
     let device1 = DeviceInfo {
-        signal: None,
         name: "device1".into(),
         unit: "12345678".into(),
         product_id: 2,
@@ -641,14 +504,7 @@ fn sample_response_replies() -> Vec<(&'static str, Reply)> {
         firmware: 100,
         profile: "gungnir2-v2".into(),
         connected: true,
-        stale: false,
-        retry_in_secs: None,
-        passphrase_note: None,
-        refused: false,
-        recalled: None,
-        key_readings: Vec::new(),
-        adapter_hint: None,
-        unreachable: None,
+        ..DeviceInfo::default()
     };
 
     let scan_entry = ScanEntry {
@@ -723,7 +579,7 @@ fn sample_response_replies() -> Vec<(&'static str, Reply)> {
             "Version",
             Reply::Response {
                 id: 8,
-                response: Response::Version {
+                response: Response::Version(VersionInfo {
                     version: "0.1.0".into(),
                     mqtt: Some(MqttStatus::Connected {
                         host: "192.168.1.10".into(),
@@ -731,19 +587,8 @@ fn sample_response_replies() -> Vec<(&'static str, Reply)> {
                         commands: false,
                         commands_off: None,
                     }),
-                    mcp: None,
-                    config: None,
-                    log: None,
-                    mcp_token: None,
-                    web: None,
-                    web_token: None,
-                    features: Vec::new(),
-                    config_changed: false,
-                    config_missing: false,
-                    adapter: None,
-                    adapter_pinned: false,
-                    activity: None,
-                },
+                    ..VersionInfo::default()
+                }),
             },
         ),
         (
@@ -866,22 +711,13 @@ fn the_token_description_is_additive_and_carries_no_token() {
             tail: "3fQ".into(),
         }
     );
-    let reply = Response::Version {
+    let reply = Response::Version(VersionInfo {
         version: "0.13.0".into(),
         mqtt: Some(MqttStatus::Off),
         mcp: Some(McpStatus::Off),
-        config: None,
-        log: None,
         mcp_token: Some(info.clone()),
-        web: None,
-        web_token: None,
-        features: Vec::new(),
-        config_changed: false,
-        config_missing: false,
-        adapter: None,
-        adapter_pinned: false,
-        activity: None,
-    };
+        ..VersionInfo::default()
+    });
     let line = serde_json::to_string(&reply).unwrap();
     assert!(!line.contains(fake), "the reply carries the token");
     let value: serde_json::Value = serde_json::from_str(&line).unwrap();
@@ -900,26 +736,15 @@ fn the_token_description_is_additive_and_carries_no_token() {
     assert_eq!(env, r#"{"kind":"environment","tail":""}"#);
 
     let older = r#"{"result":"version","version":"0.13.0","mcp":{"state":"off"}}"#;
-    let Response::Version { mcp_token, .. } = serde_json::from_str(older).unwrap() else {
+    let Response::Version(VersionInfo { mcp_token, .. }) = serde_json::from_str(older).unwrap()
+    else {
         panic!("a version reply")
     };
     assert!(mcp_token.is_none());
-    let without = serde_json::to_string(&Response::Version {
+    let without = serde_json::to_string(&Response::Version(VersionInfo {
         version: "0.13.0".into(),
-        mqtt: None,
-        mcp: None,
-        config: None,
-        log: None,
-        mcp_token: None,
-        web: None,
-        web_token: None,
-        features: Vec::new(),
-        config_changed: false,
-        config_missing: false,
-        adapter: None,
-        adapter_pinned: false,
-        activity: None,
-    })
+        ..VersionInfo::default()
+    }))
     .unwrap();
     assert!(!without.contains("mcp_token"), "{without}");
 }
@@ -927,22 +752,11 @@ fn the_token_description_is_additive_and_carries_no_token() {
 /// The `version` reply carries where the daemon logs, and a reply without it still decodes.
 #[test]
 fn version_reply_carries_the_log_and_decodes_without_it() {
-    let reply = Response::Version {
+    let reply = Response::Version(VersionInfo {
         version: "0.13.2".into(),
-        mqtt: None,
-        mcp: None,
-        config: None,
         log: Some("/home/user/.local/state/svolder/svolderd.log".into()),
-        mcp_token: None,
-        web: None,
-        web_token: None,
-        features: Vec::new(),
-        config_changed: false,
-        config_missing: false,
-        adapter: None,
-        adapter_pinned: false,
-        activity: None,
-    };
+        ..VersionInfo::default()
+    });
     let line = serde_json::to_string(&reply).unwrap();
     assert!(
         line.contains(r#""log":"/home/user/.local/state/svolder/svolderd.log""#),
@@ -950,27 +764,16 @@ fn version_reply_carries_the_log_and_decodes_without_it() {
     );
     assert_eq!(serde_json::from_str::<Response>(&line).unwrap(), reply);
 
-    let none = serde_json::to_string(&Response::Version {
+    let none = serde_json::to_string(&Response::Version(VersionInfo {
         version: "0.13.2".into(),
-        mqtt: None,
-        mcp: None,
-        config: None,
-        log: None,
-        mcp_token: None,
-        web: None,
-        web_token: None,
-        features: Vec::new(),
-        config_changed: false,
-        config_missing: false,
-        adapter: None,
-        adapter_pinned: false,
-        activity: None,
-    })
+        ..VersionInfo::default()
+    }))
     .unwrap();
     assert!(!none.contains("log"), "{none}");
 
     let older = r#"{"result":"version","version":"0.13.1","config":"/c.toml"}"#;
-    let Response::Version { log, config, .. } = serde_json::from_str(older).unwrap() else {
+    let Response::Version(VersionInfo { log, config, .. }) = serde_json::from_str(older).unwrap()
+    else {
         panic!("a version reply");
     };
     assert_eq!((log, config.as_deref()), (None, Some("/c.toml")));
@@ -1198,22 +1001,10 @@ fn the_oldest_shapes_still_decode() {
     );
     assert_eq!(
         serde_json::from_str::<Response>(r#"{"result":"version","version":"0.1.0"}"#).unwrap(),
-        Response::Version {
+        Response::Version(VersionInfo {
             version: "0.1.0".into(),
-            mqtt: None,
-            mcp: None,
-            config: None,
-            log: None,
-            mcp_token: None,
-            web: None,
-            web_token: None,
-            features: Vec::new(),
-            config_changed: false,
-            config_missing: false,
-            adapter: None,
-            adapter_pinned: false,
-            activity: None,
-        }
+            ..VersionInfo::default()
+        })
     );
     let device: DeviceInfo = serde_json::from_str(
         r#"{"name":"d","unit":"0102030405060708","product_id":2,"product":null,"firmware":100,"profile":"gungnir2-v2","connected":true,"stale":false}"#,
@@ -1324,26 +1115,16 @@ fn the_web_status_line_says_where_and_how() {
 #[test]
 fn a_version_reply_carries_the_web_fields_and_decodes_without_them() {
     let old = r#"{"result":"version","version":"0.21.1"}"#;
-    let Response::Version { web, web_token, .. } = serde_json::from_str(old).unwrap() else {
+    let Response::Version(VersionInfo { web, web_token, .. }) = serde_json::from_str(old).unwrap()
+    else {
         panic!("not a version reply");
     };
     assert_eq!((web, web_token), (None, None));
-    let new = Response::Version {
+    let new = Response::Version(VersionInfo {
         version: "0.22.0".into(),
-        mqtt: None,
-        mcp: None,
-        config: None,
-        log: None,
-        mcp_token: None,
         web: Some(WebStatus::Off),
-        web_token: None,
-        features: Vec::new(),
-        config_changed: false,
-        config_missing: false,
-        adapter: None,
-        adapter_pinned: false,
-        activity: None,
-    };
+        ..VersionInfo::default()
+    });
     let line = serde_json::to_string(&new).unwrap();
     assert!(line.contains(r#""web":{"state":"off"}"#), "{line}");
     assert!(!line.contains("web_token"), "{line}");
@@ -1946,21 +1727,12 @@ fn the_both_sides_question_has_its_own_reply() {
 /// daemon's) reads as unchanged.
 #[test]
 fn config_changed_is_sent_only_when_true_and_an_older_reply_reads_unchanged() {
-    let reply = |config_changed| Response::Version {
-        version: "0.33.0".into(),
-        mqtt: None,
-        mcp: None,
-        config: None,
-        log: None,
-        mcp_token: None,
-        web: None,
-        web_token: None,
-        features: Vec::new(),
-        config_changed,
-        config_missing: false,
-        adapter: None,
-        adapter_pinned: false,
-        activity: None,
+    let reply = |config_changed| {
+        Response::Version(VersionInfo {
+            version: "0.33.0".into(),
+            config_changed,
+            ..VersionInfo::default()
+        })
     };
     let quiet = serde_json::to_string(&reply(false)).unwrap();
     assert!(!quiet.contains("config_changed"), "{quiet}");
@@ -1977,7 +1749,7 @@ fn config_changed_is_sent_only_when_true_and_an_older_reply_reads_unchanged() {
     let older = r#"{"result":"version","version":"0.32.0"}"#;
     assert_eq!(serde_json::from_str::<Response>(older).unwrap(), {
         let mut older = reply(false);
-        if let Response::Version { version, .. } = &mut older {
+        if let Response::Version(VersionInfo { version, .. }) = &mut older {
             *version = "0.32.0".into();
         }
         older
@@ -1987,21 +1759,13 @@ fn config_changed_is_sent_only_when_true_and_an_older_reply_reads_unchanged() {
 /// `config_missing` is on the wire only while it is true, and a reply without it reads as there.
 #[test]
 fn config_missing_is_sent_only_when_true_and_an_older_reply_reads_there() {
-    let reply = |config_missing| Response::Version {
-        version: "0.33.0".into(),
-        mqtt: None,
-        mcp: None,
-        config: None,
-        log: None,
-        mcp_token: None,
-        web: None,
-        web_token: None,
-        features: Vec::new(),
-        config_changed: config_missing,
-        config_missing,
-        adapter: None,
-        adapter_pinned: false,
-        activity: None,
+    let reply = |config_missing| {
+        Response::Version(VersionInfo {
+            version: "0.33.0".into(),
+            config_changed: config_missing,
+            config_missing,
+            ..VersionInfo::default()
+        })
     };
     let quiet = serde_json::to_string(&reply(false)).unwrap();
     assert!(!quiet.contains("config_missing"), "{quiet}");
@@ -2012,7 +1776,9 @@ fn config_missing_is_sent_only_when_true_and_an_older_reply_reads_there() {
         reply(true)
     );
     let older = r#"{"result":"version","version":"0.32.0","config_changed":true}"#;
-    let Response::Version { config_missing, .. } = serde_json::from_str(older).unwrap() else {
+    let Response::Version(VersionInfo { config_missing, .. }) =
+        serde_json::from_str(older).unwrap()
+    else {
         panic!("a version answer");
     };
     assert!(!config_missing);
@@ -2167,17 +1933,17 @@ fn a_preset_write_request_round_trips() {
 fn the_daemons_adapter_is_sent_only_when_known_and_an_older_reply_reads_none() {
     let older = r#"{"result":"version","version":"0.39.9"}"#;
     match serde_json::from_str::<Response>(older).unwrap() {
-        Response::Version {
+        Response::Version(VersionInfo {
             adapter,
             adapter_pinned,
             ..
-        } => assert_eq!((adapter, adapter_pinned), (None, false)),
+        }) => assert_eq!((adapter, adapter_pinned), (None, false)),
         other => panic!("{other:?}"),
     }
     let said = r#"{"result":"version","version":"0.39.10","adapter":"hci2","adapter_pinned":true}"#;
     let reply = serde_json::from_str::<Response>(said).unwrap();
     assert!(
-        matches!(&reply, Response::Version { adapter: Some(a), adapter_pinned: true, .. } if a == "hci2"),
+        matches!(&reply, Response::Version(VersionInfo { adapter: Some(a), adapter_pinned: true, .. }) if a == "hci2"),
         "{reply:?}"
     );
     assert_eq!(serde_json::to_string(&reply).unwrap(), said);

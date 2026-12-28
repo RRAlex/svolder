@@ -10,9 +10,14 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use std::process::{Command, Stdio};
 
-use svolder_profiles::tone::apo::{FilterKind, SourceFilter};
+use svolder_profiles::tone::apo::{self, FilterKind, SourceFilter};
+use svolder_profiles::tone::response;
 
 use super::*;
+use crate::eq::headroom::{
+    check_playable, config_stage_cost_db, fresh_stage_cost_db, lowered_note, played_peak,
+    played_preamp, safe_preamp,
+};
 
 #[path = "../../../tests/common/script.rs"]
 mod script;
@@ -427,7 +432,6 @@ mod playable;
 mod process;
 mod range;
 mod refusals;
-mod review_rounds;
 mod route;
 mod stale_state;
 mod status;
@@ -440,26 +444,10 @@ fn status_words_name_a_pass_through_and_a_chain_for_crossfeed_alone() {
     let state = |crossfeed_on| HostEqState {
         on: true,
         name: "x".into(),
-        origin: None,
         target: "sink".into(),
-        route: Route::Smart,
-        manager: Manager::Child,
-        previous_default: None,
-        preamp_db: 0.0,
-        filters: Vec::new(),
-        slots: Vec::new(),
-        crossfeed: None,
         crossfeed_on,
         flat: true,
-        speakers: None,
-        speakers_on: false,
-        speakers_loaded: None,
-        crossfeed_loaded: None,
-        tube: None,
-        tube_on: false,
-        tube_loaded: false,
-        loudness: None,
-        bypass: None,
+        ..HostEqState::blank()
     };
     let words = |crossfeed_on| {
         Status {

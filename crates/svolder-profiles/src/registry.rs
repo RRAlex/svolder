@@ -15,7 +15,7 @@ use crate::error::ProfileError;
 use crate::meter::{LogScale, Zero};
 use crate::model::{
     Action, BuiltinSetting, BuiltinSettings, Control, ControlKind, Convert, EqBand, EqSpec, Family,
-    Profile,
+    Pace, Profile,
 };
 use crate::roles;
 use crate::schema::{BuiltinSettingsDef, ControlDef, ConvertDef, EqDef, KindDef, ProfileFile};
@@ -24,14 +24,15 @@ const MAX_EXTENDS_DEPTH: usize = 8;
 
 /// The keys the MQTT client's own entities are published under, which no profile control may
 /// take: a control with one would replace the entity, duplicate its unique id or have its
-/// commands swallowed (the identify button's topic). `svolder-mqtt` asserts its own keys are
-/// these.
-pub const RESERVED_KEYS: [&str; 8] = [
+/// commands swallowed (a button's topic). `svolder-mqtt` asserts its own keys are these.
+pub const RESERVED_KEYS: [&str; 10] = [
     "link",
     "signal",
     "firmware",
     "dsp_firmware",
     "identify",
+    "volume_up",
+    "volume_down",
     "eq_mode",
     "eq_preset",
     "eq_loudness",
@@ -177,6 +178,7 @@ impl Registry {
             firmware_subsystems: Vec::new(),
             identify: true,
             builtin_settings: None,
+            pace: Pace::default(),
         }
     }
 }
@@ -215,6 +217,9 @@ fn merge_defs(base: ProfileFile, over: ProfileFile) -> ProfileFile {
         family: over.family.or(base.family),
         firmware_subsystems: over.firmware_subsystems.or(base.firmware_subsystems),
         identify: over.identify.or(base.identify),
+        write_settle_ms: over.write_settle_ms.or(base.write_settle_ms),
+        walk_step_ms: over.walk_step_ms.or(base.walk_step_ms),
+        echoes_unchanged: over.echoes_unchanged.or(base.echoes_unchanged),
         controls,
         eq: over.eq.or(base.eq),
         builtin_settings: over.builtin_settings.or(base.builtin_settings),
@@ -254,6 +259,7 @@ fn resolve(
             firmware_subsystems: Vec::new(),
             identify: true,
             builtin_settings: None,
+            pace: Pace::default(),
         },
     };
     merge(base, def)
@@ -282,6 +288,15 @@ fn merge(mut base: Profile, def: &ProfileFile) -> Result<Profile, ProfileError> 
     if let Some(identify) = def.identify {
         base.identify = identify;
     }
+    if let Some(ms) = def.write_settle_ms {
+        base.pace.write_settle_ms = millis(&def.name, "write_settle_ms", ms, MAX_WRITE_SETTLE_MS)?;
+    }
+    if let Some(ms) = def.walk_step_ms {
+        base.pace.walk_step_ms = millis(&def.name, "walk_step_ms", ms, MAX_WALK_STEP_MS)?;
+    }
+    if let Some(echoes) = def.echoes_unchanged {
+        base.pace.echoes_unchanged = echoes;
+    }
     for control_def in &def.controls {
         let (key, id) = (control_def.key.clone(), FunctionId::new(&control_def.id)?);
         // A key names one thing: a child's entry replaces the parent's of that key, in whichever
@@ -309,11 +324,7 @@ fn merge(mut base: Profile, def: &ProfileFile) -> Result<Profile, ProfileError> 
             .chain(base.actions.iter().map(|a| (a.id, &a.key)))
             .any(|(other, other_key)| other == id && !same_key(other_key));
         if taken {
-            return Err(ProfileError::Control {
-                profile: def.name.clone(),
-                key,
-                reason: "duplicate function id".to_string(),
-            });
+            return Err(control_error(&def.name, &key, "duplicate function id"));
         }
     }
     if let Some(eq) = &def.eq {
@@ -323,6 +334,23 @@ fn merge(mut base: Profile, def: &ProfileFile) -> Result<Profile, ProfileError> 
         base.builtin_settings = Some(build_builtin_settings(table)?);
     }
     Ok(base)
+}
+
+/// The longest `write_settle_ms`: a raise waits that long after each report.
+const MAX_WRITE_SETTLE_MS: u16 = 1000;
+
+/// The longest `walk_step_ms`: a volume that takes longer for a step counts as one that stands.
+const MAX_WALK_STEP_MS: u16 = 2000;
+
+/// `value`, the milliseconds the profile names for `key`, from 0 to `most`.
+fn millis(profile: &str, key: &'static str, value: i64, most: u16) -> Result<u16, ProfileError> {
+    let within = u16::try_from(value).ok().filter(|ms| *ms <= most);
+    within.ok_or_else(|| ProfileError::Millis {
+        profile: profile.to_string(),
+        key,
+        value,
+        most,
+    })
 }
 
 /// The most firmware subsystems a profile may ask after, which no device comes near.
@@ -361,11 +389,7 @@ fn check_meter_zeros(profile: &Profile) -> Result<(), ProfileError> {
         else {
             continue;
         };
-        let fail = |reason: String| ProfileError::Control {
-            profile: profile.name.clone(),
-            key: control.key.clone(),
-            reason,
-        };
+        let fail = |reason: String| control_error(&profile.name, &control.key, &reason);
         match profile.control_by_key(key) {
             None => {
                 return Err(fail(format!(
@@ -391,11 +415,7 @@ fn check_only_while(profile: &Profile) -> Result<(), ProfileError> {
         let Some(target) = &control.only_while else {
             continue;
         };
-        let fail = |reason: String| ProfileError::Control {
-            profile: profile.name.clone(),
-            key: control.key.clone(),
-            reason,
-        };
+        let fail = |reason: String| control_error(&profile.name, &control.key, &reason);
         match profile.control_by_key(target) {
             None => {
                 return Err(fail(format!(
@@ -423,11 +443,7 @@ fn overlaps(a: FunctionId, b: FunctionId) -> bool {
 /// may lie under its own entry.
 fn check_reads(profile: &Profile) -> Result<(), ProfileError> {
     for control in &profile.controls {
-        let fail = |reason: String| ProfileError::Control {
-            profile: profile.name.clone(),
-            key: control.key.clone(),
-            reason,
-        };
+        let fail = |reason: String| control_error(&profile.name, &control.key, &reason);
         for &entry in &control.reads {
             for other in profile.controls.iter().filter(|c| c.key != control.key) {
                 if overlaps(entry, other.id) {
@@ -464,11 +480,7 @@ fn check_reads(profile: &Profile) -> Result<(), ProfileError> {
 /// are neither the volume nor ones that ask before they change.
 fn check_actions(profile: &Profile) -> Result<(), ProfileError> {
     for action in &profile.actions {
-        let fail = |reason: String| ProfileError::Control {
-            profile: profile.name.clone(),
-            key: action.key.clone(),
-            reason,
-        };
+        let fail = |reason: String| control_error(&profile.name, &action.key, &reason);
         for control in &profile.controls {
             if overlaps(action.id, control.id) {
                 return Err(fail(format!(
@@ -635,7 +647,7 @@ fn parse_family(name: &str, family: &str) -> Result<Family, ProfileError> {
 /// A `[[control]]` entry that is not an action, checked: each group of keys is judged by its own
 /// function below, in this order: values, level, scale, meter marks, flags, convert, reads.
 fn build_control(profile: &str, def: &ControlDef) -> Result<Control, ProfileError> {
-    let fail = |reason: &str| control_error(profile, def, reason);
+    let fail = |reason: &str| control_error(profile, &def.key, reason);
     if RESERVED_KEYS
         .iter()
         .any(|reserved| reserved.eq_ignore_ascii_case(&def.key))
@@ -734,11 +746,11 @@ fn louder_upwards(control: &Control) -> bool {
     }
 }
 
-/// The refusal of the control `def` of `profile`, for `reason`.
-fn control_error(profile: &str, def: &ControlDef, reason: &str) -> ProfileError {
+/// The refusal of the control or action `key` of `profile`, for `reason`.
+fn control_error(profile: &str, key: &str, reason: &str) -> ProfileError {
     ProfileError::Control {
         profile: profile.to_string(),
-        key: def.key.clone(),
+        key: key.to_string(),
         reason: reason.to_string(),
     }
 }
@@ -750,7 +762,7 @@ fn named_values(profile: &str, def: &ControlDef) -> Result<Vec<(u8, String)>, Pr
         for (k, v) in map {
             let raw: u8 = k
                 .parse()
-                .map_err(|_| control_error(profile, def, "values keys must be 0-255"))?;
+                .map_err(|_| control_error(profile, &def.key, "values keys must be 0-255"))?;
             values.push((raw, v.clone()));
         }
         values.sort_by_key(|(raw, _)| *raw);
@@ -765,7 +777,7 @@ fn check_level(
     range: Option<(i64, i64)>,
     value_type: ValueType,
 ) -> Result<(), ProfileError> {
-    let fail = |reason: &str| control_error(profile, def, reason);
+    let fail = |reason: &str| control_error(profile, &def.key, reason);
     let (lo, hi) = range.ok_or_else(|| fail("level control needs range"))?;
     if lo > hi {
         return Err(fail("range must be low..=high"));
@@ -789,7 +801,7 @@ fn log_scale_of(
     range: Option<(i64, i64)>,
     value_type: ValueType,
 ) -> Result<Option<LogScale>, ProfileError> {
-    let fail = |reason: &str| control_error(profile, def, reason);
+    let fail = |reason: &str| control_error(profile, &def.key, reason);
     let Some(scale) = &def.scale else {
         return Ok(None);
     };
@@ -834,7 +846,7 @@ fn check_meter_marks(
     kind: ControlKind,
     range: Option<(i64, i64)>,
 ) -> Result<(), ProfileError> {
-    let fail = |reason: &str| control_error(profile, def, reason);
+    let fail = |reason: &str| control_error(profile, &def.key, reason);
     if def.floor.is_none() && def.tick.is_none() {
         return Ok(());
     }
@@ -870,7 +882,7 @@ fn check_flags(
     kind: ControlKind,
     value_type: ValueType,
 ) -> Result<(), ProfileError> {
-    let fail = |reason: &str| control_error(profile, def, reason);
+    let fail = |reason: &str| control_error(profile, &def.key, reason);
     if def.only_while.is_some() || def.auto_off {
         if kind != ControlKind::Readout || value_type != ValueType::Bool {
             return Err(fail("only_while and auto_off apply only to a bool readout"));
@@ -932,7 +944,7 @@ fn reads_of(profile: &str, def: &ControlDef) -> Result<Vec<FunctionId>, ProfileE
         if entry.class() != FunctionClass::Normal {
             return Err(control_error(
                 profile,
-                def,
+                &def.key,
                 &format!(
                     "reads {entry}: function {entry} carries the passphrase or updates the firmware"
                 ),
@@ -945,11 +957,7 @@ fn reads_of(profile: &str, def: &ControlDef) -> Result<Vec<FunctionId>, ProfileE
 
 /// A `kind = "action"` entry: a command on `id` plus a slot, with nothing a reading would carry.
 fn build_action(profile: &str, def: &ControlDef) -> Result<Action, ProfileError> {
-    let fail = |reason: &str| ProfileError::Control {
-        profile: profile.to_string(),
-        key: def.key.clone(),
-        reason: reason.to_string(),
-    };
+    let fail = |reason: &str| control_error(profile, &def.key, reason);
     if RESERVED_KEYS
         .iter()
         .any(|reserved| reserved.eq_ignore_ascii_case(&def.key))

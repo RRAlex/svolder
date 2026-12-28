@@ -188,6 +188,21 @@ const FILES: &[Entry] = &[
         web_bytes!("core/computer-actions.js"),
     ),
     (
+        "core/computer-lanes.js",
+        "text/javascript; charset=utf-8",
+        web_bytes!("core/computer-lanes.js"),
+    ),
+    (
+        "core/computer-points.js",
+        "text/javascript; charset=utf-8",
+        web_bytes!("core/computer-points.js"),
+    ),
+    (
+        "core/computer-tube.js",
+        "text/javascript; charset=utf-8",
+        web_bytes!("core/computer-tube.js"),
+    ),
+    (
         "core/scenes.js",
         "text/javascript; charset=utf-8",
         web_bytes!("core/scenes.js"),
@@ -311,6 +326,51 @@ const FILES: &[Entry] = &[
         "core/volume-ask.js",
         "text/javascript; charset=utf-8",
         web_bytes!("core/volume-ask.js"),
+    ),
+    (
+        "core/band-curve.js",
+        "text/javascript; charset=utf-8",
+        web_bytes!("core/band-curve.js"),
+    ),
+    (
+        "core/band-hand.js",
+        "text/javascript; charset=utf-8",
+        web_bytes!("core/band-hand.js"),
+    ),
+    (
+        "core/control-hands.js",
+        "text/javascript; charset=utf-8",
+        web_bytes!("core/control-hands.js"),
+    ),
+    (
+        "core/holds.js",
+        "text/javascript; charset=utf-8",
+        web_bytes!("core/holds.js"),
+    ),
+    (
+        "core/track.js",
+        "text/javascript; charset=utf-8",
+        web_bytes!("core/track.js"),
+    ),
+    (
+        "core/preset-asks.js",
+        "text/javascript; charset=utf-8",
+        web_bytes!("core/preset-asks.js"),
+    ),
+    (
+        "core/idle-fade.js",
+        "text/javascript; charset=utf-8",
+        web_bytes!("core/idle-fade.js"),
+    ),
+    (
+        "core/page-mood.js",
+        "text/javascript; charset=utf-8",
+        web_bytes!("core/page-mood.js"),
+    ),
+    (
+        "core/driver-hands.js",
+        "text/javascript; charset=utf-8",
+        web_bytes!("core/driver-hands.js"),
     ),
     (
         "core/gestures.js",
@@ -453,6 +513,11 @@ const FILES: &[Entry] = &[
         web_bytes!("core/popups/devices/settings.js"),
     ),
     (
+        "core/popups/devices/settings-wire.js",
+        "text/javascript; charset=utf-8",
+        web_bytes!("core/popups/devices/settings-wire.js"),
+    ),
+    (
         "core/popups/devices/walk.js",
         "text/javascript; charset=utf-8",
         web_bytes!("core/popups/devices/walk.js"),
@@ -521,6 +586,16 @@ const FILES: &[Entry] = &[
         "core/popups/sound/draw.js",
         "text/javascript; charset=utf-8",
         web_bytes!("core/popups/sound/draw.js"),
+    ),
+    (
+        "core/popups/sound/parts.js",
+        "text/javascript; charset=utf-8",
+        web_bytes!("core/popups/sound/parts.js"),
+    ),
+    (
+        "core/popups/sound/tab.js",
+        "text/javascript; charset=utf-8",
+        web_bytes!("core/popups/sound/tab.js"),
     ),
     (
         "core/popups/sound/wire.js",

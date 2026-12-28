@@ -22,14 +22,10 @@ import sys
 import time
 
 import common
+from tally import BOOT, check, done, poller
 
 browser = sys.argv[1] if len(sys.argv) > 1 else 'chromium'
-fails = []
-passed = 0
-t0 = time.time()
 THEMES = ('ember', 'paper', 'signal', 'nightdrive', 'voidgarden')
-BOOT = """import(new URL('assets/core/boot.js', document.baseURI)).then(async (m) => {
-  await m.mounted; window.__core = m.core; return m.core.theme.id; })"""
 PAGE = '__core.model.page()'
 # what dims or blocks a page: a card, the body's lost class, a device laid away, a theme's mood that is not ok
 BLOCKS = """(() => { const p = __core.model.page();
@@ -40,27 +36,11 @@ BLOCKS = """(() => { const p = __core.model.page();
            inert: document.querySelectorAll('[inert]').length, moods }; })()"""
 
 
-def check(name, cond, detail=''):
-    global passed
-    if cond:
-        passed += 1
-        print('ok  ', name)
-    else:
-        fails.append(name)
-        print('FAIL', name, detail)
-
-
 def make():
     return (common.Chromium if browser == 'chromium' else common.Firefox)(size=(1280, 900))
 
 
-def poll(read, secs=6.0):
-    got = read()
-    end = time.time() + secs
-    while not got and time.time() < end:
-        time.sleep(0.1)
-        got = read()
-    return got
+poll = poller(6.0)
 
 
 def load(b, d, theme):
@@ -140,5 +120,4 @@ def opens_on_the_computer(theme):
 
 for theme in THEMES:
     opens_on_the_computer(theme)
-print(f'no_device.py {browser}: {passed} passed, {len(fails)} failed in {time.time() - t0:.0f} s')
-sys.exit(1 if fails else 0)
+done(f'no_device.py {browser}')

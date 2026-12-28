@@ -16,7 +16,7 @@ import {
 import { ROWS_SHOWN } from '../../../core/computer.js';
 import { gainText, hzText, qText } from '../../../core/words.js';
 import { WORDS } from '../words.js';
-import { esc } from './esc.js';
+import { esc } from '../../../core/html.js';
 import { viewerQuiet } from './side.js';
 import { word } from './word.js';
 

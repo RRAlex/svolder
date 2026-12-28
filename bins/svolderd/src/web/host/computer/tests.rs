@@ -3,13 +3,12 @@
 
 use std::sync::Arc;
 
-use serde_json::Value;
-use svolder_ipc::config::{WebConfig, WebGuest};
 use svolder_ipc::{HostView, Request, Response};
 
 use super::question;
 use crate::web::test_support::{
-    Code, FakeDaemon, call, fake_daemon, fake_daemon_playing, open, post, web, web_over, web_with,
+    Code, FakeDaemon, call, fake_daemon, fake_daemon_playing, guest_page, json, post,
+    read_only_page, web_over,
 };
 
 /// Every route of the computer, with a body each would accept.
@@ -39,32 +38,13 @@ async fn view_of(daemon: &FakeDaemon) -> HostView {
     }
 }
 
-fn json(body: &str) -> Value {
-    serde_json::from_str(body).unwrap_or_else(|e| panic!("not JSON ({e}): {body}"))
-}
-
 /// A guest is refused 401 and a page with writes off 403 on every route, and nothing is sent to
 /// the computer.
 #[tokio::test]
 async fn every_computer_route_needs_a_signed_writer() {
     let daemon = fake_daemon_playing("gungnir2-v2", "dac").await;
-    let token = "a-test-token-0123456789abcdefghijklmn";
-    let guests = web_with(
-        WebConfig {
-            enabled: true,
-            guest: WebGuest::Read,
-            ..WebConfig::default()
-        },
-        Arc::clone(&daemon.fleet),
-        Some(token),
-    );
-    let read_only = web(
-        WebConfig {
-            writes: false,
-            ..open()
-        },
-        Arc::clone(&daemon.fleet),
-    );
+    let guests = guest_page(Arc::clone(&daemon.fleet));
+    let read_only = read_only_page(Arc::clone(&daemon.fleet));
     for (path, body) in ROUTES {
         let reply = call(&guests, post(path, body)).await;
         assert_eq!(reply.status, Code::UNAUTHORIZED, "{path}: {}", reply.body);

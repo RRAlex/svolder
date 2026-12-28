@@ -1,0 +1,69 @@
+[
+  {
+    "payload": {
+      "availability": [
+        {
+          "topic": "svolder/bridge/reframe/availability"
+        },
+        {
+          "topic": "svolder/computer_reframe/availability"
+        }
+      ],
+      "availability_mode": "all",
+      "command_topic": "svolder/computer_reframe/computer_loudness_strength/set",
+      "device": {
+        "identifiers": [
+          "svolder_computer_reframe"
+        ],
+        "manufacturer": "svolder",
+        "model": "Computer",
+        "name": "Reframe"
+      },
+      "max": 100,
+      "min": 0,
+      "mode": "slider",
+      "name": "Loudness strength",
+      "origin": {
+        "name": "svolder",
+        "sw_version": "{version}"
+      },
+      "state_topic": "svolder/computer_reframe/computer_loudness_strength/state",
+      "step": 5,
+      "unique_id": "svolder_computer_reframe_computer_loudness_strength",
+      "unit_of_measurement": "%"
+    },
+    "topic": "homeassistant/number/svolder_computer_reframe/computer_loudness_strength/config"
+  },
+  {
+    "payload": {
+      "availability": [
+        {
+          "topic": "svolder/bridge/reframe/availability"
+        },
+        {
+          "topic": "svolder/computer_reframe/availability"
+        }
+      ],
+      "availability_mode": "all",
+      "command_topic": "svolder/computer_reframe/computer_loudness/set",
+      "device": {
+        "identifiers": [
+          "svolder_computer_reframe"
+        ],
+        "manufacturer": "svolder",
+        "model": "Computer",
+        "name": "Reframe"
+      },
+      "name": "Loudness",
+      "origin": {
+        "name": "svolder",
+        "sw_version": "{version}"
+      },
+      "payload_off": "OFF",
+      "payload_on": "ON",
+      "state_topic": "svolder/computer_reframe/computer_loudness/state",
+      "unique_id": "svolder_computer_reframe_computer_loudness"
+    },
+    "topic": "homeassistant/switch/svolder_computer_reframe/computer_loudness/config"
+  }
+]

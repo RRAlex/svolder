@@ -152,6 +152,22 @@ const ENV_VARS: &[EnvVar] = &[
                write is reported, a repeat included.",
     },
     EnvVar {
+        name: "SVOLDER_FAKE_WALK_MS",
+        read_by: "svolder, svolderd",
+        dev_only: false,
+        what: "Has the fake device's volume walk to the level written, one step each time this \
+               many milliseconds pass, and report each step. Unset by default: it is there at \
+               once.",
+    },
+    EnvVar {
+        name: "SVOLDER_FAKE_DEAF_MS",
+        read_by: "svolder, svolderd",
+        dev_only: false,
+        what: "Has the fake device ignore a value written within this many milliseconds of its \
+               last echo, the report of a step on the way being one. Unset by default: it takes \
+               everything.",
+    },
+    EnvVar {
         name: "SVOLDER_FAKE_SEVER_AFTER_MS",
         read_by: "svolder, svolderd",
         dev_only: true,

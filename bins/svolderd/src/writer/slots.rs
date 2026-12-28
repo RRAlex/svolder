@@ -3,12 +3,14 @@
 
 //! Which write goes to a device next, as bookkeeping alone: one write in flight per function;
 //! behind it, in one line in arrival order across every function, the writes that wait — a
-//! [`Mode::Latest`] write replaces the one waiting on its function and keeps that one's place,
+//! [`Mode::Latest`] write replaces the one waiting on its function and keeps that one's place, but
+//! never in front of a power-on, nor an unmute in front of a lowering;
 //! a [`Mode::Ordered`] write is never dropped — and a waiting write is not overtaken by a write
-//! that arrived after it, whatever function that one is on; and a preset recall, which holds the
-//! writes to the functions it rewrites while it runs or waits and drops the held ones a later
-//! recall rewrites, and may start ahead of a waiting write to another control. The writer task
-//! carries the actions out; nothing here waits or sends.
+//! that arrived after it, whatever function that one is on, but for one that silences the device or
+//! switches it on again ([`Sound`]); and a preset recall, which holds the writes to the functions it
+//! rewrites while it runs or waits and drops the held ones a later recall rewrites, and may start
+//! ahead of a waiting write to another control. The writer task carries the actions out; nothing
+//! here waits or sends.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -23,6 +25,40 @@ pub enum Mode {
     /// It waits its turn and is never dropped, and drops a waiting [`Mode::Latest`] write: a
     /// typed command, a relative step.
     Ordered,
+}
+
+/// What a write has to do with whether sound comes out, and so what goes ahead of it while it
+/// waits, or what it goes ahead of. What waited keeps its order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sound {
+    /// Nothing: a mute and a power-off go ahead of it.
+    Apart,
+    /// Nothing, and a power-off went ahead of it: so does a power-on, with what was asked for since
+    /// that power-off, as a device in standby may never answer it.
+    Passed,
+    /// It may turn the volume down: a mute goes ahead of it, and a power-off once it went out, since
+    /// a device in standby may not take it.
+    Lowers,
+    /// It turns the volume down as [`Sound::Lowers`] does, and took the place of a [`Mode::Ordered`]
+    /// write that did, as a power-off was asked for ([`Slots::keep_lowerings`]): nothing but another
+    /// lowering takes its place.
+    LowersLast,
+    /// It writes a control that mutes the device, powers it or sets its gain, or recalls one: nothing
+    /// goes ahead of it, since it may undo a mute.
+    Decides,
+    /// It mutes the device: the unmutes that wait are not written any more.
+    Mutes,
+    /// It switches the device off.
+    SwitchesOff,
+    /// It switches the device on.
+    SwitchesOn,
+}
+
+impl Sound {
+    /// Whether it may turn the volume down.
+    fn lowers(self) -> bool {
+        matches!(self, Sound::Lowers | Sound::LowersLast)
+    }
 }
 
 /// A write the slots hold: how it waits, whether a recall holds it, and the caller's
@@ -42,6 +78,8 @@ pub struct Queued<T> {
     /// Whether it is one pick among several functions of which only the newest matters: it
     /// replaces a waiting [`Mode::Latest`] one of them, whatever function that is on.
     pub pick: bool,
+    /// What it has to do with whether sound comes out.
+    pub sound: Sound,
     /// The caller's own.
     pub item: T,
 }
@@ -228,6 +266,68 @@ impl<T, R> Slots<T, R> {
             .map(|(_, queued)| &queued.item)
     }
 
+    /// The writes waiting for function `id` that nothing takes the place of ([`Mode::Ordered`]), oldest
+    /// first.
+    pub fn ordered_for(&self, id: FunctionId) -> impl Iterator<Item = &T> {
+        self.queue
+            .iter()
+            .filter(move |(to, queued)| *to == id && queued.mode == Mode::Ordered)
+            .map(|(_, queued)| &queued.item)
+    }
+
+    /// A power-off is asked for: take out the writes to function `id` that are not to go out before it,
+    /// oldest first. `waits` says of each that waits, oldest first, whether it turns the volume down now,
+    /// and whether it is written as the level it asks for, whatever goes out before it. The last that
+    /// does both takes the place of all before it. Any other lowering goes out behind the ones it may
+    /// count from, and a raise never does. The last lowering before an unmute, or before another write
+    /// that decides whether sound comes out, stays as well, since that one would let the volume through
+    /// as it is.
+    pub fn keep_lowerings(&mut self, id: FunctionId, waits: &[(bool, bool)]) -> Vec<T> {
+        let mut taken = VecDeque::new();
+        let mut waits = waits.iter().rev();
+        // How far from the end of the line the lowering is that takes the place of those before it.
+        let mut last = None;
+        for (to, mut queued) in std::mem::take(&mut self.queue).into_iter().rev() {
+            if to == id {
+                let (lowers, names) = waits.next().copied().unwrap_or_default();
+                let lowers = lowers || queued.sound.lowers();
+                let stays = queued.mode == Mode::Ordered || queued.sound == Sound::LowersLast;
+                if let Some(back) = last.filter(|_| lowers && stays) {
+                    let at = self.queue.len() - back;
+                    self.queue[at].1.sound = Sound::LowersLast;
+                }
+                if last.is_some() || !lowers {
+                    taken.push_front(queued.item);
+                    continue;
+                }
+                if !queued.sound.lowers() {
+                    queued.sound = Sound::Lowers;
+                }
+                last = names.then_some(self.queue.len() + 1);
+            } else if !matches!(queued.sound, Sound::Apart | Sound::Passed) {
+                last = None;
+            }
+            self.queue.push_front((to, queued));
+        }
+        taken.into()
+    }
+
+    /// The writes to function `id` that a power-off went ahead of, oldest first, taken out.
+    pub fn take_passed(&mut self, id: FunctionId) -> Vec<T> {
+        let passed = |(to, queued): &(_, Queued<T>)| *to == id && queued.sound == Sound::Passed;
+        let (passed, stays): (VecDeque<_>, _) = std::mem::take(&mut self.queue)
+            .into_iter()
+            .partition(passed);
+        self.queue = stays;
+        passed.into_iter().map(|(_, queued)| queued.item).collect()
+    }
+
+    /// Whether a write that switches the device on waits.
+    pub fn switches_on(&self) -> bool {
+        let mut waiting = self.queue.iter().map(|(_, queued)| queued.sound);
+        waiting.any(|sound| sound == Sound::SwitchesOn)
+    }
+
     /// The functions with a write in flight.
     #[cfg(test)]
     pub fn flying(&self) -> Vec<FunctionId> {
@@ -307,9 +407,34 @@ impl<T, R> Slots<T, R> {
         actions
     }
 
-    /// Put a write in the line of waiting writes, as its mode says.
-    fn wait(&mut self, id: FunctionId, queued: Queued<T>) -> Vec<Action<T, R>> {
+    /// Whether a write that has to do with sound as `sound` says may stand at `at` in the line, in
+    /// front of what was asked for since the write there: not in front of a power-on, but for a
+    /// lowering with the power-off still between the two, which it goes out before; and not in front
+    /// of a lowering where it may let sound through.
+    fn stands_at(&self, at: usize, sound: Sound) -> bool {
+        let mut since = self.queue.iter().skip(at + 1).map(|(_, on)| on.sound);
+        match sound {
+            Sound::Decides | Sound::SwitchesOn => !since.any(Sound::lowers),
+            Sound::Lowers => {
+                let switch = |on: &Sound| matches!(on, Sound::SwitchesOff | Sound::SwitchesOn);
+                since.find(switch) != Some(Sound::SwitchesOn)
+            }
+            _ => !since.any(|on| on == Sound::SwitchesOn),
+        }
+    }
+
+    /// Put a write in the line of waiting writes, as its mode says. A mute takes the place of every
+    /// unmute that waits: none lets sound through after it was asked for.
+    fn wait(&mut self, id: FunctionId, mut queued: Queued<T>) -> Vec<Action<T, R>> {
         let mut actions = Vec::new();
+        if queued.sound == Sound::Mutes {
+            for (waiting, write) in std::mem::take(&mut self.queue) {
+                match waiting == id && write.sound == Sound::Decides {
+                    true => actions.push(Action::Supersede(write.item)),
+                    false => self.queue.push_back((waiting, write)),
+                }
+            }
+        }
         match queued.mode {
             Mode::Latest if queued.pick => {
                 // The newest goes to the back, behind whatever was asked before it.
@@ -321,20 +446,26 @@ impl<T, R> Slots<T, R> {
                 }
             }
             Mode::Latest => {
-                if let Some(slot) = self
-                    .queue
-                    .iter_mut()
-                    .rev()
-                    .find(|(waiting, _)| *waiting == id)
-                    && slot.1.mode == Mode::Latest
-                {
-                    let replaced = std::mem::replace(&mut slot.1, queued);
-                    return vec![Action::Supersede(replaced.item)];
+                let last = self.queue.iter().rposition(|(waiting, _)| *waiting == id);
+                if let Some(at) = last.filter(|at| self.queue[*at].1.mode == Mode::Latest) {
+                    let stays = self.queue[at].1.sound == Sound::LowersLast;
+                    let lowers = queued.sound == Sound::Lowers;
+                    if self.stands_at(at, queued.sound) && (lowers || !stays) {
+                        if stays {
+                            queued.sound = Sound::LowersLast;
+                        }
+                        let replaced = std::mem::replace(&mut self.queue[at].1, queued);
+                        actions.push(Action::Supersede(replaced.item));
+                        return actions;
+                    }
+                    let replaced = (!stays).then(|| self.queue.remove(at)).flatten();
+                    actions.extend(replaced.map(|(_, on)| Action::Supersede(on.item)));
                 }
             }
             Mode::Ordered => {
                 for (waiting, write) in std::mem::take(&mut self.queue) {
-                    match waiting == id && write.mode == Mode::Latest {
+                    let stays = write.sound == Sound::LowersLast;
+                    match waiting == id && write.mode == Mode::Latest && !stays {
                         true => actions.push(Action::Supersede(write.item)),
                         false => self.queue.push_back((waiting, write)),
                     }
@@ -345,28 +476,61 @@ impl<T, R> Slots<T, R> {
         actions
     }
 
-    /// Send the writes at the front of the line whose function has nothing in flight, and a
-    /// barrier write once no held write is in flight and no echo it waits for is awaited; stop at
-    /// the first that cannot go, so none is overtaken.
+    /// Send the writes at the front of the line that can go, and stop at the first that cannot, so
+    /// none is overtaken but as [`Sound`] says.
     fn pump(&mut self) -> Vec<Action<T, R>> {
         let mut actions = Vec::new();
-        while let Some((id, queued)) = self.queue.front() {
-            if self.flying.contains_key(id) {
-                break;
+        while let Some(at) = self.ahead().or_else(|| self.goes(0).then_some(0))
+            && let Some((id, queued)) = self.queue.remove(at)
+        {
+            if queued.sound == Sound::SwitchesOff {
+                for (_, passed) in self.queue.iter_mut().take(at) {
+                    passed.sound = Sound::Passed;
+                }
             }
-            if queued.barrier
-                && (self.flying.values().any(|held| *held)
-                    || queued.echoes.iter().any(|echo| self.echoing.contains(echo)))
-            {
-                break;
-            }
-            let Some((id, queued)) = self.queue.pop_front() else {
-                break;
-            };
             self.flying.insert(id, queued.held);
             actions.push(Action::Send(id, queued.item));
         }
         actions
+    }
+
+    /// Where in the line the write is that goes ahead of the others now, as [`Sound`] says: a mute,
+    /// a power-off or a power-on, or what is to go out before it, the older writes to the same
+    /// function first. One whose function has a write in flight stays in its place, so it holds back
+    /// nothing asked before it.
+    fn ahead(&self) -> Option<usize> {
+        let (mut lowering, mut since) = (None, None);
+        for (at, (id, queued)) in self.queue.iter().enumerate() {
+            let first = || self.queue.iter().position(|(other, _)| other == id);
+            let ahead = match queued.sound {
+                Sound::Passed => continue,
+                Sound::Apart => {
+                    since = since.or_else(first);
+                    continue;
+                }
+                Sound::Lowers | Sound::LowersLast => {
+                    since = since.or_else(first);
+                    lowering = lowering.or_else(first);
+                    continue;
+                }
+                Sound::Decides => return None,
+                Sound::Mutes => at,
+                Sound::SwitchesOff => lowering.unwrap_or(at),
+                Sound::SwitchesOn => since.unwrap_or(at),
+            };
+            return self.goes(ahead).then_some(ahead);
+        }
+        None
+    }
+
+    /// Whether the write at `at` in the line can go: its function has nothing in flight, and for a
+    /// barrier write no held write is in flight and no echo it waits for is awaited.
+    fn goes(&self, at: usize) -> bool {
+        self.queue.get(at).is_some_and(|(id, queued)| {
+            let held = || self.flying.values().any(|held| *held);
+            let awaited = || queued.echoes.iter().any(|echo| self.echoing.contains(echo));
+            !self.flying.contains_key(id) && !(queued.barrier && (held() || awaited()))
+        })
     }
 }
 

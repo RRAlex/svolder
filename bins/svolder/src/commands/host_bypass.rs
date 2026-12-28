@@ -13,8 +13,8 @@ use std::process::ExitCode;
 use svolder_host::eq::{BypassView, ChainLevels, EqView, HeldStages};
 use svolder_ipc::{Config, HostEqOp};
 
-use super::host_crossfeed::{Reach, reach};
 use super::host_eq::{eq_op, eq_view, serving_daemon, state};
+use super::host_stage::{Absent, HOST_IS_OFF, on_word, reach};
 use crate::backend::Globals;
 use crate::cli::HostBypassCommand;
 use crate::recovery::{Failure, Kind};
@@ -24,7 +24,7 @@ pub(crate) async fn run(
     g: &Globals<'_>,
     json: bool,
     command: Option<HostBypassCommand>,
-) -> ExitCode {
+) -> Result<ExitCode, Failure> {
     match command {
         None => show(g, json).await,
         Some(command) => change(g, json, matches!(command, HostBypassCommand::On)).await,
@@ -52,7 +52,7 @@ pub(crate) fn held_words(held: &HeldStages) -> String {
 /// loudness, speakers · pass-through −7.6 dB until the music pauses`. The levels' words are left
 /// out when there are none (no chain, or no daemon to ask).
 pub(crate) fn status_line(bypass: &BypassView, levels: Option<&ChainLevels>) -> String {
-    let mut parts = vec![format!("bypass: {}", if bypass.on { "on" } else { "off" })];
+    let mut parts = vec![format!("bypass: {}", on_word(bypass.on))];
     let held = held_words(&bypass.held);
     if bypass.on && !held.is_empty() {
         parts.push(format!("brings back {held}"));
@@ -125,31 +125,29 @@ fn say(bypass: &BypassView, levels: Option<&ChainLevels>, json: bool, to_out: bo
 
 /// `svolder host bypass`: the bypass and the levels of the daemon that serves the computer, else
 /// what the saved state holds.
-async fn show(g: &Globals<'_>, json: bool) -> ExitCode {
+async fn show(g: &Globals<'_>, json: bool) -> Result<ExitCode, Failure> {
     let config = Config::load().ok();
-    let reach_kind = reach(g, config.as_ref()).await;
-    if let Reach::Serving(_, eq) = &reach_kind {
-        return match &eq.bypass {
-            Some(bypass) => {
-                say(bypass, eq.levels.as_ref(), json, true);
-                ExitCode::SUCCESS
-            }
-            None => {
-                Failure::of(Kind::DaemonTooOld, "the daemon does not serve the bypass").report()
-            }
-        };
-    }
-    let why = match reach_kind {
-        Reach::NoComputer => "the daemon's host audio is off",
-        Reach::Silent => "the daemon did not answer, so whether it plays now is unknown",
-        _ => "no daemon is running, so nothing says whether it plays now",
+    let why = match reach(g, config.as_ref()).await {
+        Ok((_, eq)) => {
+            let bypass = eq.bypass.as_ref().ok_or_else(too_old)?;
+            say(bypass, eq.levels.as_ref(), json, true);
+            return Ok(ExitCode::SUCCESS);
+        }
+        Err(Absent::NoComputer) => HOST_IS_OFF,
+        Err(Absent::Silent) => "the daemon did not answer, so whether it plays now is unknown",
+        Err(Absent::NoDaemon) => "no daemon is running, so nothing says whether it plays now",
     };
     let saved = saved_bypass();
     match json {
         true => println!("{}", json_with(Some(&saved), None, Some(why))),
         false => println!("{}", unknown_line(&saved, why)),
     }
-    ExitCode::SUCCESS
+    Ok(ExitCode::SUCCESS)
+}
+
+/// The refusal of a daemon that is too old to serve the bypass.
+fn too_old() -> Failure {
+    Failure::of(Kind::DaemonTooOld, "the daemon does not serve the bypass")
 }
 
 /// Whether the daemon that answered with `view` serves the bypass: an older one does not, and is
@@ -157,26 +155,16 @@ async fn show(g: &Globals<'_>, json: bool) -> ExitCode {
 /// host audio is off) is left to the op's own words.
 fn serves_bypass(view: Option<&EqView>) -> Result<(), Failure> {
     match view {
-        Some(EqView { bypass: None, .. }) => Err(Failure::of(
-            Kind::DaemonTooOld,
-            "the daemon does not serve the bypass",
-        )),
+        Some(EqView { bypass: None, .. }) => Err(too_old()),
         _ => Ok(()),
     }
 }
 
 /// `svolder host bypass on|off`: through the daemon, then the answer as it shows now.
-async fn change(g: &Globals<'_>, json: bool, on: bool) -> ExitCode {
-    let socket = match serving_daemon(g).await {
-        Ok(socket) => socket,
-        Err(failure) => return failure.report(),
-    };
-    if let Err(failure) = serves_bypass(eq_view(&socket).await.as_ref()) {
-        return failure.report();
-    }
-    if let Err(failure) = eq_op(&socket, HostEqOp::Bypass { on }).await {
-        return failure.report();
-    }
+async fn change(g: &Globals<'_>, json: bool, on: bool) -> Result<ExitCode, Failure> {
+    let socket = serving_daemon(g).await?;
+    serves_bypass(eq_view(&socket).await.as_ref())?;
+    eq_op(&socket, HostEqOp::Bypass { on }).await?;
     match eq_view(&socket).await {
         Some(EqView {
             bypass: Some(bypass),
@@ -185,10 +173,10 @@ async fn change(g: &Globals<'_>, json: bool, on: bool) -> ExitCode {
         }) => say(&bypass, levels.as_ref(), json, false),
         _ => match json {
             true => println!("{}", json_of(None, None)),
-            false => eprintln!("svolder: bypass {}", if on { "on" } else { "off" }),
+            false => eprintln!("svolder: bypass {}", on_word(on)),
         },
     }
-    ExitCode::SUCCESS
+    Ok(ExitCode::SUCCESS)
 }
 
 #[cfg(test)]

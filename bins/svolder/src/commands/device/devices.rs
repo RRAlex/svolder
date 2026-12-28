@@ -8,8 +8,8 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use svolder_ipc::{
-    Client, Config, ConfigError, DeviceConfig, DeviceConfigOp, DeviceInfo, MAX_SCAN_WINDOW, Reason,
-    Request, Response, ScanEntry, socket,
+    Client, Config, ConfigError, DeviceConfig, DeviceConfigOp, DeviceInfo, IpcError,
+    MAX_SCAN_WINDOW, Reason, Request, Response, ScanEntry, socket,
 };
 use svolder_proto::UnitId;
 
@@ -25,11 +25,8 @@ use super::{config_failure, opened, reload_daemon};
 /// under it and ready to paste: a scan is what someone runs before they have configured
 /// anything, and the udid is sixteen characters nobody should have to retype. The JSON output
 /// is one object per device and nothing else, for whatever is reading it.
-pub async fn scan(g: &Globals<'_>, window: Duration, json: bool) -> Result<ExitCode, String> {
-    let mut backend = match opened(g, false).await {
-        Ok(backend) => backend,
-        Err(failure) => return Ok(failure.report()),
-    };
+pub async fn scan(g: &Globals<'_>, window: Duration, json: bool) -> Result<ExitCode, Failure> {
+    let mut backend = opened(g, false).await?;
     // A daemon listens for at most one window; say so rather than let a longer one look honoured.
     let window = if backend.through_daemon() && window > MAX_SCAN_WINDOW {
         eprintln!(
@@ -40,10 +37,7 @@ pub async fn scan(g: &Globals<'_>, window: Duration, json: bool) -> Result<ExitC
     } else {
         window
     };
-    let seen = match backend.scan(window).await {
-        Ok(seen) => seen,
-        Err(failure) => return Ok(failure.report()),
-    };
+    let seen = backend.scan(window).await?;
     for entry in &seen {
         if json {
             println!(
@@ -105,10 +99,8 @@ fn add_line(entry: &ScanEntry) -> String {
 /// listing comes from `Request::Devices`. Under `ble` and `fake` no daemon is asked, and with
 /// none answering the listing falls back to the configured devices, each reported as
 /// `no daemon`; a configuration with none prints a hint instead.
-pub async fn devices(g: &Globals<'_>, json: bool) -> Result<ExitCode, String> {
-    if let Err(failure) = crate::backend::known_transport(g.transport) {
-        return Ok(failure.report());
-    }
+pub async fn devices(g: &Globals<'_>, json: bool) -> Result<ExitCode, Failure> {
+    crate::backend::known_transport(g.transport)?;
     let config = Config::load().map_err(|e| e.to_string())?;
     crate::backend::print_warnings(&config);
     if crate::backend::asks_a_daemon(g.transport) {
@@ -129,37 +121,29 @@ async fn devices_over_daemon(
     path: &std::path::Path,
     config: &Config,
     json: bool,
-) -> Result<ExitCode, String> {
-    let mut client = match Client::connect(path).await {
-        Ok(client) => client,
-        Err(e) => {
-            eprintln!("svolder: {e}");
-            return Ok(ExitCode::from(3));
-        }
-    };
-    match client.request(Request::Devices).await {
-        Ok(Response::Devices { devices }) => {
+) -> Result<ExitCode, Failure> {
+    let unreachable = |e: IpcError| Failure::new(3, e.to_string(), "");
+    let mut client = Client::connect(path).await.map_err(unreachable)?;
+    match client
+        .request(Request::Devices)
+        .await
+        .map_err(unreachable)?
+    {
+        Response::Devices { devices } => {
             if devices.is_empty() {
                 eprintln!("svolder: {}", none_listed(config));
-                return Ok(ExitCode::SUCCESS);
             }
             for info in &devices {
                 print_device_info(info, json)?;
             }
             Ok(ExitCode::SUCCESS)
         }
-        Ok(Response::Error { code, message, .. }) => {
-            eprintln!("svolder: {message}");
-            Ok(ExitCode::from(code))
-        }
-        Ok(other) => {
-            eprintln!("svolder: the daemon sent an unexpected reply: {other:?}");
-            Ok(ExitCode::from(3))
-        }
-        Err(e) => {
-            eprintln!("svolder: {e}");
-            Ok(ExitCode::from(3))
-        }
+        Response::Error { code, message, .. } => Err(Failure::new(code, message, "")),
+        other => Err(Failure::new(
+            3,
+            format!("the daemon sent an unexpected reply: {other:?}"),
+            "",
+        )),
     }
 }
 
@@ -221,7 +205,7 @@ fn none_listed(config: &Config) -> &'static str {
 
 /// List the configured devices with `no daemon` as their state, or a hint when none are
 /// configured.
-fn devices_from_config(config: &Config, json: bool) -> Result<ExitCode, String> {
+fn devices_from_config(config: &Config, json: bool) -> Result<ExitCode, Failure> {
     if config.devices.is_empty() {
         eprintln!("svolder: {}", none_listed(config));
         return Ok(ExitCode::SUCCESS);
@@ -260,7 +244,7 @@ pub async fn add(
     name: Option<&str>,
     profile: Option<&str>,
     passphrase: &str,
-) -> ExitCode {
+) -> Result<ExitCode, Failure> {
     let Some(udid) = udid else {
         if crate::wizard::on_a_terminal() {
             let given = crate::wizard::Given {
@@ -270,31 +254,23 @@ pub async fn add(
             };
             return crate::wizard::adding(g, given).await;
         }
-        return scan_first().report();
+        return Err(scan_first());
     };
-    let unit = match udid.parse::<UnitId>() {
-        Ok(unit) => unit,
-        Err(e) => return Failure::of(Kind::Usage, e.to_string()).report(),
-    };
+    let unit = udid
+        .parse::<UnitId>()
+        .map_err(|e| Failure::of(Kind::Usage, e.to_string()))?;
 
     let path = Config::path();
-    let config = match Config::load_from(&path) {
-        Ok(config) => config,
-        Err(e) => return config_failure(e).report(),
-    };
+    let config = Config::load_from(&path).map_err(config_failure)?;
     // The writer refuses a name or a unit that is taken too; this is the same check, made
     // first so the verb says it in its own words before it asks for a name.
     if let Some(clash) = config.device_for_unit(&unit) {
-        return Failure::of(
+        return Err(Failure::of(
             Kind::Usage,
             format!("udid {udid:?} is already configured as {:?}", clash.name),
-        )
-        .report();
+        ));
     }
-    let name = match name_for(g, udid, unit, name).await {
-        Ok(name) => name,
-        Err(failure) => return failure.report(),
-    };
+    let name = name_for(g, udid, unit, name).await?;
     let device = DeviceConfig {
         name: name.clone(),
         udid: udid.to_string(),
@@ -309,28 +285,20 @@ pub async fn add(
         profile: device.profile.clone(),
         passphrase: Some(device.passphrase.clone()),
     };
-    match through_daemon(g, &config, op).await {
-        Err(failure) => return failure.report(),
-        Ok(true) => {
-            eprintln!("svolder: added {name} ({udid}), through the daemon");
-            return ExitCode::SUCCESS;
-        }
-        Ok(false) => {}
+    if through_daemon(g, &config, op).await? {
+        eprintln!("svolder: added {name} ({udid}), through the daemon");
+        return Ok(ExitCode::SUCCESS);
     }
-    match Config::add_device(&path, &device) {
-        Ok(tightened) => {
-            eprintln!("svolder: added {name} ({udid}) to {}", path.display());
-            if tightened {
-                eprintln!(
-                    "svolder: {} was readable by others: now 0600",
-                    path.display()
-                );
-            }
-            reload_daemon(g, &config).await;
-            ExitCode::SUCCESS
-        }
-        Err(e) => config_failure(e).report(),
+    let tightened = Config::add_device(&path, &device).map_err(config_failure)?;
+    eprintln!("svolder: added {name} ({udid}) to {}", path.display());
+    if tightened {
+        eprintln!(
+            "svolder: {} was readable by others: now 0600",
+            path.display()
+        );
     }
+    reload_daemon(g, &config).await;
+    Ok(ExitCode::SUCCESS)
 }
 
 /// What to call the device `unit` names: the name that was asked for, else the product it
@@ -374,13 +342,11 @@ fn unnamed(udid: &str) -> Failure {
 /// What `add` with nothing to add answers: the verb that finds a device in range and prints
 /// the `add` line for it.
 fn scan_first() -> Failure {
-    Failure {
-        code: Kind::Usage.code(),
-        what: "add needs the unit id of a device".to_string(),
-        next: "Run `svolder scan` and use the `add` line it prints under the device".to_string(),
-        reason: None,
-        adapter_hint: None,
-    }
+    Failure::new(
+        Kind::Usage.code(),
+        "add needs the unit id of a device",
+        "Run `svolder scan` and use the `add` line it prints under the device",
+    )
 }
 
 /// Take the device named `name` out of the configuration file, leaving everything else in it
@@ -388,38 +354,30 @@ fn scan_first() -> Failure {
 ///
 /// A name no `[[device]]` block carries is the command line's mistake rather than the file's,
 /// so it is answered with the verb that lists the names there are.
-pub async fn remove(g: &Globals<'_>, name: &str) -> ExitCode {
+pub async fn remove(g: &Globals<'_>, name: &str) -> Result<ExitCode, Failure> {
     let path = Config::path();
     // Read leniently, and left to the writer to say a name is not there: a file that
     // configures one unit twice is read with the later block left out, and that later block is
     // the very one the user may be asking to remove.
-    let config = match Config::load_from(&path) {
-        Ok(config) => config,
-        Err(e) => return config_failure(e).report(),
-    };
+    let config = Config::load_from(&path).map_err(config_failure)?;
     let op = DeviceConfigOp::Remove {
         device: name.to_string(),
     };
-    match through_daemon(g, &config, op).await {
-        Err(failure) if failure.reason == Some(Reason::Missing) => {
-            return not_configured(name).report();
-        }
-        Err(failure) => return failure.report(),
-        Ok(true) => {
-            eprintln!("svolder: removed {name}, through the daemon");
-            return ExitCode::SUCCESS;
-        }
-        Ok(false) => {}
+    let through = through_daemon(g, &config, op).await;
+    if through.map_err(|failure| match failure.reason {
+        Some(Reason::Missing) => not_configured(name),
+        _ => failure,
+    })? {
+        eprintln!("svolder: removed {name}, through the daemon");
+        return Ok(ExitCode::SUCCESS);
     }
-    match Config::remove_device(&path, name) {
-        Ok(()) => {
-            eprintln!("svolder: removed {name} from {}", path.display());
-            reload_daemon(g, &config).await;
-            ExitCode::SUCCESS
-        }
-        Err(ConfigError::Missing { kind: "device", .. }) => not_configured(name).report(),
-        Err(e) => config_failure(e).report(),
-    }
+    Config::remove_device(&path, name).map_err(|e| match e {
+        ConfigError::Missing { kind: "device", .. } => not_configured(name),
+        e => config_failure(e),
+    })?;
+    eprintln!("svolder: removed {name} from {}", path.display());
+    reload_daemon(g, &config).await;
+    Ok(ExitCode::SUCCESS)
 }
 
 /// What a name no device carries earns.

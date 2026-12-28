@@ -5,6 +5,37 @@
 
 use super::*;
 
+/// Gives a one-word setting its words, from one table of value and word: `ALL`, `name`, `named`,
+/// and the word as what it serialises to.
+macro_rules! words {
+    ($kind:ident { $($value:ident: $word:literal),+ $(,)? }) => {
+        impl $kind {
+            /// Every value, in the order the configuration error and the front ends list them.
+            pub const ALL: [$kind; [$($word),+].len()] = [$($kind::$value),+];
+
+            /// The word the file writes this as, which is the word it is read back from.
+            pub fn name(self) -> &'static str {
+                match self {
+                    $($kind::$value => $word,)+
+                }
+            }
+
+            /// The value `word` names, or `None` for a word that names none of them. The words
+            /// are compared as written.
+            pub fn named(word: &str) -> Option<$kind> {
+                $kind::ALL.into_iter().find(|value| value.name() == word)
+            }
+        }
+
+        impl serde::Serialize for $kind {
+            fn serialize<S: serde::Serializer>(&self, out: S) -> Result<S::Ok, S::Error> {
+                out.serialize_str(self.name())
+            }
+        }
+    };
+}
+pub(super) use words;
+
 /// How `svolder tui` looks and behaves.
 ///
 /// Every field mirrors a key under `[tui]` in `config.toml`, with the defaults shown there.
@@ -97,8 +128,7 @@ pub struct TuiConfig {
 ///
 /// Every one of them but [`Transition::None`] is part of the animation layer, so `effects`
 /// switched off plays none of them whatever this says.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Transition {
     /// The new screen is simply there.
     None,
@@ -112,41 +142,19 @@ pub enum Transition {
     Melt,
 }
 
-impl Transition {
-    /// Every transition, in the order the configuration error and the Settings box list
-    /// them.
-    pub const ALL: [Transition; 4] = [
-        Transition::None,
-        Transition::Trace,
-        Transition::Noise,
-        Transition::Melt,
-    ];
-
-    /// What `transition` under `[tui]` writes this as, which is the word it is read back from.
-    pub fn name(self) -> &'static str {
-        match self {
-            Transition::None => "none",
-            Transition::Trace => "trace",
-            Transition::Noise => "noise",
-            Transition::Melt => "melt",
-        }
-    }
-
-    /// The transition `word` names, or `None` for a word that names none of them.
-    pub fn named(word: &str) -> Option<Transition> {
-        Transition::ALL
-            .into_iter()
-            .find(|transition| transition.name() == word)
-    }
-}
+words!(Transition {
+    None: "none",
+    Trace: "trace",
+    Noise: "noise",
+    Melt: "melt"
+});
 
 /// Which effect builds the wordmark as `svolder tui` starts, from `intro_effect` under `[tui]`.
 ///
 /// Every one of them but [`IntroEffect::Fade`] is a demo effect. Like the fade, a demo effect
 /// is drawn only where the animation layer runs; elsewhere the mark is drawn static whatever
 /// this says.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum IntroEffect {
     /// One of the demo effects, picked afresh each launch; never the fade.
     #[default]
@@ -157,36 +165,16 @@ pub enum IntroEffect {
     Particles,
 }
 
-impl IntroEffect {
-    /// Every effect, in the order the configuration error and the Settings box list them.
-    pub const ALL: [IntroEffect; 3] = [
-        IntroEffect::Random,
-        IntroEffect::Fade,
-        IntroEffect::Particles,
-    ];
-
-    /// What `intro_effect` under `[tui]` writes this as, which is the word it is read back from.
-    pub fn name(self) -> &'static str {
-        match self {
-            IntroEffect::Random => "random",
-            IntroEffect::Fade => "fade",
-            IntroEffect::Particles => "particles",
-        }
-    }
-
-    /// The effect `word` names, or `None` for a word that names none of them.
-    pub fn named(word: &str) -> Option<IntroEffect> {
-        IntroEffect::ALL
-            .into_iter()
-            .find(|effect| effect.name() == word)
-    }
-}
+words!(IntroEffect {
+    Random: "random",
+    Fade: "fade",
+    Particles: "particles"
+});
 
 /// Whether `svolder tui` draws the cover art of the track playing, from `cover_art` under
 /// `[tui]`. There is no way to force a graphics protocol: the terminal is asked what it draws,
 /// and one that does not answer gets half-block cells.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum CoverArt {
     /// Draw the art as the terminal allows: the kitty graphics protocol, else sixel, else
     /// half-block cells.
@@ -196,27 +184,13 @@ pub enum CoverArt {
     Off,
 }
 
-impl CoverArt {
-    /// Every setting, in the order the configuration error and the Settings box list them.
-    pub const ALL: [CoverArt; 2] = [CoverArt::Auto, CoverArt::Off];
-
-    /// What `cover_art` under `[tui]` writes this as, which is the word it is read back from.
-    pub fn name(self) -> &'static str {
-        match self {
-            CoverArt::Auto => "auto",
-            CoverArt::Off => "off",
-        }
-    }
-
-    /// The setting `word` names, or `None` for a word that names none of them.
-    pub fn named(word: &str) -> Option<CoverArt> {
-        CoverArt::ALL.into_iter().find(|art| art.name() == word)
-    }
-}
+words!(CoverArt {
+    Auto: "auto",
+    Off: "off"
+});
 
 /// The mode of the TUI's Visualizer tab, from `visualizer_mode` under `[tui]`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum VisualizerMode {
     /// Scope, spectrum and readout together.
     #[default]
@@ -233,36 +207,16 @@ pub enum VisualizerMode {
     Auto,
 }
 
+words!(VisualizerMode {
+    Studio: "studio",
+    Scope: "scope",
+    Bars: "bars",
+    Waterfall: "waterfall",
+    Meters: "meters",
+    Auto: "auto",
+});
+
 impl VisualizerMode {
-    /// Every setting, in the order the configuration error and the Settings box list them.
-    pub const ALL: [VisualizerMode; 6] = [
-        VisualizerMode::Studio,
-        VisualizerMode::Scope,
-        VisualizerMode::Bars,
-        VisualizerMode::Waterfall,
-        VisualizerMode::Meters,
-        VisualizerMode::Auto,
-    ];
-
-    /// What `visualizer_mode` under `[tui]` writes this as, which is the word it is read back from.
-    pub fn name(self) -> &'static str {
-        match self {
-            VisualizerMode::Studio => "studio",
-            VisualizerMode::Scope => "scope",
-            VisualizerMode::Bars => "bars",
-            VisualizerMode::Waterfall => "waterfall",
-            VisualizerMode::Meters => "meters",
-            VisualizerMode::Auto => "auto",
-        }
-    }
-
-    /// The setting `word` names, or `None` for a word that names none of them.
-    pub fn named(word: &str) -> Option<VisualizerMode> {
-        VisualizerMode::ALL
-            .into_iter()
-            .find(|item| item.name() == word)
-    }
-
     /// The mode after this one in [`VisualizerMode::ALL`], the first after the last.
     pub fn next(self) -> VisualizerMode {
         let at = VisualizerMode::ALL.iter().position(|mode| *mode == self);
@@ -278,8 +232,7 @@ impl VisualizerMode {
 }
 
 /// How the Visualizer tab's VU meters glow, from `meter_glow` under `[tui]`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum MeterGlow {
     /// A faint glow on the face.
     #[default]
@@ -290,28 +243,14 @@ pub enum MeterGlow {
     Backlight,
 }
 
-impl MeterGlow {
-    /// Every setting, in the order the configuration error and the Settings box list them.
-    pub const ALL: [MeterGlow; 3] = [MeterGlow::Subtle, MeterGlow::Filament, MeterGlow::Backlight];
-
-    /// What `meter_glow` under `[tui]` writes this as, which is the word it is read back from.
-    pub fn name(self) -> &'static str {
-        match self {
-            MeterGlow::Subtle => "subtle",
-            MeterGlow::Filament => "filament",
-            MeterGlow::Backlight => "backlight",
-        }
-    }
-
-    /// The setting `word` names, or `None` for a word that names none of them.
-    pub fn named(word: &str) -> Option<MeterGlow> {
-        MeterGlow::ALL.into_iter().find(|item| item.name() == word)
-    }
-}
+words!(MeterGlow {
+    Subtle: "subtle",
+    Filament: "filament",
+    Backlight: "backlight"
+});
 
 /// Whether the Visualizer tab draws kitty pictures, from `visualizer_pictures` under `[tui]`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum VisualizerPictures {
     /// Draw pictures where the terminal takes the kitty graphics protocol, text elsewhere.
     #[default]
@@ -320,98 +259,45 @@ pub enum VisualizerPictures {
     Off,
 }
 
-impl VisualizerPictures {
-    /// Every setting, in the order the configuration error and the Settings box list them.
-    pub const ALL: [VisualizerPictures; 2] = [VisualizerPictures::Auto, VisualizerPictures::Off];
-
-    /// What `visualizer_pictures` under `[tui]` writes this as, which is the word it is read back from.
-    pub fn name(self) -> &'static str {
-        match self {
-            VisualizerPictures::Auto => "auto",
-            VisualizerPictures::Off => "off",
-        }
-    }
-
-    /// The setting `word` names, or `None` for a word that names none of them.
-    pub fn named(word: &str) -> Option<VisualizerPictures> {
-        VisualizerPictures::ALL
-            .into_iter()
-            .find(|item| item.name() == word)
-    }
-}
+words!(VisualizerPictures {
+    Auto: "auto",
+    Off: "off"
+});
 
 /// A span of history for the Telemetry and level graphs, from `graph_span` under `[tui]`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum GraphSpan {
     /// 1 minute.
-    #[serde(rename = "1m")]
     M1,
     /// 2 minutes.
-    #[serde(rename = "2m")]
     M2,
     /// 3 minutes.
-    #[serde(rename = "3m")]
     M3,
     /// 5 minutes.
     #[default]
-    #[serde(rename = "5m")]
     M5,
     /// 10 minutes.
-    #[serde(rename = "10m")]
     M10,
     /// 15 minutes.
-    #[serde(rename = "15m")]
     M15,
     /// 30 minutes.
-    #[serde(rename = "30m")]
     M30,
     /// 60 minutes.
-    #[serde(rename = "60m")]
     M60,
 }
 
+words!(GraphSpan {
+    M1: "1m",
+    M2: "2m",
+    M3: "3m",
+    M5: "5m",
+    M10: "10m",
+    M15: "15m",
+    M30: "30m",
+    M60: "60m",
+});
+
 impl GraphSpan {
-    /// Every span, shortest first, in the order the configuration error and the Settings box
-    /// list them.
-    pub const ALL: [GraphSpan; 8] = [
-        GraphSpan::M1,
-        GraphSpan::M2,
-        GraphSpan::M3,
-        GraphSpan::M5,
-        GraphSpan::M10,
-        GraphSpan::M15,
-        GraphSpan::M30,
-        GraphSpan::M60,
-    ];
-
-    /// What `graph_span` under `[tui]` writes this as, which is the word it is read back from.
-    pub fn name(self) -> &'static str {
-        match self {
-            GraphSpan::M1 => "1m",
-            GraphSpan::M2 => "2m",
-            GraphSpan::M3 => "3m",
-            GraphSpan::M5 => "5m",
-            GraphSpan::M10 => "10m",
-            GraphSpan::M15 => "15m",
-            GraphSpan::M30 => "30m",
-            GraphSpan::M60 => "60m",
-        }
-    }
-
-    /// Every name, joined as prose: `1m, 2m or 3m`.
-    pub fn list() -> String {
-        let names: Vec<&str> = GraphSpan::ALL.iter().map(|span| span.name()).collect();
-        match names.split_last() {
-            Some((last, rest)) => format!("{} or {last}", rest.join(", ")),
-            None => String::new(),
-        }
-    }
-
-    /// The span `word` names, or `None` for a word that names none of them.
-    pub fn named(word: &str) -> Option<GraphSpan> {
-        GraphSpan::ALL.into_iter().find(|span| span.name() == word)
-    }
-
     /// How long the span is.
     pub fn duration(self) -> std::time::Duration {
         let minutes = match self {
@@ -429,62 +315,30 @@ impl GraphSpan {
 }
 
 /// A span of history for the connection strip, from `link_span` under `[tui]`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LinkSpan {
     /// 1 hour.
-    #[serde(rename = "1h")]
     H1,
     /// 3 hours.
-    #[serde(rename = "3h")]
     H3,
     /// 6 hours.
-    #[serde(rename = "6h")]
     H6,
     /// 12 hours.
     #[default]
-    #[serde(rename = "12h")]
     H12,
     /// 24 hours.
-    #[serde(rename = "24h")]
     H24,
 }
 
+words!(LinkSpan {
+    H1: "1h",
+    H3: "3h",
+    H6: "6h",
+    H12: "12h",
+    H24: "24h",
+});
+
 impl LinkSpan {
-    /// Every span, shortest first, in the order the configuration error and the Settings box
-    /// list them.
-    pub const ALL: [LinkSpan; 5] = [
-        LinkSpan::H1,
-        LinkSpan::H3,
-        LinkSpan::H6,
-        LinkSpan::H12,
-        LinkSpan::H24,
-    ];
-
-    /// What `link_span` under `[tui]` writes this as, which is the word it is read back from.
-    pub fn name(self) -> &'static str {
-        match self {
-            LinkSpan::H1 => "1h",
-            LinkSpan::H3 => "3h",
-            LinkSpan::H6 => "6h",
-            LinkSpan::H12 => "12h",
-            LinkSpan::H24 => "24h",
-        }
-    }
-
-    /// Every name, joined as prose: `1h, 3h or 6h`.
-    pub fn list() -> String {
-        let names: Vec<&str> = LinkSpan::ALL.iter().map(|span| span.name()).collect();
-        match names.split_last() {
-            Some((last, rest)) => format!("{} or {last}", rest.join(", ")),
-            None => String::new(),
-        }
-    }
-
-    /// The span `word` names, or `None` for a word that names none of them.
-    pub fn named(word: &str) -> Option<LinkSpan> {
-        LinkSpan::ALL.into_iter().find(|span| span.name() == word)
-    }
-
     /// How long the span is.
     pub fn duration(self) -> std::time::Duration {
         let hours = match self {
@@ -573,42 +427,56 @@ impl serde::Serialize for EffectsConfig {
         if *self == EffectsConfig::off() {
             return serializer.serialize_bool(false);
         }
-        let mut table = serializer.serialize_struct("EffectsConfig", 12)?;
-        table.serialize_field("enabled", &self.enabled)?;
-        table.serialize_field("eased", &self.eased)?;
-        table.serialize_field("glow", &self.glow)?;
-        table.serialize_field("shimmer", &self.shimmer)?;
-        table.serialize_field("breathing", &self.breathing)?;
-        table.serialize_field("frames", &self.frames)?;
-        table.serialize_field("fault_presence", &self.fault_presence)?;
-        table.serialize_field("peak_hold", &self.peak_hold)?;
-        table.serialize_field("hue_drift", &self.hue_drift)?;
-        table.serialize_field("spectrum_drift", &self.spectrum_drift)?;
-        table.serialize_field("list_fade", &self.list_fade)?;
-        table.serialize_field("mascot", &self.mascot)?;
+        let mut table = serializer.serialize_struct("EffectsConfig", EFFECT_KEYS.len())?;
+        for (key, on) in self.switches() {
+            table.serialize_field(key, &on)?;
+        }
         table.end()
     }
 }
 
-impl EffectsConfig {
-    /// Every switch off, as `effects = false` means.
-    pub fn off() -> EffectsConfig {
-        EffectsConfig {
-            enabled: false,
-            eased: false,
-            glow: false,
-            shimmer: false,
-            breathing: false,
-            frames: false,
-            fault_presence: false,
-            peak_hold: false,
-            hue_drift: false,
-            spectrum_drift: false,
-            list_fade: false,
-            mascot: false,
+/// Gives [`EffectsConfig`] its switches by key, from the one list of them.
+macro_rules! switches {
+    ($($key:ident),+ $(,)?) => {
+        /// The keys an `effects` table takes, in the order the error message lists them.
+        pub(super) const EFFECT_KEYS: [&str; [$(stringify!($key)),+].len()] =
+            [$(stringify!($key)),+];
+
+        impl EffectsConfig {
+            /// Every switch off, as `effects = false` means.
+            pub fn off() -> EffectsConfig {
+                EffectsConfig { $($key: false),+ }
+            }
+
+            /// Every switch with its key, in the order of [`EFFECT_KEYS`].
+            pub(super) fn switches(self) -> [(&'static str, bool); EFFECT_KEYS.len()] {
+                [$((stringify!($key), self.$key)),+]
+            }
+
+            /// The switch `key` names, to set, or `None` for a key that names none.
+            pub(super) fn switch_mut(&mut self, key: &str) -> Option<&mut bool> {
+                match key {
+                    $(stringify!($key) => Some(&mut self.$key),)+
+                    _ => None,
+                }
+            }
         }
-    }
+    };
 }
+switches!(
+    enabled,
+    eased,
+    glow,
+    shimmer,
+    breathing,
+    frames,
+    fault_presence,
+    peak_hold,
+    hue_drift,
+    spectrum_drift,
+    list_fade,
+    mascot,
+);
 
 /// The `[tui.accents]` table: an accent colour per device family, each in the same form as
 /// `accent`, and each `None` when the file names none.
@@ -690,7 +558,7 @@ impl Default for TuiConfig {
 }
 
 /// The colour depth `svolder tui` renders at, from `colors` under `[tui]`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ColorDepth {
     /// Detect the depth from `COLORTERM`/`TERM`.
@@ -707,17 +575,12 @@ pub enum ColorDepth {
     TrueColor,
 }
 
-impl ColorDepth {
-    /// What `colors` under `[tui]` writes this as, which is the name it is read back from.
-    pub fn name(self) -> &'static str {
-        match self {
-            ColorDepth::Auto => "auto",
-            ColorDepth::Ansi16 => "16",
-            ColorDepth::Ansi256 => "256",
-            ColorDepth::TrueColor => "true",
-        }
-    }
-}
+words!(ColorDepth {
+    Auto: "auto",
+    Ansi16: "16",
+    Ansi256: "256",
+    TrueColor: "true"
+});
 
 /// Write `stops` as the `[tui.spectrum]` table itself rather than as the array it is held as:
 /// `{ "stops": [...] }`, the shape the file spells and the shape a reader of `config show

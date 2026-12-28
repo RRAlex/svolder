@@ -23,10 +23,8 @@
 //!   gone. Every block of seeds runs under both: [`Ids`].
 //! - A change of the sink's rate rebuilds the graph: every slot goes back to the config the node
 //!   started from (not the file as it is now), and the preamp keeps the value it was last set
-//!   to. The node keeps its id and serial. This is the "slots revert to the applied config while
-//!   the preamp keeps its live value" the host e2e's step E2 measured (+5.82 dB over unity on a
-//!   private PipeWire before the cap), and spike notes' "a rate change re-instantiates the
-//!   graph".
+//!   to. The node keeps its id and serial. The host e2e measured it on a private PipeWire: +5.82 dB
+//!   over unity when nothing caps the preamp.
 //! - A control value is an f32, and a `bq_raw` coefficient is held to plus or minus 10.
 //! - A `set-param` to an id that is not the node's does nothing, and `pw-cli` says so (the
 //!   refusal the session reads); one to the id of a node gone that the new node was given lands
@@ -66,18 +64,20 @@ use std::time::{Duration, SystemTime};
 use async_trait::async_trait;
 use svolder_profiles::tone::apo::{self, Correction, FilterKind, SourceFilter};
 
+use super::conf::{checked_request, conf_text, kept_conf};
 use super::control::{
     CrossfeedEdit, Edit, EqControl, Keep, LoudnessEdit, TUBE_LEFT_OFF, TUBE_LEFT_ON,
 };
 use super::crossfeed::{CrossfeedSettings, Model as CrossfeedModel};
+use super::failure::EqFailure;
+use super::headroom::check_playable;
 use super::live::{LiveNode, NodeKey, SLOTS, crossfeed_params, loudness_params};
 use super::loudness;
 use super::loudness::LoudnessSettings;
-use super::manage::{
-    ApplyRequest, Chain, EqFailure, Status, check_playable, checked_request, conf_text, kept_conf,
-};
+use super::manage::{ApplyRequest, Chain};
 use super::scene::ComputerPart;
 use super::session::{Link, Session};
+use super::status::Status;
 use super::tube::{TubeOp, TubeSettings};
 use super::{HostEqState, Manager, Route};
 use crate::route::SinkLevel;
@@ -730,7 +730,7 @@ impl World {
     /// config it will write. `rate_hz` is what the caller knows of the sink's rate.
     fn stage_apply(mut request: ApplyRequest) -> Result<(HostEqState, Conf), EqFailure> {
         put_plugin(&mut request);
-        let held = checked_request(&mut request, Manager::Child)?;
+        let held = checked_request(&mut request)?;
         let text = conf_text(
             &held,
             request.correction.preamp_db,
@@ -1249,9 +1249,8 @@ impl Link for ModelLink {
 
 /// The sum in dB of the biquads `[b0, b1, b2, a1, a2]` at angular frequency `w`, written in
 /// `sin^2(w/2)` below half of Nyquist's `w` and in `cos^2(w/2)` above, so a response near DC or
-/// Nyquist is not lost to cancellation. (The same maths as the safety test's, which works from
-/// filters; this works from the coefficients the node holds.)
-fn summed_db(sets: &[[f64; 5]], w: f64) -> f64 {
+/// Nyquist is not lost to cancellation.
+pub(in crate::eq) fn summed_db(sets: &[[f64; 5]], w: f64) -> f64 {
     let (sign, x) = match w <= std::f64::consts::FRAC_PI_2 {
         true => (1.0, (w / 2.0).sin().powi(2)),
         false => (-1.0, (w / 2.0).cos().powi(2)),

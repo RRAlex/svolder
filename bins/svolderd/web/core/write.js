@@ -3,8 +3,9 @@
 // The shape of every write the core makes: a guest's or a read-only page's call is turned away
 // before any request with the words of why, an answer is finished (a refusal is toasted with the
 // daemon's words and the device's model read again; success applies the answer's parts and says its
-// toast), and a write to a device is posted under the device its call names. The words and the
-// rule of who may write are here too.
+// toast), and a write to a device is posted under the device its call names. A call whose refusal
+// the caller words at its own control answers a `reason` instead of a toast (`reasoned`). The words
+// and the rule of who may write are here too.
 
 import { refusal } from './api.js';
 
@@ -17,6 +18,8 @@ const READ_ONLY_WORDS = 'Read-only: [web] writes is off';
 const NOT_MADE = 'The change was not made.';
 export const REFUSED = 'Refused.';
 export const NO_DEVICE = 'No device is shown.';
+/** The page's own reason of a refusal, by its status, when the daemon gave none. */
+const BY_STATUS = { 0: 'no_answer', 401: 'signed_out', 403: 'forbidden', 413: 'too_large' };
 
 /** Whether `page`'s viewer may write: false for a guest and for a page whose writes are off. Pure:
  * a theme's drawing asks it (`actions.canWrite` is it over the store's page). */
@@ -27,7 +30,7 @@ export function mayWrite(page) {
 }
 
 /** The writes over `store`, posting with `post` (api.js's) and saying things with `toast`:
- * `{ turnedAway, finish, write, target }`. */
+ * `{ turnedAway, finish, write, target, reasoned }`. */
 export function createWrites({ store, post, toast }) {
   /** Turn a call away before any request when the page may not write; the answer to give, or
    * nothing when it may. */
@@ -75,5 +78,32 @@ export function createWrites({ store, post, toast }) {
     return finish(url, await post(`api/v1/devices/${url}/${path}`, body), fallback);
   }
 
-  return { turnedAway, finish, write, target };
+  /**
+   * The calls that toast nothing: their refusal is `{ ok: false, status, reason, error }`, `reason`
+   * the daemon's when it is one of `reasons`, else the page's by the status, and `error` the
+   * daemon's words, else `words`. `refused(answer)` is that of a refused answer; `send(path, body,
+   * signal)` is one request, turned away or posted and read as an answer, with `aborted: true` when
+   * `signal` ended it.
+   */
+  function reasoned(reasons, words) {
+    const refused = (answer) => ({
+      ok: false,
+      status: answer.status,
+      reason: reasons.has(answer.reason) ? answer.reason : BY_STATUS[answer.status] ?? 'failed',
+      error: typeof answer.error === 'string' && answer.error ? answer.error : words,
+    });
+    async function send(path, body, signal) {
+      const away = turnedAway();
+      if (away) return { ...away, reason: store.page().viewer?.guest ? 'signed_out' : 'forbidden' };
+      const answer = await post(path, body, signal ? { signal } : undefined);
+      if (answer.aborted) {
+        return { ok: false, aborted: true, status: 0, reason: 'no_answer', error: '' };
+      }
+      if (answer.status !== 401 && refusal(answer) === null) return { ok: true, ...answer };
+      return refused(answer);
+    }
+    return { send, refused };
+  }
+
+  return { turnedAway, finish, write, target, reasoned };
 }

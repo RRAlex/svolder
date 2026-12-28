@@ -386,7 +386,7 @@ fn row_lines(
                 extras.push((top, CURSOR_OFFSET + field, bar, Hit::Level(index)));
             }
             // The volume carries the step a boosting curve can clip from, and the target it
-            // is climbing to.
+            // is climbing to or on its way to.
             let clip = match volume {
                 true => app.clip_step(),
                 false => None,
@@ -396,7 +396,8 @@ fn row_lines(
                 .climb
                 .as_ref()
                 .filter(|climb| climb.id() == control.id)
-                .map(|climb| climb.target());
+                .map(|climb| climb.target())
+                .or_else(|| app.heads_to(control.id));
             let line = match on_computer {
                 true => computer_volume_line(app, theme, columns, (&control.label, row.focused)),
                 false => widgets::rows::level_line(

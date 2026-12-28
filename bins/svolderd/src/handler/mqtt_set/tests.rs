@@ -1,24 +1,10 @@
 // SPDX-FileCopyrightText: 2026 the svolder authors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use std::path::PathBuf;
-use std::sync::Arc;
-
 use svolder_ipc::{CODE_USAGE, Config, Handler, MqttOp, MqttStatus, Reason, Request, Response};
 
 use crate::handler::Daemon;
-use crate::handler::tests::daemon_over;
-
-/// A scratch folder with a configuration file holding `text`, and a shared daemon reading it.
-fn daemon_on(tag: &str, text: &str) -> (PathBuf, PathBuf, Arc<Daemon>) {
-    let dir = std::env::temp_dir().join(format!("svolderd-ms-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join("profiles")).unwrap();
-    let path = dir.join("config.toml");
-    std::fs::write(&path, text).unwrap();
-    let daemon = daemon_over(path.clone(), dir.join("profiles")).shared();
-    (dir, path, daemon)
-}
+use crate::handler::tests::daemon_on;
 
 async fn set(daemon: &Daemon, op: MqttOp) -> Response {
     daemon.handle(Request::MqttSet { op }).await

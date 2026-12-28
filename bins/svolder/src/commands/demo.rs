@@ -337,13 +337,11 @@ impl Demo {
                     Some(status) => format!("the demo daemon stopped ({status}): {said}"),
                     None => format!("the demo daemon did not answer in {START_WAIT:?}: {said}"),
                 };
-                return Err(Failure {
-                    code: Kind::AutospawnFailed.code(),
+                return Err(Failure::new(
+                    Kind::AutospawnFailed.code(),
                     what,
-                    next: format!("The demo daemon's log is {}", log.display()),
-                    reason: None,
-                    adapter_hint: None,
-                }
+                    format!("The demo daemon's log is {}", log.display()),
+                )
                 .into());
             }
             std::thread::sleep(POLL);
@@ -783,7 +781,12 @@ pub(crate) fn join_options(no_color: bool, socket: PathBuf) -> tui::TuiOptions {
 }
 
 /// Run the TUI against the demo daemon on `socket`.
-pub async fn run(g: &Globals<'_>, no_color: bool, socket: PathBuf, asked: Options) -> ExitCode {
+pub async fn run(
+    g: &Globals<'_>,
+    no_color: bool,
+    socket: PathBuf,
+    asked: Options,
+) -> Result<ExitCode, Failure> {
     let socket_arg = socket.to_string_lossy().into_owned();
     // The demo's own command line: the daemon on its socket, whatever `--transport`,
     // `--adapter` or `$SVOLDER_SOCKET` the user's shell carries.
@@ -801,10 +804,8 @@ pub async fn run(g: &Globals<'_>, no_color: bool, socket: PathBuf, asked: Option
         reloaded: asked.host.then(|| HOST_NOTE.to_string()),
         checked: false,
     };
-    if asked.web
-        && let Err(why) = say_web_link(&socket).await
-    {
-        return failed(why).report();
+    if asked.web {
+        say_web_link(&socket).await.map_err(failed)?;
     }
     // The runtime's own handlers replace the start's; a signal that came in between is in
     // [`INTERRUPTED`], and ends the run before the TUI takes the terminal.
@@ -813,20 +814,20 @@ pub async fn run(g: &Globals<'_>, no_color: bool, socket: PathBuf, asked: Option
         signal(SignalKind::hangup()),
         signal(SignalKind::interrupt()),
     ) else {
-        return failed("cannot listen for signals".to_string()).report();
+        return Err(failed("cannot listen for signals".to_string()));
     };
     if INTERRUPTED.load(Ordering::SeqCst) {
-        return ExitCode::SUCCESS;
+        return Ok(ExitCode::SUCCESS);
     }
     // [`Demo`] is dropped after the runtime: no signal may end the process on the way there.
     signals::never_default();
     // A signal drops the TUI, which gives the terminal back.
-    tokio::select! {
+    Ok(tokio::select! {
         code = tui::run(&globals, options) => code,
         _ = term.recv() => ExitCode::SUCCESS,
         _ = hup.recv() => ExitCode::SUCCESS,
         _ = int.recv() => ExitCode::SUCCESS,
-    }
+    })
 }
 
 #[cfg(test)]

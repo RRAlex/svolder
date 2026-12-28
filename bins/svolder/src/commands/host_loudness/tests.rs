@@ -5,13 +5,14 @@
 //! numbers: the CLI prints what the view says and works none out.
 
 use svolder_host::eq::{EqView, LoudnessView};
-use svolder_ipc::host::HostView;
 use svolder_ipc::{Config, HostEqOp};
 
 use super::*;
-use crate::test_support::stub_daemon::{StubServer, stub_daemon};
+use crate::commands::host_stage::test_support::sent;
+use crate::test_support::globals;
+use crate::test_support::stub_daemon::StubServer;
 
-/// A view at volume 35 %, strength 35, reference 100: the plan's worked example.
+/// A view at volume 35 %, strength 35, reference 100.
 fn view() -> LoudnessView {
     LoudnessView {
         on: true,
@@ -28,26 +29,11 @@ fn view() -> LoudnessView {
 }
 
 async fn serving(loudness: Option<LoudnessView>) -> StubServer {
-    let daemon = stub_daemon().await;
-    daemon.hosts(HostView {
-        available: true,
-        eq: Some(EqView {
-            loudness,
-            ..EqView::default()
-        }),
-        ..HostView::default()
-    });
-    daemon
-}
-
-fn globals(socket: &str) -> Globals<'_> {
-    Globals {
-        transport: "daemon",
-        adapter: None,
-        socket: Some(socket),
-        device: None,
-        verbose: false,
-    }
+    host_stage::test_support::serving(Some(EqView {
+        loudness,
+        ..EqView::default()
+    }))
+    .await
 }
 
 async fn verb(
@@ -57,19 +43,13 @@ async fn verb(
 ) -> Result<Answer, Failure> {
     let socket = daemon.socket.display().to_string();
     answer(
-        &globals(&socket),
+        &globals("daemon", Some(&socket)),
         Ok(&Config::default()),
         None,
         json,
         command,
     )
     .await
-}
-
-fn sent(daemon: &StubServer) -> HostEqOp {
-    let mut ops = daemon.host_eq_ops();
-    assert_eq!(ops.len(), 1, "{ops:?}");
-    ops.remove(0)
 }
 
 fn op(
@@ -263,10 +243,7 @@ async fn the_daemons_refusal_comes_back_in_its_words() {
 #[tokio::test]
 async fn no_daemon_refuses_every_verb_and_an_old_daemon_says_so() {
     use HostLoudnessCommand as C;
-    let direct = Globals {
-        transport: "fake",
-        ..globals("/nonexistent")
-    };
+    let direct = globals("fake", Some("/nonexistent"));
     for command in [
         C::On,
         C::Off,
@@ -300,10 +277,7 @@ async fn no_daemon_refuses_every_verb_and_an_old_daemon_says_so() {
 /// nothing follows the volume without a daemon or a TUI, and prints no readout.
 #[tokio::test]
 async fn show_without_a_daemon_reads_the_saved_settings() {
-    let direct = Globals {
-        transport: "fake",
-        ..globals("/nonexistent")
-    };
+    let direct = globals("fake", Some("/nonexistent"));
     let saved = LoudnessSettings {
         on: true,
         strength_pct: 60.0,
@@ -343,7 +317,7 @@ async fn an_unreadable_config_fails_a_verb_but_not_show() {
     let daemon = serving(Some(view())).await;
     let socket = daemon.socket.display().to_string();
     let failure = answer(
-        &globals(&socket),
+        &globals("daemon", Some(&socket)),
         Err("config.toml: expected `=`"),
         None,
         false,
@@ -353,9 +327,15 @@ async fn an_unreadable_config_fails_a_verb_but_not_show() {
     .unwrap_err();
     assert_eq!(failure.code, 1);
     assert!(daemon.host_eq_ops().is_empty());
-    let said = answer(&globals(&socket), Err("bad"), None, false, None)
-        .await
-        .expect("shown");
+    let said = answer(
+        &globals("daemon", Some(&socket)),
+        Err("bad"),
+        None,
+        false,
+        None,
+    )
+    .await
+    .expect("shown");
     assert!(said.out[0].starts_with("loudness: unknown"), "{said:?}");
 }
 
@@ -363,12 +343,7 @@ async fn an_unreadable_config_fails_a_verb_but_not_show() {
 /// says off whatever the saved state holds.
 #[tokio::test]
 async fn a_daemon_with_its_host_off_shows_off_and_refuses_a_verb_with_6() {
-    let daemon = stub_daemon().await;
-    daemon.hosts(HostView {
-        available: false,
-        eq: None,
-        ..HostView::default()
-    });
+    let daemon = host_stage::test_support::serving(None).await;
     let socket = daemon.socket.display().to_string();
     let saved = LoudnessSettings {
         on: true,
@@ -376,7 +351,7 @@ async fn a_daemon_with_its_host_off_shows_off_and_refuses_a_verb_with_6() {
         reference_pct: 80.0,
     };
     let said = answer(
-        &globals(&socket),
+        &globals("daemon", Some(&socket)),
         Ok(&Config::default()),
         Some(saved),
         false,
@@ -386,7 +361,7 @@ async fn a_daemon_with_its_host_off_shows_off_and_refuses_a_verb_with_6() {
     .expect("shown");
     assert_eq!(said.out[0], "loudness: off: the daemon's host audio is off");
     let json = answer(
-        &globals(&socket),
+        &globals("daemon", Some(&socket)),
         Ok(&Config::default()),
         Some(saved),
         true,

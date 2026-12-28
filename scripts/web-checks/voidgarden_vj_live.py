@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 the svolder authors
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The theme Void Garden's live VJ end to end in a browser (0.43.0 task 1.9): the real conductor stepped by the
+"""The theme Void Garden's live VJ end to end in a browser: the real conductor stepped by the
 real feed drives the real post chain, and every forced word of the address fires and ends. A cell is one engine
 at one tier (`webgl2`: the stock browser; `webgpu`: the engine's WebGPU switches); every cell is the software
 renderer. The word sessions (one per word) run in the webgl2 cell; the webgpu cell runs one combined session
@@ -33,9 +33,9 @@ from voidgarden_base import DRIVER, check, load, poll
 CELLS = ([a for a in sys.argv[2:] if a in ('webgl2', 'webgpu', 'webgl2,webgpu')] or ['webgl2,webgpu'])[0].split(',')
 ONLY = sys.argv[sys.argv.index('--only') + 1] if '--only' in sys.argv else None
 
-MOMENTS = ['bullet', 'stutter', 'rewind', 'planet', 'shatter', 'screens', 'inverse', 'blackout', 'wire', 'drift', 'rise']  # 0.44.0 5.6 hook
-HITS = ['white', 'black', 'plug', 'negative', 'strobe', 'tear', 'freeze', 'blinders', 'strobe-run', 'ring-burst', 'sweep', 'camflash', 'crash', 'roll']  # 0.44.0 5.4 and 5.6 hooks
-WARPS = ['streaks', 'portal', 'fold', 'flash', 'drift', 'dip']  # 0.46.0 2.6 hook
+MOMENTS = ['bullet', 'stutter', 'rewind', 'planet', 'shatter', 'screens', 'inverse', 'blackout', 'wire', 'drift', 'rise']
+HITS = ['white', 'black', 'plug', 'negative', 'strobe', 'tear', 'freeze', 'blinders', 'strobe-run', 'ring-burst', 'sweep', 'camflash', 'crash', 'roll']
+WARPS = ['streaks', 'portal', 'fold', 'flash', 'drift', 'dip']
 PARTS = ['build', 'drop', 'groove', 'break', 'newtrack']
 # the longest a session waits for all its forced words to show and clear (s)
 WAIT = 60.0
@@ -175,7 +175,7 @@ def sessions(b, d, cell):
     # every moment, with a hit and a part forced beside it (the hits and the parts each appear in turn); the
     # drift moment also has the portal warp, which comes after it (the two are never in force together)
     paired = set()
-    shown = set()  # the hits that showed in some session (0.44.0 5.4 hook)
+    shown = set()  # the hits that showed in some session
     for i, moment in enumerate(MOMENTS):
         hit = HITS[i % len(HITS)]
         part = PARTS[i % len(PARTS)]
@@ -193,7 +193,7 @@ def sessions(b, d, cell):
         check(f'[{cell}] {words}: never a moment with a warp, nor with a drift it did not start (steps {both[:3]})',
               not both, both[:3])
     # every hit the moments' rows did not reach (the drift row drops its hit, and there are more hits than moments), one on its own
-    for i, hit in enumerate(h for h in HITS if h not in paired):  # 0.44.0 5.4 hook
+    for i, hit in enumerate(h for h in HITS if h not in paired):
         part = PARTS[i % len(PARTS)]
         words = f'hit:{hit},part:{part}'
         want = [('h', hit), ('part', part)]

@@ -1,6 +1,7 @@
 /* SPDX-FileCopyrightText: 2026 the svolder authors */
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-// Node harness for the smoke's sources: pointer, dial dot, volume puff, meters, steps.
+// Node harness for what stirs the smoke: the pointer's force and dye, the dial dot, the volume step's
+// puff, the meters' emission and the steps.
 // Run: node sources.mjs
 import assert from 'node:assert/strict';
 import {

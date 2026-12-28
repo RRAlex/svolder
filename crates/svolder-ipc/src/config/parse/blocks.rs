@@ -9,8 +9,8 @@ use svolder_profiles::tone::preset::{
     Imported, LOUDNESS_MAX, NameError, Preset, PresetBand, checked_name, is_builtin, same_name,
 };
 
-use super::super::hops::{hop_taken, name_refusal};
-use super::super::presets::preset_taken;
+use super::super::hops::{HOPS, name_refusal};
+use super::super::presets::PRESETS;
 use super::super::{ConfigError, Hop, HopKind, HopWhat};
 
 /// The `[[hop]]` blocks: each one checked, and no two sharing an id.
@@ -22,7 +22,7 @@ pub(super) fn hops(raw: &[toml::Value]) -> Result<Vec<Hop>, ConfigError> {
             .iter()
             .any(|existing| same_name(existing.id(), hop.id()))
         {
-            return Err(hop_taken(hop.id()));
+            return Err(HOPS.taken(hop.id()));
         }
         hops.push(hop);
     }
@@ -38,7 +38,7 @@ pub(super) fn presets(raw: &[toml::Value]) -> Result<Vec<Preset>, ConfigError> {
             .iter()
             .any(|existing| existing.name.eq_ignore_ascii_case(&preset.name))
         {
-            return Err(preset_taken(&preset.name));
+            return Err(PRESETS.taken(&preset.name));
         }
         presets.push(preset);
     }

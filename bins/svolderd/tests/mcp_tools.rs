@@ -7,14 +7,12 @@
 mod common;
 
 use std::net::SocketAddr;
-use std::path::Path;
 
 use serde_json::{Value, json};
-use svolder_ipc::{Client, McpStatus, Request, Response};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
+use svolder_ipc::{Client, McpStatus, Request, Response, VersionInfo};
 
-use common::{CONFIG, POLL, POLLS, TEST_TIMEOUT, connect, spawn_daemon_isolated};
+use common::mcp::{NEWER, parted, post, token_in, wait_listening};
+use common::{CONFIG, TEST_TIMEOUT, connect, spawn_daemon_isolated};
 
 /// A running daemon with `[mcp]` on, its socket client and its server's address and token.
 struct Rig {
@@ -44,22 +42,7 @@ async fn rig_from(config: &str, envs: &[(&str, &str)]) -> Rig {
     let (mut child, socket) = spawn_daemon_isolated(config, envs);
     let mut client = connect(&mut child, &socket).await;
     common::wait_until_connected(&mut child, &mut client).await;
-    let addr = 'wait: {
-        for _ in 0..POLLS {
-            if let Ok(Response::Version {
-                mcp: Some(McpStatus::Listening { listen, .. }),
-                ..
-            }) = client.request(Request::Version).await
-            {
-                break 'wait listen;
-            }
-            tokio::time::sleep(POLL).await;
-        }
-        panic!(
-            "the server never listened; the daemon said {:?}",
-            child.said()
-        );
-    };
+    let addr = wait_listening(&mut client, &child).await;
     let token = token_in(&child);
     Rig {
         _child: child,
@@ -67,14 +50,6 @@ async fn rig_from(config: &str, envs: &[(&str, &str)]) -> Rig {
         addr,
         token,
     }
-}
-
-fn token_in(child: &common::ChildGuard) -> String {
-    let home: &Path = &child.config_path();
-    std::fs::read_to_string(home.parent().unwrap().join("svolder").join("mcp-token"))
-        .expect("the token file")
-        .trim()
-        .to_string()
 }
 
 /// The two kinds of client the volume rule tells apart.
@@ -93,86 +68,16 @@ enum Kind {
 impl Rig {
     /// One JSON-RPC call of a client of `kind`, answered with the JSON body.
     async fn rpc(&self, kind: Kind, method: &str, params: Value) -> Value {
-        let (version, meta) = match kind {
-            Kind::UrlOnly => (
-                "2026-07-28",
-                json!({
-                    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-                    "io.modelcontextprotocol/clientInfo": {"name": "test", "version": "1"},
-                    "io.modelcontextprotocol/clientCapabilities": {"elicitation": {"url": {}}}
-                }),
-            ),
-            Kind::Mute => (
-                "2026-07-28",
-                json!({
-                    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-                    "io.modelcontextprotocol/clientInfo": {"name": "test", "version": "1"},
-                    "io.modelcontextprotocol/clientCapabilities": {}
-                }),
-            ),
-            Kind::Newer => (
-                "2026-07-28",
-                json!({
-                    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-                    "io.modelcontextprotocol/clientInfo": {"name": "test", "version": "1"},
-                    "io.modelcontextprotocol/clientCapabilities": {"elicitation": {"form": {}}}
-                }),
-            ),
-            Kind::Older => (
-                "2025-11-25",
-                json!({
-                    "io.modelcontextprotocol/protocolVersion": "2025-11-25",
-                    "io.modelcontextprotocol/clientInfo": {"name": "test", "version": "1"},
-                    "io.modelcontextprotocol/clientCapabilities": {"elicitation": {"form": {}}}
-                }),
-            ),
+        let client = match kind {
+            Kind::UrlOnly => (NEWER, json!({"elicitation": {"url": {}}})),
+            Kind::Mute => (NEWER, json!({})),
+            Kind::Newer => (NEWER, json!({"elicitation": {"form": {}}})),
+            Kind::Older => ("2025-11-25", json!({"elicitation": {"form": {}}})),
         };
-        let mut params = params;
-        params["_meta"] = meta;
-        let body =
-            json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).to_string();
-        let name = params["name"]
-            .as_str()
-            .map(|n| format!("Mcp-Name: {n}\r\n"))
-            .unwrap_or_default();
-        let request = format!(
-            "POST /mcp HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {}\r\n\
-             Content-Type: application/json\r\nAccept: application/json, text/event-stream\r\n\
-             MCP-Protocol-Version: {version}\r\nMcp-Method: {method}\r\n{name}\
-             Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            self.addr,
-            self.token,
-            body.len()
-        );
-        let mut stream = TcpStream::connect(self.addr).await.expect("connect");
-        stream.write_all(request.as_bytes()).await.expect("send");
-        let mut raw = Vec::new();
-        stream.read_to_end(&mut raw).await.expect("read");
-        let text = String::from_utf8_lossy(&raw).into_owned();
-        let (head, rest) = text.split_once("\r\n\r\n").expect("a response");
-        let rest = if head.to_ascii_lowercase().contains("chunked") {
-            dechunk(rest)
-        } else {
-            rest.to_string()
-        };
-        serde_json::from_str(&rest).unwrap_or_else(|e| panic!("not JSON ({e}): {head}\n{rest}"))
+        let answer = post(self.addr, Some(&self.token), client, method, params).await;
+        parted(&answer.expect("an answer of the server")).1
     }
-}
 
-fn dechunk(mut rest: &str) -> String {
-    let mut out = String::new();
-    while let Some((size, after)) = rest.split_once("\r\n") {
-        let n = usize::from_str_radix(size.trim(), 16).unwrap_or(0);
-        if n == 0 {
-            break;
-        }
-        out.push_str(&after[..n]);
-        rest = &after[n + 2..];
-    }
-    out
-}
-
-impl Rig {
     /// A `tools/call` of `name` with `arguments`.
     async fn call(&self, kind: Kind, name: &str, arguments: Value) -> Value {
         self.rpc(
@@ -869,10 +774,10 @@ async fn a_restart_of_the_listener_keeps_the_last_minute_of_levels() {
             rig.client.request(Request::Reload).await,
             Ok(Response::Reloaded { .. })
         ));
-        let Ok(Response::Version {
+        let Ok(Response::Version(VersionInfo {
             mcp: Some(McpStatus::Listening { listen, .. }),
             ..
-        }) = rig.client.request(Request::Version).await
+        })) = rig.client.request(Request::Version).await
         else {
             panic!("the server is not listening");
         };

@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 the svolder authors
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The theme Void Garden's sky and space worlds in a browser (0.43.0 task 2.5): the cloud sea and the star field draw,
+"""The theme Void Garden's sky and space worlds in a browser: the cloud sea and the star field draw,
 they are seeded, the camera passes through the climbs continuously, the effects rung sheds the worlds' extras, and
 the worlds cost what the land does. A cell is one engine at one tier (`webgl2`: the stock browser; `webgpu`: the
 engine's WebGPU switches); every cell is the software renderer.

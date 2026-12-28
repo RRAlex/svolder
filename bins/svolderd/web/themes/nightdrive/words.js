@@ -60,17 +60,6 @@ export const DASH = Object.freeze({
   noMpris: 'No MPRIS player',
 });
 
-/** The page's states: the stream lost, the page reading again or resting, the card of a device out of reach and the
- * music's analysis missing. */
-export const STATES = Object.freeze({
-  reconnecting: 'Reconnecting to svolder…',
-  waitingLine: 'reading the device again…',
-  restingLine: 'Paused while the page is hidden; it reads the device again when shown.',
-  tryNow: 'Try now',
-  retryIn: (secs) => (secs > 0 ? `next try in ${secs} s` : 'trying again now'),
-  noCapture: (why) => `no music analysis: ${why || 'the computer’s audio cannot be read'}`,
-});
-
 /** The sheet's fixed words: its headings, the band table, the presets and what a question asks. */
 const PARAM_WORD = Object.freeze({ f: 'frequency', g: 'gain', q: 'Q' });
 export const SHEET = Object.freeze({

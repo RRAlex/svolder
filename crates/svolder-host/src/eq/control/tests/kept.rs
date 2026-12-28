@@ -7,12 +7,7 @@
 use super::*;
 
 fn fresh(dir: &Dir) -> (EqControl, FakeChain) {
-    let chain = FakeChain::new();
-    let control = EqControl::new(
-        Arc::new(chain.clone()),
-        Box::new(FakeParams::new()),
-        Keep::File(dir.state()),
-    );
+    let (control, chain, _) = setup(Keep::File(dir.state()));
     (control, chain)
 }
 
@@ -42,25 +37,17 @@ async fn a_crossfeed_set_with_nothing_running_survives_a_restart() {
 #[tokio::test]
 async fn a_speakers_set_chosen_with_nothing_running_survives_a_restart() {
     let dir = Dir::new();
-    let store = Arc::new(svolder_speakers::Store::new(&dir.0.join("speakers")));
-    vs::put_set(&store, "set-a", "Dummy head, A");
+    let store = dir.store(&["a"]);
     let new = |dir: &Dir| {
-        EqControl::new(
-            Arc::new(FakeChain::new()),
-            Box::new(FakeParams::new()),
+        over(
+            &FakeChain::new(),
+            &FakeParams::new(),
             Keep::File(dir.state()),
         )
         .with_speakers(Arc::clone(&store))
     };
     let mut control = new(&dir);
-    control
-        .speakers(SpeakersEdit {
-            on: None,
-            set: Some("set-a".into()),
-            done: true,
-        })
-        .await
-        .unwrap();
+    control.speakers(spk(None, Some("set-a"))).await.unwrap();
     assert_eq!(
         control.view().speakers.unwrap().set.as_deref(),
         Some("set-a")
@@ -109,9 +96,7 @@ async fn kept_settings_invent_no_curve_and_apply_no_chain() {
     let view = next.view();
     assert!(!view.on, "no chain is claimed");
     assert!(view.points.len() <= 1, "no curve: {:?}", view.points);
-    for _ in 0..3 * WATCH_EVERY {
-        next.tick().await;
-    }
+    ticks(&mut next, 3 * WATCH_EVERY).await;
     assert!(chain.calls().is_empty(), "{:?}", chain.calls());
     assert!(next_chain.calls().is_empty(), "{:?}", next_chain.calls());
     assert_eq!(view.loudness.unwrap().strength_pct, 20.0);
@@ -145,9 +130,7 @@ async fn a_settings_file_that_says_loudness_is_on_starts_it_off() {
     )
     .unwrap();
     let (mut next, next_chain) = fresh(&dir);
-    for _ in 0..3 * WATCH_EVERY {
-        next.tick().await;
-    }
+    ticks(&mut next, 3 * WATCH_EVERY).await;
     let view = next.view().loudness.unwrap();
     assert!(!view.on);
     assert_eq!(view.strength_pct, 20.0);
@@ -159,26 +142,8 @@ fn bare_state() -> HostEqState {
     HostEqState {
         on: false,
         name: "test".into(),
-        origin: None,
-        target: String::new(),
-        route: crate::eq::Route::Smart,
-        manager: crate::eq::Manager::Child,
-        previous_default: None,
-        preamp_db: 0.0,
         filters: vec![pk(100.0, 1.0, 1.0)],
-        slots: Vec::new(),
-        crossfeed: None,
-        crossfeed_on: false,
-        crossfeed_loaded: None,
-        tube: None,
-        tube_on: false,
-        tube_loaded: false,
-        flat: false,
-        speakers: None,
-        speakers_on: false,
-        speakers_loaded: None,
-        loudness: None,
-        bypass: None,
+        ..HostEqState::blank()
     }
 }
 
@@ -193,11 +158,7 @@ async fn a_state_written_from_outside_takes_the_kept_settings_it_has_no_table_fo
     bare_state().save(&dir.state()).unwrap();
     std::fs::write(dir.settings(), SETTINGS).unwrap();
     let chain = FakeChain::with_state(bare_state());
-    let mut control = EqControl::new(
-        Arc::new(chain),
-        Box::new(FakeParams::new()),
-        Keep::File(dir.state()),
-    );
+    let mut control = over(&chain, &FakeParams::new(), Keep::File(dir.state()));
     let view = control.view();
     assert_eq!(view.crossfeed.unwrap().amount_pct, 33.0);
     let loudness = view.loudness.unwrap();
@@ -222,9 +183,9 @@ async fn a_state_that_has_a_table_keeps_it_over_the_settings_file() {
     });
     state.save(&dir.state()).unwrap();
     std::fs::write(dir.settings(), SETTINGS).unwrap();
-    let control = EqControl::new(
-        Arc::new(FakeChain::with_state(state)),
-        Box::new(FakeParams::new()),
+    let control = over(
+        &FakeChain::with_state(state),
+        &FakeParams::new(),
         Keep::File(dir.state()),
     );
     assert_eq!(control.view().loudness.unwrap().strength_pct, 80.0);

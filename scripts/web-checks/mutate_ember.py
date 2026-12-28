@@ -6,12 +6,11 @@ ember-parts.mjs on the copy; one of the page's wiring runs computer_ember.py (Ch
 only the cases that name it (a case is the check's `one(...)` name, or `touch`), so the run is short.
 Usage: python3 mutate_ember.py [name ...]   (default: all). By hand, slow. Env: MUT_WORKERS (default from the
 cores and the CPU pressure; mutpool.py's pool, which holds the web gate lock shared around every run)."""
+import functools
 import os
 import shutil
 import sys
-import time
 
-import common
 import mutpool
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -116,11 +115,7 @@ NAMES = {}  # the checks of a browser baseline, by its cases: a kill is a failin
 
 def unmutated(cases):
     """The problem of the unmutated copy's run of `cases`, or None (and then NAMES has its checks)."""
-    web = mutpool.scratch_web([])
-    try:
-        lines, code, err = mutpool.run_checks('computer_ember.py', web, cases)
-    finally:
-        shutil.rmtree(web, ignore_errors=True)
+    lines, code, err = mutpool.run_edited('computer_ember.py', [], cases)
     if code or any(line.startswith('FAIL') for _, line in lines) or not lines:
         return f'{cases} fails unmutated: ' + (' | '.join(x[:90] for _, x in lines if x.startswith('FAIL'))[:300] or err[-200:])
     NAMES[tuple(cases)] = sorted({c for c, _ in lines})
@@ -154,10 +149,4 @@ def run(name):
     return mutpool.verdict(lines, code, err, NAMES[tuple(cases)])
 
 
-def attempt(name):
-    began = time.time()
-    killed, note = run(name)
-    return killed, note, time.time() - began
-
-
-sys.exit(mutpool.run_names(sys.argv[1:] or list(MUTATIONS), attempt))
+sys.exit(mutpool.run_names(sys.argv[1:] or list(MUTATIONS), functools.partial(mutpool.timed_call, run)))

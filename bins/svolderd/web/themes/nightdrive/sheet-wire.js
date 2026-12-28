@@ -14,7 +14,7 @@
 // for the old one.
 
 import { drawSheet, sheetFrame } from './draw/sheet.js';
-import { inertOf } from './inert.js';
+import { inertOf } from '../../core/page-mood.js';
 import { closeAsk } from './ask.js';
 import { closeList, closeOf, openList } from './lists.js';
 import { placeSheet } from './place.js';

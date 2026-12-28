@@ -15,6 +15,8 @@
 //!   measurement words, and the refresh policy.
 //! - `client` (feature `net`): the HTTP side: fetching the index into a cache and downloading one
 //!   correction.
+//! - `http` (feature `net`): the agent both download clients of svolder ask with, and the address
+//!   that turns one off.
 //! - `test_server` (feature `test-server`): a loopback HTTP server for tests that need a base
 //!   URL to give a `Client`.
 
@@ -24,6 +26,8 @@ pub const OFF_PREFIX: &str = "AutoEq is off";
 
 #[cfg(feature = "net")]
 mod client;
+#[cfg(feature = "net")]
+pub mod http;
 mod index;
 #[cfg(any(test, feature = "test-server"))]
 pub mod test_server;

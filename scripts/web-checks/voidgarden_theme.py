@@ -17,7 +17,7 @@ look run's to change, and it lives in the baselines and the stills.
   the_dash_keys_in_their_order               `−`, `MUTE`, `+` in that order; the writes; muted reads `−∞ dB`; Controls… opens the popup
   the_driver_reaches_and_refuses             reach, operate and shown for the device's volume and mute; an unknown target is refused without a throw
   the_default_idle_time_is_15_s              no preference: the dash is up at 12 s and dim by 18 s, on the page's fake clock
-  reduced_motion_starts_on_calm              Calm is the level while the system asks for less motion, kept nothing; Full can be picked
+  reduced_motion_changes_nothing              Full is the level while the system asks for less motion, nothing kept; Calm can be picked
   the_fade_is_opacity_only_and_any_input_wakes  the bar and the HUD go by opacity only, stay in the tab order; a key or a pointer move brings them back and writes nothing
   the_mouse_drags_clicks_and_the_cursor_hides_with_the_chrome  (live cell, Full) the follow, a drag that springs back, a click, the chrome not the scene's, the cursor hidden only under vg-dim
   the_scope_listens_to_the_wave_stream       (live cell) the scene holds ?with=wave and not the plain stream, frames carry w (1024 bytes), ?vg-debug=scope-sides is forced and read out
@@ -288,19 +288,19 @@ def the_driver_reaches_and_refuses(cell, d):
         b.close()
 
 
-def reduced_motion_starts_on_calm(cell, d):
+def reduced_motion_changes_nothing(cell, d):
     b = make(cell, reduced=True)
     try:
         vb.forget(b, d)
         load(b, d)
         got = the_page_state(b)
-        check(tag(cell, 'reduced_motion_starts_on_calm: Calm is the level while the system asks for less motion'),
-              got['motion'] == ['calm'], got)
-        check('  and the choice is not kept (the system\'s word, not the person\'s)', vb.pref(b, 'motion') is None, vb.pref(b, 'motion'))
-        choose(b, '[data-motion=full]')
+        check(tag(cell, 'reduced_motion_changes_nothing: Full is the level while the system asks for less motion'),
+              got['motion'] == ['full'], got)
+        check('  and it is not kept as a choice', vb.pref(b, 'motion') is None, vb.pref(b, 'motion'))
+        choose(b, '[data-motion=calm]')
         load(b, d)
         got = the_page_state(b)
-        check('  Full can be picked and stays across a reload', got['motion'] == ['full'] and vb.pref(b, 'motion') == 'full', got)
+        check('  Calm can be picked and stays across a reload', got['motion'] == ['calm'] and vb.pref(b, 'motion') == 'calm', got)
     finally:
         b.close()
 
@@ -474,7 +474,7 @@ def no_console_error_warning_or_csp(cell, d):
 
 CASES = [the_page_mounts_the_garden, the_menu_rows_and_their_defaults, a_choice_is_kept_across_a_reload,
          a_choice_stands_without_storage, a_cycles_the_audio_panel, the_volume_keys_step_once_and_ask_the_focus,
-         the_dash_keys_in_their_order, the_driver_reaches_and_refuses, reduced_motion_starts_on_calm,
+         the_dash_keys_in_their_order, the_driver_reaches_and_refuses, reduced_motion_changes_nothing,
          the_fade_is_opacity_only_and_any_input_wakes, the_default_idle_time_is_3_s, no_console_error_warning_or_csp,
          the_mouse_drags_clicks_and_the_cursor_hides_with_the_chrome, the_scope_listens_to_the_wave_stream]
 # a live scene costs seconds a page on software rendering, so the stock cell runs the cases that

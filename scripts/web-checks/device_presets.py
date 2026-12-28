@@ -12,23 +12,12 @@ import urllib.parse
 import urllib.request
 
 import common
+from tally import check, done
 
 browser = sys.argv[1] if len(sys.argv) > 1 else 'chromium'
 NAME = 'Loki Max'
 SLOTS = ['Preset 1', 'Preset 2', 'Preset 3']
 BUILTINS = ['Flat', 'Bass Boost', 'Treble Boost', 'Smiley', 'Loudness']
-fails = []
-passed = 0
-
-
-def check(name, cond, detail=''):
-    global passed
-    if cond:
-        passed += 1
-        print('ok  ', name)
-    else:
-        fails.append(name)
-        print('FAIL', name, detail)
 
 
 # every request the page makes through fetch: the core's writes and its reads of the model
@@ -201,5 +190,4 @@ try:
 finally:
     b.close()
     d.stop()
-print(f'device_presets.py: {passed} passed, {len(fails)} failed')
-sys.exit(1 if fails else 0)
+done('device_presets.py', timed=False)

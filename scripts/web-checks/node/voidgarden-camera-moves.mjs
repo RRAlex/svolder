@@ -117,16 +117,16 @@ await ok('without_a_live_vj_or_below_full_there_is_no_whip_no_race_and_the_seede
     drive(seed, 120, { vj: null, each: (i, rig) => none(rig) });
     drive(seed, 120, { vj: liveV(), motionLevel: 'calm', each: (i, rig) => none(rig) });
     drive(seed, 120, { vj: liveV({ level: 0 }), motionLevel: 'still', each: (i, rig) => none(rig) });
-    // a neutral V (vj:off) flies the path of no V at all, and reduced motion with Motion kept at Full (V.level 0) the same with no cut
+    // a neutral V (vj:off) flies the path of no V at all, and V.level 0 the same with no cut
     for (const vj of [createV(), liveV({ level: 0 })]) {
       for (const force of [null, { shot: 'race' }]) {
         const a = [];
         const b = [];
-        // (an intro: a build's seeded dolly zoom is the music's own move, which reduced motion does not show)
+        // (an intro: a build's seeded dolly zoom is the music's own move, which level 0 does not show)
         const director = { section: 'intro', sections: 1 };
         drive(seed, 120, { vj: null, force, director, each: (i, rig) => a.push(rig.cam.z, rig.cam.fov, rig.cam.roll) });
         drive(seed, 120, { vj, force, director, each: (i, rig) => { b.push(rig.cam.z, rig.cam.fov, rig.cam.roll); none(rig); } });
-        // (a neutral V is the path of no V; reduced motion also has no phrase snap, which no V has)
+        // (a neutral V is the path of no V; level 0 also has no phrase snap, which no V has)
         if (vj.level === 1) assert.deepEqual(b, a, `seed ${seed}: the camera equals the one with no V`);
       }
     }
@@ -867,7 +867,7 @@ await ok('a_world_takes_3_to_4_shots_through_the_real_conductor_on_the_fixture_s
   // flies each; a world is the stretch between two world changes (the switch of a journey or a warp), its shots the shots begun in it
   const rows = { '12-15': [], '16-19': [], '20-24': [] };
   const bucket = (bars) => (bars < 16 ? '12-15' : bars < 20 ? '16-19' : '20-24');
-  const level = levelOf('full', false);
+  const level = levelOf('full');
   for (const kind of ['edm', 'flat', 'dense']) {
     for (let seed = 1; seed <= 30; seed++) {
       const song = songOf(kind, { seed, bars: 220, bpm: 90 + Math.round(((seed - 1) * 85) / 29) });
@@ -1008,7 +1008,7 @@ await ok('the_land_has_no_hole_at_the_top_camera_speed_on_the_weakest_step', asy
   }
 });
 
-// ---------------------------------------------------------------- the music's own say (heard, reduced motion, the floor, the calm passages)
+// ---------------------------------------------------------------- the music's own say (heard, level 0, the floor, the calm passages)
 
 /** A beat clock for a scenario: `step({ beats, peak, kick, mute, pause, loud, sec })` is one 1/30 s step with a beat event when its time
  * comes (the beat numbers count up from 0; `beats: false` stops them and the clock restarts at the next step that has them), a `section`
@@ -1155,7 +1155,7 @@ await ok('events_that_stop_after_a_big_hit_that_found_the_gate_open_lapse_its_cu
 
 await ok('reduced_motion_has_no_punch_dolly_or_cut_at_a_kept_full_or_a_kept_calm', async () => {
   const { createV } = await load('vj/state.js');
-  const reduced = () => Object.assign(createV(), { level: 0 });
+  const level0 = () => Object.assign(createV(), { level: 0 });
   const lensOf = (level, vj, secs) => {
     const rig = createRig({ seed: 2, force: { shot: 'skim', part: 'build' } });
     for (let i = 0; i < 30 * secs; i++) {
@@ -1170,13 +1170,13 @@ await ok('reduced_motion_has_no_punch_dolly_or_cut_at_a_kept_full_or_a_kept_calm
     const cuts = [];
     for (let seed = 1; seed <= 8; seed++) {
       const rig = music(seed, {
-        bpm: 175, bars: 32, motionLevel: level, vj: reduced(), section: (i) => (Math.floor(i / 300) % 2 ? 'drop' : 'build'), loud: 0.9,
+        bpm: 175, bars: 32, motionLevel: level, vj: level0(), section: (i) => (Math.floor(i / 300) % 2 ? 'drop' : 'build'), loud: 0.9,
         each: (i, r) => { whip = Math.max(whip, Math.abs(r.u.whip)); },
       });
       cuts.push(rig.cuts().length);
     }
-    assert.deepEqual(cuts.filter((c) => c > 0), [], `${level} reduced: no cut`);
-    assert.equal(whip, 0, `${level} reduced: no whip`);
+    assert.deepEqual(cuts.filter((c) => c > 0), [], `${level}, level 0: no cut`);
+    assert.equal(whip, 0, `${level}, level 0: no whip`);
     // the punch: the same steady run with and without a kick
     const kicked = (kick) => {
       const rig = createRig({ seed: 2, force: { shot: 'plain' } });
@@ -1184,7 +1184,7 @@ await ok('reduced_motion_has_no_punch_dolly_or_cut_at_a_kept_full_or_a_kept_calm
       let before = 0;
       for (let i = 0; i < 60; i++) {
         rig.step(DT, {
-          motion: level, aspect: 1.6, features: { loud: 0.7 }, director: { section: 'build', sections: 1 }, vj: reduced(),
+          motion: level, aspect: 1.6, features: { loud: 0.7 }, director: { section: 'build', sections: 1 }, vj: level0(),
           events: i === 40 && kick ? [{ type: 'kick', amp: 1 }] : [],
         });
         if (i === 39) before = rig.cam.fov;
@@ -1192,9 +1192,9 @@ await ok('reduced_motion_has_no_punch_dolly_or_cut_at_a_kept_full_or_a_kept_calm
       }
       return rise;
     };
-    assert.ok(kicked(true) < 0.05, `${level} reduced: no punch (${kicked(true)})`);
+    assert.ok(kicked(true) < 0.05, `${level}, level 0: no punch (${kicked(true)})`);
     // the dolly: a build's share of it after 12 s
-    assert.equal(lensOf(level, reduced(), 12), 0, `${level} reduced: a build has no dolly zoom`);
+    assert.equal(lensOf(level, level0(), 12), 0, `${level}, level 0: a build has no dolly zoom`);
   }
   // the control: the same music at a kept Full does the three
   const full = music(3, { bpm: 175, bars: 32, section: (i) => (Math.floor(i / 300) % 2 ? 'drop' : 'build'), loud: 0.9 });

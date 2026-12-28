@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 the svolder authors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::Rect;
@@ -10,7 +10,7 @@ use svolder_ipc::TuiConfig;
 use svolder_profiles::tone::preset::SWITCHED_TO_EQ;
 
 use crate::backend::DeviceRow;
-use crate::tui::app::{ANSWER_LIFETIME, App, Intent, Screen, ToneRow};
+use crate::tui::app::{App, Intent, STEP_LIFETIME, Screen, ToneRow};
 use crate::tui::screens::tone;
 use crate::tui::test_support::{answer, eq, hear_one as hear, profile};
 
@@ -442,11 +442,11 @@ fn a_drag_the_device_has_not_answered_holds_all_but_the_first_write() {
     assert_eq!(switches, vec![2], "{sent:?}");
 }
 
-/// A held step goes out once the device has answered the write before it — the latest step
-/// held, in place of every one before it — or once the wait for that answer has run out; a
-/// parameter still waiting keeps its step held, and nothing goes out twice.
+/// A held step goes out once the device has answered the write before it, the latest step held in
+/// place of every one before it, or [`STEP_LIFETIME`] after that write; until then it is held, and
+/// nothing goes out twice.
 #[test]
-fn a_held_step_goes_out_once_the_device_answers_or_the_wait_runs_out() {
+fn a_held_step_goes_out_once_the_device_answers() {
     let mut app = tone_app(2);
     let (x, y) = point(&app, 2);
     start(&mut app, 2, Gesture::Width, (x, y));
@@ -463,7 +463,10 @@ fn a_held_step_goes_out_once_the_device_answers_or_the_wait_runs_out() {
     assert!(confirmed(&mut app).is_empty(), "sent twice");
 
     assert!(to(&mut app, curve(), (x + 5, y)).is_empty());
-    app.tick(Instant::now() + ANSWER_LIFETIME);
+    let sent = app.now;
+    app.tick(sent + STEP_LIFETIME - Duration::from_millis(1));
+    assert!(confirmed(&mut app).is_empty(), "sent before the answer");
+    app.tick(sent + STEP_LIFETIME);
     assert_eq!(confirmed(&mut app), vec![write(3, EqParam::Q, 59)]);
 }
 

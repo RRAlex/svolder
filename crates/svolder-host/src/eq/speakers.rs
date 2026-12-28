@@ -30,6 +30,7 @@ use std::f64::consts::PI;
 use serde::{Deserialize, Serialize};
 
 use super::crossfeed::CURVE_POINTS;
+pub use super::crossfeed::OffReason;
 
 /// Whether a set is the speakers in a measured room or in the free field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -281,35 +282,6 @@ impl CurveCache {
     /// How many curves were worked out (not served from the cache).
     pub fn computed(&self) -> usize {
         self.computed
-    }
-}
-
-/// Why the virtual speakers turned themselves off. The view keeps the reason (and its note)
-/// until the next change or turn-on clears it, as crossfeed's does.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OffReason {
-    /// The output the computer plays into changed.
-    OutputChanged,
-    /// The owner (daemon or TUI) started and found them on.
-    Restart,
-    /// The filter chain restarted.
-    ChainRestarted,
-    /// The owner stopped.
-    Stopped,
-    /// The chosen set's WAV is missing or damaged.
-    SetMissing,
-}
-
-impl OffReason {
-    /// The word the view carries.
-    pub fn word(self) -> &'static str {
-        match self {
-            OffReason::OutputChanged => "output-changed",
-            OffReason::Restart => "restart",
-            OffReason::ChainRestarted => "chain-restarted",
-            OffReason::Stopped => "stopped",
-            OffReason::SetMissing => "set-missing",
-        }
     }
 }
 

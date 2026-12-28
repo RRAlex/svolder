@@ -6,29 +6,24 @@
 //! daemon's words.
 //!
 //! A scene never holds a volume, a gain select, a mute or a power switch, so no tool here can
-//! write one. A recall asks only where a change of sound can surprise:
-//!
-//! - the daemon's own question, that the scene would play one preset on a device and on the
-//!   computer at once, which it answers before changing anything;
-//! - a built-in band of a device (a Loki Max's) that the scene raises more than [`MAX_RISE_DB`]
-//!   above its lowest level of the last minute, judged by the same rule `set_control` and
-//!   `load_preset` use, before any request goes out;
-//! - the computer's tube stage, when the scene leaves it on with settings whose low-level rise
-//!   is over the step and more than what plays now, measured as `set_host_tube` does.
-//!
-//! A recall that asks nothing of these kinds goes straight through. `save_scene` over a name that
-//! is taken needs `replace: true`, which asks once; `delete_scene` asks once; `rename_scene`
-//! never asks.
+//! write one. A recall asks only where a change of sound can surprise: when the daemon asks, since
+//! the scene would play one preset on a device and on the computer at once; when a built-in band of
+//! a device (a Loki Max's) rises more than [`MAX_RISE_DB`] above its lowest level of the last
+//! minute, as `load_preset` judges it; and when the computer's tube stage makes quiet passages
+//! louder, as `set_host_tube` judges it. `save_scene` over a name that is taken needs
+//! `replace: true`, which asks once, and `delete_scene` asks once.
 
 use std::sync::Arc;
 
-use rmcp::model::{CallToolRequestParams, Tool, ToolAnnotations};
+use rmcp::model::CallToolRequestParams;
 use serde_json::{Value, json};
 use svolder_ipc::{PartOutcome, Reason, Request, Response, SceneOp};
 use svolder_profiles::safety;
 use svolder_profiles::tone::preset::same_name;
 
-use super::host::{Cause, Played, Stage, measure_rise, rise_question};
+use super::host::Stage;
+use super::rise::{Cause, Played, measure_rise, rise_question};
+use super::schema::{Parts, confirm_arg};
 use super::{
     Args, Ask, Caller, Done, Guard, MAX_RISE_DB, OVERTAKEN, Stop, Tools, answer_error, answered,
     permission,
@@ -422,9 +417,9 @@ fn judged_state(bands: &[Band]) -> String {
 }
 
 /// The definition of a scene tool.
-pub(super) fn definition(name: &'static str, write: bool) -> Tool {
+pub(super) fn definition(name: &str) -> Parts {
     let scene = json!({ "type": "string", "description": "The scene's name from list_scenes" });
-    let (description, properties, required): (String, Value, &[&str]) = match name {
+    match name {
         "list_scenes" => (
             "List the scenes: each with its parts (`computer`, or a device's name, with `present` \
              true when the part can be recalled now), the one that is on (`on`, absent while none \
@@ -452,7 +447,7 @@ pub(super) fn definition(name: &'static str, write: bool) -> Tool {
             ),
             json!({
                 "name": scene,
-                "confirm": { "type": "boolean", "description": "Only after the user agreed to the band or tube question the call raised, and only for a client that cannot ask the user itself; ignored when it can" },
+                "confirm": confirm_arg("the band or tube question the call raised"),
                 "confirm_both_sides": { "type": "boolean", "description": "Only after the user agreed to the question that the scene would play one preset on a device and on the computer at once, and only for a client that cannot ask the user itself; ignored when it can; `confirm` does not answer it" }
             }),
             &["name"],
@@ -463,7 +458,7 @@ pub(super) fn definition(name: &'static str, write: bool) -> Tool {
             json!({
                 "name": { "type": "string", "description": "The name to save under, for example Late night" },
                 "replace": { "type": "boolean", "description": "true to save over a scene of that name; asks the user first" },
-                "confirm": { "type": "boolean", "description": "Only after the user agreed to replace the scene, and only for a client that cannot ask the user itself; ignored when it can" }
+                "confirm": confirm_arg("replace the scene")
             }),
             &["name"],
         ),
@@ -479,21 +474,9 @@ pub(super) fn definition(name: &'static str, write: bool) -> Tool {
             "Delete a scene; it asks the user first and cannot be undone.".to_string(),
             json!({
                 "name": scene,
-                "confirm": { "type": "boolean", "description": "Only after the user agreed to delete the scene, and only for a client that cannot ask the user itself; ignored when it can" }
+                "confirm": confirm_arg("delete the scene")
             }),
             &["name"],
         ),
-    };
-    let schema = json!({
-        "type": "object",
-        "properties": properties,
-        "required": required,
-        "additionalProperties": false
-    });
-    let Value::Object(schema) = schema else {
-        unreachable!("an object literal");
-    };
-    let mut tool = Tool::new(name, description, Arc::new(schema));
-    tool.annotations = Some(ToolAnnotations::new().read_only(!write));
-    tool
+    }
 }

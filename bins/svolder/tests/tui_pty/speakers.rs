@@ -6,37 +6,6 @@
 //! choice on the Tone pane and the tone screen, and the set list box.
 
 use crate::harness::*;
-use crate::tap::*;
-
-/// The sizes of the cases: the smallest terminal and a wide, tall one.
-const SIZES: [(u16, u16); 2] = [(80, 24), (120, 36)];
-
-/// A demo on the computer's side of the device screen, the Space row drawn.
-fn on_computer(cols: u16, rows: u16) -> Tui {
-    let tui = Tui::start(cols, rows, Responder::None);
-    tui.wait_ready();
-    tui.send_keys("C");
-    tui.wait_for_text("Space");
-    tui
-}
-
-fn has(tui: &Tui, needle: &str) -> bool {
-    tui.screen_text().contains(needle)
-}
-
-/// Press `e` and wait for the tone screen to be drawn whole: the screen is read in chunks, so the
-/// EQ panel's top border can show while the device screen's rows and its hint box still stand
-/// under it. The keys open in the EQ panel.
-fn open_tone_screen(tui: &Tui) {
-    tui.send_keys("e");
-    tui.wait_for("the tone screen, drawn whole", WAIT, |s| {
-        let text = s.contents();
-        text.contains("┏ EQ")
-            && text.contains("Esc strip")
-            && !text.contains("Level from")
-            && !text.contains("tui --join")
-    });
-}
 
 #[test]
 #[ignore = "runs the real binary in a pty: make tui-harness"]

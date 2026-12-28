@@ -285,31 +285,13 @@ mod tests {
     #[test]
     fn a_key_in_the_firmware_family_is_refused_before_anything_is_built() {
         let mut p = profile("gungnir2-v2");
-        p.controls.push(Control {
-            id: FunctionId::two(210, 5),
-            key: "not_a_real_control".to_string(),
-            label: "Should never exist".to_string(),
-            kind: ControlKind::Toggle,
-            value_type: ValueType::Bool,
-            values: Vec::new(),
-            range: None,
-            center: None,
-            unit: None,
-            convert: None,
-            channel: None,
-            floor: None,
-            tick: None,
-            log_scale: None,
-            advice: None,
-            only_while: None,
-            auto_off: false,
-            output_gain: false,
-            mutes_output: false,
-            powers_output: false,
-            asks_on_change: false,
-            key_reading: false,
-            reads: Vec::new(),
-        });
+        p.controls.push(Control::new(
+            FunctionId::two(210, 5),
+            "not_a_real_control",
+            "Should never exist",
+            ControlKind::Toggle,
+            ValueType::Bool,
+        ));
         let err = parse(&p, "not_a_real_control", "ON", None).unwrap_err();
         assert!(err.to_string().contains("firmware-update family"), "{err}");
     }
@@ -346,34 +328,22 @@ mod tests {
             identify: true,
             actions: Vec::new(),
             builtin_settings: None,
+            pace: svolder_profiles::Pace::default(),
         };
         p.controls.push(Control {
-            id: FunctionId::one(10),
-            key: "volume".to_string(),
-            label: "Volume".to_string(),
-            kind: ControlKind::Level,
-            value_type: ValueType::U8,
-            values: Vec::new(),
             range: Some((0, 127)),
-            center: None,
             unit: Some("dB".to_string()),
             convert: Some(Convert::Linear {
                 min: -80.0,
                 max: 0.0,
             }),
-            channel: None,
-            floor: None,
-            tick: None,
-            log_scale: None,
-            advice: None,
-            only_while: None,
-            auto_off: false,
-            output_gain: false,
-            mutes_output: false,
-            powers_output: false,
-            asks_on_change: false,
-            key_reading: false,
-            reads: Vec::new(),
+            ..Control::new(
+                FunctionId::one(10),
+                "volume",
+                "Volume",
+                ControlKind::Level,
+                ValueType::U8,
+            )
         });
         let parsed = parse(&p, "volume", "-5.0", Some(-10.0)).expect("clamped to -10 dB");
         assert!(parsed.clamped);

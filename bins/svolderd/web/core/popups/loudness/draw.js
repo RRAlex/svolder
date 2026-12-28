@@ -15,7 +15,10 @@
 // are frame.css's `fpl-*`, `fpx-*` and `fp-*`, which read the `--frame-*` tokens alone.
 
 import { attr, esc } from '../../html.js';
-import { dbText, fixedEven, gainText } from '../../words.js';
+import { dbText, gainText } from '../../words.js';
+import {
+  PLOT_H, PLOT_W, axisWords, gridHtml, headSwitch, linePath, num, stepButton, stepIn,
+} from '../sound/parts.js';
 
 /** The id of `part` of the Loudness tab. */
 export const lid = (part) => `popup-sound-ld-${part}`;
@@ -86,41 +89,19 @@ export function shownView(ld, asked = {}) {
 /** The range of `field` in the view, `{ min, max, step }`, or `null`. */
 export const rangeOf = (ld, field) => ld?.ranges?.[field] ?? null;
 
-/** The value a step of `dir` (-1 or 1) from the field's value in view asks for, held to the range
- * (the host rounds it to its step again); `null` when the field cannot move that way. */
-export function stepped(ld, field, dir) {
-  const range = rangeOf(ld, field);
-  if (!range || !(range.step > 0)) return null;
-  const now = ld[field];
-  if (!Number.isFinite(now)) return null;
-  const places = 6;
-  const raw = Math.round((now + dir * range.step) * 10 ** places) / 10 ** places;
-  const next = Math.min(Math.max(raw, range.min), range.max);
-  return next === now ? null : next;
-}
+/** The value a step of `dir` (-1 or 1) from the field's value in view asks for; `null` when the
+ * field cannot move that way. */
+export const stepped = (ld, field, dir) => stepIn(rangeOf(ld, field), ld?.[field], dir);
 
 /** Whether the host says loudness cannot follow the volume now. The controls stay live: a change
     is saved and takes effect when loudness can follow again. */
 export const blocked = (ld) => typeof ld?.unavailable === 'string' && ld.unavailable !== '';
 
-/** The header's switch: a button that is a switch, with the state in words beside it. */
-export function switchHtml(ld) {
-  if (!ld) return '';
-  const on = ld.on === true;
-  return `<button type="button" class="fpx-switch${on ? ' on' : ''}" role="switch"`
-    + `${attr('id', IDS.switch)}${attr('aria-checked', String(on))}`
-    + `${attr('aria-label', WORDS.switchLabel)}`
-    + ` data-act="on"><span class="fpx-switch-track" aria-hidden="true">`
-    + '<span class="fpx-switch-knob"></span></span>'
-    + `<span class="fpx-switch-words">${esc(on ? WORDS.on : WORDS.off)}</span></button>`;
-}
+/** The header's switch. */
+export const switchHtml = (ld) => headSwitch(ld, IDS.switch, WORDS);
 
-const W = 300;
-const H = 120;
 const DB_TOP = 3;
 const DB_BOTTOM = -24;
-const num = (value) => fixedEven(value, 1);
-const xAt = (hz, lo, hi) => (W * Math.log(hz / lo)) / Math.log(hi / lo);
 
 /** The EQ's response at `hz`, from its log-spaced samples between 20 Hz and 20 kHz
  * (`eq.response`, 181 of them), by a straight line between the two samples round it; `null`
@@ -147,9 +128,6 @@ export function combined(ld, eq) {
   return sums.every((one) => one !== null) ? sums : null;
 }
 
-/** An axis end in words: `20 Hz`, `20 kHz`. */
-const axisWords = (hz) => (hz >= 1000 ? `${Number((hz / 1000).toFixed(1))} kHz` : `${hz} Hz`);
-
 /** The picture: the stage's curve of the view as it comes (filled under, a dashed line at 0 dB),
  * and the faint line of the stage and the EQ together while the EQ plays. Nothing without a curve.
  * The axes are fixed (20 Hz to 20 kHz, +3 to -24 dB) and widen only for a combined line that
@@ -163,19 +141,16 @@ export function pictureHtml(ld, eq) {
   const both = combined(ld, eq);
   const top = Math.max(DB_TOP, both ? Math.ceil(Math.max(...both) + 0.5) : DB_TOP);
   const bottom = Math.min(DB_BOTTOM, both ? Math.floor(Math.min(...both) - 0.5) : DB_BOTTOM);
-  const yAt = (value) => ((top - Math.min(Math.max(value, bottom), top)) / (top - bottom)) * H;
-  const line = (values) => hz.map((f, i) => `${i === 0 ? 'M' : 'L'}${num(xAt(f, lo, hi))} ${num(yAt(values[i]))}`)
-    .join('');
-  const marks = [100, 1000, 10000].filter((f) => f > lo && f < hi)
-    .map((f) => `<path class="fpx-grid" d="M${num(xAt(f, lo, hi))} 0V${H}"/>`).join('')
-    + [-6, -12, -18].map((v) => `<path class="fpx-grid" d="M0 ${num(yAt(v))}H${W}"/>`).join('');
+  const yAt = (value) => ((top - Math.min(Math.max(value, bottom), top)) / (top - bottom)) * PLOT_H;
+  const line = (values) => linePath(hz, (i) => yAt(values[i]));
+  const marks = gridHtml(lo, hi, [-6, -12, -18].map(yAt));
   const zero = num(yAt(0));
   const keys = `<li class="fpe-key"><span class="fpe-swatch fpl-stage-key"></span>${esc(WORDS.legendStage)}</li>`
     + (both ? `<li class="fpe-key"><span class="fpe-swatch compare"></span>${esc(WORDS.legendWith)}</li>` : '');
   return `<figure class="fpl-picture"><div class="fp-graph fpl-curve" role="img"${attr('aria-label', WORDS.pictureLabel)}>`
-    + `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true">${marks}`
-    + `<path class="fpl-zero" d="M0 ${zero}L${W} ${zero}"/>`
-    + `<path class="fpl-fill" d="${line(db)}L${W} ${zero}L0 ${zero}Z"/>`
+    + `<svg viewBox="0 0 ${PLOT_W} ${PLOT_H}" preserveAspectRatio="none" aria-hidden="true">${marks}`
+    + `<path class="fpl-zero" d="M0 ${zero}L${PLOT_W} ${zero}"/>`
+    + `<path class="fpl-fill" d="${line(db)}L${PLOT_W} ${zero}L0 ${zero}Z"/>`
     + (both ? `<path class="fpl-with" d="${line(both)}"/>` : '')
     + `<path class="fpl-line" d="${line(db)}"/></svg></div>`
     + `<div class="fpx-axis" aria-hidden="true"><span>${esc(axisWords(lo))}</span><span>1 kHz</span>`
@@ -209,13 +184,10 @@ function readoutHtml(ld) {
 /** The two controls: Strength (a slider) and Reference (steppers and "Use current volume"). */
 export function controlsHtml(ld) {
   const range = rangeOf(ld, 'strength_pct');
-  const refRange = rangeOf(ld, 'reference_pct');
-  const step = (dir, glyph, words) => {
-    const off = refRange === null || stepped(ld, 'reference_pct', dir) === null;
-    return `<button type="button" class="fi-btn fpx-step"${attr('id', stepId('reference_pct', dir))}`
-      + `${attr('data-field', 'reference_pct')}${attr('data-dir', String(dir))}`
-      + `${attr('aria-label', words)}${off ? ' aria-disabled="true"' : ''}>${glyph}</button>`;
-  };
+  const step = (dir, words) => stepButton({
+    id: stepId('reference_pct', dir), field: 'reference_pct', dir, label: words,
+    dim: stepped(ld, 'reference_pct', dir) === null,
+  });
   const strength = `${Math.round(ld.strength_pct)} %`;
   const slider = range
     ? `<input type="range"${attr('id', IDS.strength)} min="${range.min}" max="${range.max}"`
@@ -227,9 +199,9 @@ export function controlsHtml(ld) {
   return `<div class="fpl-row"><label class="fpx-label" for="${IDS.strength}">${esc(WORDS.strength)}</label>`
     + `${slider}<span class="fpl-val" id="${IDS.strengthValue}">${esc(strength)}</span></div>`
     + `<div class="fpl-row ref"><span class="fpx-label" id="${IDS.reference}-label">${esc(WORDS.reference)}</span>`
-    + `<span class="fpl-ref"><span class="fpl-steps">${step(-1, '−', WORDS.less)}`
+    + `<span class="fpl-ref"><span class="fpl-steps">${step(-1, WORDS.less)}`
     + `<span class="fpl-val" id="${IDS.reference}"${attr('aria-labelledby', `${IDS.reference}-label`)}>`
-    + `${esc(`${Math.round(ld.reference_pct)} %`)}</span>${step(1, '+', WORDS.more)}</span>`
+    + `${esc(`${Math.round(ld.reference_pct)} %`)}</span>${step(1, WORDS.more)}</span>`
     + `<button type="button" class="fi-btn" id="${IDS.now}" data-act="now"${unread ? ' aria-disabled="true"' : ''}>`
     + `${esc(WORDS.now(ld.volume_pct))}</button></span></div>`;
 }

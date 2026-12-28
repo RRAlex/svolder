@@ -326,7 +326,7 @@ filters and stated preamp; a band preset's bands as peaking filters with a pream
 curve's peak rounded up to 0.1 dB. A band preset the DAC keeps flat or in loudness mode has no curve
 to play and is refused with the reason. `safe_preamp` is applied to every correction whatever it
 states: the lower of the stated preamp and minus the peak, so the computer EQ never goes above
-unity, and `lowered_note` says so when it lowered it.
+unity, and `lowered_note` says so when it lowered it (both in `eq/headroom.rs`).
 
 **Apply is transactional.** `Host::apply` checks the correction, the paths and the sink, tries every
 directory it will delete from or write to, and writes the config and the unit or entry beside their
@@ -391,10 +391,10 @@ developer's own session is never run; the traits and the environment variables a
   `crates/svolder-host/src/route/tests.rs` and `crates/svolder-host/tests/` (`sink.rs`,
   `players.rs`, `capture.rs`, `route.rs`), which run against fake `wpctl`, `pw-dump` and
   `pw-record` scripts and a private session bus.
-- The computer EQ: the manager in `crates/svolder-host/src/eq/` (`manage.rs`, `process.rs`, tests
-  in `manage/tests.rs`), the verbs in `bins/svolder/src/commands/host_eq.rs`.
-- The daemon's host service: `bins/svolderd/src/host.rs`; tests in
-  `bins/svolderd/src/host/tests.rs`, `bins/svolderd/src/handler/host_tests.rs` and
+- The computer EQ: `crates/svolder-host/src/eq/` (the manager `manage.rs`, `conf.rs`, `headroom.rs`,
+  `status.rs`, `process.rs`; tests in `manage/tests.rs`), the verbs in `bins/svolder/src/commands/host_eq.rs`.
+- The daemon's host service: `bins/svolderd/src/host.rs`, `host/follow.rs` and `host/fake.rs`; tests
+  in `bins/svolderd/src/host/tests.rs`, `bins/svolderd/src/handler/host_tests.rs` and
   `bins/svolderd/tests/host.rs`.
 - The TUI's use: `bins/svolder/src/tui/host.rs`, and the host EQ on the tone screen in
   `bins/svolder/src/tui/boxes/presets/computer.rs`.

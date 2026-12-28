@@ -874,7 +874,7 @@ async fn a_scene_does_not_ask_for_a_tube_it_leaves_calm_off_alone_or_already_as_
 
 #[tokio::test]
 async fn a_scene_whose_tube_cannot_be_measured_asks() {
-    use crate::mcp::tools::host::{Cause, Played, rise_question};
+    use crate::mcp::tools::rise::{Cause, Played, rise_question};
     let mut settings = TubeSettings::default();
     corner(&mut settings);
     let before = TubeView::default();
@@ -1029,7 +1029,7 @@ async fn measuring() -> Measuring {
     let (hold, held) = std::sync::mpsc::channel::<()>();
     let begun = Arc::new(tokio::sync::Notify::new());
     let begins = Arc::clone(&begun);
-    tokio::spawn(super::super::host::measured(move || {
+    tokio::spawn(super::super::rise::measured(move || {
         begins.notify_one();
         let _ = held.recv();
     }));

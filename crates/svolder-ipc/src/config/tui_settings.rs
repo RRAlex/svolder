@@ -12,9 +12,10 @@
 //!
 //! # Adding a plain `[tui]` key
 //!
-//! 1. `config.rs`: the field of [`TuiConfig`] and its default.
-//! 2. `config/parse.rs`: the field of the raw table and its default and conversion lines, which
-//!    use field-init shorthand, so the compiler rejects a key that is routed nowhere.
+//! 1. `config/tui_config.rs`: the field of [`TuiConfig`] and its default; for a key that takes one
+//!    word of a list, its enum and the `words!` table of it.
+//! 2. `config/parse/tui_table.rs`: the field of the raw table, its default line and its line in
+//!    `tui`, which use field-init shorthand, so the compiler rejects a key that is routed nowhere.
 //! 3. This file: a `pub static` entry and its place in [`TUI_SETTINGS`], where the template shows
 //!    it.
 //! 4. `settings.rs` in the TUI: the row's place in `CATEGORIES`.
@@ -171,13 +172,22 @@ macro_rules! switch {
     };
 }
 
-/// The colour depths, in the order the Settings box steps through them.
-const DEPTHS: [ColorDepth; 4] = [
-    ColorDepth::Auto,
-    ColorDepth::Ansi16,
-    ColorDepth::Ansi256,
-    ColorDepth::TrueColor,
-];
+/// A word's accessors: reads and writes the field named `$field`, which holds a `$kind`.
+macro_rules! word {
+    ($field:ident, $kind:ident) => {
+        TuiSettingKind::Word {
+            get: |tui| tui.$field.name(),
+            set: |tui, word| match $kind::named(word) {
+                Some(value) => {
+                    tui.$field = value;
+                    true
+                }
+                None => false,
+            },
+            words: || $kind::ALL.map($kind::name).to_vec(),
+        }
+    };
+}
 
 /// `palette`: which colour preset the screens draw from.
 pub static PALETTE: TuiSetting = TuiSetting {
@@ -225,17 +235,7 @@ pub static COLORS: TuiSetting = TuiSetting {
          256 or true colour. The animation layer needs true colour."
     ),
     template: text!("The colour depth to render at: auto, 16, 256 or true."),
-    kind: TuiSettingKind::Word {
-        get: |tui| tui.colors.name(),
-        set: |tui, word| match DEPTHS.into_iter().find(|depth| depth.name() == word) {
-            Some(depth) => {
-                tui.colors = depth;
-                true
-            }
-            None => false,
-        },
-        words: || DEPTHS.map(ColorDepth::name).to_vec(),
-    },
+    kind: word!(colors, ColorDepth),
 };
 
 /// `monochrome`: whether every role drops its colour.
@@ -339,17 +339,7 @@ pub static INTRO_EFFECT: TuiSetting = TuiSetting {
          Below truecolor, or with Effects off, the mark is drawn static whatever this says."
     ),
     template: text!("Which effect builds the wordmark intro: random, fade or particles."),
-    kind: TuiSettingKind::Word {
-        get: |tui| tui.intro_effect.name(),
-        set: |tui, word| match IntroEffect::named(word) {
-            Some(effect) => {
-                tui.intro_effect = effect;
-                true
-            }
-            None => false,
-        },
-        words: || IntroEffect::ALL.map(IntroEffect::name).to_vec(),
-    },
+    kind: word!(intro_effect, IntroEffect),
 };
 
 /// `transition`: how one screen gives way to the next.
@@ -361,17 +351,7 @@ pub static TRANSITION: TuiSetting = TuiSetting {
          none belongs to the animation layer, so Effects off plays none of them."
     ),
     template: text!("How one screen gives way to the next: none, trace, noise or melt."),
-    kind: TuiSettingKind::Word {
-        get: |tui| tui.transition.name(),
-        set: |tui, word| match Transition::named(word) {
-            Some(transition) => {
-                tui.transition = transition;
-                true
-            }
-            None => false,
-        },
-        words: || Transition::ALL.map(Transition::name).to_vec(),
-    },
+    kind: word!(transition, Transition),
 };
 
 /// `title_meter`: whether the terminal's title carries the meters as bars.
@@ -437,17 +417,7 @@ pub static VISUALIZER_MODE: TuiSetting = TuiSetting {
     template: text!(
         "Which mode the Visualizer tab opens on: studio, scope, bars, waterfall, meters or auto."
     ),
-    kind: TuiSettingKind::Word {
-        get: |tui| tui.visualizer_mode.name(),
-        set: |tui, word| match VisualizerMode::named(word) {
-            Some(value) => {
-                tui.visualizer_mode = value;
-                true
-            }
-            None => false,
-        },
-        words: || VisualizerMode::ALL.map(VisualizerMode::name).to_vec(),
-    },
+    kind: word!(visualizer_mode, VisualizerMode),
 };
 
 /// `meter_glow`: how the Visualizer tab's VU meters glow.
@@ -458,17 +428,7 @@ pub static METER_GLOW: TuiSetting = TuiSetting {
         "How the Visualizer tab's VU meters glow: subtle, filament or backlight. The g key on the Meters mode changes it and writes it here."
     ),
     template: text!("How the Visualizer tab's VU meters glow: subtle, filament or backlight."),
-    kind: TuiSettingKind::Word {
-        get: |tui| tui.meter_glow.name(),
-        set: |tui, word| match MeterGlow::named(word) {
-            Some(value) => {
-                tui.meter_glow = value;
-                true
-            }
-            None => false,
-        },
-        words: || MeterGlow::ALL.map(MeterGlow::name).to_vec(),
-    },
+    kind: word!(meter_glow, MeterGlow),
 };
 
 /// `visualizer_pictures`: whether the Visualizer tab draws kitty pictures where the terminal takes them.
@@ -481,21 +441,7 @@ pub static VISUALIZER_PICTURES: TuiSetting = TuiSetting {
     template: text!(
         "Whether the Visualizer tab draws kitty pictures where the terminal takes them: auto or off."
     ),
-    kind: TuiSettingKind::Word {
-        get: |tui| tui.visualizer_pictures.name(),
-        set: |tui, word| match VisualizerPictures::named(word) {
-            Some(value) => {
-                tui.visualizer_pictures = value;
-                true
-            }
-            None => false,
-        },
-        words: || {
-            VisualizerPictures::ALL
-                .map(VisualizerPictures::name)
-                .to_vec()
-        },
-    },
+    kind: word!(visualizer_pictures, VisualizerPictures),
 };
 
 /// `cover_art`: whether the Now playing row shows the track's cover art.
@@ -512,17 +458,7 @@ pub static COVER_ART: TuiSetting = TuiSetting {
     template: text!(
         "Whether the Now playing row shows the track's cover art: auto (the best the terminal draws) or off."
     ),
-    kind: TuiSettingKind::Word {
-        get: |tui| tui.cover_art.name(),
-        set: |tui, word| match CoverArt::named(word) {
-            Some(art) => {
-                tui.cover_art = art;
-                true
-            }
-            None => false,
-        },
-        words: || CoverArt::ALL.map(CoverArt::name).to_vec(),
-    },
+    kind: word!(cover_art, CoverArt),
 };
 
 /// What `vu_reference` does, for its help and its template line.
@@ -572,20 +508,27 @@ pub static GRAPHS: TuiSetting = TuiSetting {
     kind: switch!(graphs),
 };
 
+/// What a span key does, for its help and its template line: `what` it is, then its spans as
+/// prose, `1h, 3h or 6h`.
+fn span_text(what: &str, spans: &[&str]) -> Cow<'static, str> {
+    let (last, rest) = spans.split_last().expect("a span key has spans");
+    Cow::Owned(format!("{what}: {} or {last}.", rest.join(", ")))
+}
+
 /// What `graph_span` does, for its help and its template line.
 fn graph_span_text() -> Cow<'static, str> {
-    Cow::Owned(format!(
-        "How much history the Telemetry and level graphs span: {}.",
-        GraphSpan::list()
-    ))
+    span_text(
+        "How much history the Telemetry and level graphs span",
+        &GraphSpan::ALL.map(GraphSpan::name),
+    )
 }
 
 /// What `link_span` does, for its help and its template line.
 fn link_span_text() -> Cow<'static, str> {
-    Cow::Owned(format!(
-        "How much history the connection strip spans: {}.",
-        LinkSpan::list()
-    ))
+    span_text(
+        "How much history the connection strip spans",
+        &LinkSpan::ALL.map(LinkSpan::name),
+    )
 }
 
 /// `graph_span`: how much history the Telemetry and level graphs span.
@@ -594,17 +537,7 @@ pub static GRAPH_SPAN: TuiSetting = TuiSetting {
     label: "Graph span",
     help: graph_span_text,
     template: graph_span_text,
-    kind: TuiSettingKind::Word {
-        get: |tui| tui.graph_span.name(),
-        set: |tui, word| match GraphSpan::named(word) {
-            Some(span) => {
-                tui.graph_span = span;
-                true
-            }
-            None => false,
-        },
-        words: || GraphSpan::ALL.map(GraphSpan::name).to_vec(),
-    },
+    kind: word!(graph_span, GraphSpan),
 };
 
 /// `link_span`: how much history the connection strip spans.
@@ -613,17 +546,7 @@ pub static LINK_SPAN: TuiSetting = TuiSetting {
     label: "Link span",
     help: link_span_text,
     template: link_span_text,
-    kind: TuiSettingKind::Word {
-        get: |tui| tui.link_span.name(),
-        set: |tui, word| match LinkSpan::named(word) {
-            Some(span) => {
-                tui.link_span = span;
-                true
-            }
-            None => false,
-        },
-        words: || LinkSpan::ALL.map(LinkSpan::name).to_vec(),
-    },
+    kind: word!(link_span, LinkSpan),
 };
 
 /// Every plain key of the `[tui]` table, in the order the template lists them and the writer

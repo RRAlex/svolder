@@ -2,14 +2,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
-use ratatui::Terminal;
-use ratatui::backend::TestBackend;
 
 use crate::tui::app::{App, Ld, Screen, ToneRow};
 use crate::tui::mouse::{Hit, HitMap, MouseAction, resolve};
-use crate::tui::render;
 use crate::tui::test_support::{
-    app_showing, computer_eq_with_crossfeed, computer_eq_with_loudness, frame, text,
+    Drawn, app_showing, computer_eq_with_crossfeed, computer_eq_with_loudness, drawn_in, frame,
+    text,
 };
 use crate::tui::theme::Theme;
 
@@ -192,14 +190,8 @@ fn click(at: (u16, u16), kind: MouseEventKind) -> MouseEvent {
 }
 
 fn drawn(app: &App, width: u16, height: u16) -> (HitMap, Vec<String>) {
-    let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("a terminal");
-    let mut hits = HitMap::default();
-    terminal
-        .draw(|f| {
-            render::draw(f, app, &Theme::new(false), &mut hits);
-        })
-        .expect("the frame draws");
-    (hits, text(terminal.backend().buffer()))
+    let Drawn { buffer, hits, .. } = drawn_in(app, (width, height), &Theme::new(false));
+    (hits, text(&buffer))
 }
 
 /// The cell of `needle` on the row that has `row_has`, as a column and a row.

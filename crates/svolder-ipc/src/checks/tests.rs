@@ -437,7 +437,9 @@ fn an_absent_or_unusable_adapter_warns_and_no_adapter_at_all_fails() {
     p.bluez.adapters[1].powered = false;
     let off = named(run(&p, sock(), false), ADAPTERS);
     assert!(matches!(off.state, State::Warn), "{off:?}");
-    assert_eq!(off.fix.unwrap().command, "bluetoothctl power on");
+    let fix = off.fix.unwrap();
+    assert_eq!(fix.command, "bluetoothctl power on");
+    assert!(!fix.applies_itself, "nothing switches a radio on unasked");
 
     let mut p = healthy();
     p.bluez.adapters.clear();
@@ -714,7 +716,9 @@ fn a_soft_blocked_adapter_names_rfkill_not_bluetoothctl() {
     let off = named(run(&p, sock(), false), ADAPTERS);
     assert!(matches!(off.state, State::Warn), "{off:?}");
     assert!(off.reason.contains("rfkill"), "{off:?}");
-    assert_eq!(off.fix.unwrap().command, "sudo rfkill unblock bluetooth");
+    let fix = off.fix.unwrap();
+    assert_eq!(fix.command, "sudo rfkill unblock bluetooth");
+    assert!(!fix.applies_itself, "nothing unblocks a radio unasked");
 
     // A named adapter that is off and blocked gets the same fix.
     let mut p = healthy();

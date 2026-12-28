@@ -905,6 +905,8 @@ fn the_reserved_keys_are_the_bridges_own() {
             "firmware",
             "dsp_firmware",
             "identify",
+            "volume_up",
+            "volume_down",
             "eq_mode",
             "eq_preset",
             "eq_loudness"
@@ -954,6 +956,69 @@ fn identify_defaults_to_true_and_inherits() {
     assert!(!reg.get("silent").unwrap().identify);
     assert!(reg.get("own").unwrap().identify);
     assert!(Registry::generic(2).identify);
+}
+
+/// The keys that say how a device takes a write are inherited, each on its own, and a file that names
+/// none of them describes a device that takes and reports everything at once.
+#[test]
+fn the_pace_of_a_device_is_read_and_inherited() {
+    let parent = "schema = 1\nname = \"parent\"\nwrite_settle_ms = 1000\nwalk_step_ms = 2000\n\
+                  echoes_unchanged = false\n";
+    let silent = "schema = 1\nname = \"silent\"\nextends = \"parent\"\n";
+    let own = "schema = 1\nname = \"own\"\nextends = \"parent\"\nwalk_step_ms = 0\n";
+    let plain = "schema = 1\nname = \"plain\"\n";
+    let reg = registry(&[
+        ("parent", parent),
+        ("silent", silent),
+        ("own", own),
+        ("plain", plain),
+    ]);
+    let pace = |name: &str| reg.get(name).unwrap().pace;
+    let slow = Pace {
+        write_settle_ms: 1000,
+        walk_step_ms: 2000,
+        echoes_unchanged: false,
+    };
+    assert_eq!((pace("parent"), pace("silent")), (slow, slow));
+    let there = Pace {
+        walk_step_ms: 0,
+        ..slow
+    };
+    assert_eq!(pace("own"), there);
+    assert_eq!(pace("plain"), Pace::default());
+    assert_eq!(Registry::generic(2).pace, Pace::default());
+}
+
+/// A time longer than svolder would wait, or below zero, is refused as the file is read, in words
+/// that name the profile, the key and the most it takes.
+#[test]
+fn a_pace_too_long_is_refused_in_words() {
+    for (key, most) in [("write_settle_ms", 1000), ("walk_step_ms", 2000)] {
+        for value in [most + 1, 70_000, -1] {
+            let text = format!("schema = 1\nname = \"slow\"\n{key} = {value}\n");
+            let refused = Registry::from_sources(vec![("slow".to_string(), text)]).unwrap_err();
+            let words =
+                format!("profile slow, {key} {value}: must be from 0 to {most} milliseconds");
+            assert_eq!(refused.to_string(), words);
+        }
+    }
+}
+
+/// The Kara alone is known to take its time: neither the Freya it extends nor any other device.
+#[test]
+fn only_the_kara_takes_its_time() {
+    let builtin = Registry::builtin().unwrap();
+    for name in builtin.names() {
+        let expected = match name == "kara" {
+            true => Pace {
+                write_settle_ms: 250,
+                walk_step_ms: 300,
+                echoes_unchanged: false,
+            },
+            false => Pace::default(),
+        };
+        assert_eq!(builtin.get(name).unwrap().pace, expected, "{name}");
+    }
 }
 
 /// The app offers no identify on a Mesh Card, so no built-in profile of it does; every other

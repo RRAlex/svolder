@@ -10,9 +10,8 @@ says so until the gate is run (over half an hour); this finds it in a second.
 run no test of their own, so the gate does not list them. Each carries its reason.
 
 It also reads the two `browser_checks=(...)` lists (quick and full): a word after a list's closing
-`)` is a command that bash runs with the array as its environment, which leaves the list empty (the
-0.43.0 gate passed on node harnesses alone that way), so it fails; so does a listed name with no
-`NAME.py`, and a Void Garden check script (`voidgarden_*.py`, bar `VG_HELPERS`) missing from a list.
+`)` is a command that bash runs with the array as its environment, which leaves the list empty, so it
+fails; so does a listed name with no `NAME.py`, and a Void Garden check script (`voidgarden_*.py`, bar `VG_HELPERS`) missing from a list.
 `--browser-list quick|full` prints how many names that list holds (exit 1 on any problem); run-all.sh
 compares it with the length bash built.
 
@@ -26,15 +25,18 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 HELPERS = {
+    'controls-rig': "the stand-in page and the shared cases of the themes' controls harnesses",
     'dom': 'the jsdom page the harnesses that need a DOM share',
     'html-same': 'the HTML comparison ember-parts.mjs holds the drawing to',
     'look-values': "the approved look's numbers, read by the smoke's harnesses",
     'nightdrive-rig': "the core's pieces over a fixture page, for Night drive's harnesses",
     'paper-rig': "the fixture page and the core's computer, for Paper's harnesses",
+    'popup-rig': "the core over a fixture page and the daemon's fetch, for the Sound popup's harnesses",
+    'tally': 'the case counter of the harnesses',
     'voidgarden-rig': "the recorded and hand-made frames, for Void Garden's feed harnesses",
 }
 # voidgarden_*.py files that are no check: the shared helpers and the stills/shots tools.
-VG_HELPERS = {'voidgarden_base', 'voidgarden_measure', 'voidgarden_shots', 'voidgarden_readme', 'voidgarden_land_stills'}
+VG_HELPERS = {'voidgarden_base', 'voidgarden_measure', 'voidgarden_shots', 'voidgarden_readme'}
 # The words of a `browser_checks=( ... )` list, and what follows its closing `)` on that line.
 BROWSER = re.compile(r'^\s*browser_checks=\((.*?)\)([^\n]*)', re.S | re.M)
 # The list is the words between `for name in` and `; do` of the loop that fills `node_entries`.
