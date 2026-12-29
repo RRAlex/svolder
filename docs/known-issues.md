@@ -90,8 +90,10 @@ that branch rather than listed here.
   level that had to wait for lost reports (`crates/svolder-ble/src/session/pace.rs`).
 - [limit, with hardware] **A Kara on its way up may go some steps past a lower level.** Where it did not
   hear that level, svolder writes it again once the volume is reported above it: one to three steps later,
-  up to six where the radio takes long there and back and reports are lost too, and then it goes back down
-  (`crates/svolder-ble/src/session/pace.rs`).
+  up to six where the radio takes long there and back and reports are lost too, and then it goes back down.
+  Where the knob was turned down below that level shortly before, and the report of that is lost, svolder
+  takes the level for reached and doesn't write it again: the volume goes on up to the louder level asked
+  for before it (`crates/svolder-ble/src/session/pace.rs`).
 - [limit, with hardware] **On a Kara slower or deafer than the one measured, a level can be missed.**
   svolder reckons with a Kara that ignores writes for up to 250 ms after a report, answers within 200 ms
   and takes up to about 0.7 s for a step. One that ignores them for longer may not hear a level or a mute
@@ -126,10 +128,20 @@ that branch rather than listed here.
   A louder level that waited is dropped, and answered "sent, not confirmed", where the volume is not found
   on its way to the lower one before it. With 9 seconds and more without a report, and the knob turned up in
   that time, the volume can stay louder: a level that waited for the one before it is given up after 10
-  seconds, and the knob's stays (`crates/svolder-ble/src/session/pace.rs`).
+  seconds, and the knob's stays (`crates/svolder-ble/src/session/pace.rs`). A touch or a drag down to a
+  level above the last one read does nothing in such a gap, and nobody is told: a Kara on its way up goes
+  on to the louder level asked for before. Touch it again once the volume moves on the page, or press stop
+  (`bins/svolderd/src/device.rs`, `heads_to`).
 - [limit, with hardware] **A press after a Kara's link was lost counts from the level it reads.** A change
   that was on its way as the link ended is not known on the new one, so `+` in the middle of it goes on
-  from where the volume is by then (`crates/svolder-ble/src/session/pace.rs`).
+  from where the volume is by then (`crates/svolder-ble/src/session/pace.rs`). A numbered gesture that
+  lowers only from the level that was asked for, a drag down to a step above the present volume or a stop,
+  changes nothing then, and the volume goes on up to the level asked for before. A raise that was in the
+  air is told as not arrived, and may arrive. A lowering by numbered gestures that was on its way is known
+  ([the design](design/volume-gestures.md)).
+- [limit, with hardware] **A drag up made after presses down as a Kara's link breaks can be lost without a
+  word.** The presses are carried out, and the volume stays where they leave it: drag again
+  (`bins/svolderd/src/writer/gestures.rs`, `gestured`).
 - [limit, with hardware] **A press after a turn of a Kara's knob that nobody heard counts from the old
   level.** Where the report of that turn is lost, svolder learns of it only with the next report of the
   volume. It asks for one about once a second while a change of its own is on its way, for 10 seconds, and
@@ -757,8 +769,9 @@ that branch rather than listed here.
   level after it could undo a knob turned once more meanwhile. Only a lowering (a drag or a slider
   down, a touch on the page's dial) that finds the knob below it behind another step of the volume
   writes the knob's level: a knob still turning down then can end where it stood at that write,
-  never above what the lowering asked for. The next press counts from what the device reports then
-  (`crates/svolder-ble/src/session.rs`, `last_look`).
+  never above what the lowering asked for. The next press counts from what the device reports then.
+  A louder level that waited behind such a step, asked for before the turn, is set after it all the
+  same: stop it or turn it down (`crates/svolder-ble/src/session.rs`, `last_look`).
 - [limit] **A level asked for right behind two quick ones can end at the lower of them.** One front
   end sends 30 and then 90, and another asks for a level between them before the 90 is read: the
   30, read as that level goes out, is taken for a knob turned down, and the volume ends there. Ask
@@ -768,9 +781,9 @@ that branch rather than listed here.
   refused, `no current value for volume`, until the device has reported its volume, which svolder
   asks for at once: as long as the device takes to answer. A volume asked for as a number, at or
   below the one svolder shows, waits for that report, two seconds at most, and is not written when
-  the device turns out to be lower already (`crates/svolder-ble/src/session.rs`, `unheard`). A
-  number above the one shown goes out at once, as a raise, and so does `svolder raw`. So does a
-  mute.
+  the device turns out to be lower already (`crates/svolder-ble/src/session.rs`, `unheard`). A `−`
+  behind such a number waits with it. A number above the one shown goes out at once, as a raise,
+  and so does `svolder raw`. So does a mute.
 - [limit] **A device that does not report its volume may be raised by a lowering.** Where it says
   nothing for two seconds after it was switched on or connected again, a lower volume that waited is
   written all the same, so that it is not lost: to the level asked for, three quarters of the range
@@ -786,23 +799,99 @@ that branch rather than listed here.
   still on its way to the device, the volume goes back to where it was before both, and the finger
   raises it again only once it was lifted or came down to it (`bins/svolderd/src/writer.rs`,
   `above_level`).
+- [limit] **A volume press in the same moment as a turn of the knob can end too quiet.** svolder learns of a
+  turn only with the device's answer to the write that is on its way, about a tenth of a second later, or
+  two seconds where that answer is lost, and shows the level from before the turn until then. Presses made
+  in between count from the knob. Only presses up that follow a press down above three quarters of the
+  range go one step at a time, and the turn ends them. The volume is then lower than asked, never higher:
+  press again (`bins/svolderd/src/writer/gestures.rs`, `counted`).
+- [limit] **A step from another program can end presses down that wait.** Where the device's answer is
+  awaited, the knob is turned down meanwhile, and `+` and `-` on a page and a step from the command line,
+  Home Assistant or an assistant come before that answer, only the other program's step is done, from where
+  the knob is: the volume ends as many steps louder as the page asked down. It is never above the knob's
+  level and that one step. Press again (`bins/svolderd/src/writer.rs`).
+- [limit] **A drag up can take the place of presses down that wait.** Where the device's answer is awaited,
+  the knob is turned meanwhile, and a finger pulls the volume up after presses of `-`, the turn ends the
+  drag, and the presses before it are not made again. Only presses after the drag count, from where the knob
+  is: the volume ends as many steps louder as those `-` asked down. It is never above the knob's level and
+  the later presses up. Press again (`bins/svolderd/src/writer/gestures.rs`, `raise_over`).
+- [limit] **A knob turned to the very level that svolder is writing is not seen as a turn.** While the
+  device's answer to a write is awaited, a report of that level is the answer, also where a hand has just
+  turned the knob there. It takes a report that the radio lost, and the knob on just that level within the two
+  seconds that svolder waits for it. A louder volume asked for before the turn is still set then, and the
+  volume can end well above the knob, as loud as was asked for. Turn the knob again
+  (`bins/svolderd/src/writer/handed.rs`, `heard`; `bins/svolderd/src/writer.rs`, `turned_meanwhile`).
+- [limit] **A knob turned further down at the very bottom is not seen as a turn.** The volume does not move
+  by that, and the device only says the same level once more, as devices do by themselves. A louder volume
+  asked for before the turn, and still waiting for the device's answer to an earlier change, is set then.
+  Turn the knob down again (`bins/svolderd/src/writer/handed.rs`, `heard`).
+- [limit] **A volume turned up by hand can fall back a few seconds later.** Where a lower volume was asked
+  for and the radio lost it, or the device's answer to it, svolder writes it again for about ten seconds,
+  until it is confirmed, also where the knob was turned up meanwhile. Presses of `-` made in that time
+  count from the lower volume too. Turn the knob up again (`bins/svolderd/src/writer/owed.rs`).
+- [limit] **A louder touch or slider may do nothing where the device's reports come late.** Right after a turn
+  of the knob, or right behind other changes, the late report of an earlier change by svolder can be taken
+  for one more turn, which ends the louder volume asked for in between. The page does not say so, it only
+  shows the volume as it is. Touch it again (`bins/svolderd/src/writer/handed.rs`, `heard`).
+- [limit] **A volume above three quarters asked for in the same moment as a turn of the knob stops at three
+  quarters.** svolder goes there first and climbs from there. The report of the turn comes just after that
+  first step and ends the climb, and the page does not say so. Ask for it again
+  (`bins/svolderd/src/writer.rs`, `hand_ends_climb`).
+- [limit] **A lower volume asked for in the very moment that a wait ends can be passed over.** The radio lost
+  the device's answer to a change, the knob was turned, and a volume above three quarters asked for after that
+  waits for the two seconds to be over. Where a lower one is asked for elsewhere within the same thousandth of
+  a second as they end, the volume can go to the louder one all the same, and nobody is told. Ask for the lower
+  one again (`bins/svolderd/src/writer.rs`, `work_out_again`).
+- [limit] **Presses of `+` can still go out after a stop or a lower volume.** Where they wait for the device's
+  answer to another change, such as a mute, they go out once it is there: about a tenth of a second later, or up
+  to two seconds where the radio lost it. The volume then goes back to where it was stopped or turned down to, as
+  soon as the device has answered the presses. Where a knob was turned lower meanwhile, it can end louder than
+  the knob left it, but no louder than where it was stopped or turned down to. A louder level can go out in the
+  same way where the stop comes within the 20 ms that svolder leaves between two changes. If it is too loud then,
+  turn the volume down once more
+  (`bins/svolderd/src/writer.rs`, `send`; `bins/svolderd/src/writer/gestures.rs`, `note_most`).
+- [limit] **A volume set with the terminal's bar can be lost without a word.** svolder does not wait for the
+  device's report of it. Where the radio loses it, the volume stays where it was. Move the bar again
+  (`bins/svolderd/src/writer.rs`).
+- [limit] **The pages may show a volume that the device never took.** Where the device is off, or the radio
+  loses a change, the pages go on showing the level asked for, also after the one it came from was told
+  `sent, not confirmed`, until the device says something of its volume
+  (`bins/svolderd/src/writer/gestures.rs`).
+- [limit] **The terminal's bar may not end a raise above three quarters.** Where a louder level is still on
+  its way to the device, and the bar is moved to a level between the one it shows and that one, but above
+  three quarters of the range, the louder level is set all the same: svolder takes the bar for a step of the
+  terminal's own climb. Move the bar again (`bins/svolderd/src/writer.rs`, `turns_down`).
+- [limit] **The terminal's bar may leave the volume lower than where it is moved to.** Where the volume was
+  just turned down, by the knob or by a change that the device has not confirmed, and a louder volume is
+  asked for after that and still waits, the bar moved to a level between the two ends the louder one, and
+  the volume stays at the lower. Move the bar again (`bins/svolderd/src/writer.rs`, `turns_down`).
+- [limit] **A raise right behind a step on the terminal can be lost.** Above three quarters of the range,
+  where the terminal has just moved the volume by a step, up or down, and the device has not answered that
+  yet, about a tenth of a second, a louder volume asked for elsewhere may not be set. The volume is then
+  lower than asked, never higher. Ask again (`bins/svolderd/src/writer.rs`).
+- [limit] **A louder volume that waits is set also after the device was switched off and on by hand**,
+  within the two seconds that svolder waits for a lost answer (`bins/svolderd/src/writer.rs`).
+- [limit] **A lower volume that waits is lost when svolderd is stopped**, and the page is not told
+  (`bins/svolderd/src/writer/owed.rs`).
 - [limit] **A mute can wait two seconds for an answer that was lost.** svolder sends a device its next
   write once the one before it is answered, or after two seconds. A mute, a power-off or a lower
   volume asked for meanwhile goes out only then, on every device but the Kara, which is not waited
-  for (`bins/svolderd/src/device/commands.rs`, `send`).
+  for. A louder volume asked for before the mute goes out before it, and is heard until the mute has gone
+  out too, two seconds more where its own answer is lost
+  (`bins/svolderd/src/device/commands.rs`, `send`).
 - [limit] **A lower volume asked for right after a power-off can be lost.** The power-off goes first,
   also while it still waits for such an answer, and a device in standby may not take the volume. It
   then comes back at the level from before, and whoever asked is told that nothing has confirmed the
   lower one (`bins/svolderd/src/writer/slots.rs`, `ahead`).
-- [limit] **A step up can go out before the lower volume asked for ahead of it.** With a device
-  switched on, turned down and stepped up within about a fifth of a second, the step counts from the
-  level it came back with and is written first: up to a fifth of a second too loud, then the lower
-  volume follows. Switched off again in that time, the device keeps the louder level
-  (`bins/svolderd/src/writer.rs`).
 - [limit] **Volume down, mute and unmute within the wait can leave the device muted.** Asked for one
   right after the other just after the device is switched on, the unmute can be dropped, because the
   late report of the mute is taken for somebody muting at the device: unmute again
   (`bins/svolderd/src/writer.rs`, `note_silence`).
+- [limit] **Switching a Freya 2 on right after a lower volume can do nothing.** The device was
+  switched off by hand meanwhile, and answers no write of the volume then. The power-on waits behind the
+  lower volume, a stop's as well, and svolder's next try of that takes its place: the device stays off, and
+  whoever lowered the volume is told that nothing has confirmed it. Switch it on again, and lower the
+  volume then: it is still the louder one (`bins/svolderd/src/writer.rs`, `drop_held`).
 - [limit] **A volume raised, lowered and switched off within the wait stays at the raised level.**
   With all three asked for just after the device is switched on, it goes off before the lower volume
   is written, and comes back on at the louder one (`bins/svolderd/src/writer.rs`, `level_awaited`).
@@ -1038,9 +1127,6 @@ that branch rather than listed here.
 
 ### Web UI
 
-- [bug] **A slow connection can lose a volume press on the web page.** On a slow or broken
-  connection the page can lose a press, or end louder than the last press asked, when answers come
-  seconds late, as before 0.49.0 (`bins/svolderd/web/core/volume-ask.js`).
 - [bug] **Some controls are faint or small.** Hairline edges of buttons and fields, in the pages and
   the popups alike, fall under 3:1 in all four themes (329 pairs held in the contrast baseline,
   Chromium), and 239 targets on the theme pages, none in a popup, are under 24 px or cut by an
@@ -1073,9 +1159,12 @@ that branch rather than listed here.
   since the cookie belongs to the address. With `[web] hosts` set and no `[web] url`, the first LAN
   address is not among the names the server answers to, so the phone is refused (403): set `[web]
   url` (`bins/svolder/src/commands/web.rs`).
-- [limit] **More than five tabs of one daemon queue their streams.** Browsers open at most six
-  HTTP/1.1 connections to one host, and each tab holds one for its event stream
-  (`bins/svolderd/src/web/events.rs`).
+- [limit] **Several windows of one daemon side by side can use up a browser's connections.** Browsers
+  open at most six HTTP/1.1 connections to one address, and svolderd speaks HTTP/1.1 on https as
+  well. A page on show holds one for its event stream, one more while it draws the music and, in Void
+  Garden with the computer's levels, a third: with three such windows a fourth waits until one is
+  closed or hidden, and so does a press in any of them. A hidden tab lets its streams go after 2
+  seconds (`bins/svolderd/src/web/events.rs`, `bins/svolderd/web/core/core.js`).
 - [limit] **Guests' streams count against the server's connections.** With `guest = "read"`,
   anyone who reaches the page may hold an event stream open, and 64 of them fill the listener's
   connections until they close; keep guest read to a network you trust

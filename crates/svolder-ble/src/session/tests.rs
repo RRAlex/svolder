@@ -1941,12 +1941,12 @@ async fn fake_session(profile: &str) -> (Session, Arc<FakeTransport>) {
 async fn step(
     s: &mut Session,
     message: &mut Message,
-    basis: Basis,
+    look: impl Into<Look>,
     no_wait: bool,
 ) -> Result<(), BleError> {
     match no_wait {
-        true => s.set_step_no_wait(message, basis).await,
-        false => s.set_step(message, basis).await.map(|_| ()),
+        true => s.set_step_no_wait(message, look).await,
+        false => s.set_step(message, look).await.map(|_| ()),
     }
 }
 
@@ -2019,6 +2019,128 @@ async fn a_step_up_is_not_written_over_a_lower_level_already_reported() {
                     assert_eq!((next.id, &next.value), (report.id, &report.value), "{case}");
                 }
             }
+        }
+    }
+}
+
+/// A step that names the report it was worked out from is written as it is for as long as the device
+/// says nothing more, though an earlier raise was not confirmed. Once it has said anything, the very
+/// level it reads as well, a level is written only where it is no higher, and one that counts from there
+/// not at all: nothing goes out then, and the reports are still handed out.
+#[tokio::test(start_paused = true)]
+async fn a_step_from_an_older_report_is_a_level_that_cannot_raise_or_is_not_written() {
+    let id = FunctionId::one(10);
+    let said = |raw: u8| Message::status(id, Value::U8(raw));
+    for no_wait in [false, true] {
+        for (says, to, counts, written) in [
+            (None, 91, false, true),
+            (None, 91, true, true),
+            (None, 89, false, true),
+            (Some(20), 91, false, false),
+            (Some(20), 89, false, false),
+            (Some(20), 21, false, false),
+            (Some(20), 20, false, true),
+            (Some(20), 7, false, true),
+            (Some(20), 7, true, false),
+            (Some(13), 91, true, false),
+            (Some(100), 91, false, true),
+            (Some(100), 91, true, false),
+        ] {
+            let case = format!("{says:?} {to} {counts}, no wait {no_wait}");
+            let (mut s, fake) = fake_session("gungnir2-v2").await;
+            s.set(volume(13)).await.unwrap();
+            let word = s.word(id);
+            let look = |word| Look {
+                word,
+                counts,
+                ..Look::default()
+            };
+            fake.lose_answers(true);
+            let raised = s.set_step(&mut volume(90), look(word)).await;
+            assert!(matches!(raised, Err(BleError::Timeout(_))), "{raised:?}");
+            fake.lose_answers(false);
+            says.iter().for_each(|raw| fake.push(&[said(*raw)]));
+            let before = fake.written().len();
+            let outcome = step(&mut s, &mut volume(to), look(word), no_wait).await;
+            assert_eq!(
+                fake.written().len() - before,
+                usize::from(written),
+                "{case}"
+            );
+            if written {
+                outcome.expect(&case);
+                assert_eq!(volume_of(&fake, id), Some(i64::from(to)), "{case}");
+                continue;
+            }
+            assert!(
+                matches!(outcome, Err(BleError::Outdated)),
+                "{case}: {outcome:?}"
+            );
+            let next = tokio::time::timeout(Duration::ZERO, s.recv()).await;
+            assert_eq!(next.expect(&case).map(|m| m.value), says.map(Value::U8));
+            // Worked out from that report it goes out.
+            assert_ne!(s.word(id), word, "{case}");
+            let now = look(s.word(id));
+            step(&mut s, &mut volume(to), now, no_wait)
+                .await
+                .expect(&case);
+            assert_eq!(volume_of(&fake, id), Some(i64::from(to)), "{case}");
+        }
+    }
+}
+
+/// No report is the same as one of another session, another link or before the device was switched off:
+/// a step that names one of those is not written while the device has yet to say where the level stands,
+/// each in its own words, nor is a raise after that.
+#[tokio::test(start_paused = true)]
+async fn a_report_from_another_link_is_never_the_last_one() {
+    let (id, power) = (FunctionId::two(6, 1), FunctionId::one(10));
+    let volume = |raw| Message::command(id, Value::U8(raw));
+    let (mut other, _fake) = fake_session("freya2").await;
+    other.set(volume(30)).await.unwrap();
+    for (basis, refused) in [
+        (Some(Basis::Press { from: 30, by: 1 }), BleError::Unread),
+        (Some(Basis::Lowering), BleError::Unheard),
+        (None, BleError::Outdated),
+    ] {
+        for (away, no_wait) in [(true, false), (true, true), (false, false), (false, true)] {
+            let (mut s, fake) = fake_session("freya2").await;
+            s.set(volume(30)).await.unwrap();
+            let word = s.word(id);
+            assert!(word.is_some() && word != other.word(id));
+            match away {
+                true => s.state.set_stale(true),
+                false => {
+                    let turned = |on| Message::status(power, Value::Bool(on));
+                    fake.push(&[turned(false), turned(true)]);
+                    let _ = tokio::time::timeout(Duration::ZERO, s.recv()).await;
+                }
+            }
+            assert_eq!(s.word(id), None);
+            let counts = false;
+            let look = Look {
+                basis,
+                word,
+                counts,
+            };
+            let written = fake.written().len();
+            let outcome = step(&mut s, &mut volume(31), look, no_wait).await;
+            let case = format!("{basis:?}, away {away}, no wait {no_wait}: {outcome:?}");
+            // One that came back on may have answered the refresh before the write's turn.
+            let refused = match away {
+                true => vec![refused.to_string()],
+                false => vec![refused.to_string(), BleError::Outdated.to_string()],
+            };
+            let said = outcome.expect_err(&case).to_string();
+            assert!(refused.contains(&said), "{case}");
+            assert_eq!(fake.written().len(), written, "{case}");
+            fake.push(&[Message::status(id, Value::U8(30))]);
+            read_for(&mut s, Duration::from_millis(1)).await;
+            let after = step(&mut s, &mut volume(31), look, no_wait).await;
+            assert!(
+                matches!(after, Err(BleError::Outdated)),
+                "{case}, then {after:?}"
+            );
         }
     }
 }

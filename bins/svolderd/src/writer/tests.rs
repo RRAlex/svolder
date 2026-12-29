@@ -19,7 +19,11 @@ use svolder_ipc::{CODE_LINK, CODE_TIMEOUT, CODE_USAGE};
 /// without waiting `Ack` before its echo, as the real actor does.
 struct Stand {
     log: Arc<std::sync::Mutex<Vec<String>>>,
+    /// What the last step it took was worked out from.
+    look: Arc<std::sync::Mutex<Option<Look>>>,
     gate: Arc<tokio::sync::Semaphore>,
+    /// Lets each answer to a set out once the device's report of it can be read.
+    answers: Arc<tokio::sync::Semaphore>,
     feed: watch::Sender<Feed>,
     /// A raw volume step the stand-in applies, and answers, in place of the next volume set it
     /// takes: a knob turned while the write waited for its echo, which the session takes for it.
@@ -77,13 +81,16 @@ fn stand(profile: &str, readings: &[(&str, i64)], acking: bool) -> (Writer, Stan
         unit: "0102030405060708".into(),
         profile: Some(Arc::clone(&profile)),
         connected: true,
+        words: start.iter().map(|m| (m.id, Word::now())).collect(),
         readings: start,
         ..Feed::default()
     });
     let (commands, mut inbox) = mpsc::channel::<(Command, oneshot::Sender<Response>)>(8);
     let stand = Stand {
         log: Arc::default(),
+        look: Arc::default(),
         gate: Arc::new(tokio::sync::Semaphore::new(1000)),
+        answers: Arc::new(tokio::sync::Semaphore::new(1000)),
         feed,
         knob: Arc::default(),
         late: Arc::default(),
@@ -103,11 +110,17 @@ fn stand(profile: &str, readings: &[(&str, i64)], acking: bool) -> (Writer, Stan
         Arc::clone(&stand.times_out),
         Arc::clone(&stand.refuses),
     );
+    let look = Arc::clone(&stand.look);
+    let answers = Arc::clone(&stand.answers);
     tokio::spawn(async move {
         while let Some((command, reply)) = inbox.recv().await {
+            if let Some(from) = command.look() {
+                *look.lock().expect("the look") = Some(from);
+            }
             let command = command.into_set();
             gate.acquire().await.expect("the gate is open").forget();
             log.lock().expect("the log").push(shown(&command));
+            let stood = publish.borrow().readings.clone();
             let turned = before.lock().expect("the early knob").take();
             if let Some(raw) = turned {
                 let m =
@@ -181,10 +194,19 @@ fn stand(profile: &str, readings: &[(&str, i64)], acking: bool) -> (Writer, Stan
             }
             publish_all(&publish, unshown.lock().expect("the unshown").drain(..));
             publish.send_modify(|feed| {
+                // What it read as the write went out, and what it reported before the echo.
+                let read = stood.iter().chain(&feed.readings);
+                let mut others: Vec<_> = read
+                    .filter(|m| m.id == status.id && m.value != status.value)
+                    .filter_map(|m| m.value.as_i64())
+                    .collect();
+                others.dedup();
+                feed.overtaken.insert(status.id, others);
                 heard(feed, status.id);
                 feed.readings.retain(|m| m.id != status.id);
                 feed.readings.push(status.clone());
             });
+            answers.acquire().await.expect("answers go out").forget();
             let reading = svolder_profiles::describe(&profile, &status);
             let _ = reply.send(Response::Value(ValueObject::from_reading(
                 &reading, &status,
@@ -207,6 +229,7 @@ fn stand(profile: &str, readings: &[(&str, i64)], acking: bool) -> (Writer, Stan
 fn relink(stand: &Stand) {
     stand.feed.send_modify(|feed| {
         feed.kept = feed.readings.iter().map(|m| m.id).collect();
+        feed.words.clear();
     });
 }
 
@@ -216,7 +239,13 @@ fn heard(feed: &mut Feed, id: FunctionId) {
     static CLOCK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let now = CLOCK.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     feed.heard_at.insert(id, now);
+    feed.words.insert(id, Word::now());
     feed.kept.remove(&id);
+    let volume = feed
+        .profile
+        .as_ref()
+        .and_then(|on| on.control_by_key("volume"));
+    feed.unheard &= volume.is_none_or(|on| on.id != id);
 }
 
 /// `statuses` shown by the stand-in's feed, in order.
@@ -370,8 +399,11 @@ fn report_bands(stand: &Stand, bands: [i64; 6]) {
 mod climb;
 mod echo;
 mod from;
+mod gesture_cases;
+mod gestures;
 mod glide;
 mod kept;
+mod locks;
 mod lost;
 mod memory;
 mod modes;

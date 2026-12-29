@@ -316,13 +316,13 @@ def the_chrome_fades_to_nothing_and_a_tap_only_wakes(d, phone):
         if phone:
             gone_chip = b.page("+getComputedStyle(document.getElementById('vg-fchip')).opacity")
             check('  the features chip goes with them', gone_chip == 0, gone_chip)
-            before = len(vb.posts(b, '/volume'))
+            before = len(vb.volume_hand(b))
             x, y = common.center(b, '#vg-vup')
             touch_at(b, x, y)
             check('  a tap on the faded chrome brings it back and steps nothing',
-                  b.page(faded)[0] > 0.5 and len(vb.posts(b, '/volume')) == before, [b.page(faded), vb.posts(b)])
+                  b.page(faded)[0] > 0.5 and len(vb.volume_hand(b)) == before, [b.page(faded), vb.posts(b)])
             touch_at(b, x, y)
-            check('  the next tap steps', poll(lambda: len(vb.posts(b, '/volume')) == before + 1, 3.0), vb.posts(b))
+            check('  the next tap steps', poll(lambda: len(vb.volume_hand(b)) == before + 1, 3.0), vb.posts(b))
             # the first tap on the bare scene wakes the chrome and does nothing else: no flood, no swing, no click
             time.sleep(idle + 1.5)
             poked = b.page(faded)

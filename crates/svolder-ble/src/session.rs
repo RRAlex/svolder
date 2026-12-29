@@ -25,7 +25,7 @@ use crate::advert::Advertisement;
 use crate::episode::listen_afresh;
 use crate::error::BleError;
 use crate::power::{PowerRule, PowerWatch};
-use crate::state::DeviceState;
+use crate::state::{DeviceState, Word};
 use crate::transport::{Link, Notifications, Transport};
 
 mod burst;
@@ -180,6 +180,28 @@ pub enum Basis {
     /// One of those two that has waited [`LEVEL_WAIT`] for the device to say where the level
     /// stands.
     Waited,
+}
+
+/// By what [`Session::set_step`] looks at a step once more as it goes out.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Look {
+    /// How the step was worked out; `None` for a level that is written as it was asked for.
+    pub basis: Option<Basis>,
+    /// The report of the level it was worked out from, by a caller that works it out again where the
+    /// device has said more since ([`BleError::Outdated`]).
+    pub word: Option<Word>,
+    /// Whether it counts from where the level is by then, wherever that is: presses, and the first step
+    /// of a climb.
+    pub counts: bool,
+}
+
+impl From<Basis> for Look {
+    fn from(basis: Basis) -> Look {
+        Look {
+            basis: Some(basis),
+            ..Look::default()
+        }
+    }
 }
 
 /// The steps written to a level without waiting for their echoes.
@@ -844,7 +866,7 @@ impl Session {
     /// may still have sent the frame, and an action's guard is armed before that write, so it
     /// stays armed and a repeated command restarts it.
     pub async fn set(&mut self, mut message: Message) -> Result<Message, BleError> {
-        self.set_checked(&mut message, None).await
+        self.set_checked(&mut message, Look::default()).await
     }
 
     /// [`Session::set`] for a step of a level worked out as `basis` says: once every wait before the
@@ -862,6 +884,10 @@ impl Session {
     ///   is written then, behind it, and `message` holds it.
     ///
     /// - A level asked for as it is ([`Basis::Asked`]) is written.
+    /// - A step that names the report it was worked out from ([`Look::word`]) is not counted again
+    ///   here. It is written as it is while that is the last one. Where the device has reported the
+    ///   level since, a level that cannot raise it is written, and any other, and one that counts from
+    ///   where the level is ([`Look::counts`]), is [`BleError::Outdated`].
     ///
     /// A step that is not written is [`BleError::Overtaken`]; the reports stay queued for
     /// [`Session::recv`]. While the device has not said where the level stands, on this link or
@@ -873,19 +899,20 @@ impl Session {
     pub async fn set_step(
         &mut self,
         message: &mut Message,
-        basis: Basis,
+        look: impl Into<Look>,
     ) -> Result<Message, BleError> {
-        self.set_checked(message, Some(basis)).await
+        self.set_checked(message, look.into()).await
     }
 
     /// [`Session::set_no_wait`] for a step of a level, by the rule of [`Session::set_step`].
     pub async fn set_step_no_wait(
         &mut self,
         message: &mut Message,
-        basis: Basis,
+        look: impl Into<Look>,
     ) -> Result<(), BleError> {
+        let look = look.into();
         if self.takes_time(message) {
-            return self.put(message, Some(basis)).await;
+            return self.put(message, look).await;
         }
         self.overtaken.clear();
         if self.state.passphrase_rejected() {
@@ -893,7 +920,7 @@ impl Session {
         }
         encode_command(message, self.passphrase)?;
         self.wait_spacing().await;
-        self.last_look(self.read_as(message.id), message, basis)?;
+        self.last_look(self.read_as(message.id), message, look)?;
         let frame = encode_command(message, self.passphrase)?;
         self.write(&frame).await?;
         self.note_on_way(message);
@@ -906,7 +933,7 @@ impl Session {
         &mut self,
         target: FunctionId,
         message: &mut Message,
-        basis: Basis,
+        look: Look,
     ) -> Result<(), BleError> {
         if self.link.is_none() {
             // The write that follows says so.
@@ -922,16 +949,27 @@ impl Session {
         let known = !self.unheard_since_on(target);
         let newest = read.last().filter(|_| known).and_then(raw);
         let (Some(step), Some(newest)) = (raw(message), newest) else {
-            match basis {
-                Basis::Climb { .. } => self.overtaken = read,
-                Basis::Press { .. } => return Err(BleError::Unread),
-                Basis::Lowering | Basis::Asked if self.unheard(target) => {
+            match look.basis {
+                None => return Err(BleError::Outdated),
+                Some(Basis::Climb { .. }) => self.overtaken = read,
+                Some(Basis::Press { .. }) => return Err(BleError::Unread),
+                Some(Basis::Lowering | Basis::Asked) if self.unheard(target) => {
                     return Err(BleError::Unheard);
                 }
-                Basis::Lowering | Basis::Waited => return self.lower_unread(target, message),
-                Basis::Asked => return Ok(()),
+                Some(Basis::Lowering | Basis::Waited) => return self.lower_unread(target, message),
+                Some(Basis::Asked) => return Ok(()),
             }
             return Err(BleError::Overtaken);
+        };
+        if let Some(word) = look.word {
+            let news = self.state.word(target) != Some(word);
+            return match news && (look.counts || step > newest) {
+                true => Err(BleError::Outdated),
+                false => Ok(()),
+            };
+        }
+        let Some(basis) = look.basis else {
+            return Ok(());
         };
         if let Some(on_way) = self.on_way.get_mut(&target) {
             on_way.forget_older(self.config.set_timeout);
@@ -1022,6 +1060,11 @@ impl Session {
         self.state.heard(id) && !self.unheard_since_on(id)
     }
 
+    /// The last report of the function `id`, where the device has [`said`](Session::said) that.
+    pub fn word(&self, id: FunctionId) -> Option<Word> {
+        self.state.word(id).filter(|_| self.said(id))
+    }
+
     /// Whether `id` is the volume and what it reads is from before the device last came back on, or
     /// from before this link: the device has not said since where it stands. A volume the device
     /// never reported at all reads nothing.
@@ -1065,16 +1108,16 @@ impl Session {
         }
     }
 
-    /// The whole of [`Session::set`], and with a `basis` of [`Session::set_step`].
+    /// The whole of [`Session::set`], and with a `look` of [`Session::set_step`].
     async fn set_checked(
         &mut self,
         message: &mut Message,
-        basis: Option<Basis>,
+        look: Look,
     ) -> Result<Message, BleError> {
         if self.takes_time(message) {
-            return self.put_and_wait(message, basis).await;
+            return self.put_and_wait(message, look).await;
         }
-        let confirmed = self.set_and_wait(message, basis).await;
+        let confirmed = self.set_and_wait(message, look).await;
         // A reply queued while the echo was awaited goes out now rather than at the next read,
         // and so does a refresh the echo's wait found owed. The outcome of `set` is the echo, or
         // why there is none: a write that fails has already torn the link down, and the next
@@ -1107,11 +1150,11 @@ impl Session {
         BleError::Unconfirmed { within, said }
     }
 
-    /// The write and the wait of [`Session::set`], and with a `basis` of [`Session::set_step`].
+    /// The write and the wait of [`Session::set`], and with a `look` of [`Session::set_step`].
     async fn set_and_wait(
         &mut self,
         message: &mut Message,
-        basis: Option<Basis>,
+        look: Look,
     ) -> Result<Message, BleError> {
         self.overtaken.clear();
         if self.state.passphrase_rejected() {
@@ -1123,7 +1166,7 @@ impl Session {
         }
         // One that has to wait for the level does not wait here, where every other command would
         // too.
-        let lowers = matches!(basis, Some(Basis::Lowering | Basis::Asked));
+        let lowers = matches!(look.basis, Some(Basis::Lowering | Basis::Asked));
         if lowers && self.link.is_some() && self.unheard(self.read_as(message.id)) {
             return Err(BleError::Unheard);
         }
@@ -1154,8 +1197,8 @@ impl Session {
             return Err(BleError::NotSent(self.config.set_timeout));
         }
         // The spacing is waited out, so the write follows this with nothing in between.
-        if let Some(basis) = basis {
-            self.last_look(target, message, basis)?;
+        if look != Look::default() {
+            self.last_look(target, message, look)?;
             frame = encode_command(message, self.passphrase)?;
         }
         let now = self.state.current(target);
@@ -1255,7 +1298,7 @@ impl Session {
     /// command, so that no report of it is taken for the device's answer to the recall.
     pub async fn set_no_wait(&mut self, mut message: Message) -> Result<(), BleError> {
         if self.takes_time(&message) {
-            return self.put(&mut message, None).await;
+            return self.put(&mut message, Look::default()).await;
         }
         if self.state.passphrase_rejected() {
             return Err(BleError::PassphraseRejected);

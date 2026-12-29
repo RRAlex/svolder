@@ -582,10 +582,9 @@ def settled(d, raw, secs=10.0):
     return poll(lambda: volume(d)['raw'] == raw, secs)
 
 
-def volume_posts(b):
-    """The volume writes this page has sent so far: the raw each carried."""
-    got = b.page('window.__posts')
-    return [json.loads(body)['raw'] for url, body in got if url.endswith('/volume') and body]
+def volume_hand(b):
+    """What the hand did to the volume on this page so far, each gesture once."""
+    return [does for (does,) in common.volume_gestures(b.page('window.__posts'))]
 
 
 def posts_to(b, tail):
@@ -789,7 +788,7 @@ def the_hold(b, d):
         b.page('window.__posts.length = 0')
 
     def count():
-        return len(volume_posts(b))
+        return len(volume_hand(b))
 
     def stops(how, name):
         start()
@@ -1055,8 +1054,8 @@ def the_cap():
         got = b.page(KNOB)
         b.page('window.__posts.length = 0')
         drag_xy(b, got['cx'], got['top'], got['left'] + got['width'] + 40, got['top'])
-        posts = volume_posts(b)
-        check('  no write goes above the cap', posts != [] and max(posts) <= cap, [cap, posts])
+        pulls = [does['raw'] for does in volume_hand(b) if does['do'] == 'pull']
+        check('  no pull goes above the cap', pulls != [] and max(pulls) <= cap, [cap, pulls])
         check('  the model settles at the cap', settled(capped, cap, 10.0), volume(capped)['raw'])
         # the page reads it a moment after the daemon does (well before an ask left alone lapses, 3 s)
         knob_at(b, cap, 1.5)

@@ -134,8 +134,9 @@ async fn a_step_the_device_was_not_written_leaves_the_one_before_it() {
 async fn a_raise_from_a_level_in_doubt_asks_the_device() {
     let (writer, stand) = lowered_unread(Origin::Mqtt, Duration::from_secs(6)).await;
     let from = |raw, from| writer.set_from(Origin::Socket, "volume".into(), raw, from, None);
-    from(61, 60).await.expect("an answer");
     assert_eq!(log(&stand), ["set volume 20", "ask again"]);
+    from(61, 60).await.expect("an answer");
+    assert_eq!(log(&stand), ["set volume 20", "ask again", "ask again"]);
     turn(&stand, 20);
     from(21, 20).await.expect("an answer");
     assert_eq!(volume_steps(&stand), [20, 21]);

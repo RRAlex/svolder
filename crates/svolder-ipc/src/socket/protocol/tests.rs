@@ -8,6 +8,7 @@ mod activity;
 mod autoeq;
 mod device_config;
 mod families;
+mod gestures;
 mod handshake;
 mod host_cover;
 mod https;

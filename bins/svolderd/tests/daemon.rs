@@ -506,14 +506,14 @@ async fn subscribe_yields_a_status_after_a_set() {
         let mut events = subscribed(&socket).await;
 
         set(&mut client, "mute", "on").await;
-        // The scenes' view follows the snapshot on every subscription; it is not what is looked
-        // for here.
+        // The scenes' view follows the snapshot on every subscription, and the volume's goal comes
+        // as the volume is first read; neither is what is looked for here.
         let ev = loop {
             let ev = tokio::time::timeout(STEP_BUDGET, events.next())
                 .await
                 .unwrap_or_else(|_| panic!("no event within {STEP_BUDGET:?}"))
                 .expect("stream open");
-            if !matches!(ev, Event::Scenes(_)) {
+            if !matches!(ev, Event::Scenes(_) | Event::VolumeGoal { .. }) {
                 break ev;
             }
         };

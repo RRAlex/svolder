@@ -21,7 +21,8 @@ export function signedOut() {
  * for every caller, never a rejection; a request ended through `io.signal` is that answer with
  * `aborted: true`; a body that is no JSON leaves the status alone, so a non-JSON 200 answers
  * `{ status: 200 }`, like an empty one. `io` may give the `fetch`, the `signedOut` and the abort
- * `signal` to use (the page's own fetch and sign-in by default).
+ * `signal` to use (the page's own fetch and sign-in by default), and `keepalive: true` for a request
+ * that goes on where the page is left.
  */
 async function call(path, init, io = {}) {
   const send = io.fetch ?? ((...args) => globalThis.fetch(...args));
@@ -29,7 +30,10 @@ async function call(path, init, io = {}) {
   let answer;
   try {
     answer = await send(path, {
-      ...init, credentials: 'same-origin', ...(io.signal ? { signal: io.signal } : {}),
+      ...init,
+      credentials: 'same-origin',
+      ...(io.signal ? { signal: io.signal } : {}),
+      ...(io.keepalive ? { keepalive: true } : {}),
     });
   } catch {
     return io.signal?.aborted ? { status: 0, error: NO_ANSWER, aborted: true }
@@ -68,14 +72,13 @@ export function refusal(answer) {
 /**
  * One write at a time, the newest waiting: `send(value)` runs `write(value)` unless one is in
  * flight, when it replaces the value waiting (the writer is newest-wins too). `write` answers
- * a refusal's words, or nothing; `refused` hears them, and drops what was waiting. `replace(waiting,
- * value)` says what waits then, for a value that carries something of the one it replaces.
+ * a refusal's words, or nothing; `refused` hears them, and drops what was waiting.
  */
-export function newest(write, refused, replace = (_waiting, value) => value) {
+export function newest(write, refused) {
   let waiting = null;
   let sending = false;
   return async (value) => {
-    waiting = waiting === null ? value : replace(waiting, value);
+    waiting = value;
     if (sending) return;
     sending = true;
     try {

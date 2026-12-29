@@ -50,9 +50,9 @@ pub use fake::{Advertised, FakeFleet, FakeTransport, drive_signal};
 pub use log::{LogLevel, set_logger};
 pub use session::{
     Basis, CLOSE_GRACE, CodeVerdict, FAREWELL_BOUND, Heading, Heard, IDENTIFY_GAP, Kept,
-    LEVEL_WAIT, Session, SessionConfig, UNNAMED_CAP,
+    LEVEL_WAIT, Look, Session, SessionConfig, UNNAMED_CAP,
 };
-pub use state::{Counters, DeviceState};
+pub use state::{Counters, DeviceState, Turn, Word};
 pub use svolder_fake::SIGNAL_PERIOD;
 pub use switch::SwitchableTransport;
 pub use tap::{FrameDirection, FrameTap, TappedFrame, TappedTransport};

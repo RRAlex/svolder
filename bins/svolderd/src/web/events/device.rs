@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use axum::response::sse::Event;
 use serde_json::{Value, json};
+use svolder_ipc::VolumeGoal;
 use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 
@@ -19,6 +20,7 @@ use super::{
     host_changed, send_json, sleep_until, unsent_strip,
 };
 use crate::fleet::{HostWatch, Watched};
+use crate::web::Viewer;
 use crate::web::api::{self, Loaded};
 use crate::web::model::{self, DeviceModel, Part};
 use crate::web::router::devices;
@@ -82,6 +84,8 @@ pub(super) struct Sent {
     /// card.
     playing: Option<String>,
     volume: Option<String>,
+    /// Where the volume is going.
+    goal: Option<String>,
     /// Each slider's reading, by key.
     levels: HashMap<String, String>,
     meters: Option<String>,
@@ -172,11 +176,24 @@ fn playing_out(device: &str, model: &DeviceModel, sent: &mut Sent) -> Option<Out
     ))
 }
 
-/// What the components read, where it is not what `sent` has: the volume, each slider's level
-/// and, with `meters`, the meters.
+/// The goal of the volume as `viewer` is told it: a guest nothing of the pages and programs that move
+/// it.
+fn goal_for(viewer: Viewer, goal: &VolumeGoal) -> Value {
+    let mut goal = serde_json::to_value(goal).unwrap_or(Value::Null);
+    if viewer == Viewer::Guest
+        && let Value::Object(goal) = &mut goal
+    {
+        goal.remove("hands");
+    }
+    goal
+}
+
+/// What the components of `viewer`'s page read, where it is not what `sent` has: the volume and where
+/// it is going, each slider's level and, with `meters`, the meters.
 pub(super) fn components_out(
     device: &str,
     model: &DeviceModel,
+    (goal, viewer): (&VolumeGoal, Viewer),
     meters: bool,
     sent: &mut Sent,
 ) -> Vec<Out> {
@@ -187,6 +204,11 @@ pub(super) fn components_out(
         if sent.volume.as_ref() != Some(&data) {
             sent.volume = Some(data.clone());
             out.push(("volume", data));
+        }
+        let data = tagged(device, goal_for(viewer, goal));
+        if sent.goal.as_ref() != Some(&data) {
+            sent.goal = Some(data.clone());
+            out.push(("goal", data));
         }
     }
     if let Value::Array(controls) = model::part_value(model, Part::Controls) {
@@ -273,6 +295,7 @@ impl Task {
         let out = components_out(
             &self.url,
             &read.model(),
+            (&read.loaded.goal, self.cx.viewer),
             self.cx.needs.meters,
             &mut self.sent,
         );
@@ -324,6 +347,7 @@ impl Task {
                 () = tx.closed() => return,
                 changed = self.watched.feed.changed() => if changed.is_err() { return },
                 changed = self.watched.climb.changed() => if changed.is_err() { return },
+                changed = self.watched.goal.changed() => if changed.is_err() { return },
                 changed = self.watched.recalled.changed() => if changed.is_err() { return },
                 () = host_changed(&mut self.host) => {},
                 () = sleep_until(wake) => {
@@ -428,6 +452,7 @@ impl Task {
         out.extend(components_out(
             &self.url,
             &model,
+            (&read.loaded.goal, cx.viewer),
             cx.needs.meters,
             &mut self.sent,
         ));

@@ -207,9 +207,9 @@ connect reads another code. A wrong code therefore never loops.
 
 ## The writer
 
-The writer (`bins/svolderd/src/writer.rs`, with its bookkeeping in `writer/slots.rs`) sits in front
-of the actor's command channel. The socket, MQTT, the web UI and MCP each submit as an `Origin`;
-reads, the passphrase change, reload and shutdown go straight to the actor.
+The writer (`bins/svolderd/src/writer.rs`, with its bookkeeping in `writer/slots.rs` and
+[the volume's goal](volume-gestures.md) in `writer/`) sits in front of the actor. The socket,
+MQTT, the web UI and MCP each submit as an `Origin`; reads and the rest go straight to it.
 
 - **One write in flight per function.** A write for a function waits behind the one in flight on
   that function. A `Mode::Latest` write (a slider, a climb step) replaces the one waiting, whose

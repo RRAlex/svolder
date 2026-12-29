@@ -11,19 +11,19 @@
 // The sections are put alone (`frame.put`) when the model changes, so a control keeps its element and
 // the focus; the whole page is drawn again only when the set of sections changes (a side flipped, a
 // mode that has a strength). While an ask stands in a section, or a point's field holds what was
-// typed, or a stepper is held, the model's changes wait: they are drawn once the hand is away. A
-// volume or a level stepped again before the model has answered the last step goes on from the step
-// asked, not from the stale reading: the volume by the core's asker (core/volume-ask.js), as the
-// themes do, a slider until a reading says otherwise, the stream changes or `ASK_MS` pass. A held
+// typed, or a stepper is held, the model's changes wait: they are drawn once the hand is away. The
+// volume's figure is the step the core draws (`core.volume.step`). A slider stepped again before the
+// model has answered the last step goes on from the step asked, not from the stale reading, until a
+// reading says otherwise, the stream changes or `ASK_MS` pass. A held
 // raise ends when the stream is not open. The wire attaches no key listener: the stack hands the
 // keys to `onKey`.
 
 import { askForm, askQuestion } from '../../inline-ask.js';
 import { keyClicks } from '../../repeat.js';
-import { ASK_MS, createVolumeAsker, noteReading } from '../../volume-ask.js';
+import { ASK_MS } from '../../volume-ask.js';
 import { SOUND } from '../listed.js';
 import {
-  IDS, WORDS, pageHtml, sayHtml, sectionsOf, sideHtml,
+  IDS, WORDS, pageHtml, sayHtml, sectionsOf, sideHtml, volumeWords,
 } from './draw.js';
 
 /** The popup's part for the router: `{ show(page), hide(), onKey(event) }`, over `core`, drawn into
@@ -48,12 +48,8 @@ export function wire({ core, frame }) {
   /** The step asked of a slider before the model has shown it: `{ raw, at, last }` by control,
    * `last` the reading last heard on the way to it. */
   const asked = new Map();
-  /** The volume's ask, the asker that holds it (one per opening) and the reading last noted. */
-  const volumeView = { asked: null };
   /** Which clicks of a stepper Enter kept down makes. */
   const clicks = keyClicks();
-  let asker = null;
-  let noted = null;
 
   /** Everything a draw needs, read from the model now. */
   function modelOf() {
@@ -71,7 +67,7 @@ export function wire({ core, frame }) {
       bypass: on ? core.computer.bypassOf(page) : null,
     } : null;
     return {
-      device, computer, side, inert: !core.actions.canWrite() || Boolean(device?.inert),
+      device, computer, side, step: core.volume.step(url), inert: !core.actions.canWrite() || Boolean(device?.inert),
       writer: core.actions.canWrite(),
     };
   }
@@ -96,7 +92,7 @@ export function wire({ core, frame }) {
     const model = modelOf();
     const volume = model.device?.volume;
     const figure = frame.el.querySelector('[data-shown="volume"]');
-    if (volume && figure) figure.textContent = volume.muted ? WORDS.muted : (volume.text ?? '');
+    if (volume && figure) figure.textContent = volumeWords(volume, model.step);
     const computer = model.computer?.volume;
     const level = frame.el.querySelector('[data-shown="c-volume"]');
     if (computer && level) {
@@ -162,14 +158,8 @@ export function wire({ core, frame }) {
 
   const sliderOf = (key) => (store.device(store.shown())?.controls ?? []).find((one) => one.key === key);
 
-  /** Something was read: the volume's asker hears a reading that differs, and a slider's ask ends
-   * when its reading arrives or is not one on the way to it. */
+  /** Something was read: a slider's ask ends when its reading arrives or is not one on the way to it. */
   function readings() {
-    const raw = store.device(store.shown())?.volume?.raw;
-    if (raw !== noted) {
-      noted = raw;
-      noteReading(volumeView, raw, store.device(store.shown())?.volume?.target);
-    }
     for (const [key, held] of asked) {
       const now = sliderOf(key)?.raw;
       if (now === held.last) continue;
@@ -188,7 +178,7 @@ export function wire({ core, frame }) {
 
   /** One step of the shown device's volume; `held` for one that a button or Enter kept down repeats. */
   function stepVolume(dir, held) {
-    asker.nudge(dir, store.shown(), held);
+    write(core.actions.pressVolume(dir, { device: store.shown(), held }));
   }
 
   /** One step of the slider `key` of the shown device. A raise goes on from the step asked, a
@@ -482,24 +472,12 @@ export function wire({ core, frame }) {
         holding = 0;
         stale = false;
         asked.clear();
-        volumeView.asked = null;
-        noted = store.device(store.shown())?.volume?.raw;
-        asker = createVolumeAsker({
-          view: volumeView,
-          signal: aborter.signal,
-          volume: () => store.device(store.shown())?.volume ?? null,
-          inert: () => !core.actions.canWrite() || Boolean(store.device(store.shown())?.inert),
-          refuse: refuseTap,
-          write: (step, device, from) => write(core.actions.setVolume(step, { device, from })),
-          now: () => Date.now(),
-          shown: () => store.shown(),
-        });
         offs = [
-          ...['model', 'device', 'part', 'volume', 'level'].map((name) => store.on(name, readings)),
+          ...['model', 'device', 'part', 'level'].map((name) => store.on(name, readings)),
           store.on('state', streamChanged),
           store.on('model', refresh), store.on('device', refresh), store.on('part', refresh),
           store.on('volume', refresh), store.on('host', refresh), store.on('state', refresh),
-          core.computer.on(refresh),
+          core.computer.on(refresh), core.volume.on(refresh),
         ];
       }
       draw();

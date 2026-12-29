@@ -54,7 +54,7 @@ function focusId(box) {
 
 /**
  * Keep the page in `root` up to date for `core`, until `signal` aborts. `view` is what the
- * sections draw by: `{ state, chosen, hops(), flow, motion(), asked, now }`. Returns `{ drawAll, draw,
+ * sections draw by: `{ state, chosen, hops(), flow, motion(), step(), now }`. Returns `{ drawAll, draw,
  * freeze, frozen, onSwitch, onReading, stop }`.
  */
 export function createLive({ core, root, signal, view }) {

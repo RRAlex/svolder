@@ -1,704 +1,500 @@
 /* SPDX-FileCopyrightText: 2026 the svolder authors */
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-// Node harness for the volume ask as each theme wires it: the theme's REAL volume wire (Paper's
-// volume-wire.js, Signal's volume-wire.js, Night drive's dash-wire.js, Ember's knob.js) over that
-// theme's real view shape, one ask (the Home key) and one nudge (an arrow key, the `−` button) each
-// reaching the core's `setVolume`. Paper's view has a getter-only `now`: the asker must not write
-// into a view. A drag of Paper's needle and Signal's knob goes through the core's real actions as
-// well, to what is posted. Each hand that can keep a `+` down says so to the asker: before a device that
-// walks its volume it stops 2 steps ahead, and a tap, the wheel and a `−` never do.
+// Node harness for the volume as each theme wires it: the theme's REAL wire (Paper's and Signal's
+// volume-wire.js, Night drive's and Void Garden's dash-wire.js, Ember's knob.js) over the core's real
+// store, hand and actions. Every way a hand has there (keys, buttons, the wheel, a dial, a finger on the
+// slider) is the gesture it should be in what is posted, whatever the volume reads, and the step the core
+// draws is the one on the screen. A `+` kept down stops 2 steps ahead of a device that walks its volume,
+// and a tap, the wheel and a `−` never do. Ember's knob on the computer's volume keeps its own way.
 // Run: node core-volume-wires.mjs
 import assert from 'node:assert/strict';
 import { page as domPage } from './dom.mjs';
-import { DAC, computerRig } from './nightdrive-rig.mjs';
+import { level, tick, volumePage, wordsOf } from './volume-rig.mjs';
+import * as freeze from '../../../bins/svolderd/web/core/freeze.js';
+import { volume as paperVolume } from '../../../bins/svolderd/web/themes/paper/draw/volume.js';
+import { volumeBox } from '../../../bins/svolderd/web/themes/signal/draw/volume.js';
 
-const dom = domPage('<div id="root"></div>');
+const dom = domPage('<div id="nightdrive"><span id="nd-switch"></span><div id="nd-dash"></div></div>'
+  + '<div id="voidgarden"><div id="vg-dash"></div><div id="vg-card" hidden></div></div><div id="p-volume"></div>'
+  + '<div id="sg-open"><div id="sg-volume"></div></div><div id="ember"></div>');
+const { document: doc, window: win } = dom;
+win.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
 Object.assign(globalThis, {
-  window: dom.window,
-  document: dom.document,
-  HTMLElement: dom.window.HTMLElement,
-  customElements: dom.window.customElements,
-  Node: dom.window.Node,
-  AbortController: dom.window.AbortController,
+  window: win,
+  document: doc,
+  HTMLElement: win.HTMLElement,
+  customElements: win.customElements,
+  Node: win.Node,
+  AbortController: win.AbortController,
+  CSS: { escape: (text) => String(text) },
+  requestAnimationFrame: () => 0,
+  cancelAnimationFrame() {},
 });
 const { wireVolume: wirePaper } = await import('../../../bins/svolderd/web/themes/paper/volume-wire.js');
 const { wireVolume: wireSignal } = await import('../../../bins/svolderd/web/themes/signal/volume-wire.js');
-const { wireDash } = await import('../../../bins/svolderd/web/themes/nightdrive/dash-wire.js');
+const { wireDash: wireNight } = await import('../../../bins/svolderd/web/themes/nightdrive/dash-wire.js');
+const { wireDash: wireVoid } = await import('../../../bins/svolderd/web/themes/voidgarden/dash-wire.js');
 const { ember } = await import('../../../bins/svolderd/web/themes/ember/bind.js');
 await import('../../../bins/svolderd/web/themes/ember/knob.js');
 const { PARTS } = await import('../../../bins/svolderd/web/themes/ember/draw/parts.js');
-const { ASK_MS } = await import('../../../bins/svolderd/web/core/volume-ask.js');
-const { createActions } = await import('../../../bins/svolderd/web/core/actions.js');
-const { createStore } = await import('../../../bins/svolderd/web/core/store.js');
-const { createHold } = await import('../../../bins/svolderd/web/core/volume-actions.js');
 
 let n = 0;
 const ok = async (name, fn) => { await fn(); n++; console.log('ok', name); };
-const tick = () => new Promise((resolve) => { setTimeout(resolve, 0); });
-const level = (raw, more = {}) => ({
-  raw, lo: 0, hi: 100, cap: null, target: null, muted: false, ...more,
-});
 
-/** A fake `listeners` box: the handlers the wire registered, called with an event whose target
- * answers `closest` with `el`. */
-function fakeBox(el) {
-  const listeners = {};
-  const box = {
-    addEventListener(type, fn) { (listeners[type] ??= []).push(fn); },
-    querySelector: () => null,
-    closest: () => null,
-    focus() {},
-  };
-  const fire = (type, init = {}) => {
-    for (const fn of listeners[type] ?? []) {
-      fn({
-        target: { closest: () => el, matches: () => true }, altKey: false, ctrlKey: false, metaKey: false,
-        preventDefault() {}, detail: 0, ...init,
-      });
-    }
-  };
-  return { box, fire };
-}
+const press = (by, shape = {}) => ({ do: 'press', by, ...shape });
+const act = { act: (_field, _value, call) => call(act.actions) };
 
-/** The core a Paper/Signal wire reads: a device at `vol`, and the writes that reached it. */
-function stubCore(vol) {
-  const sent = [];
-  const core = {
-    model: { part: () => vol, device: () => ({ inert: false }), shown: () => 'dac' },
-    computer: { side: () => 'device' },
-    actions: {
-      setVolume: (step, o) => {
-        sent.push(o.from === undefined ? [step, o.device] : [step, o.device, o.from]);
-        return Promise.resolve({ ok: true });
-      },
-      stopClimb() {},
-    },
-    repeat: () => ({ end() {} }),
-  };
-  const act = { act: (_name, _step, fn) => fn(core.actions) };
-  const live = { onReading() {}, onSwitch() {}, draw() {}, freeze() {} };
-  return { core, act, live, sent };
-}
+const mouse = (type, more = {}, extra = {}) => Object.assign(new win.MouseEvent(type, {
+  bubbles: true, cancelable: true, button: 0, buttons: 1, ...more,
+}), { isPrimary: true, pointerId: 1, pointerType: 'mouse', ...extra });
 
-await ok('paper_a_getter_only_now_view_takes_an_ask_and_a_nudge', async () => {
-  const { core, act, live, sent } = stubCore(level(50));
-  const { box, fire } = fakeBox({ dataset: {} });
-  // Paper's view (paper.js): `now` is a getter, nothing may write it
-  const view = { asked: null, get now() { return Date.now(); } };
-  const control = new AbortController();
-  wirePaper({
-    root: { querySelector: () => box }, core, live, act, view, signal: control.signal,
-  });
-  fire('keydown', { key: 'Home' });
-  await tick();
-  assert.deepEqual(sent, [[0, 'dac']], 'Home asks the lowest step');
-  fire('keydown', { key: 'ArrowUp' });
-  await tick();
-  assert.deepEqual(sent.at(-1), [1, 'dac', 0], 'an arrow nudges, from the step asked, and names it');
-  control.abort();
-});
-
-await ok('signal_one_ask_and_one_nudge_reach_the_core', async () => {
-  const { core, act, live, sent } = stubCore(level(50));
-  const { box, fire } = fakeBox({ dataset: {} });
-  const view = { asked: null, now: Date.now(), state: 'open' };
-  const control = new AbortController();
-  wireSignal({
-    root: { querySelector: () => box }, core, live, act, view, keep: { take() {}, drop() {} },
-    signal: control.signal,
-  });
-  fire('keydown', { key: 'Home' });
-  await tick();
-  assert.deepEqual(sent, [[0, 'dac']]);
-  fire('keydown', { key: 'ArrowUp' });
-  await tick();
-  assert.deepEqual(sent.at(-1), [1, 'dac', 0], 'a nudge names the step it was counted from');
-  control.abort();
-});
-
-/** The writes of a rig: `wait()` is the promise a write returns, `land(raw)` answers the newest: the
- * device is at `raw`. */
-function answers() {
-  const waiting = [];
-  return {
-    wait: () => new Promise((resolve) => { waiting.push(resolve); }),
-    land: async (raw) => { waiting.at(-1)({ ok: true, landed: { raw }, sent: raw }); await tick(); await tick(); },
-  };
-}
-
-/** Night drive's dash over the rig's real store, its volume at `raw` with `more`; `clock` is
- * performance.now. */
-function dashOn(raw, more = {}) {
-  const { window: w, document: d } = domPage(
-    '<div id="nightdrive"><span id="nd-switch"></span><div id="nd-dash"></div></div>',
-  );
-  Object.assign(globalThis, { document: d, window: w });
-  const volume = { ...level(raw, more), text: `${raw}`, unit: 'dB', mute: 'mute' };
-  const rig = computerRig({ device: { ...DAC, volume }, side: 'device' });
-  const sent = [];
-  const froms = [];
-  const { wait, land } = answers();
-  const control = new w.AbortController();
-  const view = { state: 'open', phone: () => false, asked: null };
-  const wired = wireDash({
-    root: d.getElementById('nightdrive').parentNode,
-    core: rig.core,
-    live: { freeze() {}, thaw() {}, draw() {} },
-    act: {
-      act: async (_name, step, run) => {
-        sent.push(step);
-        run({ setVolume: (_step, options) => { froms.push(options.from); } });
-        return wait();
-      },
-    },
-    view,
-    signal: control.signal,
-  });
-  wired.draw(rig.store.page());
-  const press = (act) => d.querySelector(`[data-act="${act}"]`).click();
-  return {
-    sent, froms, view, press, land, stop: () => control.abort(), core: rig.core, doc: d, window: w,
-  };
-}
-
-await ok('night_drive_one_ask_and_one_nudge_reach_the_core', async () => {
-  const r = dashOn(50);
-  r.press('volume-up');
-  await tick();
-  assert.deepEqual(r.sent, [51]);
-  r.press('volume-up');
-  await tick();
-  assert.deepEqual(r.sent, [51, 52], 'a raise goes on from the step asked');
-  r.stop();
-});
-
-await ok('night_drive_a_press_at_the_floor_behind_a_stale_raise_is_sent', async () => {
-  const real = globalThis.performance.now;
-  let at = 1000;
-  globalThis.performance.now = () => at;
-  try {
-    const r = dashOn(0);
-    r.press('volume-up');
-    await tick();
-    assert.deepEqual(r.sent, [1], 'the raise is in flight, never answered');
-    at += ASK_MS + 1;
-    r.press('volume-down');
-    await tick();
-    assert.deepEqual(r.sent, [1, 0], 'the floor queues behind the raise: the device ends at the floor');
-    r.stop();
-  } finally {
-    globalThis.performance.now = real;
-  }
-});
-
-await ok('ember_one_ask_and_one_nudge_reach_the_core', async () => {
-  const sent = [];
-  const mount = new AbortController();
-  ember.signal = mount.signal;
-  ember.core = {
-    actions: {
-      setVolume: (step, o = {}) => { sent.push([step, o.from]); return Promise.resolve({ ok: true }); },
-      canWrite: () => true,
-    },
-    model: { shown: () => 'dac', part: () => null },
-    climb: { cancel() {}, paint() {} },
-  };
-  const knob = dom.document.createElement('sv-knob');
-  Object.assign(knob.dataset, {
-    lo: '0', hi: '100', raw: '50', target: '', cap: '', risk: '', inert: 'false', computer: 'false',
-  });
-  knob.innerHTML = '<svg class="dial"></svg>';
-  dom.document.body.append(knob);
-  const dial = knob.querySelector('svg.dial');
-  const key = (name) => dial.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: name, bubbles: true }));
-  key('Home');
-  await tick();
-  assert.deepEqual(sent, [[0, undefined]]);
-  key('ArrowUp');
-  await tick();
-  assert.deepEqual(sent, [[0, undefined], [1, 0]], 'a nudge names the step it was counted from');
-  ember.signal = null;
-  mount.abort();
-});
-
-/** Each theme's wire over a volume a hand can move: `up()` and `down()` are its keys for one step,
- * `read(raw, target)` a reading of the stream, `land(raw)` the answer to the newest write, `sent()` the steps
- * asked of the core and `froms()` the steps they name as counted from. */
-const themes = {
-  paper: () => slider(wirePaper, {}),
-  signal: () => slider(wireSignal, { keep: { take() {}, drop() {} } }),
-  night_drive: () => {
-    const r = dashOn(40);
-    return {
-      up: () => r.press('volume-up'),
-      down: () => r.press('volume-down'),
-      land: r.land,
-      read: (raw, target = null) => {
-        r.core.model.applyPart(r.core.model.shown(), 'volume', { ...level(raw), target, text: `${raw}`, unit: 'dB', mute: 'mute' });
-        r.core.model.emit('volume', { raw, target });
-      },
-      sent: () => r.sent,
-      froms: () => r.froms,
-      stop: r.stop,
-    };
-  },
-  ember: (computer = false) => {
-    const sent = [];
-    const froms = [];
-    const { wait, land } = answers();
-    const mount = new AbortController();
-    Object.assign(globalThis, {
-      document: dom.document, window: dom.window, requestAnimationFrame: () => 0, cancelAnimationFrame() {},
-    });
-    ember.signal = mount.signal;
-    ember.core = {
-      actions: {
-        setVolume: (step, o) => { sent.push(step); froms.push(o.from); return wait(); },
-        computer: { setVolume: (step) => { sent.push(step); return wait(); } },
-        canWrite: () => true,
-      },
-      model: { shown: () => 'dac', part: () => null },
-      climb: { cancel() {}, paint() {} },
-    };
-    const knob = dom.document.createElement('sv-knob');
-    Object.assign(knob.dataset, {
-      lo: '0', hi: '100', raw: '40', target: '', cap: '', risk: '', inert: 'false', computer: String(computer),
-    });
-    knob.innerHTML = '<svg class="dial"><path class="track"></path></svg><p class="sub"></p>'
-      + '<div class="notes"><div class="slot"></div><div class="rest"></div></div>';
-    dom.document.body.append(knob);
-    const dial = knob.querySelector('svg.dial');
-    const key = (name) => dial.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: name, bubbles: true }));
-    return {
-      knob,
-      up: () => key('ArrowUp'),
-      down: () => key('ArrowDown'),
-      land,
-      wheel: () => knob.querySelector('svg.dial').dispatchEvent(
-        new dom.window.WheelEvent('wheel', { deltaY: -100, bubbles: true, cancelable: true }),
-      ),
-      read: (raw, target = null) => knob.update({
-        raw, target, risk: null, cap: null, text: `${raw}`, muted: false, aria: `${raw}`, notes: [],
-      }),
-      sent: () => sent,
-      froms: () => froms,
-      stop: () => { knob.remove(); ember.signal = null; mount.abort(); },
-    };
-  },
-};
-
-/** Paper's or Signal's wire, its writes never answered. */
-function slider(wire, more) {
-  const vol = level(40);
-  const { core, act, live, sent } = stubCore(vol);
-  const froms = [];
-  const { wait, land } = answers();
-  core.actions.setVolume = (step, o) => { sent.push(step); froms.push(o.from); return wait(); };
-  let hear = () => {};
-  live.onReading = (_name, fn) => { hear = fn; };
-  const { box, fire } = fakeBox({ dataset: {} });
-  const control = new AbortController();
-  const view = { asked: null, get now() { return Date.now(); }, state: 'open' };
-  wire({ root: { querySelector: () => box }, core, live, act, view, signal: control.signal, ...more });
-  return {
-    up: () => fire('keydown', { key: 'ArrowUp' }),
-    down: () => fire('keydown', { key: 'ArrowDown' }),
-    land,
-    read: (raw, target = null) => { Object.assign(vol, { raw, target }); hear(); },
-    sent: () => sent,
-    froms: () => froms,
-    stop: () => control.abort(),
-  };
-}
-
-for (const [name, make] of Object.entries(themes)) {
-  await ok(`${name}_a_press_after_another_hand_lowered_the_volume_goes_on_from_there`, async () => {
-    const r = make();
-    try {
-      for (let i = 0; i < 3; i++) r.up();
-      await tick();
-      assert.equal(r.sent().at(-1), 43);
-      // the device reads the step asked, then another hand's, before the write is answered
-      r.read(43);
-      r.read(20);
-      r.up();
-      await tick();
-      assert.equal(r.sent().at(-1), 21, `${r.sent()}`);
-    } finally {
-      r.stop();
-    }
-  });
-}
-
-for (const [name, make] of Object.entries(themes)) {
-  await ok(`${name}_a_step_of_its_own_read_after_the_next_ones_answer_costs_no_press`, async () => {
-    const r = make();
-    try {
-      for (const raw of [41, 42]) {
-        r.up();
-        await tick();
-        await r.land(raw);
-      }
-      r.read(41);
-      r.up();
-      await tick();
-      assert.deepEqual([r.sent().at(-1), r.froms().at(-1)], [43, 42]);
-      await r.land(43);
-      // the device reads it; what it reads after that is another hand's, though the page asked it once
-      r.read(43);
-      r.read(42);
-      r.up();
-      await tick();
-      assert.deepEqual([r.sent().at(-1), r.froms().at(-1)], [43, 42], 'another hand turned it down to 42');
-      await r.land(43);
-      r.read(20);
-      r.up();
-      await tick();
-      assert.deepEqual([r.sent().at(-1), r.froms().at(-1)], [21, 20]);
-    } finally {
-      r.stop();
-    }
-  });
-}
-
-for (const [name, make] of Object.entries(themes)) {
-  await ok(`${name}_a_climbs_reading_heard_late_stands_for_where_it_goes`, async () => {
-    const r = make();
-    try {
-      for (let i = 0; i < 5; i++) r.up();
-      await tick();
-      await r.land(45);
-      // from below any step the page asked
-      r.read(30, 45);
-      r.up();
-      await tick();
-      assert.deepEqual([r.sent().at(-1), r.froms().at(-1)], [46, 45]);
-      await r.land(46);
-      // still the climb to 45, heard after the answer that moved it on
-      r.read(31, 45);
-      r.up();
-      await tick();
-      assert.deepEqual([r.sent().at(-1), r.froms().at(-1)], [47, 46]);
-    } finally {
-      r.stop();
-    }
-  });
-}
-
-await ok('ember_a_drag_right_after_another_goes_on_from_where_that_one_ended', async () => {
-  const r = themes.ember();
-  try {
-    for (const raw of [41, 42, 43]) {
-      r.up();
-      await tick();
-      await r.land(raw);
-    }
-    r.read(41);
-    r.knob.touch();
-    r.knob.move(1);
-    await tick();
-    assert.deepEqual([r.sent().at(-1), r.froms().at(-1)], [44, 43]);
-    // a step above three quarters may be the target of a climb, which a touch ends: not gone on from
-    r.knob.asker.ask(90);
-    r.knob.touch();
-    r.knob.move(1);
-    await tick();
-    assert.deepEqual([r.sent().at(-1), r.froms().at(-1)], [42, 41]);
-  } finally {
-    r.stop();
-  }
-});
-
-await ok('ember_the_computers_volume_goes_on_from_the_reading_after_an_answer_whatever_it_reads', async () => {
-  // its writes name no step they were counted from: a press above another hand's level would undo it
-  const r = themes.ember(true);
-  try {
-    for (const raw of [41, 42, 43]) {
-      r.up();
-      await tick();
-      await r.land(raw);
-    }
-    r.read(41);
-    r.up();
-    await tick();
-    assert.equal(r.sent().at(-1), 42);
-    r.read(20);
-    r.down();
-    await tick();
-    assert.equal(r.sent().at(-1), 19);
-    r.knob.touch();
-    assert.equal(r.knob.view.asked, null);
-  } finally {
-    r.stop();
-  }
-});
-
-// The daemon goes from another hand's level by the press alone, so each press names the step it was
-// counted from: the step asked before it, though the page reads the other hand's level by then.
-for (const [name, up] of [...Object.keys(themes).map((theme) => [theme, 'up']), ['ember', 'wheel']]) {
-  await ok(`${name}_a_press_by_${up === 'up' ? 'key' : up}_names_the_step_it_was_counted_from`, async () => {
-    const r = themes[name]();
-    try {
-      r[up]();
-      await tick();
-      r.read(20);
-      r[up]();
-      await tick();
-      assert.deepEqual([r.sent(), r.froms()], [[41, 42], [40, 41]]);
-    } finally {
-      r.stop();
-    }
-  });
-}
-
-/** Paper's or Signal's wire over the real store and actions, the volume shown at `raw` of 100
- * steps: the finger goes `down(at)` on the needle at step `at`, `move(to)` and `up()`, `read(raw)`
- * is a reading of the stream, `posts` the bodies posted for the volume. `lands(raw)` is the step
- * the daemon answers a level asked for with (optional). */
-function finger(wire, raw, more = {}, lands = null) {
-  const window = new EventTarget();
-  const posts = [];
-  const volume = { ...level(raw), key: 'volume', text: `${raw}` };
-  const viewer = { signed_in: true, guest: false, writes: true, read_only: null };
-  const device = { name: 'DAC', url: 'dac', volume, controls: [], tone: null, facts: {} };
-  const store = createStore({
-    v: 1, viewer, fleet: { devices: [], hops: [] }, shown: 'dac', device, followed: {}, card: null,
-    host: null, strip: null,
-  }, { signedOut() {}, fetch: async () => ({ status: 200, json: async () => ({}) }) });
-  store.setState('open');
-  const actions = createActions({
-    store,
-    post: async (path, body) => {
-      if (path.endsWith('/volume')) posts.push(body);
-      if (body.hold || !lands) return { ok: true, status: 204 };
-      return { ok: true, status: 200, landed: { raw: lands(body.raw) } };
-    },
-    toast() {},
-    history: { pushState() {} },
-    location: { assign() {} },
-    needs: () => [],
-    held: createHold(window),
-  });
-  const track = {
-    dataset: {}, closest: () => null, getBoundingClientRect: () => ({ left: 0, width: 100 }),
-  };
-  const { box, fire } = fakeBox(track);
-  box.setPointerCapture = () => {};
-  const readings = [];
-  const live = {
-    onReading: (_name, fn) => readings.push(fn), onSwitch() {}, draw() {}, freeze() {},
-  };
-  const act = { act: (_name, _step, fn) => fn(actions) };
-  const core = { model: store, computer: { side: () => 'device' }, actions, repeat: () => ({ end() {} }) };
-  const control = new AbortController();
-  const view = { asked: null, get now() { return Date.now(); }, state: 'open' };
-  wire({ root: { querySelector: () => box }, core, live, act, view, signal: control.signal, ...more });
-  const at = (type, clientX) => {
-    window.dispatchEvent(Object.assign(new Event(type), { isPrimary: true }));
-    fire(type, { pointerId: 1, isPrimary: true, pointerType: 'touch', clientX });
-  };
-  return {
-    posts,
-    down: async (step) => { at('pointerdown', step); await tick(); },
-    move: async (step) => { at('pointermove', step); await tick(); },
-    up: async (step) => { at('pointerup', step); await tick(); },
-    read: (to) => {
-      store.applyPart('dac', 'volume', { ...volume, raw: to, text: `${to}` });
-      for (const fn of readings) fn();
-    },
-    stop: () => control.abort(),
-  };
-}
-
-for (const [name, wire, more] of [
-  ['paper', wirePaper, {}], ['signal', wireSignal, { keep: { take() {}, drop() {} } }],
-]) {
-  await ok(`${name}_a_press_on_the_step_shown_tells_the_daemon_where_the_finger_is`, async () => {
-    const r = finger(wire, 90, more);
-    try {
-      await r.down(90);
-      const { drag } = r.posts[0];
-      assert.equal(typeof drag, 'number');
-      assert.deepEqual(r.posts, [{ raw: 90, drag, hold: true }], 'nothing is asked');
-      // the device turns out to be lower, and the finger goes on down
-      r.read(30);
-      await r.move(88);
-      assert.deepEqual(r.posts.slice(1), [{ raw: 88, drag }], 'the same drag');
-      await r.up(88);
-      await r.down(30);
-      assert.equal(r.posts.length, 3);
-      assert.notEqual(r.posts.at(-1).drag, drag, 'the next press is another drag');
-    } finally {
-      r.stop();
-    }
-  });
-
-  await ok(`${name}_a_finger_that_comes_down_to_the_level_read_tells_the_daemon_once`, async () => {
-    // A knob is turned down to 40 under the finger, which the daemon does not follow above it.
-    let turned = false;
-    const r = finger(wire, 60, more, (to) => (turned ? to : Math.min(to, 40)));
-    try {
-      await r.down(60);
-      const { drag } = r.posts[0];
-      r.read(40);
-      // it comes down to that level, rests there and goes up again
-      for (const to of [58, 41, 40, 40, 40.2]) await r.move(to);
-      const there = { raw: 40, drag, hold: true };
-      assert.deepEqual(r.posts.slice(1), [{ raw: 58, drag }, { raw: 41, drag }, there]);
-      turned = true;
-      await r.move(45);
-      r.read(45);
-      await r.move(45);
-      assert.deepEqual(r.posts.slice(4), [{ raw: 45, drag }], 'it knows where that is');
-      await r.up(45);
-      await r.down(45);
-      const next = r.posts[5].drag;
-      assert.notEqual(next, drag);
-      assert.deepEqual(r.posts.slice(5), [{ raw: 45, drag: next, hold: true }], 'the next press');
-    } finally {
-      r.stop();
-    }
-  });
-}
-
-// ---- a `+` kept down before a device that walks its volume ----
-
-/** What a hand on the button `el` of `window` does to the volume, by the real wire: `button(by, held)` is a
- * press of the pointer, or a step the core's repeat takes after one, and `enter(by, held)` a press of Enter,
- * or one the system repeats, with the click a browser makes of it. `el(by)` gives the button. */
-function onButtons(core, window, el) {
+/** The hands on the two buttons `el(by)`: the pointer (the first press, then the steps of the core's hold)
+ * and Enter (the first, then the ones the system repeats, each with the click a browser makes of it). */
+function onButtons(core, el) {
   let step = null;
   core.repeat = (_event, options) => { step = options.step; step(options.el, false); return { end() {} }; };
   return {
     button(by, held) {
       if (held) step(el(by), true);
-      else {
-        el(by).dispatchEvent(Object.assign(new window.MouseEvent('pointerdown', {
-          bubbles: true, cancelable: true, button: 0,
-        }), { isPrimary: true, pointerId: 1, pointerType: 'mouse' }));
-      }
+      else el(by).dispatchEvent(mouse('pointerdown'));
     },
     enter(by, held) {
-      el(by).dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', repeat: held, bubbles: true, cancelable: true }));
-      el(by).dispatchEvent(new window.MouseEvent('click', { bubbles: true, detail: 0 }));
+      el(by).dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Enter', repeat: held, bubbles: true, cancelable: true }));
+      el(by).dispatchEvent(new win.MouseEvent('click', { bubbles: true, detail: 0 }));
     },
   };
 }
 
-/** Each theme's hands on a volume at 40 that says `more`, its writes never answered: `sent()` is the steps
- * asked of the core, and every other entry a hand, `(by, held)`. */
-const kept = {
-  paper: (more) => sliderHands(wirePaper, 'p-volume', more),
-  signal: (more) => sliderHands(wireSignal, 'sg-open', more, { keep: { take() {}, drop() {} } }),
-  night_drive: (more) => {
-    const r = dashOn(40, more);
-    const hands = onButtons(r.core, r.window, (by) => r.doc.querySelector(`[data-act="volume-${by > 0 ? 'up' : 'down'}"]`));
-    return { sent: () => r.sent, stop: r.stop, hands };
+const keyOn = (el) => (name, repeat = false) => el().dispatchEvent(
+  new win.KeyboardEvent('keydown', { key: name, repeat, bubbles: true, cancelable: true }),
+);
+const arrows = (key) => (by, held) => key(by > 0 ? 'ArrowUp' : 'ArrowDown', held);
+
+/** Paper's or Signal's volume, drawn and wired: the track is 100 px wide, a step a pixel. */
+function slider(p, id, draw, wire, names, more) {
+  const { core } = p;
+  const box = doc.getElementById(id);
+  const section = box.querySelector('#sg-volume') ?? box;
+  const view = {
+    get now() { return Date.now(); }, state: 'open', phone: () => false, step: () => core.volume.step(), computer: core.computer,
+  };
+  section.innerHTML = draw(view);
+  const track = () => section.querySelector(names.track);
+  track().getBoundingClientRect = () => ({ left: 0, width: 100 });
+  box.setPointerCapture = () => {};
+  const switched = [];
+  const live = {
+    onReading() {}, onSwitch: (fn) => switched.push(fn), draw() {}, freeze() {},
+  };
+  const control = new AbortController();
+  act.actions = core.actions;
+  const buttons = onButtons(core, (by) => section.querySelector(`[data-act="volume-${by > 0 ? 'up' : 'down'}"]`));
+  wire({
+    root: { querySelector: () => box }, core, live, act, view, signal: control.signal, keep: { take() {}, drop() {} }, ...more,
+  });
+  const slid = () => section.querySelector(names.slider);
+  const key = keyOn(slid);
+  const at = (type, on) => (step) => on().dispatchEvent(mouse(type, { clientX: step }));
+  return {
+    hands: { ...buttons, key: arrows(key) },
+    home: () => key('Home'),
+    page: (by) => key(by > 0 ? 'PageUp' : 'PageDown'),
+    said: () => [Number(slid().getAttribute('aria-valuenow')), section.querySelector(names.num).textContent],
+    down: (step, on = names.track) => at('pointerdown', () => section.querySelector(on))(step),
+    move: at('pointermove', track),
+    up: at('pointerup', track),
+    grip: names.grip,
+    switched: () => switched.forEach((fn) => fn()),
+    stop: () => control.abort(),
+  };
+}
+
+const themes = {
+  paper(p) {
+    const made = slider(p, 'p-volume', (view) => paperVolume(p.store.page(), p.store.device(), view), wirePaper,
+      { track: '#p-ruler', slider: '#p-needle', grip: '#p-needle', num: '.p-num' });
+    // its buttons step on a click alone: a pointer kept down on one is one step
+    delete made.hands.button;
+    return made;
   },
-  ember: (more) => {
-    const sent = [];
-    const mount = new AbortController();
-    Object.assign(globalThis, { document: dom.document, window: dom.window });
-    ember.signal = mount.signal;
-    ember.core = {
-      actions: { setVolume: (step) => { sent.push(step); return new Promise(() => {}); }, canWrite: () => true },
-      model: { shown: () => 'dac', part: () => null },
-      climb: { cancel() {}, paint() {} },
+  signal: (p) => slider(p, 'sg-open', (view) => volumeBox(p.store.device(), view), wireSignal,
+    { track: '#sg-vtrack', slider: '#sg-vtrack', grip: '#sg-knob', num: '.sg-num' }),
+  night_drive(p) {
+    const { core, store } = p;
+    const control = new AbortController();
+    act.actions = core.actions;
+    Object.assign(core.computer, { view: () => null, bypassOf: () => null, on: () => () => {} });
+    core.eq = { bands: { wheelSteps: () => 1 } };
+    core.frame = { covered: () => false, toast() {} };
+    const buttons = onButtons(core, (by) => doc.querySelector(`#nd-dash [data-act="volume-${by > 0 ? 'up' : 'down'}"]`));
+    const wired = wireNight({
+      root: doc.body, core, act, live: { freeze() {}, thaw() {}, draw() {} }, view: { state: 'open', phone: () => false }, signal: control.signal,
+    });
+    wired.draw(store.page());
+    return { hands: buttons, stop: () => control.abort() };
+  },
+  void_garden(p) {
+    const { core } = p;
+    const control = new AbortController();
+    Object.assign(core.computer, { view: () => null, on: () => () => {} });
+    Object.assign(core, {
+      freeze, prefs: null, frame: { covered: () => false, fade() {} }, driver: { controls: {} },
+      lifecycle: { watchVisible: () => ({ stop() {} }) }, router: { state: () => ({}) },
+    });
+    const buttons = onButtons(core, (by) => doc.querySelector(by > 0 ? '#vg-vup' : '#vg-vdown'));
+    const wired = wireVoid({
+      page: doc.getElementById('voidgarden'), core, signal: control.signal, prefs: null, steps: new EventTarget(),
+    }, { now: Date.now });
+    return {
+      hands: { ...buttons, key: (by, held) => wired.nudge(by, undefined, held) },
+      said: () => [null, doc.getElementById('vg-vol').textContent.replace(/ ?dB$/, '')],
+      stop: () => control.abort(),
     };
-    const text = (raw) => `${raw} dB`;
-    const texts = Array.from({ length: 101 }, (_, raw) => text(raw));
-    const box = dom.document.createElement('div');
-    box.innerHTML = PARTS.volume({
-      inert: false,
-      volume: {
-        ...level(40), key: 'volume', mute: 'mute', text: text(40), target_text: null, silence: true, risk: null,
-        texts, db: texts.map((_, raw) => raw), marks: [], readout: '40', unit: 'dB', sub: null, notes: [],
-        room: false, aria: text(40), ...more,
-      },
-    }, {});
-    dom.document.body.append(box);
+  },
+  ember(p, computer = null) {
+    const { core, store } = p;
+    const mount = new AbortController();
+    ember.signal = mount.signal;
+    ember.core = core;
+    const box = doc.getElementById('ember');
+    box.innerHTML = PARTS.volume(store.device(), store.page(), { computer });
     const knob = box.querySelector('sv-knob');
     const dial = knob.querySelector('svg.dial');
-    const hands = onButtons(ember.core, dom.window, (by) => knob.querySelector(`.step[data-step="${by}"]`));
-    const key = (name) => (by, held) => dial.dispatchEvent(
-      new dom.window.KeyboardEvent('keydown', { key: name[by > 0 ? 0 : 1], repeat: held, bubbles: true }),
-    );
+    // the dial is 260 by 220, so its centre is at (130, 116) and its track has a radius of 80
+    dial.getBoundingClientRect = () => ({ left: 0, top: 0, width: 260, height: 220 });
+    dial.setPointerCapture = () => {};
+    doc.createRange = () => ({ selectNodeContents() {}, getBoundingClientRect: () => ({ left: -9, right: -9, top: -9, bottom: -9 }) });
+    const buttons = onButtons(core, (by) => knob.querySelector(`.step[data-step="${by}"]`));
+    const off = [
+      store.on('volume', (data) => knob.update(data)),
+      core.volume.on(() => knob.follow()),
+    ];
+    const key = keyOn(() => dial);
+    const at = (type) => (x, y) => dial.dispatchEvent(mouse(type, { clientX: x, clientY: y }));
     return {
-      sent: () => sent,
-      stop: () => { box.remove(); ember.signal = null; mount.abort(); },
-      hands: { ...hands, key: key(['ArrowUp', 'ArrowDown']), page_key: (by, held) => knob.step(by, held) },
-      wheel: (by) => dial.dispatchEvent(new dom.window.WheelEvent('wheel', { deltaY: -100 * by, bubbles: true, cancelable: true })),
+      knob,
+      hands: { ...buttons, key: arrows(key), page_key: (by, held) => knob.step(by, held) },
+      home: () => key('Home'),
+      page: (by) => key(by > 0 ? 'PageUp' : 'PageDown'),
+      wheel: (by) => dial.dispatchEvent(new win.WheelEvent('wheel', { deltaY: -100 * by, bubbles: true, cancelable: true })),
+      said: () => [null, knob.querySelector('.big .num').textContent],
+      down: at('pointerdown'),
+      move: at('pointermove'),
+      up: at('pointerup'),
+      stop: () => {
+        off.forEach((end) => end());
+        ember.signal = null;
+        mount.abort();
+        box.replaceChildren();
+      },
     };
   },
 };
 
-/** Paper's or Signal's wire over a real `−` and `+` and the slider's element, in the box `id`. */
-function sliderHands(wire, id, more, extra = {}) {
-  const box = dom.document.createElement('div');
-  box.id = id;
-  box.innerHTML = '<div id="sg-volume"><div id="p-ruler"><div id="p-needle" tabindex="0"></div></div>'
-    + '<div id="sg-vtrack" tabindex="0"></div><button id="minus" data-act="volume-down">−</button>'
-    + '<button id="plus" data-act="volume-up">+</button></div>';
-  dom.document.body.append(box);
-  const { core, act, live, sent } = stubCore(level(40, more));
-  const steps = () => sent.map(([step]) => step);
-  core.actions.setVolume = (step, o) => { sent.push([step, o.device]); return new Promise(() => {}); };
-  const [minus, plus, slider] = ['#minus', '#plus', id === 'p-volume' ? '#p-needle' : '#sg-vtrack']
-    .map((selector) => box.querySelector(selector));
-  // the wire finds no drawing to bring up to date: the steps alone are looked at
-  box.querySelector = () => null;
-  const hands = onButtons(core, dom.window, (by) => (by > 0 ? plus : minus));
-  const control = new AbortController();
-  const view = { asked: null, get now() { return Date.now(); }, state: 'open' };
-  wire({ root: { querySelector: () => box }, core, live, act, view, signal: control.signal, ...extra });
-  // Paper's buttons step on a click alone: a pointer kept down on one is one step
-  if (id === 'p-volume') delete hands.button;
-  return {
-    sent: steps,
-    stop: () => { control.abort(); box.remove(); },
-    hands: {
-      ...hands,
-      key: (by, held) => slider.dispatchEvent(new dom.window.KeyboardEvent('keydown', {
-        key: by > 0 ? 'ArrowUp' : 'ArrowDown', repeat: held, bubbles: true, cancelable: true,
-      })),
-    },
-  };
-}
-
-const WALKS = { walk_step_ms: 300 };
-for (const [name, make] of Object.entries(kept)) {
-  const names = (() => { const r = make(WALKS); r.stop(); return Object.keys(r.hands); })();
-  for (const hand of names) {
-    await ok(`${name}_a_plus_kept_down_by_${hand}_stops_2_steps_ahead_of_a_device_that_walks`, async () => {
-      const steps = async (more, by, held) => {
-        const r = make(more);
-        try {
-          r.hands[hand](by, false);
-          for (let i = 0; i < 6; i++) r.hands[hand](by, held);
-          await tick();
-          return r.sent();
-        } finally {
-          r.stop();
-        }
-      };
-      const every = (by) => [1, 2, 3, 4, 5, 6, 7].map((i) => 40 + i * by);
-      assert.deepEqual(await steps(WALKS, 1, true), [41, 42], '+');
-      assert.deepEqual(await steps(WALKS, 1, false), every(1), 'taps');
-      assert.deepEqual(await steps(WALKS, -1, true), every(-1), 'a − kept down');
-      assert.deepEqual(await steps({}, 1, true), every(1), 'a device that does not walk');
-    });
+/** The theme `name` over a volume at `raw`; `play(r, p)` has its hands and the page. */
+async function on(name, raw, options, play) {
+  const p = volumePage(raw, options);
+  const r = themes[name](p);
+  try {
+    await play(r, p);
+  } finally {
+    r.stop();
   }
 }
 
-await ok('ember_five_notches_of_the_wheel_are_five_steps_also_on_a_device_that_walks', async () => {
-  const r = kept.ember(WALKS);
-  try {
-    for (let i = 0; i < 5; i++) r.wheel(1);
+const NAMES = Object.keys(themes);
+const TRACKS = ['paper', 'signal'];
+
+for (const name of NAMES) {
+  await ok(`${name}_every_step_of_a_hand_is_a_press_whatever_the_volume_reads`, async () => {
+    const hands = await new Promise((done) => { on(name, 40, {}, (r) => done(Object.keys(r.hands))); });
+    for (const hand of hands) {
+      await on(name, 40, {}, async (r, p) => {
+        r.hands[hand](1, false);
+        // the device reads the step asked, then another hand's
+        p.read(41);
+        p.read(20);
+        r.hands[hand](1, false);
+        r.hands[hand](-1, false);
+        await tick();
+        assert.deepEqual(p.did(), [press(1), press(1), press(-1)], hand);
+      });
+    }
+  });
+
+  await ok(`${name}_a_press_down_at_the_lowest_step_and_one_before_any_reading_are_sent`, async () => {
+    for (const raw of [0, null]) {
+      await on(name, raw, {}, async (r, p) => {
+        r.hands.enter(-1, false);
+        await tick();
+        assert.deepEqual(p.did(), [press(-1)], String(raw));
+      });
+    }
+  });
+
+  await ok(`${name}_a_plus_kept_down_stops_2_steps_ahead_of_a_device_that_walks`, async () => {
+    const hands = await new Promise((done) => { on(name, 40, {}, (r) => done(Object.keys(r.hands))); });
+    for (const hand of hands) {
+      const steps = async (more, by, held) => {
+        let did = 0;
+        await on(name, 40, { more }, async (r, p) => {
+          r.hands[hand](by, false);
+          for (let i = 0; i < 6; i++) r.hands[hand](by, held);
+          await tick();
+          assert.ok(p.did().every((one) => one.do === 'press' && one.by === by));
+          did = p.did().length;
+        });
+        return did;
+      };
+      assert.equal(await steps({ walk_step_ms: 300 }, 1, true), 2, `${hand}: +`);
+      assert.equal(await steps({ walk_step_ms: 300 }, 1, false), 7, `${hand}: taps`);
+      assert.equal(await steps({ walk_step_ms: 300 }, -1, true), 7, `${hand}: a − kept down`);
+      assert.equal(await steps({}, 1, true), 7, `${hand}: a device that does not walk`);
+    }
+  });
+
+  await ok(`${name}_a_viewer_who_may_not_write_is_told_so_and_nothing_goes_out`, async () => {
+    await on(name, 40, { viewer: { guest: true, writes: false, signed_in: false }, device: { inert: true } }, async (r, p) => {
+      r.hands.enter?.(1, false);
+      r.hands.key?.(1, false);
+      r.home?.();
+      if (TRACKS.includes(name)) r.down(60);
+      await tick();
+      assert.deepEqual(p.posts, []);
+      // Ember's knob takes nothing at all from one who may not write
+      if (name !== 'ember') assert.ok(p.toasts.length > 0);
+    });
+  });
+}
+
+for (const name of ['paper', 'signal', 'ember']) {
+  await ok(`${name}_home_is_the_lowest_level_whatever_is_drawn_and_a_page_key_one_press`, async () => {
+    const [up, down] = name === 'ember' ? [8, -8] : [10, -10];
+    await on(name, 40, {}, async (r, p) => {
+      r.home();
+      r.home();
+      r.page(1);
+      r.page(-1);
+      await tick();
+      assert.deepEqual(p.did(), [
+        { do: 'level', raw: 0, shown: 40 }, { do: 'level', raw: 0, shown: 0 }, press(up), press(down),
+      ]);
+    });
+    await on(name, null, {}, async (r, p) => {
+      r.home();
+      await tick();
+      assert.deepEqual(p.did(), [{ do: 'level', raw: 0, shown: 100 }], 'before any reading it only lowers');
+    });
+  });
+}
+
+for (const name of ['paper', 'signal', 'void_garden', 'ember']) {
+  await ok(`${name}_draws_the_step_the_core_draws`, async () => {
+    await on(name, 40, {}, async (r, p) => {
+      const said = (step) => assert.deepEqual(r.said(), [r.said()[0] === null ? null : step, String(step)]);
+      said(40);
+      r.hands.key(1, false);
+      r.hands.key(1, false);
+      said(42);
+      await tick();
+      // svolderd says where it goes: another hand has turned it down before
+      p.goal(22);
+      said(22);
+      p.read(20);
+      p.read(22);
+      said(22);
+      p.goal(70);
+      said(70);
+    });
+  });
+}
+
+for (const name of TRACKS) {
+  await ok(`${name}_a_finger_on_the_handle_holds_it_and_pulls_it_along`, async () => {
+    await on(name, 60, {}, async (r, p) => {
+      r.down(60, r.grip);
+      for (const step of [60.2, 58, 58.3, 41, 45]) {
+        r.move(step);
+        await tick();
+      }
+      r.up(45);
+      assert.deepEqual(p.did(), [{ do: 'hold', raw: 60 }, { do: 'pull', raw: 58 }],
+        'what waits behind the post that is out is one place');
+      assert.equal(p.core.volume.step(), 45);
+    });
+  });
+
+  await ok(`${name}_a_finger_elsewhere_is_a_touch_at_that_level_and_then_a_drag`, async () => {
+    await on(name, 60, { more: { cap: 80 } }, async (r, p) => {
+      r.down(30);
+      r.up(30);
+      r.down(95);
+      await tick();
+      assert.deepEqual(p.did(), [
+        { do: 'level', raw: 30, shown: 60 }, { do: 'hold', raw: 30 }, { do: 'level', raw: 80, shown: 30 }, { do: 'hold', raw: 95 },
+      ]);
+    });
+  });
+
+  await ok(`${name}_a_finger_on_a_climbing_handle_ends_the_climb_and_holds_it_where_the_volume_is`, async () => {
+    await on(name, 40, {}, async (r, p) => {
+      p.goal(90);
+      p.read(50, 90);
+      assert.equal(r.said()[0], 90);
+      r.down(90, r.grip);
+      assert.equal(r.said()[0], 50);
+      r.move(90);
+      r.move(88);
+      await tick();
+      assert.deepEqual(p.did(), [{ do: 'stop' }, { do: 'hold', raw: 50 }, { do: 'pull', raw: 48 }]);
+    });
+  });
+
+  await ok(`${name}_the_handle_stays_under_a_finger_that_rests_until_it_moves_or_lets_go`, async () => {
+    for (const other of [90, 20]) {
+      await on(name, 60, {}, async (r, p) => {
+        const said = () => r.said()[0];
+        r.down(60, r.grip);
+        r.move(50);
+        await tick();
+        p.goal(50);
+        assert.equal(said(), 50);
+        // another hand's word, and its reading
+        p.goal(other);
+        p.read(other);
+        assert.equal(said(), 50, `${other}: the finger rests`);
+        r.up(50);
+        assert.equal(said(), other, `${other}: let go`);
+        r.down(other, r.grip);
+        await tick();
+        p.goal(other);
+        p.goal(40);
+        assert.equal(said(), other);
+        r.move(other + 1);
+        assert.equal(said(), p.core.volume.step(), `${other}: moved on`);
+        assert.ok(said() <= 40, 'and nothing is drawn that no hand asked for');
+      });
+    }
+  });
+
+  await ok(`${name}_a_finger_that_pulls_above_another_hands_lower_volume_draws_that_volume`, async () => {
+    await on(name, 60, {}, async (r, p) => {
+      r.down(60, r.grip);
+      r.move(62);
+      await tick();
+      p.goal(62);
+      // the pull is taken and changes nothing: only the goal says so
+      r.move(65);
+      await tick();
+      p.goal(30);
+      assert.equal(r.said()[0], 30);
+      r.move(66);
+      assert.equal(r.said()[0], 30, 'and at once with the next');
+    });
+  });
+
+  await ok(`${name}_a_drag_ends_where_another_device_is_shown`, async () => {
+    await on(name, 60, {}, async (r, p) => {
+      r.down(60, r.grip);
+      r.switched();
+      r.move(80);
+      await tick();
+      assert.deepEqual(p.did(), [{ do: 'hold', raw: 60 }]);
+    });
+  });
+}
+
+await ok('ember_a_notch_of_the_wheel_is_a_press_also_on_a_device_that_walks_and_at_the_ends', async () => {
+  for (const raw of [40, 0, 100]) {
+    await on('ember', raw, { more: { walk_step_ms: 300 } }, async (r, p) => {
+      for (let i = 0; i < 5; i++) r.wheel(1);
+      r.wheel(-1);
+      await tick();
+      assert.deepEqual(p.did(), [...Array(5).fill(press(1)), press(-1)], String(raw));
+    });
+  }
+});
+
+await ok('ember_a_turn_of_the_dial_is_presses_and_a_click_on_the_ring_a_level', async () => {
+  await on('ember', 40, {}, async (r, p) => {
+    // up and down in the centre: 240 px are the whole range
+    r.down(130, 116);
+    r.move(130, 109);
+    r.move(130, 109 - 12);
+    r.move(130, 109 + 12);
+    r.up(130, 121);
     await tick();
-    assert.deepEqual(r.sent(), [41, 42, 43, 44, 45]);
+    assert.equal(p.did().reduce((sum, one) => sum + one.by, 0), -2);
+    assert.ok(p.did().every((one) => one.do === 'press'));
+  });
+  await on('ember', 40, {}, async (r, p) => {
+    // the top of the ring is the middle of the range
+    r.down(130, 36);
+    r.up(130, 36);
+    await tick();
+    assert.deepEqual(p.did(), [{ do: 'level', raw: 50, shown: 40 }]);
+  });
+});
+
+await ok('ember_a_touch_ends_a_climb_and_its_words_and_they_come_back_if_the_stop_is_lost', async () => {
+  await on('ember', 40, {}, async (r, p) => {
+    const said = [];
+    p.core.climb = { cancel: (to) => said.push(to), paint: () => said.push('painted') };
+    p.goal(90);
+    p.read(50, 90, { target_text: '90 dB' });
+    assert.equal(r.knob.querySelector('.sub').textContent, 'to 90 dB');
+    assert.ok(r.knob.querySelector('path.target'), 'the arc of the climb');
+    r.down(130, 36);
+    r.up(130, 36);
+    assert.equal(r.knob.querySelector('path.target'), null);
+    // a step of the climb that was on its way
+    p.read(51, 90, { target_text: '90 dB' });
+    assert.equal(r.knob.querySelector('path.target'), null);
+    assert.equal(r.knob.querySelector('.sub').textContent, '');
+    await tick();
+    assert.deepEqual([p.did(), said], [[{ do: 'stop' }], [90]], 'the click that stops it asks for no level');
+    p.store.setState('lost');
+    p.store.emit('goal', { device: 'dac', raw: 90, n: 9, run: 'other', hands: [] });
+    await tick();
+    assert.deepEqual(said, [90, null, 'painted']);
+  });
+});
+
+await ok('ember_the_computers_volume_keeps_its_own_ask', async () => {
+  const p = volumePage(40);
+  const sent = [];
+  const waiting = [];
+  const { computer } = p.core.actions;
+  computer.setVolume = (pct) => { sent.push(pct); return new Promise((done) => { waiting.push(done); }); };
+  p.core.model = { ...p.store, part: () => null };
+  const r = themes.ember(p, {
+    side: 'computer', writes: true, volume: { pct: 40, text: '40', unit: '%', muted: false, aria: '', boosted: false },
+  });
+  const answer = async (pct) => { waiting.at(-1)({ ok: true, status: 200, sent: pct }); await tick(); };
+  const read = (pct) => r.knob.update({
+    raw: pct, target: null, risk: null, cap: null, text: `${pct} %`, muted: false, aria: '', notes: [], unread: false,
+  });
+  try {
+    for (const pct of [41, 42, 43]) {
+      r.hands.key(1, false);
+      assert.equal(sent.at(-1), pct);
+      await answer(pct);
+    }
+    read(41);
+    r.hands.key(1, false);
+    assert.equal(sent.at(-1), 42, 'after the answer the reading counts');
+    read(20);
+    r.hands.key(-1, false);
+    assert.equal(sent.at(-1), 19);
+    r.down(130, 116);
+    assert.equal(r.knob.view.asked, null, 'a touch goes on from the reading');
+    r.home();
+    assert.equal(sent.at(-1), 0);
+    assert.deepEqual(p.did(), []);
   } finally {
     r.stop();
   }
 });
 
+assert.equal(wordsOf(level(3).raw), '3 dB');
 console.log(`${n} core-volume-wires checks passed`);

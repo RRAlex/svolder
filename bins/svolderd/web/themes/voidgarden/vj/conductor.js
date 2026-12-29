@@ -700,6 +700,13 @@ export function createVj({
     // 0.46.0 2.6 hook: a world change waits for the world prepared a bar ago: nothing is built or compiled on the switch frame
     if (!aheadReady(d)) return false;
     const index = ahead.index;
+    // a flight that has come far starts its depth over in the black of a world change; a drop is released by light
+    if (input.far && (!V.hit.kind || centreHit) && !own.force?.hit && V.part !== 'drop' && d.pending !== 'drop') {
+      surprise.spend('warp', 0);
+      if (V.moment.kind) endMoment();
+      startWarp('dip', d, input, index);
+      return true;
+    }
     const from = kindHere(d);
     const to = worldAt(d, index).kind;
     // 0.43.0 2.2a hook: a dive needs water under the ground's line (the ground's seed: here, else the next world's)

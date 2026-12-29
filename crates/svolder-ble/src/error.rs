@@ -43,6 +43,10 @@ pub enum BleError {
     /// ([`Session::set_step`](crate::Session::set_step)).
     #[error("not sent: the device has not said where the level stands")]
     Unread,
+    /// A step was never written: the device has reported the level since the report the step was
+    /// worked out from, and it is to be worked out again ([`Look::word`](crate::Look::word)).
+    #[error("not sent: worked out from an older report of the level")]
+    Outdated,
     /// A lowering of the volume was not written yet: the device has not said where the volume
     /// stands since it came back on, or on this link. It waits for that,
     /// [`LEVEL_WAIT`](crate::LEVEL_WAIT) at most ([`Session::set_step`](crate::Session::set_step)).

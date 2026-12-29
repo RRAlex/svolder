@@ -76,8 +76,8 @@ function mount(root, core, { signal }) {
     computer: core.computer,
     /** The point of the computer's EQ the hand is on (its row and its mark are drawn selected). */
     point: null,
-    /** The step the person last asked of the volume, until the device reports it. */
-    asked: null,
+    /** The step of the volume that is drawn. */
+    step: () => core.volume.step(),
     /** The last change seen on the device (changes.js) and the log of what this page asked. */
     changes: createChanges(),
     log: () => [],

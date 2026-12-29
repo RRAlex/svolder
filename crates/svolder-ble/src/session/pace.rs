@@ -32,7 +32,7 @@ use svolder_profiles::{Pace, roles, safety};
 use svolder_proto::{FunctionId, Message, encode_command};
 use tokio::time::Instant;
 
-use super::{Basis, Session, rewrite, same_value};
+use super::{Basis, Look, Session, rewrite, same_value};
 use crate::error::BleError;
 
 /// How often reports have a write that takes sound away looked at again at most: once for each step of
@@ -1099,13 +1099,9 @@ impl Session {
         loudest.is_some_and(|loudest| step <= loudest)
     }
 
-    /// Write `message` in the device's own time, judged by `basis` as [`Session::set_step`] says: at
+    /// Write `message` in the device's own time, judged by `look` as [`Session::set_step`] says: at
     /// once, or kept for [`Session::recv`] to write.
-    pub(super) async fn put(
-        &mut self,
-        message: &mut Message,
-        basis: Option<Basis>,
-    ) -> Result<(), BleError> {
+    pub(super) async fn put(&mut self, message: &mut Message, look: Look) -> Result<(), BleError> {
         self.overtaken.clear();
         if self.state.passphrase_rejected() {
             return Err(BleError::PassphraseRejected);
@@ -1121,9 +1117,10 @@ impl Session {
             return Err(BleError::PassphraseRejected);
         }
         self.let_go(Instant::now());
-        if let Some(basis) = basis {
-            self.last_look(id, message, basis)?;
+        if look != Look::default() {
+            self.last_look(id, message, look)?;
         }
+        let basis = look.basis;
         if self.takes_away(id, message) || basis == Some(Basis::Waited) {
             return self.put_out(id, message.clone(), basis, true).await;
         }
@@ -1410,10 +1407,10 @@ impl Session {
     pub(super) async fn put_and_wait(
         &mut self,
         message: &mut Message,
-        basis: Option<Basis>,
+        look: Look,
     ) -> Result<Message, BleError> {
         let id = message.id;
-        self.put(message, basis).await?;
+        self.put(message, look).await?;
         let from = self.state.current(id).cloned();
         let asked = Instant::now();
         loop {
@@ -1428,7 +1425,7 @@ impl Session {
             let settled = self.settled(id);
             if let Some(now) = self.landed(message, from.as_ref()).filter(|_| settled) {
                 let there = self.heading(id).is_some() || same_value(&now.value, &message.value);
-                return match there || !as_such(basis) || !self.is_level(id) {
+                return match there || !as_such(look.basis) || !self.is_level(id) {
                     true => Ok(now),
                     // Another hand has the level.
                     false => Err(self.not_confirmed(Some(&now))),

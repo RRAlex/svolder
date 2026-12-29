@@ -10,6 +10,7 @@ use svolder_ipc::{Request, Response};
 
 use crate::fleet::{DaemonFleet, Fleet};
 use crate::web::test_support::relay::Relay;
+use crate::web::test_support::stub::Stub;
 use crate::web::test_support::{
     Code, FakeDaemon, HTTPS, asks, call, fake_daemon, fake_daemon_and_device, guest_page, open,
     post, read_only_page, relinked, web,
@@ -389,6 +390,99 @@ async fn presses_down_and_up_sent_as_one_end_a_climb() {
         assert_eq!(knob(&transport), from + by, "{body}: {}", reply.body);
         dac.stop().await;
     }
+}
+
+/// One press up, as a page's first gesture.
+const GESTURE: &str = r#"{"from":"p","gestures":[{"n":1,"do":"press","by":1}]}"#;
+
+/// Gestures are answered as soon as they are taken, with how far and with where the volume goes; the
+/// device has it a moment later. Sent again they are answered the same, and nothing moves.
+#[tokio::test(start_paused = true)]
+async fn gestures_are_answered_as_they_are_taken_and_taken_once() {
+    let (dac, transport) = fake_daemon_and_device("gungnir2-v2", "dac").await;
+    set_volume(&dac, 40).await;
+    let web = web(open(), Arc::clone(&dac.fleet));
+    let two =
+        r#"{"from":"p","gestures":[{"n":1,"do":"press","by":1},{"n":2,"do":"press","by":1}]}"#;
+    let route = "/api/v1/devices/dac/volume/gestures";
+    for _ in 0..2 {
+        let reply = call(&web, post(route, two)).await;
+        assert_eq!(reply.status, Code::OK, "{}", reply.body);
+        let said: serde_json::Value = serde_json::from_str(&reply.body).expect("JSON");
+        assert_eq!(said["taken"], 2);
+        assert_eq!(said["goal"]["raw"], 42);
+        assert_eq!(said["goal"]["hands"][0]["from"], "p");
+        assert_eq!(said["goal"]["hands"][0]["taken"], 2);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(knob(&transport), 42);
+    }
+    dac.stop().await;
+}
+
+/// Where nobody can say whether the gestures were taken, the answer is that of a failure and no refusal:
+/// after a refusal a page takes them for not done, and after a failure it sends them again.
+#[tokio::test]
+async fn gestures_that_nobody_answers_for_are_not_refused() {
+    let web = web(open(), Stub::new(true, true));
+    let reply = call(&web, post("/api/v1/devices/dac/volume/gestures", GESTURE)).await;
+    assert_eq!(reply.status, Code::SERVICE_UNAVAILABLE, "{}", reply.body);
+    assert!(reply.body.contains("no daemon"), "{}", reply.body);
+}
+
+/// The page's cap clamps a level by gestures as it clamps one by the volume's own route.
+#[tokio::test(start_paused = true)]
+async fn the_cap_holds_for_gestures() {
+    let (dac, transport) = fake_daemon_and_device("gungnir2-v2", "dac").await;
+    set_volume(&dac, 40).await;
+    let capped = WebConfig {
+        max_volume_db: Some(-30.0),
+        ..open()
+    };
+    let web = web(capped, Arc::clone(&dac.fleet));
+    let route = "/api/v1/devices/dac/volume";
+    let level = call(&web, post(route, r#"{"raw":120}"#)).await;
+    let level: serde_json::Value = serde_json::from_str(&level.body).expect("JSON");
+    set_volume(&dac, 40).await;
+    let far = r#"{"from":"p","gestures":[{"n":1,"do":"level","raw":120,"shown":40}]}"#;
+    let reply = call(&web, post(&format!("{route}/gestures"), far)).await;
+    let said: serde_json::Value = serde_json::from_str(&reply.body).expect("JSON");
+    assert_eq!(said["goal"]["raw"], level["landed"]["raw"]);
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert_eq!(Some(knob(&transport)), said["goal"]["raw"].as_i64());
+    dac.stop().await;
+}
+
+/// Under a cap below every step no gesture raises the volume, which the page is told, and one that
+/// lowers still does, to the quietest step.
+#[tokio::test(start_paused = true)]
+async fn a_cap_below_every_step_lets_gestures_lower_the_volume() {
+    let pre = fake_daemon("freya2", "pre").await;
+    set_volume(&pre, 40).await;
+    let capped = WebConfig {
+        max_volume_db: Some(-200.0),
+        ..open()
+    };
+    let web = web(capped, Arc::clone(&pre.fleet));
+    let route = "/api/v1/devices/pre/volume/gestures";
+    for (body, status, ends) in [
+        (GESTURE, Code::CONFLICT, 40),
+        (r#"{"from":"p","gestures":[]}"#, Code::OK, 40),
+        (
+            r#"{"from":"p","gestures":[{"n":1,"do":"press","by":1},{"n":2,"do":"press","by":-1}]}"#,
+            Code::OK,
+            0,
+        ),
+    ] {
+        let reply = call(&web, post(route, body)).await;
+        assert_eq!(reply.status, status, "{}", reply.body);
+        assert_eq!(
+            status == Code::CONFLICT,
+            reply.body.contains("max_volume_db")
+        );
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(volume(&pre).await, ends, "{body}");
+    }
+    pre.stop().await;
 }
 
 /// A touch on the dial, which asks for no change, leaves another front end's lowering on its way as
@@ -989,6 +1083,7 @@ async fn a_guest_is_refused_on_every_write_route() {
     for (path, body) in [
         ("/api/v1/devices/dac/volume", r#"{"raw":50}"#),
         ("/api/v1/devices/dac/volume/stop", "{}"),
+        ("/api/v1/devices/dac/volume/gestures", GESTURE),
         ("/api/v1/devices/dac/connect", "{}"),
         ("/api/v1/devices/dac/identify", "{}"),
         ("/api/v1/devices/dac/controls/mute", r#"{"value":true}"#),
@@ -1029,6 +1124,7 @@ const WRITE_ROUTES: &[(&str, &str, &str)] = &[
     ("POST", "/api/v1/devices/dac/default", "{}"),
     ("POST", "/api/v1/devices/dac/volume", r#"{"raw":50}"#),
     ("POST", "/api/v1/devices/dac/volume/stop", "{}"),
+    ("POST", "/api/v1/devices/dac/volume/gestures", GESTURE),
     ("POST", "/api/v1/devices/dac/connect", "{}"),
     ("POST", "/api/v1/devices/dac/identify", "{}"),
     (

@@ -11,6 +11,7 @@
 // happens. `Controls…` is a row of the frame's menu. Pure: the page model in, markup out.
 
 import { esc } from '../../../core/html.js';
+import { wordsAt } from '../../../core/volume-gestures.js';
 import { inertOf } from '../states.js';
 
 /** The dash's fixed words. */
@@ -77,7 +78,7 @@ function key(act, text, { inert, attrs = '', cls = '', markup = false }) {
  * With the computer as the side shown (`comp`, the core's `computer.view()`) it is the computer's:
  * `42 %`, the figure kept while muted, `—` before the first read.
  */
-export function volumeWords(page, comp) {
+export function volumeWords(page, comp, step = null) {
   if (comp?.side === 'computer') {
     const c = comp.volume;
     const text = c.pct === null ? '—' : `${c.text} ${c.unit}`;
@@ -87,7 +88,7 @@ export function volumeWords(page, comp) {
   if (!v) return null;
   const unit = v.unit || DASH.unit;
   const muted = Boolean(v.muted);
-  const said = String(v.text ?? '').trim();
+  const said = String(wordsAt(v, step) ?? '').trim();
   const cut = said.endsWith(unit) ? said.slice(0, -unit.length).trim() : said;
   const figures = muted ? DASH.silence : cut.replace(/^-/, '−');
   return {
@@ -242,12 +243,12 @@ function exploreKey(e, { tip = false, named = false }) {
  * given them).
  */
 export function drawDash(page, comp = null, {
-  phone = false, featOpen = false, sheetOpen = false,
+  phone = false, featOpen = false, sheetOpen = false, step = null,
 } = {}) {
   const device = page?.device ?? null;
   const inert = inertOf(page);
   const p = device?.playing ?? page?.host ?? null;
-  const v = volumeWords(page, comp);
+  const v = volumeWords(page, comp, step);
   const status = p?.track?.status;
   if (phone) {
     const play = p?.buttons

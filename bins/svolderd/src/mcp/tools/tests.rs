@@ -499,6 +499,7 @@ impl Fleet for Scripted {
         Some(Watched {
             feed,
             climb: self.climb.subscribe(),
+            goal: tokio::sync::watch::channel(svolder_ipc::VolumeGoal::default()).1,
             recalled: self.recalled_watch.subscribe(),
         })
     }

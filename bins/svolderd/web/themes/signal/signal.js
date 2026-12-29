@@ -224,9 +224,8 @@ function mount(root, core, { signal }) {
     },
     device: () => core.model.device(view.target()),
     log: act.log,
-    /** The step of the volume asked for and not yet read back (`{ raw, at, answered }`), and the
-     * clock the drawing goes by (ms). */
-    asked: null,
+    /** The step of the volume that is drawn, and the clock the drawing goes by (ms). */
+    step: () => core.volume.step(),
     now: Date.now(),
     flow,
     /** The dashes move while the player plays and the stream is open, and while the band is on

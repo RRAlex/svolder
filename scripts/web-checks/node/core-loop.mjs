@@ -44,7 +44,10 @@ const advance = (ms) => {
   now = end;
 };
 
-function loop({ reduced = false, width = 400, height = 100, mode, pace } = {}) {
+function loop({
+  reduced = false, width = 400, height = 100, mode, pace, fails = () => false,
+} = {}) {
+  let no = 0;
   frames = new Map();
   const canvas = { clientWidth: width, clientHeight: height };
   const log = { draws: [], resizes: [] };
@@ -58,7 +61,11 @@ function loop({ reduced = false, width = 400, height = 100, mode, pace } = {}) {
   const stops = { watch: 0 };
   const loopOf = canvasLoop({
     canvas,
-    draw: (dt, at) => log.draws.push([dt, at]),
+    draw: (dt, at) => {
+      no++;
+      if (fails(no)) throw new Error(`frame ${no}`);
+      log.draws.push([dt, at]);
+    },
     resize: (w, h, dpr) => log.resizes.push([w, h, dpr]),
     watchVisible: (options) => { watch = options; return { stop() { stops.watch++; } }; },
     ...(mode === undefined ? {} : { reduced: mode }),
@@ -70,6 +77,30 @@ function loop({ reduced = false, width = 400, height = 100, mode, pace } = {}) {
   });
   return { loop: loopOf, canvas, log, watch: () => watch, motion, stops };
 }
+
+ok('a_frame_that_fails_costs_one_picture_and_not_the_loop', () => {
+  const told = [];
+  globalThis.reportError = (error) => told.push(error.message);
+  const bad = new Set([2, 3, 6]);
+  const { loop: l, log, watch } = loop({ fails: (no) => bad.has(no) });
+  l.start(); watch().onVisible(true);
+  for (let i = 1; i <= 8; i++) assert.ok(frame(i * 16), `frame ${i} is asked for`);
+  assert.equal(log.draws.length, 5, 'the others are drawn');
+  assert.deepEqual(told, ['frame 2', 'frame 6'], 'the first of a row is told');
+  l.stop();
+});
+
+ok('a_theme_that_fails_at_every_frame_ends_its_loop', () => {
+  globalThis.reportError = () => {};
+  const { loop: l, watch } = loop({ fails: () => true });
+  l.start(); watch().onVisible(true);
+  let drawn = 0;
+  assert.throws(() => { while (frame(drawn * 16)) { drawn++; assert.ok(drawn < 5000, 'it ends'); } }, /frame/);
+  assert.ok(drawn > 300, `not at the first few: ${drawn}`);
+  assert.equal(frame(1e6), false);
+  l.stop();
+  delete globalThis.reportError;
+});
 
 ok('a_loop_runs_only_while_its_canvas_is_on_show', () => {
   const { loop: l, log, watch } = loop();
@@ -375,8 +406,10 @@ ok('a_stream_the_browser_gave_up_on_is_asked_for_again_with_a_doubling_wait', ()
   const held = analysis.open({});
   const gave = (stream) => { stream.readyState = FakeStream.CLOSED; stream.send('error'); };
   FakeStream.all[0].readyState = 0;
-  FakeStream.all[0].send('error');
-  advance(60000);
+  for (let i = 0; i < 30; i++) {
+    FakeStream.all[0].send('error');
+    advance(2000);
+  }
   assert.equal(FakeStream.all.length, 1, 'an interrupted stream is the browser\'s to retry');
   gave(FakeStream.all[0]);
   advance(2999);
@@ -396,6 +429,41 @@ ok('a_stream_the_browser_gave_up_on_is_asked_for_again_with_a_doubling_wait', ()
   gave(FakeStream.all[3]);
   advance(60000);
   assert.equal(FakeStream.all.length, 4, 'nobody holds it, nobody asks again');
+});
+
+ok('a_stream_gone_silent_is_asked_for_again_and_one_with_nothing_to_say_is_not', () => {
+  FakeStream.all = [];
+  timers = [];
+  const analysis = createAnalysis({ EventSource: FakeStream });
+  const held = analysis.open({});
+  const [first] = FakeStream.all;
+  first.send('open');
+  first.send('hello', JSON.stringify({ now_ms: 1, capture: 'running' }));
+  // a pause of five minutes: no sound, no frames, and the daemon says it is there every 3 s
+  for (let i = 0; i < 100; i++) {
+    advance(3000);
+    first.send('alive', '{}');
+  }
+  assert.equal(FakeStream.all.length, 1);
+  // then nothing at all, and no end of the connection
+  advance(10_000);
+  assert.equal(first.readyState, 1, 'not for a short silence');
+  advance(5000);
+  assert.equal(first.readyState, FakeStream.CLOSED);
+  advance(3000);
+  assert.equal(FakeStream.all.length, 2, 'asked again after the usual wait');
+  // attempts that never open and never fail (a network that swallows everything, a browser whose
+  // connections are all taken): one every 18 s, so the stream is soon there when there is room
+  advance(3_600_000);
+  assert.ok(FakeStream.all.length > 195 && FakeStream.all.length < 205, `${FakeStream.all.length} in an hour`);
+  // what the closed one still brings is nobody's
+  const { length } = FakeStream.all;
+  first.send('error');
+  advance(1);
+  assert.equal(FakeStream.all.length, length);
+  held.close();
+  advance(60_000);
+  assert.equal(FakeStream.all.length, length, 'nobody holds it, nobody asks again');
 });
 
 console.log(`${n} core-loop checks passed`);

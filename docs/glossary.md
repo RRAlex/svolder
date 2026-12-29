@@ -393,8 +393,8 @@ where each lives. The bytes behind the protocol terms are in [protocol.md](proto
   2 seconds, then falling. The effects menu's **Visualizer switch** takes the card out of the page
   altogether (no drawing, no frames asked for), leaving Now playing the whole band at a lower
   height.
-- **Visualizer delay**: how far behind the sound the card draws, the median of the last 2 s of each
-  frame's time against the page's clock; Ember's Device fold-out shows it while the card runs.
+- **Visualizer delay**: how far behind the quickest frame of the last 20 s the frames reach the
+  page, the median of the last 2 s; Ember's Device fold-out shows it while the card runs.
 - **Sink label**: the line `Playing to <sink>` on the card when the captured sink is not this
   page's DAC, so the picture is never taken for the DAC's own.
 - **Resting page**: a page that has been hidden for 2 s (`GRACE_MS`, `visible.js`). It closes its

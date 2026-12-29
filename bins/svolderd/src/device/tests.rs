@@ -344,6 +344,7 @@ async fn connected_actor_over(
         farewell: None,
         episode: Episode::default(),
         first_attempt: None,
+        again: None,
     }
 }
 
@@ -520,6 +521,7 @@ async fn unproven_actor() -> Actor {
         farewell: None,
         episode: Episode::default(),
         first_attempt: None,
+        again: None,
     }
 }
 
@@ -554,7 +556,9 @@ mod held;
 mod identify;
 mod kept;
 mod notes;
+mod old_news;
 mod press;
+mod pressed_after;
 mod readings;
 mod recall;
 mod refusal;
@@ -562,6 +566,7 @@ mod reload;
 mod requests;
 mod schedule;
 mod signal;
+mod unasked;
 mod unheard;
 mod walk;
 

@@ -217,6 +217,11 @@ impl Actor {
             levels.filter_map(|on| Some((on.id, session.heading(on.id)?)))
         });
         let headings = headings.collect();
+        let words = self.session.iter().flat_map(|session| {
+            let heard = session.state().heard_since_stale();
+            heard.filter_map(|m| Some((m.id, session.word(m.id)?)))
+        });
+        let words = words.collect();
         self.feed.send_modify(|feed| {
             feed.name.clone_from(&self.name);
             feed.links += u64::from(connected && !feed.connected);
@@ -227,6 +232,7 @@ impl Actor {
             feed.readings = readings;
             feed.kept = kept;
             feed.headings = headings;
+            feed.words = words;
         });
     }
 

@@ -120,7 +120,7 @@ summed curve: in Loudness and with no mode read at 0 dB; a band not read in full
 `GET api/v1/events?device=<url>&needs=<meters,host,walk>&follow=<url,url>` (`src/web/events.rs`) is
 one server-sent stream of JSON events per page: `device` is the device shown (`model.device.url`),
 `follow` the others it keeps live, `needs` what else it draws from. It opens with `retry: 2000` and
-the page's `model`, then the shown device's `volume`, each slider's `level`, its `meters` (with
+the page's `model`, then the shown device's `volume` and `goal`, each slider's `level`, its `meters` (with
 `needs=meters`) and its `strip` of the last five minutes, and the same components of each followed
 device, so a page that reconnects catches up. Then it sends only what changed, comparing each part's
 JSON with what it last sent (`Sent`, in `events/device.rs`; one task per device, one for the fleet
@@ -130,12 +130,12 @@ and the host in `events/page.rs`). Every event but `model`, `fleet` and `host` n
   followed device (`{device, data}`);
 - `part`: a part's JSON changed (`{device, name, data}`), coalesced over `PARTS_AFTER` (100 ms),
   the link, the card and `playing` also on the second's turn, since a row changes without a feed;
-- `volume`, `level`, `meters`: what each component reads, at most twenty a second
-  (`COMPONENTS_AFTER`), the `meters` only to a page that needs them;
+- `volume`, `goal` ([volume-gestures.md](volume-gestures.md)), `level`, `meters`: what each component
+  reads, at most twenty a second (`COMPONENTS_AFTER`), `meters` only to a page that needs them;
 - the `playing` part only when what it says changes, never for the clock it carries ([Now
   playing](#now-playing)), and the `facts` part only when `Facts::key` changes (see the Device part
   below), at most once a second (`FACTS_AFTER`);
-- `strip`: the shown device's bars of each second not sent yet; a keep-alive every 15 s;
+- `strip`: the shown device's bars of each second not sent yet; `alive` when nothing else was said for 5 s;
 - `fleet`: the links, families, list or hops changed (an entry's `key` is an opaque hash of its
   unit, kept through a rename); `host` (with `needs=host`): the player, route or controls changed,
   or a DAC came or went; `scenes` (a writer's, no `needs`): its view ([scenes.md](scenes.md));
@@ -143,10 +143,10 @@ and the host in `events/page.rs`). Every event but `model`, `fleet` and `host` n
 
 A page hidden for 2 s (`GRACE_MS`) closes the stream and opens it when it is shown, so a background
 tab costs the daemon nothing and its next snapshot catches the page up. A rest is not a lost link,
-but the woken screen is dimmed and inert until that reading (a volume step is absolute). A page
-loaded hidden opens it when shown. While a page's stream lives and shows a device it holds the host's
-reads on (a `HostWatch`), so the daemon reads PipeWire for a page that is open, and for nobody
-else. A rotated token ends the stream. The page's first answer is a frame carrying the first snapshot of the model (the
+but the woken screen is dimmed and inert until that reading (what it shows is from before). A page
+loaded hidden opens it when shown. A stream that says nothing for 10 to 15 s, not even `alive`, is
+lost ([silence](web-visualizer.md#a-stream-that-goes-silent)). While a page's stream lives and shows a
+device it holds the host's reads on (a `HostWatch`): PipeWire is read for an open page alone. A rotated token ends the stream. The page's first answer is a frame carrying the first snapshot of the model (the
 strip's bars included) in a `<script type="application/json" id="svolder-page">` block, which the
 CSP does not execute; the theme draws the page from it before the stream opens. A lost stream dims
 the controls and the link's dot beside the device's name says so until it returns. A write answers
@@ -243,14 +243,14 @@ daemon with `SVOLDER_HOST=off` draws nothing, and an amp or a preamp gets the ca
   visualizer (`?only=levels` for the meters, `?with=wave` for the scope), reader-gated as the device stream is (a guest may watch, but never gets `w`; a rotated token ends it at
   once; with the host off it is a 404). It opens with `retry: 2000` and a `hello` event `{"now_ms",
   "capture": "starting|running|unavailable", "sink": name|null, "why": text|null}`, where `now_ms`
-  is the daemon's clock (the page's offset to it comes from here, taken again on each stream; each
-  frame's `t` against it is the delay), then a `capture` event of the same shape without the clock
+  is the daemon's clock (the page's offset to it is the best reading of this and the frames' `t`:
+  [the visualizer](web-visualizer.md#time)), then a `capture` event of the same shape without the clock
   on each change, and while the capture runs a `frame` event about 30 times a second: `{"t": capture
   unix ms, "l": base64 of 240 bytes, "r": base64 of 240 bytes, "lv": [rmsL, rmsR, peakL, peakR],
   "beat": 0|1, "bpm": n|null, "phase": 0-255}`. A byte maps dB onto 0-255 over -72 to 0 dBFS, a
   tuning and not a promise; the page reads the base64 with `atob`. The encoder is a dozen lines in
   `frames.rs` (the base64 crate is only a transitive dependency; `?with=wave` is in
-  [host-capture.md](host-capture.md)). A keep-alive comment goes every 3 s. The stream holds the
+  [host-capture.md](host-capture.md)). After 3 s without an event it says `alive`. The stream holds the
   daemon's capture ([host-capture.md](host-capture.md)) for as long as it is open: the capture starts with the first stream and stops 2 s after the last closes, so a
   page that is hidden costs the daemon nothing once it lets its stream go. A page that reads slowly
   is sent the frames it has room for and loses the rest; the capture's changes are never dropped.
@@ -293,7 +293,7 @@ returns shows the device's echo; a write a newer one replaced answers 204 and th
 - **The volume** is judged first by `Rules::web` with the page's cap (`[web] max_volume_db`, which
   clamps and, below every step, still lets the page lower), then sent as a glide: a raise above
   three quarters of the range climbs a tenth of the range a second, and a second page, another
-  front end, a mute or `volume/stop` steers or ends it. A press says its [`from`](volume-change.md).
+  front end, a mute or `volume/stop` steers or ends it. A press may say its [`from`](volume-change.md).
 - **Other controls** are newest-wins: a select by name, a toggle as a bool, a level in its units.
 - **The tone control** (`writes/tone.rs`): a band's frequency, gain or Q, the mode, the loudness
   strength, a preset's recall. A band write takes exactly one of `step` (one step either way),

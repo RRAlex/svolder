@@ -4,13 +4,14 @@
 // device's parts and readings, the followed devices', the fleet and the host's player. A page that
 // is not in front rests (the stream closed, the daemon then stops reading for it) and wakes when it
 // is shown; until the new stream's first reading the page waits, dimmed and inert as a lost link
-// is, without its notice, because a step from the dial is absolute and would ask for the old
-// level plus one. A woken page waits no longer than WAIT_MS, and a screen with nothing to read is
+// is, without its notice, because what it shows a hand to go by is from before. A woken page waits no longer than WAIT_MS, and a screen with nothing to read is
 // ready at its model.
 //
 // Its error is never left to the browser's own retry: the stream closes, asks the session (a
 // sign-in that ended loads the sign-in page; a signed-in page that is now a guest's loads again)
-// and opens afresh REOPEN_MS later on whatever device is shown by then. A device switched while the
+// and opens afresh REOPEN_MS later on whatever device is shown by then. A stream that goes silent is
+// one that ended without a word (a network that changed, a computer switched off at the plug) and is
+// taken the same way: the daemon writes at least an `alive` every few seconds. A device switched while the
 // page rests, or while it is lost, is opened on when the stream next opens; one switched on a live
 // stream opens a new stream at once, and nothing the old stream still carried reaches the page. A
 // page that is waiting keeps waiting through such a switch, for the new device's first reading.
@@ -43,6 +44,28 @@ export const NO_DEVICES = Object.freeze({
 export const REOPEN_MS = 2000;
 /** The longest a woken page waits for its first reading, in milliseconds. */
 export const WAIT_MS = 5000;
+
+/** How often a stream's silence is looked at, in milliseconds, and how many looks in a row may find
+ * nothing new. The daemon writes within 5 s whatever happens. Looks are counted, not time: a page
+ * that was busy, or a computer that slept, comes back to one late look and not to three. */
+export const LOOK_MS = 5000;
+export const LOOKS = 3;
+
+/** Call `silent` once `LOOKS` looks in a row found that nothing was `heard()`; `stop()` ends it. */
+export function watchSilence(silent) {
+  let looks = 0;
+  let timer = 0;
+  const look = () => {
+    looks++;
+    if (looks >= LOOKS) silent();
+    else timer = setTimeout(look, LOOK_MS);
+  };
+  timer = setTimeout(look, LOOK_MS);
+  return {
+    heard() { looks = 0; },
+    stop() { clearTimeout(timer); },
+  };
+}
 
 /** What the daemon can send beside a device's own parts: the words an owner's `needs` may name
  * (`strip` is the shown device's composite bar, which one theme draws; `walk` is the device walk's
@@ -78,6 +101,8 @@ export function createStream({
   let openedFor;
   let reopen = 0;
   let waitTimer = 0;
+  /** The watch of the open stream's silence. */
+  let silence = null;
   /** What each owner asks for, by owner: `{ needs, follow }`. An owner's want is kept as it asked;
    * the devices the fleet does not list are left off the address, not off the want. */
   const wants = new Map();
@@ -165,6 +190,7 @@ export function createStream({
   function shut() {
     source?.close();
     source = null;
+    silence?.stop();
     openedFor = undefined;
     clearTimeout(reopen);
     reopen = 0;
@@ -206,13 +232,19 @@ export function createStream({
     }
   }
 
+  /** An answer to wait for no longer than a page waits: on a network that swallows everything a
+   * question a reopen would else take up the connections the browser has for the daemon. */
+  const ask = (path) => fetch(path, {
+    credentials: 'same-origin', signal: AbortSignal.timeout(WAIT_MS),
+  });
+
   /** The stream may have failed because the page's device is not known any more (renamed or
    * removed while no stream was open): the daemon refuses its address for good, so the fleet is
    * read and, when a device the page asks for is not in it, taken as the stream's would be. */
   async function checkFleet() {
     const asked = [store.shown(), ...union('follow')].filter(Boolean);
     if (asked.length === 0) return;
-    const answer = await fetch('api/v1/fleet', { credentials: 'same-origin' });
+    const answer = await ask('api/v1/fleet');
     if (answer.status !== 200) return;
     const fleet = await answer.json();
     if (closed || !Array.isArray(fleet?.devices)) return;
@@ -241,6 +273,7 @@ export function createStream({
     const wasGuest = Boolean(store.page().viewer?.guest);
     const live = (handler) => (event) => {
       if (source !== mine) return;
+      silence.heard();
       let data;
       try {
         data = event.data === undefined ? undefined : JSON.parse(event.data);
@@ -262,16 +295,17 @@ export function createStream({
       setLost(false);
       store.emit('opened', null);
     });
-    mine.addEventListener('error', async () => {
+    const failed = async () => {
       if (source !== mine) return;
       setLost(true);
       mine.close();
+      silence.stop();
       // No stream is open until the reopen: a device switched meanwhile is opened on then.
       source = null;
       openedFor = undefined;
       reopen = setTimeout(() => open(true), REOPEN_MS);
       try {
-        const answer = await fetch('api/v1/session', { credentials: 'same-origin' });
+        const answer = await ask('api/v1/session');
         const session = await answer.json();
         if (closed) return;
         if (!session.signed_in && !session.guest) signedOut();
@@ -282,7 +316,11 @@ export function createStream({
       } catch {
         // The daemon is away: the stream is tried again in two seconds.
       }
-    });
+    };
+    mine.addEventListener('error', failed);
+    silence = watchSilence(failed);
+    // said when there is nothing else to say
+    on('alive', () => {});
     on('model', (data) => {
       store.replace(data);
       if (waiting && !readable(store.device())) setWaiting(false);
@@ -301,6 +339,9 @@ export function createStream({
         heard(data);
       });
     }
+    on('goal', (data) => {
+      if (known(data.device ?? store.shown())) store.emit('goal', data);
+    });
     on('fleet', takeFleet);
     on('host', (data) => store.emit('host', data));
     on('scenes', (data) => store.emit('scenes', data));

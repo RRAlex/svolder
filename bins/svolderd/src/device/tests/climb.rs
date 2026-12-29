@@ -15,7 +15,7 @@ pub(super) const FREYA_VOLUME: FunctionId = FunctionId::two(6, 1);
 pub(super) const FREYA_POWER: FunctionId = FunctionId::one(10);
 
 /// The volume's report at `raw`.
-fn volume(raw: u8) -> Message {
+pub(super) fn volume(raw: u8) -> Message {
     Message::status(VOLUME, Value::U8(raw))
 }
 
@@ -290,10 +290,14 @@ async fn a_terminals_step_behind_another_write_is_not_written_over_a_knob_turned
     }
 }
 
-/// A higher level a person asks for, typed or by a slider, is written and answered as asked,
-/// whatever the knob did while it waited behind another control's write.
+/// A higher level a person asks for, typed or by a slider, is not written over a knob turned while it
+/// waited behind another control's write, and is told that.
 #[tokio::test(start_paused = true)]
-async fn a_level_asked_for_is_written_over_a_knob_turned_while_it_waited() {
+async fn a_level_asked_for_is_not_written_over_a_knob_turned_while_it_waited() {
+    let over = |answer: &Response| {
+        let why = "not done: the volume was changed meanwhile";
+        matches!(answer, Response::Error { message, .. } if message == why)
+    };
     let (transport, handle) = settled_at(63).await;
     transport.answer_late(Duration::from_millis(100));
     let _written = balance(&handle);
@@ -304,10 +308,10 @@ async fn a_level_asked_for_is_written_over_a_knob_turned_while_it_waited() {
     });
     let glided = glide(&handle, 70).await;
     assert!(
-        matches!(&glided, Glided::Landed(Response::Value(vo)) if vo.raw.as_i64() == Some(70)),
+        matches!(&glided, Glided::Landed(answer) if over(answer)),
         "{glided:?}"
     );
-    assert_eq!(at(&transport), 70);
+    assert_eq!(at(&transport), 10);
     let _written = balance(&handle);
     let command = Command::Set {
         key: "volume".into(),
@@ -317,11 +321,11 @@ async fn a_level_asked_for_is_written_over_a_knob_turned_while_it_waited() {
     };
     let asked = handle.writer.submit(Origin::Socket, command, Mode::Ordered);
     tokio::time::sleep(Duration::from_millis(50)).await;
-    turn(&transport, 10);
+    turn(&transport, 20);
     let answer = asked.await.expect("an answer");
     assert!(
-        matches!(&answer, Outcome::Done(Response::Value(vo)) if vo.raw.as_i64() == Some(80)),
+        matches!(&answer, Outcome::Done(answer) if over(answer)),
         "{answer:?}"
     );
-    assert_eq!(at(&transport), 80);
+    assert_eq!(at(&transport), 20);
 }

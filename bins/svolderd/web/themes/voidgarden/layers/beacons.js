@@ -1255,6 +1255,7 @@ export const beaconsLayer = (ctx) => {
         vec3(0, -1000, 0));
       // the fragment
       const vW = S.varying(world);
+      const vE = S.varying(world.sub(S.cameraPosition));
       const vC = S.varying(Cc.rgb.mul(loudness(Sx.w)));
       const vG = S.varying(Cc.w.mul(near.mul(0.7).add(0.3)));
       const vV = S.varying(rows.div(9));
@@ -1270,7 +1271,7 @@ export const beaconsLayer = (ctx) => {
         const V = vW.sub(S.cameraPosition);
         const dist = length(V);
         const vd = V.div(dist);
-        const flat = normalize(cross(S.dFdx(vW), S.dFdy(vW)));
+        const flat = normalize(cross(S.dFdx(vE), S.dFdy(vE)));
         const facing = select(dot(flat, vd).greaterThan(0), flat.negate(), flat);
         // what needs screen derivatives is made here, outside the branches: the crystal's banding and the chimney's relief fade
         // away where a pixel cannot resolve them, and the frame copy is read here

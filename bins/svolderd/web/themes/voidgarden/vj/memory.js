@@ -110,7 +110,8 @@ export function createMemory({ store = null } = {}) {
       }
     },
     save() {
-      if (!store) return;
+      // a page closed before its first picture has shown nothing and heard no time: what is kept stands
+      if (!store || !clock) return;
       try {
         prune(clock);
         const out = { v: 1, cats: {}, rare: lastRare };

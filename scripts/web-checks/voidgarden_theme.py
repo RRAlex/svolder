@@ -50,11 +50,6 @@ FADES = "document.querySelector('[data-switch=panel-pin]').getAttribute('aria-ch
 RAW = '__core.model.page().device.volume.raw'
 
 
-def step(raw, by):
-    """The volume request of one step: the level it asks for and the level it was taken from."""
-    return f'{{"raw":{raw + by},"from":{raw}}}'
-
-
 def tag(cell, name):
     return f'{name} ({cell})'
 
@@ -202,17 +197,17 @@ def the_volume_keys_step_once_and_ask_the_focus(cell, d):
         raw = b.page(RAW)
         b.press('ArrowUp')
         check(tag(cell, 'the_volume_keys_step_once_and_ask_the_focus: ↑ writes one step up'),
-              poll(lambda: len(vb.posts(b, '/volume')) == 1, 3.0) and vb.posts(b, '/volume')[0][1] == step(raw, 1), vb.posts(b))
+              poll(lambda: len(vb.volume_hand(b)) == 1, 3.0) and vb.volume_hand(b)[0][0] == common.pressed(1), vb.posts(b))
         poll(lambda: b.page(RAW) == raw + 1, 3.0)
         b.press('ArrowDown')
-        check('  ↓ writes one step down', poll(lambda: len(vb.posts(b, '/volume')) == 2, 3.0)
-              and vb.posts(b, '/volume')[1][1] == step(raw + 1, -1), vb.posts(b))
+        check('  ↓ writes one step down', poll(lambda: len(vb.volume_hand(b)) == 2, 3.0)
+              and vb.volume_hand(b)[1][0] == common.pressed(-1), vb.posts(b))
         # a control with the focus keeps the key
         b.page("document.getElementById('vg-mute').focus()")
-        n = len(vb.posts(b, '/volume'))
+        n = len(vb.volume_hand(b))
         b.press('ArrowUp')
         time.sleep(0.6)
-        check('  with a control focused the key writes nothing', len(vb.posts(b, '/volume')) == n, vb.posts(b))
+        check('  with a control focused the key writes nothing', len(vb.volume_hand(b)) == n, vb.posts(b))
         b.page('document.activeElement.blur()')
         # the popup over the page keeps it too
         b.page("__core.router.open('controls')")
@@ -220,7 +215,7 @@ def the_volume_keys_step_once_and_ask_the_focus(cell, d):
         b.page('document.activeElement && document.activeElement.blur()')
         b.press('ArrowUp')
         time.sleep(0.6)
-        check('  with the Device controls popup open the key writes nothing', len(vb.posts(b, '/volume')) == n, vb.posts(b))
+        check('  with the Device controls popup open the key writes nothing', len(vb.volume_hand(b)) == n, vb.posts(b))
         b.press('Escape')
         check('  Escape closes the popup', poll(lambda: b.page('__core.router.state().popup') in (None, ''), 3.0), b.page('__core.router.state()'))
     finally:
@@ -239,7 +234,7 @@ def the_dash_keys_in_their_order(cell, d):
         check('  and are named for a reader', words == ['Quieter', 'Mute', 'Louder'], words)
         raw = b.page(RAW)
         vb.click_el(b, '#vg-vup')
-        check('  `+` writes one step up', poll(lambda: any(p[1] == step(raw, 1) for p in vb.posts(b, '/volume')), 3.0), vb.posts(b))
+        check('  `+` writes one step up', poll(lambda: [on[0] for on in vb.volume_hand(b)] == [common.pressed(1)], 3.0), vb.posts(b))
         vb.click_el(b, '#vg-mute')
         check('  MUTE writes the mute', poll(lambda: any(p[1] == '{"value":true}' for p in vb.posts(b, '/controls/mute')), 3.0), vb.posts(b))
         check('  and the figure reads −∞ dB', poll(lambda: b.page("document.getElementById('vg-vol').textContent") == '−∞ dB', 3.0),
@@ -341,13 +336,13 @@ def the_fade_is_opacity_only_and_any_input_wakes(cell, d):
               dim and low, [dim, b.page(bar), b.page(hud), b.page(panel), b.page(button)])
         check('  by opacity only: the dash is still shown, in the tab order and in the accessibility tree',
               was['vis'] == 'visible' and was['disp'] != 'none' and not was['inert'] and not was['hidden'] and was['tab'], was)
-        before = len(vb.posts(b, '/volume'))
+        before = len(vb.volume_hand(b))
         gone = b.page(bar)
         b.press('Escape')
         # the page fades again two seconds after (the check's idle time): the bar only has to be on its way up
         check('  a key wakes it (the class goes and the bar rises)',
               poll(lambda: not b.page(dimmed), 3.0) and poll(lambda: b.page(bar) > gone + 0.1, 6.0), [gone, b.page(bar)])
-        check('  the waking key wrote nothing', len(vb.posts(b, '/volume')) == before, vb.posts(b))
+        check('  the waking key wrote nothing', len(vb.volume_hand(b)) == before, vb.posts(b))
         check('  it fades again after the idle time', poll(lambda: b.page(dimmed), 8.0))
         if vb.engine == 'chromium':
             b.send('Input.dispatchMouseEvent', {'type': 'mouseMoved', 'x': 300, 'y': 300})
@@ -355,7 +350,7 @@ def the_fade_is_opacity_only_and_any_input_wakes(cell, d):
             b.click(300, 300)
         check('  a pointer move wakes it', poll(lambda: not b.page(dimmed), 3.0))
         vb.click_el(b, '#vg-vup')
-        check('  and the tap then writes', poll(lambda: len(vb.posts(b, '/volume')) == before + 1, 3.0), vb.posts(b))
+        check('  and the tap then writes', poll(lambda: len(vb.volume_hand(b)) == before + 1, 3.0), vb.posts(b))
     finally:
         b.close()
 

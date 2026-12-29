@@ -2,12 +2,12 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 // The volume section: a printed ruler linear in the device's steps, a red pencil needle, the
 // level written beside it, and the written controls (`− quieter · mute · louder +`). The needle is
-// a slider; its place is the step the page last asked for until the device reports that step (or
-// `ASK_MS` pass), else the step the device reports. What moves (the needle, its words, the mute
+// a slider; its place is the step the core draws (`view.step()`: where the volume is going, with what
+// this page's hand did in it). What moves (the needle, its words, the mute
 // word) can be put in place without drawing the ruler again (`showVolume`), so a reading never
 // takes the focus from the needle or a word.
 
-import { gliding, shownRaw } from '../../../core/volume-ask.js';
+import { climbing } from '../../../core/volume-gestures.js';
 import { place } from '../place.js';
 import {
   NARROW_PX, fractionOf, labelGap, marks, percentVolume, ticks, zones,
@@ -45,7 +45,7 @@ function say(volume, raw) {
 /** The moving things of the volume, worked out: where the needle stands, what is written. */
 function moving(volume, view) {
   // the computer's volume is what the core draws (held values included): no step is asked for here
-  const raw = volume.percent ? volume.raw : shownRaw(volume, view);
+  const raw = (volume.percent ? null : view.step?.()) ?? volume.raw ?? null;
   const said = say(volume, raw);
   const muted = Boolean(volume.muted);
   const at = raw === null ? 0 : fractionOf(volume, raw);
@@ -57,7 +57,7 @@ function moving(volume, view) {
     num: muted ? WORDS.muted : said.num,
     unit: muted ? '' : said.unit,
     muted,
-    target: gliding(volume) ? fractionOf(volume, volume.target) : null,
+    target: climbing(volume, raw) ? fractionOf(volume, volume.target) : null,
   };
 }
 

@@ -55,7 +55,7 @@ impl Actor {
         self.handed = None;
         let press = match &command {
             Command::Set { value, .. } => ["up", "down"].contains(&&*value.to_ascii_lowercase()),
-            Command::Step { basis, .. } => matches!(basis, Basis::Press { .. }),
+            Command::Step { look, .. } => matches!(look.basis, Some(Basis::Press { .. })),
             _ => false,
         };
         let response = Box::pin(self.run_command(command)).await;

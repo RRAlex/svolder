@@ -5,9 +5,8 @@
 // arc and target tick, the readout and its notes — by the geometry the page's drawing uses
 // (draw/dial.js): view box -30 -16 260 220, centre (100, 100), 270° from -135°, 0° up.
 
-import {
-  askExpiry, createVolumeAsker, mayClimb, noteReading, shownRaw,
-} from '../../core/volume-ask.js';
+import { createVolumeAsker, noteReading, shownRaw } from '../../core/volume-ask.js';
+import { climbing, wordsAt } from '../../core/volume-gestures.js';
 import { keyClicks } from '../../core/repeat.js';
 import { ember } from './bind.js';
 import {
@@ -39,8 +38,6 @@ class Knob extends HTMLElement {
     this.silence = d.silence === 'true';
     this.risk = d.risk === '' ? null : Number(d.risk);
     this.cap = d.cap === '' ? null : Number(d.cap);
-    // How long the device takes for a step of its volume, in ms; 0 where it is there at once.
-    this.walk = Number(d.walk ?? 0);
     this.texts = JSON.parse(d.texts || '[]');
     this.dbs = JSON.parse(d.db || '[]');
     this.raw = d.raw === '' ? null : Number(d.raw);
@@ -54,61 +51,57 @@ class Knob extends HTMLElement {
     this.locked = d.inert === 'true';
     // The computer's volume: 0 to 100 %, written through the computer's own actions.
     this.computer = d.computer === 'true';
-    // The step the user has asked for and the device has not yet echoed, as every theme keeps it
-    // (core/volume-ask.js): what the knob shows.
+    // The step asked of the computer and not yet read back (core/volume-ask.js). What is asked of a device
+    // is in the step the core draws.
     this.view = { asked: null, now: Date.now() };
-    this.expiry = askExpiry({
-      view: this.view,
-      now: Date.now,
-      redraw: () => this.show(),
-      // the timer ends itself: no listener on the mount's signal keeps a swapped-out knob
-      signal: new AbortController().signal,
-    });
-    this.asker = createVolumeAsker({
+    this.asker = this.computer ? createVolumeAsker({
       view: this.view,
       // read at each answer: the page's signal is the mount's, which a swapped-out knob outlives
       signal: { get aborted() { return ember.signal?.aborted ?? true; } },
-      volume: () => (this.raw === null ? null : {
-        raw: this.raw, target: this.target, hi: this.hi, lo: this.lo, cap: this.cap, walk_step_ms: this.walk,
-      }),
-      inert: () => false,
-      refuse: () => {},
-      write: (step, _device, from) => (this.computer
-        ? ember.core.actions.computer.setVolume(step)
-        : ember.core.actions.setVolume(step, { from })),
+      volume: () => ({ raw: this.raw, lo: this.lo, hi: this.hi }),
+      write: (step) => ember.core.actions.computer.setVolume(step),
       show: () => this.show(),
-      expiry: this.expiry,
       now: Date.now,
-      counted: !this.computer,
-    });
-    // The climb target a touch cancelled, ignored in readings until the stream drops it.
-    this.cancelled = null;
+    }) : null;
     this.travel = 0;
     this.wire();
   }
 
-  /** Whether the knob takes input: not inert, and the volume has been read. */
+  /** Whether the dial takes input: not inert, and the volume has been read. */
   live() {
     return !this.locked && this.raw !== null;
   }
 
-  /** The volume as `core/volume-ask.js` takes it. */
-  reading() {
-    return {
-      raw: this.raw, target: this.target, lo: this.lo, hi: this.hi,
-    };
+  /** Whether a key or a button does. One goes also to a device whose volume has not been read: svolderd
+   * keeps a step down until it has, and says of one up that it could not be done. */
+  keyed() {
+    return !this.locked && (!this.computer || this.raw !== null);
   }
 
-  /** Whether a climb is shown: its target is above the level. */
+  /** The step that is drawn, `null` while the volume was never read. */
+  drawn() {
+    if (!this.computer) return ember.core.volume.step();
+    this.view.now = Date.now();
+    return shownRaw(this.raw, this.view);
+  }
+
+  /** Whether a climb is shown: the device is on its way up, and nothing here has ended that. */
   climbing() {
-    return this.target !== null && this.raw !== null && this.target > this.raw;
+    return !this.computer && climbing(this, this.drawn());
   }
 
   /** Move by `steps` whole steps (a key, a button, Page Up/Down): no detent but a step's. `held` for a
    * step that a key or a button kept down repeats. */
   nudge(steps, held = false) {
-    if (!this.live()) return;
-    this.asker.nudge(steps, undefined, held);
+    if (!this.keyed()) return;
+    if (this.computer) this.asker.nudge(steps);
+    else ember.core.actions.pressVolume(steps, { held }).catch(() => {});
+  }
+
+  /** Ask for the level `raw`. */
+  level(raw) {
+    if (this.computer) this.asker.ask(raw);
+    else ember.core.actions.setVolume(raw).catch(() => {});
   }
 
   /**
@@ -119,44 +112,34 @@ class Knob extends HTMLElement {
     this.travel += units;
     for (;;) {
       const dir = Math.sign(this.travel);
-      if (dir === 0) return;
-      const from = this.asker.base(this.reading(), dir);
+      const from = this.computer ? this.asker.base(dir) : this.drawn();
+      if (dir === 0 || from === null) return;
       const crossing = this.silence && (dir > 0 ? from === this.lo : from === this.lo + 1);
       const need = crossing ? DETENT : 1;
       if (Math.abs(this.travel) < need) return;
       this.travel -= dir * need;
-      if (from + dir < this.lo || from + dir > this.hi) {
+      // the end of the computer's range; a device's is svolderd's to know
+      if (this.computer && (from + dir < this.lo || from + dir > this.hi)) {
         this.travel = 0;
         return;
       }
-      this.asker.ask(from + dir, undefined, from);
+      this.nudge(dir);
     }
   }
 
-  /** A touch on the dial: a climb that is shown ends before anything else is written. A step asked
-   * that may be a climb's target is not gone on from, nor is one of the computer's volume, whose
-   * writes name no step they were counted from; any other is. */
+  /** A touch on the dial: a climb that is shown ends before anything else is asked. A step asked of the
+   * computer is not gone on from: its writes name no step they were counted from. */
   touch() {
-    const { asked } = this.view;
-    if (this.computer || this.climbing() || (asked && mayClimb(this.reading(), asked.raw))) {
-      this.view.asked = null;
-    }
+    this.view.asked = null;
     if (this.climbing()) {
-      // The stream's next reading says the same; until then no step starts from the target,
-      // and a climb step's reading already on its way does not bring it back.
       const { core, signal } = ember;
-      const climb = core.climb;
-      this.cancelled = this.target;
-      this.target = null;
+      const { climb } = core;
       // Stopped by the user, the climb's words are no longer true: they go at once.
-      climb.cancel(this.cancelled);
+      climb.cancel(this.target);
       core.actions.stopClimb()
         .then((answer) => {
           if (signal.aborted || answer.ok) return;
-          // The stop did not land: the climb goes on, and the readings say so again; a touch
-          // before the next reading stops it afresh. The core has said why.
-          if (this.target === null) this.target = this.cancelled;
-          this.cancelled = null;
+          // The stop did not land: the climb goes on, and is said again. The core has said why.
           climb.cancel(null);
           climb.paint(core.model.part('volume'));
         })
@@ -165,24 +148,19 @@ class Knob extends HTMLElement {
     this.travel = 0;
   }
 
-  /** What the knob reads out: the asked step's words until the device's echo arrives. */
-  show() {
-    const asked = this.shownAsk();
-    // Muted reads `−∞ dB`, as the other themes say it.
-    if (this.classList.contains('muted') && !this.computer) return this.readout('−∞ dB');
-    if (asked === null) return this.readout(this.words);
-    this.readout(this.texts[asked - this.lo] ?? this.words);
+  /** The step the core draws has changed: the readout says it, and a climb it ends is gone. */
+  follow() {
+    if (this.shown === undefined) this.show();
+    else this.paint(this.shown);
   }
 
-  /** The step asked, while it stands for the reading; else `null`. */
-  shownAsk() {
-    const { asked } = this.view;
-    if (!asked) return null;
-    this.view.now = Date.now();
-    // A climb whose target is the step asked shows the live level (the sub line says where to).
-    if (this.target !== null && this.target === asked.raw) return null;
-    const step = shownRaw(this.reading(), this.view);
-    return step === asked.raw && step !== this.raw ? step : null;
+  /** What the knob reads out: the words of the step drawn. */
+  show() {
+    // Muted reads `−∞ dB`, as the other themes say it.
+    if (this.classList.contains('muted') && !this.computer) return this.readout('−∞ dB');
+    this.readout(wordsAt({
+      raw: this.raw, target: this.target, lo: this.lo, text: this.words, texts: this.texts,
+    }, this.drawn()));
   }
 
   /** Put `text` in the big number and its unit. */
@@ -227,13 +205,13 @@ class Knob extends HTMLElement {
 
   /** The arrow keys, Page Up/Down and Home. */
   key(event) {
-    if (!this.live() || event.ctrlKey || event.metaKey || event.altKey) return;
+    if (!this.keyed() || event.ctrlKey || event.metaKey || event.altKey) return;
     const up = event.key === 'ArrowUp' || event.key === 'ArrowRight';
     const down = event.key === 'ArrowDown' || event.key === 'ArrowLeft';
     if (up || down) this.nudge(up ? 1 : -1, event.repeat);
     else if (event.key === 'PageUp' || event.key === 'PageDown') {
       this.nudge(event.key === 'PageUp' ? 8 : -8, event.repeat);
-    } else if (event.key === 'Home') this.asker.ask(this.lo);
+    } else if (event.key === 'Home') this.level(this.lo);
     else return;
     event.preventDefault();
     event.stopPropagation();
@@ -292,7 +270,7 @@ class Knob extends HTMLElement {
     let hold = null;
     // One step, unless the page cannot take it: the knob swapped out, the stream lost.
     const press = (button, held) => {
-      if (!this.isConnected || !this.live() || document.body.classList.contains('lost')) return;
+      if (!this.isConnected || !this.keyed() || document.body.classList.contains('lost')) return;
       this.nudge(Number(button.dataset.step), held);
     };
     for (const button of this.querySelectorAll('.step[data-step]')) {
@@ -303,13 +281,13 @@ class Knob extends HTMLElement {
         if (event.detail === 0) press(button, clicks.held(event));
       });
       button.addEventListener('pointerdown', (event) => {
-        if (event.button !== 0 || !this.live()) return;
+        if (event.button !== 0 || !this.keyed()) return;
         hold?.end();
         hold = ember.core.repeat(event, {
           root: this,
           el: button,
           step: press,
-          live: () => this.isConnected && this.live() && !document.body.classList.contains('lost'),
+          live: () => this.isConnected && this.keyed() && !document.body.classList.contains('lost'),
           leave: true,
           cap: Infinity,
           signal: ember.signal ?? undefined,
@@ -432,7 +410,7 @@ class Knob extends HTMLElement {
     const release = () => {
       const jumps = !mode && !climbed && this.ringHit(x0, y0);
       const step = jumps ? this.stepAt(angleOf(event)) : null;
-      if (step !== null) this.asker.ask(step);
+      if (step !== null) this.level(step);
       end();
     };
     const end = () => {
@@ -479,15 +457,11 @@ class Knob extends HTMLElement {
   /** Repaint from a `volume` event. */
   update(data) {
     this.raw = data.raw;
-    // A target the user's touch ended stays ended until a reading drops it (the stop landed).
-    if (data.target !== this.cancelled) this.cancelled = null;
-    this.target = this.cancelled === null ? data.target : null;
+    this.target = data.target;
     this.risk = data.risk;
     this.cap = data.cap;
     this.words = data.text;
-    // The asked step stands until a reading reflects it or, if none does, a while after it was
-    // asked (core/volume-ask.js).
-    noteReading(this.view, data.raw, this.target);
+    noteReading(this.view, data.raw);
     this.classList.toggle('muted', data.muted);
     const level = data.raw === null || (this.silence && data.raw === this.lo) ? null : data.raw;
     for (const label of this.svg.querySelectorAll('.ltick, .lbl')) {
@@ -497,7 +471,8 @@ class Knob extends HTMLElement {
     const zone = this.risk !== null ? arc(this.angle(this.risk), SWEEP / 2, 80) : null;
     this.path('zone', zone);
     this.glide(level);
-    const heads = this.target !== null && this.raw !== null && this.target !== this.raw;
+    const heads = this.target !== null && this.raw !== null
+      && (this.target < this.raw || this.climbing());
     this.querySelector('.sub').textContent = heads
       ? `to ${data.target_text}`
       : data.muted ? 'muted' : '';

@@ -38,6 +38,11 @@ try {
   process.exit(allowed ? 0 : SKIPPED);
 }
 
+// No daemon speaks to a page here, so its streams would be taken for gone after 15 s (`watchSilence`,
+// core/stream.js; node/core-stream.mjs and core-loop.mjs hold it): the watch's timer is never set.
+const later = globalThis.setTimeout;
+globalThis.setTimeout = (fn, ...rest) => (fn.name === 'look' ? 0 : later(fn, ...rest));
+
 /**
  * A page whose body is `html`, at `url`. Returns `{ window, document, key, settle }`:
  * `key(name, { on, ...init })` sends a keydown of `name` to `on` (the focused element by default)

@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createActions } from '../../../bins/svolderd/web/core/actions.js';
 import { createStore } from '../../../bins/svolderd/web/core/store.js';
+import { createVolumeHand } from '../../../bins/svolderd/web/core/volume-hand.js';
 import * as contract from '../../../bins/svolderd/web/core/contract.js';
 
 const { deviceFactsOf, targetsOf, themeFactsOf } = contract;
@@ -43,9 +44,15 @@ function rig(page) {
     signedOut: () => {},
     fetch: async () => ({ status: 200, json: async () => ({}) }),
   });
+  const post = async (path, body) => { posts.push([path, body]); return { status: 200 }; };
+  // nobody answers for the volume: it would be sent again
+  const hand = createVolumeHand({
+    store, toast: () => {}, name: 'page', post: (path, body) => { posts.push([path, body]); return new Promise(() => {}); },
+  });
   const actions = createActions({
     store,
-    post: async (path, body) => { posts.push([path, body]); return { status: 200 }; },
+    post,
+    hand,
     toast: (text) => toasts.push(text),
     history: { pushState: () => {} },
     location: { assign: () => {} },
@@ -63,8 +70,11 @@ function planOf(device, target, op = 'recall') {
     const key = target.control;
     if (volume && key === volume.key) {
       const raw = volume.lo;
+      const does = { n: 1, do: 'level', raw, shown: volume.target ?? volume.raw ?? volume.hi };
       return {
-        want: ['volume', { raw }], run: (a, o) => a.setVolume(raw, o),
+        want: ['volume/gestures', { from: 'page', gestures: [does] }],
+        // answered by svolderd's word alone: what is looked at is the request
+        run: async (a, o) => { a.setVolume(raw, o); },
       };
     }
     if (volume && key === volume.mute) {

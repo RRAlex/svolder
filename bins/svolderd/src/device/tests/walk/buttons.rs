@@ -210,7 +210,8 @@ async fn a_press_on_a_level_that_waits_goes_on_from_the_knob() {
             tokio::time::sleep(ms(at)).await;
             rig.transport.turn(VOLUME, 72);
             loudest.push(rig.loudest(ms(15_000)).await);
-            for told in told {
+            // The slider's level is over with the knob, where it still waits.
+            for told in told.into_iter().skip(1) {
                 assert!(!told.await.unwrap().failed(), "{at}");
             }
         }

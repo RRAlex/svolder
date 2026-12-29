@@ -80,6 +80,70 @@ fn a_press_down_takes_the_climb_and_the_presses_on_it_back() {
     }
 }
 
+/// A `=` between presses holds the level to 61 at most.
+fn held(keys: &str, top: i64) -> Presses {
+    let mut presses = Presses::none(RANGE);
+    for key in keys.chars() {
+        match key {
+            '=' => presses.at_most(61),
+            key => presses.add(key == '+', top),
+        }
+    }
+    presses
+}
+
+/// Where `keys` take a volume at `level` that climbs to `climb`, one after the other: the first press
+/// down ends the climb where the volume is.
+fn held_one_by_one(keys: &str, level: i64, climb: Option<i64>, top: i64) -> i64 {
+    let (mut at, mut climbs) = (climb.map_or(level, |climb| climb.max(level)), climb);
+    for key in keys.chars() {
+        at = match key {
+            '+' => (at + 1).min(top).max(at),
+            '=' => at.min(61),
+            _ => {
+                let from = climbs.take().map_or(at, |_| at.min(level));
+                (from - 1).max(0).min(top)
+            }
+        };
+    }
+    at
+}
+
+/// Every order of up to eight presses and levels held to at most 61 ends where they end one by one, on
+/// a climb and with none, and so do two sums that are put together where no climb is on.
+#[test]
+fn a_level_held_between_presses_counts_in_its_place() {
+    for length in 0..=8_u32 {
+        for number in 0..3_u32.pow(length) {
+            let keys: String = (0..length)
+                .map(|at| ['+', '-', '='][(number / 3_u32.pow(at) % 3) as usize])
+                .collect();
+            for (level, climb) in [
+                (59, None),
+                (61, None),
+                (64, None),
+                (0, None),
+                (59, Some(64)),
+                (62, Some(64)),
+                (40, Some(60)),
+            ] {
+                let case = format!("{keys} from {level}, climb {climb:?}");
+                let ends = held_one_by_one(&keys, level, climb, 127);
+                let together = held(&keys, 127);
+                assert_eq!(together.from(level, climb), ends, "{case}");
+                for at in 0..=keys.len() {
+                    let mut first = held(&keys[..at], 127);
+                    first.then(held(&keys[at..], 127));
+                    assert_eq!(first.unread(), together.unread(), "{case}, in two at {at}");
+                    let two = first.from(level, climb);
+                    let right = two == ends || climb.is_some() && two < ends;
+                    assert!(right, "{case}, in two at {at}: {two}, not {ends}");
+                }
+            }
+        }
+    }
+}
+
 /// How far the presses go themselves leaves out what is left of a climb.
 #[test]
 fn what_is_left_of_a_climb_is_no_move_of_the_presses() {

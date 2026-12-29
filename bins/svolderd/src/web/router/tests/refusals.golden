@@ -16,6 +16,15 @@
 /api/v1/devices/Vidar/volume {"raw":1} -> 404 {"error":"Vidar has no volume"}
 /api/v1/devices/nope/volume/stop nope -> 404 {"error":"no configured device matches \"nope\"; the devices are: dac, Loki, Vidar"}
 /api/v1/devices/Vidar/volume/stop nope -> 404 {"error":"Vidar has no volume"}
+/api/v1/devices/nope/volume/gestures nope -> 404 {"error":"no configured device matches \"nope\"; the devices are: dac, Loki, Vidar"}
+/api/v1/devices/dac/volume/gestures nope -> 400 {"error":"the body is not what this takes: expected ident at line 1 column 2"}
+/api/v1/devices/dac/volume/gestures {} -> 400 {"error":"the body is not what this takes: missing field `from` at line 1 column 2"}
+/api/v1/devices/dac/volume/gestures {"from":"p","gestures":[{"n":1,"do":"jump"}]} -> 400 {"error":"the body is not what this takes: unknown variant `jump`, expected one of `press`, `level`, `hold`, `pull`, `stop`, `most` at line 1 column 43"}
+/api/v1/devices/dac/volume/gestures {"from":" ","gestures":[]} -> 422 {"error":"a front end needs a name"}
+/api/v1/devices/dac/volume/gestures {"from":"a\tb","gestures":[]} -> 422 {"error":"a front end's name cannot hold a control character, such as a newline or a tab"}
+/api/v1/devices/dac/volume/gestures {"from":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","gestures":[]} -> 422 {"error":"a front end's name is at most 40 characters, not 41"}
+/api/v1/devices/Vidar/volume/gestures nope -> 400 {"error":"the body is not what this takes: expected ident at line 1 column 2"}
+/api/v1/devices/Vidar/volume/gestures {"from":"p","gestures":[]} -> 404 {"error":"Vidar has no volume"}
 /api/v1/devices/nope/connect nope -> 404 {"error":"no configured device matches \"nope\"; the devices are: dac, Loki, Vidar"}
 /api/v1/devices/nope/identify nope -> 404 {"error":"no configured device matches \"nope\"; the devices are: dac, Loki, Vidar"}
 /api/v1/devices/nope/eq/mode nope -> 404 {"error":"no configured device matches \"nope\"; the devices are: dac, Loki, Vidar"}

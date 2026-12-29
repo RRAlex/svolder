@@ -3,11 +3,10 @@
 
 use super::*;
 
-/// A relative step and then a glide to 99 wait behind a write whose answer is the timeout, after
-/// the volume was read at 111. The knob is turned down to 51 while they wait, so the volume reads
-/// 52 once the step is judged: the step goes out as 52 (the reading plus one), and the glide,
-/// asked for as a lowering from 111, is judged again as it goes out, so it raises nothing over the
-/// volume the knob and that step left.
+/// A relative step up and then a glide to 99 wait behind a write whose answer is the timeout, after
+/// the volume was read at 111. The knob is turned down to 51 while they wait. The glide was asked for
+/// as a lowering, which leaves nothing of the step up before it: that is not written. The glide is
+/// judged again as it goes out, so it raises nothing over the volume the knob left.
 #[tokio::test(start_paused = true)]
 async fn a_glide_that_waited_is_judged_again_from_the_reading_when_it_goes_out() {
     let (writer, stand) = stand_in("gungnir2-v2", &[("volume", 111)]);
@@ -27,7 +26,7 @@ async fn a_glide_that_waited_is_judged_again_from_the_reading_when_it_goes_out()
     assert!(matches!(stuck, Ok(Outcome::Done(_))), "{stuck:?}");
     assert!(matches!(glided, Glided::Landed(_)), "{glided:?}");
     assert!(matches!(step, Ok(Outcome::Done(_))), "{step:?}");
-    assert_eq!(volume_steps(&stand), [111, 52, 52]);
+    assert_eq!(volume_steps(&stand), [111, 51]);
 }
 
 /// The same wait in the other order: an ordered glide to 99, then a relative step, both behind

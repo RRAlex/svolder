@@ -34,6 +34,7 @@
 
 import { attr, esc } from '../../html.js';
 import { POINT_TYPES } from '../../computer.js';
+import { wordsAt } from '../../volume-gestures.js';
 import { gainText, hzText, qText } from '../../words.js';
 import { dot, heading, rows } from '../frame.js';
 
@@ -127,15 +128,15 @@ const section = (id, words, body) => ({
   id, html: `${words ? heading(words) : ''}${body}`,
 });
 
-/** The words of a device's volume figure: the model's, `−∞ dB` while it is muted. */
-export const volumeWords = (volume) => (volume.muted ? WORDS.muted : (volume.text ?? ''));
+/** The words of a device's volume figure, with `step` drawn: `−∞ dB` while it is muted. */
+export const volumeWords = (volume, step) => (volume.muted ? WORDS.muted : (wordsAt(volume, step) ?? ''));
 
 /** The figure of a value, in an element a reader announces politely. */
 const figure = (words, shown) => `<output class="fpd-mono"${attr('data-shown', shown)}>${esc(words)}</output>`;
 
 // ---- the device's side ----
 
-function volumeSection(device, inert) {
+function volumeSection(device, inert, step) {
   const volume = device.volume;
   if (!volume) return null;
   const mute = volume.mute
@@ -146,7 +147,7 @@ function volumeSection(device, inert) {
   return section('ctl-volume', WORDS.volume, `<div class="fp-pills">${stepper({
     less: { id: 'ctl-volume-down', act: 'volume-down', label: WORDS.lower, data: { repeat: 1 } },
     more: { id: 'ctl-volume-up', act: 'volume-up', label: WORDS.raise, data: { repeat: 1 } },
-    value: `${mute}${figure(volumeWords(volume), 'volume')}`,
+    value: `${mute}${figure(volumeWords(volume, step), 'volume')}`,
     off: inert,
   })}</div>`);
 }
@@ -332,10 +333,10 @@ function transportSection(device, inert) {
 }
 
 /** The sections of the device's side, in the order they are drawn. */
-export function deviceSections(device, inert) {
+export function deviceSections(device, inert, step) {
   if (!device) return [];
   return [
-    powerSection(device, inert), volumeSection(device, inert), controlsSection(device, inert),
+    powerSection(device, inert), volumeSection(device, inert, step), controlsSection(device, inert),
     ...toneSections(device, inert), presetsSection(device, inert), slotsSection(device, inert),
     transportSection(device, inert),
   ].filter(Boolean);
@@ -483,10 +484,10 @@ export function sayHtml(said) {
 }
 
 /** The sections the model draws, on the side it is on. */
-export function sectionsOf({ device, computer, side, inert, writer }) {
+export function sectionsOf({ device, computer, side, inert, writer, step }) {
   if (!device) return [section('ctl-none', null, `<p class="fp-note">${esc(WORDS.noDevice)}</p>`)];
   if (side === 'computer') return computerSections(computer, { inert, writer });
-  const sections = deviceSections(device, inert);
+  const sections = deviceSections(device, inert, step);
   return sections.length > 0 ? sections
     : [section('ctl-empty', null, `<p class="fp-note">${esc(WORDS.noControls)}</p>`)];
 }

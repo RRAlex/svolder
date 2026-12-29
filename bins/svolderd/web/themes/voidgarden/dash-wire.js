@@ -32,7 +32,6 @@ import {
   drawCard, heldCard, inertOf, moodOf, quietOf, wireCard,
 } from '../../core/page-mood.js';
 import { keyClicks } from '../../core/repeat.js';
-import { createVolumeAsker, noteReading } from '../../core/volume-ask.js';
 import { drawDash, markCoverFailed, volumeWords } from './draw/dash.js';
 import { PHONE_QUERY } from './hud.js';
 import { fadeAfter } from './states.js';
@@ -66,7 +65,7 @@ export function wireDash(vg, { now, schedule } = {}) {
   const bar = dash.firstElementChild;
   const line = card.querySelector('.vg-line');
   const slot = card.querySelector('.vg-cardslot');
-  const view = { state: store.state(), capture: null, asked: null };
+  const view = { state: store.state(), capture: null };
   let mood = 'ok';
   let out = false;
   let sigBar = null;
@@ -123,7 +122,7 @@ export function wireDash(vg, { now, schedule } = {}) {
 
   function drawBar(model) {
     const html = drawDash(model, core.computer.view(), {
-      phone: phone(), featOpen: featOpen(), sheetOpen: sheetOpen(),
+      phone: phone(), featOpen: featOpen(), sheetOpen: sheetOpen(), step: core.volume.step(),
     });
     if (html === sigBar) return;
     sigBar = html;
@@ -134,9 +133,10 @@ export function wireDash(vg, { now, schedule } = {}) {
     if (focus) bar.querySelector(`#${CSS.escape(focus)}`)?.focus({ preventScroll: true });
   }
 
-  /** The volume's figure follows every reading, a held key's too: it is put right in place. */
+  /** The volume's figure is the step the core draws (`core.volume.step`), with a held key's too: it is
+   * put right in place. */
   function drawFigure(model) {
-    const v = volumeWords(model, core.computer.view());
+    const v = volumeWords(model, core.computer.view(), core.volume.step());
     const el = bar.querySelector('#vg-vol');
     if (!v || !el) return;
     if (el.textContent !== v.text) el.textContent = v.text;
@@ -276,18 +276,9 @@ export function wireDash(vg, { now, schedule } = {}) {
   }, { signal });
 
   // ---- the volume ----
-  /** The core's asker (core/volume-ask.js). A viewer who may not write is told so by the core and
-   * nothing is sent. */
-  const asker = createVolumeAsker({
-    view,
-    signal,
-    volume,
-    inert,
-    refuse: (step, target) => core.actions.setVolume(step, { device: target })?.catch?.(() => {}),
-    write: (step, target, from) => core.actions.setVolume(step, { device: target, from }),
-    now,
-    shown: () => store.shown(),
-  });
+  signal.addEventListener('abort', core.volume.on((url) => {
+    if (url === store.shown()) live.draw('figure');
+  }), { once: true });
 
   /** One volume step of the shown side: the computer's, or the shown device's. A viewer who may
    * not write is told so by the core, which turns the call away before it looks at the step. */
@@ -297,25 +288,17 @@ export function wireDash(vg, { now, schedule } = {}) {
       return;
     }
     if (!core.actions.canWrite()) {
-      core.actions.setVolume(0, { device: target })?.catch?.(() => {});
+      core.actions.refuse();
       return;
     }
-    asker.nudge(delta, target, held);
+    if (!store.part('volume', target)) return;
+    core.actions.pressVolume(delta, { device: target, held })?.catch?.(() => {});
   }
 
-  // A reading that is not the answer to the step asked is another hand's: the next step starts
-  // from it.
-  signal.addEventListener('abort', store.on('volume', (data) => {
-    if ((data.device ?? store.shown()) !== store.shown()) return;
-    noteReading(view, data.raw, data.target);
-    if (view.asked?.answered && data.raw !== view.asked.raw) view.asked = null;
-  }), { once: true });
-
-  // Another device shown ends what was asked of the old one: a hold, a list, the step asked.
+  // Another device shown ends what a hand holds of the old one: a hold, a list.
   signal.addEventListener('abort', store.on('model', () => {
     if (store.shown() === shown) return;
     shown = store.shown();
-    view.asked = null;
     hold?.end();
     ends.forEach((fn) => fn());
     closeList();

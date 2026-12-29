@@ -83,6 +83,8 @@ fn the_pages_scripts_are_served_and_the_licence_is_not() {
         "core/device-actions.js",
         "core/device-config-actions.js",
         "core/volume-actions.js",
+        "core/volume-hand.js",
+        "core/volume-gestures.js",
         "core/host-actions.js",
         "core/navigation.js",
         "core/prefs.js",
@@ -578,6 +580,15 @@ fn the_walk_page_names_the_idle_bound_the_daemon_keeps() {
         flat.contains(&said),
         "walk.js says {said:?}, the daemon's bound"
     );
+}
+
+/// A post of the page's hand on the volume is no longer than a body may be: a longer one is refused
+/// whole, with the lowerings in it.
+#[test]
+fn a_post_of_volume_gestures_is_no_longer_than_a_body_may_be() {
+    let hand = include_str!("../../../web/core/volume-hand.js");
+    let said = format!("POST_MAX = {} * 1024;", crate::web::auth::MAX_BODY / 1024);
+    assert!(hand.contains(&said), "volume-hand.js without {said:?}");
 }
 
 /// Every embedded file is served as the source file on disk: the tag byte `build.rs` stores is

@@ -1077,7 +1077,7 @@ try:
     b.press('ArrowLeft')
     b.sleep(0.4)
     posts = b.page('window.__posts')
-    check('  and a key step is sent again', len(posts) == 1 and posts[0].endswith('/volume'), posts)
+    check('  and a key step is sent again', len(posts) == 1 and posts[0].endswith('/volume/gestures'), posts)
 
     # frames that stop while the capture reads running: the waterfall keeps drifting and ends in
     # transparent (a waterfall crosses the card in 12 s)

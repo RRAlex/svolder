@@ -2,12 +2,10 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 // The volume of the DAC's first screen: the level large with its unit, `−` `+` and `Mute`, and a
 // thin track under them whose knob is a slider (a drag or the keys), the cap marked on it where the
-// config holds one. The knob stands at the step the page last asked for until the device reports
-// it (or `ASK_MS` pass), else at the step the device reports. What moves (the knob, the words, the
-// mute word) can be put in place without drawing the section again (`showVolume`), so a reading
+// config holds one. The knob stands at the step the core draws (`view.step()`: where the volume is
+// going, with what this page's hand did in it). What moves (the knob, the words, the mute word) can be put in place without drawing the section again (`showVolume`), so a reading
 // never takes the hand's place. Pure but for `showVolume`, which sets what the markup names.
 
-import { shownRaw } from '../../../core/volume-ask.js';
 import { WORDS } from '../words.js';
 import { placeOpen } from '../place.js';
 import { esc } from '../../../core/html.js';
@@ -33,7 +31,7 @@ function say(volume, raw) {
 
 /** The moving things of the volume, worked out. */
 function moving(volume, view) {
-  const raw = shownRaw(volume, view);
+  const raw = view.step?.() ?? volume.raw ?? null;
   const said = say(volume, raw);
   const muted = Boolean(volume.muted);
   return {

@@ -163,11 +163,11 @@ every part follows the key rule above: it attaches no key listener, and one that
   so `openList` throws for a list in a modal whose panel would land outside it. The panel is
   measured at its box's top left corner, not shown, and shown once it is placed, so measuring
   it never adds a scrollbar to the box.
-- `core/gestures.js`, `core/place.js`, `core/volume-ask.js`: the hands every theme shares: the track
-  drag and slider keys; a mark's place as a fraction of its box (set through the style object); the
-  volume ask (`ASK_MS`, and `createVolumeAsker`: clamp, "same ask" rule, send, landed fold, a drag's
-  `grip`; a theme keeps gesture, drawing, `write`, `hold`; the asker writes only `asked`). Signal,
-  Paper, Night drive share `core/control-hands.js` (scales, choices), `core/band-hand.js` (bands).
+- `core/gestures.js`, `core/place.js`, `core/volume-hand.js`: the hands every theme shares: the
+  track drag and slider keys; a mark's place as a fraction of its box (set through the style
+  object); the hand on the volume ([volume-gestures.md](volume-gestures.md#the-web-page)).
+  Signal, Paper, Night drive share `core/control-hands.js` (scales, choices),
+  `core/band-hand.js` (bands).
 - `core/clock.js`: the daemon's clock on the page. `daemonNow(now_ms, localMs)` is keyed by the
   daemon's `now_ms` value at this page's **first local sight** of it, never by the time of a draw:
   a redraw with no new player reading counts the track on from the same start in every theme, and

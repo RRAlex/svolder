@@ -185,6 +185,9 @@ export function tempoGain(bpm, energy) {
 const SURGE = 0.3;
 const SURGE_S = 1.4;
 
+/** The depth past which the next black starts the flight's depth over (32-bit floats lose the ground's fine relief far out). */
+const HOME_FROM = 50000;
+
 /** The lens' top end is a soft one: from `LENS_KNEE` degrees under the range's top the lens eases into it (a punch or a breathe on a wide
  * drop lens shows, scaled down, and is never cut off flat by the range); the bottom is the range's. */
 const LENS_KNEE = 8;
@@ -1374,6 +1377,10 @@ export function createRig({ seed = 0, force = null } = {}) {
     pace() { return pace; },
     /** The flight's speed now, units a second (the camera's own drift off the line by a shot is not in it), for the checks. */
     flightV() { return flight.v; },
+    /** Whether the flight has come so far that its depth is to start over in the next black. */
+    far() { return flight.s > HOME_FROM; },
+    /** Start the depth over: a jump, for a step whose picture is black. */
+    home() { flight.s = 0; },
     /** The beats the hard cuts landed on (the last few), for the checks. */
     cuts() { return gate.log; },
     /** The vertigo's shape now, 0 to 1 (0 with none running), for the checks. */

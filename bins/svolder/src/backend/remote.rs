@@ -744,6 +744,7 @@ impl RemoteBackend {
                 | Event::Error { .. }
                 | Event::Recalled { .. }
                 | Event::Climb { .. }
+                | Event::VolumeGoal { .. }
                 // The frames of the capture come only on a frames connection.
                 | Event::HostCapture(_)
                 | Event::HostFrame(_)

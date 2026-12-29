@@ -3,8 +3,8 @@
 """A click on the volume knob's ring jumps there: the reading goes to the step the click's angle
 stands for; a click above three quarters climbs; a click while a climb shows only stops it; a
 cap held in [web] max_volume_db holds a click too; a press that moves 10 px is a drag; a click in
-the centre, on the readout, in the SVG's corners, in the gap at the bottom and on the step
-already held write nothing; holding + or - repeats the step and a release ends it; a tap under
+the centre, on the readout, in the SVG's corners and in the gap at the bottom writes nothing, and
+one on the step already held leaves the volume there; holding + or - repeats the step and a release ends it; a tap under
 Chromium's touch emulation jumps like a click. Numbers from the page, no pictures.
 Usage: python3 knob_click.py chromium|firefox"""
 import math
@@ -122,14 +122,15 @@ try:
     got = state(b)
     check('  a click lower down sets that one', got['raw'] == step2, [step2, got])
 
-    # a click on the step held writes nothing
+    # a click on the step held is told to the daemon, for the page may not know what another hand did
     before = state(b)
     _, (x, y) = at_frac(s, 0.20)
     b.click(x, y)
     b.sleep(0.5)
     after = state(b)
-    check('a click on the step already held writes nothing',
-          after['posts'] == before['posts'] and after['raw'] == before['raw'], [before, after])
+    check('a click on the step already held leaves the volume there',
+          after['posts'] == before['posts'] + 1 and after['raw'] == before['raw'] and not after['climbing'],
+          [before, after])
 
     # a click above three quarters climbs; a click during it stops it and does not jump
     top, (x, y) = at_frac(s, 0.97)

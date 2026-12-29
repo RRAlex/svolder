@@ -24,8 +24,8 @@
 //                        then right, or null when the frame has none, `beat` a boolean), or null for
 //                        anything that is not a frame; `wire` is the parsed object or its text
 //   new VizModel()       what the card draws, fed with the stream's events:
-//     .hello(daemonNowMs, pageNowMs)  the stream's `hello` event, read at `pageNowMs`: sets the
-//                        clock offset and starts the model afresh (the picture stays)
+//     .hello(daemonNowMs, pageNowMs)  the stream's `hello` event, read at `pageNowMs`: the first
+//                        reading of the daemon's clock; starts the model afresh (the picture stays)
 //     .push(wire, now)   a `frame` event read at `now`; false when it is not a frame or is not
 //                        newer than the newest seen
 //     .step(now)         once per draw: `{ frame, dropped }`, the newest frame waiting (or null)
@@ -37,8 +37,8 @@
 //     .holdLeft, .holdRight  the max hold of each band, 0 to 1, as of the last `step`
 //     .levels            `[rmsL, rmsR, peakL, peakR]`, 0 to 1, of the frame last drawn
 //     .beatDue(now)      true once for each beat that is due on the page clock at `now`
-//     .delayMs(now)      the median delay of the last 2 s, or null
-//     .offsetMs          the daemon's clock minus the page's, or null before a hello
+//     .delayMs(now)      the median delay of the last 2 s behind the quickest frame, or null
+//     .offsetMs          the daemon's clock minus the page's, or null before a hello or a frame
 //     .daemonClock(pageMs), .pageClock(daemonMs)   the same offset, applied
 //   new BeatClock()      the beat schedule alone (`observe`, `due`, `clear`)
 //   new DelayMedian()    the delay window alone (`add`, `median`, `clear`)
@@ -50,9 +50,10 @@
 //   FREQ_MARKS           the frequencies a faint scale marks
 //   VIZ                  the numbers (hold, smoothing, windows) as one frozen object
 //
-// The offset comes from `hello` alone. A frame's own time does not correct it: that would make
-// the fastest frame count as no delay and so hide a steady one, which is what the delay row and
-// the beats ahead of it are for.
+// The offset is the best reading of the last `CLOCK_WINDOW_MS`. `hello` and every frame carry the
+// daemon's time and none can be read before it was sent, so each reading is the true offset less its
+// own way here, and the largest is the nearest to it. `hello` alone is a bad reading: it is read
+// while the page starts, some 100 to 200 ms late.
 
 /** How many bands a channel has: 1/24 octave from 20 Hz. */
 export const BANDS = 240;
@@ -76,6 +77,12 @@ export const VIZ = Object.freeze({
   DELAY_WINDOW_MS: 2000,
   /** The longest a frame may wait for a draw and still count for the smoothing, ms. */
   MAX_DT_MS: 250,
+  /** How long a reading of the daemon's clock counts, ms: long enough that a busy page reads some
+   * frame at once in it, short enough that two clocks drifting apart by 100 parts in a million are
+   * 2 ms out by its end. */
+  CLOCK_WINDOW_MS: 20000,
+  /** A frame this much older than the one before it says the daemon's clock was set back, ms. */
+  SET_BACK_MS: 100,
   /** How far behind its beat a pulse may still be drawn, ms (the continuous visuals' tolerance). */
   LATE_BEAT_MS: 120,
   /** The least between two pulses from flags alone, ms. */
@@ -201,13 +208,38 @@ export class DelayMedian {
   }
 }
 
+/** The daemon's clock minus the page's: the largest of what was read in the last
+ * `CLOCK_WINDOW_MS`. A better reading counts at once, a worse one when no better is left. */
+class ClockOffset {
+  constructor() {
+    this.clear();
+  }
+
+  clear() {
+    // `[read at, offset]`, each smaller than the one before it: the first is the best
+    this.readings = [];
+  }
+
+  /** The offset once the daemon's `daemonMs` was read at `now` on the page's clock. */
+  read(daemonMs, now) {
+    const kept = this.readings;
+    const offset = daemonMs - now;
+    while (kept.length > 0 && kept[kept.length - 1][1] <= offset) kept.pop();
+    kept.push([now, offset]);
+    while (now - kept[0][0] > VIZ.CLOCK_WINDOW_MS) kept.shift();
+    return kept[0][1];
+  }
+}
+
 /**
  * When the beats are, kept on the daemon's clock and read on the page's. From a frame's tempo and
  * phase the last beat is `t - phase / 256 * period`, and the beats after it fall a period apart:
  * `due` says when the page clock reaches one, so a pulse is drawn on the beat though the frame
  * that carries it arrives late. A beat a pulse was already drawn for is not drawn again when a
  * frame for it arrives late. A beat that is already more than `LATE_BEAT_MS` behind is skipped
- * rather than drawn late, however many beats a gap has left behind. Without a tempo only the
+ * rather than drawn late, however many beats a gap has left behind; one that was still to come at
+ * the last look, not longer ago than that, is drawn all the same (the offset moved over it, no time
+ * was lost). A daemon's clock set back starts the schedule afresh. Without a tempo only the
  * flags pulse, once each, at least `MIN_PULSE_GAP_MS` apart and, as a beat of the grid, only
  * while not more than `LATE_BEAT_MS` behind; without frames (`STALE_MS`) nothing does.
  */
@@ -222,11 +254,16 @@ export class BeatClock {
     this.fired = null;
     this.flags = [];
     this.seenAt = -Infinity;
+    this.told = -Infinity;
+    this.lookedAt = -Infinity;
+    this.looked = -Infinity;
   }
 
   /** Take a decoded frame read at `now` on the page's clock. A flag no pulse was drawn for yet
    * stays until it is drawn or too late, whatever frames come after it. */
   observe(frame, now) {
+    if (frame.t < this.told - VIZ.SET_BACK_MS) this.clear();
+    this.told = frame.t;
     this.seenAt = now;
     if (frame.bpm) {
       this.period = 60000 / frame.bpm;
@@ -244,21 +281,21 @@ export class BeatClock {
   /** Whether a pulse is due at page time `now`, given the daemon's clock minus the page's;
    * each beat is due once. */
   due(now, offsetMs) {
+    const clock = now + offsetMs;
+    const { looked, lookedAt } = this;
+    this.looked = clock;
+    this.lookedAt = now;
     if (now - this.seenAt > VIZ.STALE_MS) return false;
     if (this.period === null) return this.dueFlag(now, offsetMs);
-    const at = this.nextBeat();
-    if (at - offsetMs > now) return false;
-    // The beats already too late are passed over in one step, however many there are: the first
-    // beat that is not is `first`, due now or still to come.
-    const horizon = now + offsetMs - VIZ.LATE_BEAT_MS;
-    const first = at >= horizon ? at
-      : this.anchor + Math.ceil((horizon - this.anchor) / this.period) * this.period;
-    if (first - offsetMs > now) {
-      this.fired = first - this.period;
-      return false;
-    }
-    this.fired = first;
-    return true;
+    // the clock turned out to be further back than a beat already pulsed: that one is not waited for
+    if (this.fired !== null && this.fired - clock > this.period) this.fired = null;
+    if (this.nextBeat() > clock) return false;
+    // The beats passed since are taken in one step, however many there are: only the last can be
+    // due.
+    const last = this.anchor + Math.floor((clock - this.anchor) / this.period) * this.period;
+    this.fired = last;
+    return clock - last <= VIZ.LATE_BEAT_MS
+      || (last > looked && now - lookedAt <= VIZ.LATE_BEAT_MS);
   }
 
   /** The next beat of the grid, on the daemon's clock: the first not within half a period of
@@ -307,12 +344,14 @@ export class VizModel {
     this.levels = new Float32Array(4);
     this.wave = null;
     this.offsetMs = null;
+    this.clock = new ClockOffset();
     this.delays = new DelayMedian();
     this.beats = new BeatClock();
     this.clear();
   }
 
-  /** Back to silence: the curves, the hold, the levels and everything waiting or scheduled. */
+  /** Back to silence: the curves, the hold, the levels and everything waiting or scheduled. The clocks
+   * are read afresh at the next frame (one may be set meanwhile); the offset stands until then. */
   clear() {
     for (const a of [this.left, this.right, this.holdLeft, this.holdRight, this.peakLeft,
       this.peakRight, this.levels]) a.fill(0);
@@ -321,14 +360,17 @@ export class VizModel {
     this.newest = -Infinity;
     this.lastFrameAt = null;
     this.lastStepAt = null;
+    this.clock.clear();
     this.delays.clear();
     this.beats.clear();
   }
 
   /** The stream said it was `daemonNowMs` on the daemon's clock when the page's read `pageNowMs`;
-   * a new stream starts what waits and what is scheduled afresh, the picture stays. */
+   * a new stream starts the clock's readings, what waits and what is scheduled afresh, the picture
+   * stays. */
   hello(daemonNowMs, pageNowMs) {
-    this.offsetMs = daemonNowMs - pageNowMs;
+    this.clock.clear();
+    this.offsetMs = this.clock.read(daemonNowMs, pageNowMs);
     this.queue = [];
     this.newest = -Infinity;
     this.delays.clear();
@@ -347,11 +389,14 @@ export class VizModel {
 
   /** A `frame` event read at page time `now`. Returns whether it was taken: not when it is not a
    * frame, and not when a frame at least as new was already taken (a late one that arrives after
-   * a newer one is of no use). Without a `hello` the first frame is taken to have no delay. */
+   * a newer one is of no use). One older by more than `SET_BACK_MS` is no late frame, as a stream
+   * keeps its order: the daemon's clock was set back, and the frame is a start as `hello` is. */
   push(wire, now) {
     const frame = decode(wire);
-    if (!frame || frame.t <= this.newest) return false;
-    if (this.offsetMs === null) this.offsetMs = frame.t - now;
+    if (!frame) return false;
+    if (frame.t < this.newest - VIZ.SET_BACK_MS) this.hello(frame.t, now);
+    if (frame.t <= this.newest) return false;
+    this.offsetMs = this.clock.read(frame.t, now);
     this.newest = frame.t;
     this.queue.push(frame);
     if (this.queue.length > VIZ.QUEUE) this.queue.splice(0, this.queue.length - VIZ.QUEUE);

@@ -690,9 +690,9 @@ the Settings box of the TUI does that for you.
 
 ## inspect
 
-Connect to a device, refresh its state by asking for every reading, and print every function the
-device reported — including ids the profile does not name, which print with their raw value and no
-label.
+Print every function the device reported, including ids the profile does not name, which print with
+their raw value and no label. svolderd, where it runs, answers with the last value the device
+reported for each; without it the verb connects and asks for every reading first.
 
 ```
 Connect, refresh, and print everything the device sends
@@ -745,9 +745,10 @@ Status 12.52 u8 0   Loudness = 0
 
 ## status
 
-Connect to a device, refresh it, and print the same readings `inspect` prints; both verbs connect
-and refresh before printing. What `status` adds is the fault check: it exits 5 when any fault
-control reads true.
+Print the readings `inspect` prints. Both come from svolderd where it runs: it answers with the last
+value the device reported for each, without asking the device again. Without svolderd the verb
+connects by itself and asks for every reading first. What `status` adds is the fault check: it exits
+5 when any fault control reads true.
 
 With no device configured, no `-d`, and no device held by the daemon, `status` reports the computer
 instead and exits 0: the output and its volume, the path verdict (the one `host check` gives a sink

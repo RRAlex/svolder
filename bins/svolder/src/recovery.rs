@@ -407,6 +407,7 @@ fn ble_next_step(err: &BleError) -> &'static str {
             next_step(Kind::Dropped)
         }
         BleError::Overtaken
+        | BleError::Outdated
         | BleError::Unread
         | BleError::Unheard
         | BleError::Proto(_)
@@ -426,6 +427,7 @@ pub fn code_for(err: &BleError) -> u8 {
         | BleError::Unconfirmed { .. }
         | BleError::NotSent(_)
         | BleError::Overtaken
+        | BleError::Outdated
         | BleError::Unread
         | BleError::Unheard => CODE_TIMEOUT,
         BleError::Proto(_) | BleError::Profile(_) => CODE_USAGE,

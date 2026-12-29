@@ -78,7 +78,9 @@ async fn a_level_that_climbs_is_told_to_go_to_the_end_of_its_climb() {
 }
 
 mod buttons;
+mod gestures;
 mod line;
+mod plays;
 mod stories;
 
 use futures::future::BoxFuture;

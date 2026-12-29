@@ -9,6 +9,7 @@
 //            device ({device, data})      one device's whole shape was replaced
 //            part ({device, name, data, before})   one part of one device changed
 //            volume | level | meters | strip   a reading of a device (the data names `device`)
+//            goal                         where the volume of a device is going (volume-hand.js keeps it)
 //            fleet, host                  the fleet or the host's player changed
 //            scenes                       the scenes' view changed (a writer's page only)
 //            state ('open' | 'lost' | 'resting' | 'waiting')   how the stream is doing

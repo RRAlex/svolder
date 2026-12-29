@@ -150,7 +150,8 @@ its stages a guest reads only that there is one (`the computer EQ has a note; si
 four fixed sentences of the EQ's, such as `level held until the music pauses`, are shown as they
 are. A guest opens the Devices popup read-only (see Devices): the device list, the Overview, each
 device's facts without its unit id, its signal, key graphs and All readings, and nothing that
-changes a device.
+changes a device. Of the volume a guest gets the level and where it is going, and nothing of the pages
+and programs that move it.
 
 Of the computer's sound a guest gets the live analysis the visualizer draws: the left and right
 levels and 240 frequency bands a channel, 30 times a second, with the beat and tempo. This is no
@@ -194,12 +195,23 @@ rule Home Assistant's slider does (see
 - A touch on the dial stops a climb the daemon paces, whoever started it, and so does Mute. The
   terminal paces the climb of its own volume bar: any change of the volume and Mute stop that one
   too, a mere touch does not.
-- A volume the device has not reported yet gets at most three quarters of the range first; until a
-  reading arrives the knob is inert and reads `–`.
+- Until the device has reported its volume the dial is inert and reads `–`. A step down asked by a
+  button or a key waits for the report; one up is refused with a message.
+- What you do on the page counts once and in its order, also over a slow connection. A volume goes as
+  far as all presses, turns and drags of every page, program and of the device's own knob take it
+  together.
+- Without an answer from svolder the page sends a lower volume again for ten seconds, and then says
+  that the volume may not be lower. A raise without an answer is given up after ten seconds as well, and
+  the page says that svolder did not answer; if it arrives later still, the page takes it back. The time
+  a computer sleeps counts. The same is said of a touch at a higher level that is still without an answer
+  when the volume is turned down elsewhere: the lower volume stays. Up is refused with a message while the
+  page has lost svolder. A page that you hide or leave, or that loses svolder, finishes no raise: it asks
+  only for a volume no higher than the one it showed. A raise it had not finished as it lost svolder is
+  told like one without an answer.
 - Right after a lost link comes back, the page shows the volume from before it until the device
-  reports again, and the device's own knob may have been turned meanwhile. A press of one step is
-  refused until then, and so is a drag round Ember's dial, which goes in steps. A level above the
-  one shown goes out as asked, to three quarters of the range first where it is above that; just
+  reports again, and the device's own knob may have been turned meanwhile. A step up is refused
+  until then and one down waits, also from a drag round Ember's dial, which goes in steps. A level
+  above the one shown goes out as asked, to three quarters of the range first where it is above that; just
   after the device is switched on such a one is not written, so ask again once the page shows the
   level. A level below it waits for the report, about a third of a second, and leaves the volume at
   the lower of the two. After two seconds without a report the level asked for is written, three
@@ -300,8 +312,10 @@ front of the plain listener and forward to it. Every address the page uses is re
 sub-path as long as the path ends in `/` (`https://svolder.home.lan/amp/`), and the proxy strips the
 prefix. Three things must hold:
 
-- The page's live streams are server-sent events, which nginx buffers unless told not to: send
-  `X-Accel-Buffering: no`, or set `proxy_buffering off` for the page's location.
+- The page's live streams are server-sent events and must arrive as they are sent. They carry
+  `X-Accel-Buffering: no`, which nginx follows by itself. A proxy that holds answers back whatever
+  they say makes the page lose its link again and again: turn that off for the page's location
+  (nginx's `proxy_buffering off`).
 - The `Host` header reaches the daemon as the browser sent it (nginx's
   `proxy_set_header Host $host`), or `[web] hosts` names it; a wildcard listen with no `hosts` lets
   any `Host` through. A request carries only a `Host` the daemon answers to (403 otherwise).
@@ -476,7 +490,7 @@ in front and the card is on screen, lets the stream go 2 s after it is not (a ph
 tab, or the card scrolled out of view), and the daemon stops capturing 2 s after that. When no
 capture is possible (no `pw-record`, a container, `[host]` off) the card keeps its size and says why
 in one quiet line. Ember's Device fold-out shows `Visualizer delay N ms` while the card runs: how
-far behind the sound the frames arrive, the median of the last 2 s; up to about 120 ms is not
+far behind the quickest one the frames arrive, the median of the last 2 s; up to about 120 ms is not
 noticed in the pictures.
 
 While the card runs, the effects follow the music too: the Glow's brightness rises above the
@@ -519,10 +533,11 @@ reload, or a `Looking for NAME…` or passphrase card in its place shows no toas
 
 **The volume knob.** Click the ring to set the volume where you click: the step the click's angle
 stands for along the dial's sweep, written under the same rule as any other (the cap holds, a click
-above three quarters of the range climbs, a click on the step it already holds writes nothing). A
-click while a climb is shown only stops it; the next click jumps. A click in the gap at the bottom
-of the dial, in the centre, on the readout (its number, unit and the line under it) or out beyond
-the ring does nothing, and a press that moves 6 px or more is a drag.
+above three quarters of the range climbs). A click below the level shown can only turn the volume
+down, also where another hand has moved it meanwhile. A click while a climb is shown only stops it;
+the next click jumps. A click in the gap at the bottom of the dial, in the centre, on the readout
+(its number, unit and the line under it) or out beyond the ring does nothing, and a press that moves
+6 px or more is a drag.
 
 Or drag round the dial, turn the mouse wheel over it, press − and + (a held button repeats after
 about 0.4 s, then every 70 ms; before a device that takes its volume step by step, the Kara, a held +
@@ -1644,7 +1659,7 @@ key readings, the ones its profile marks. An id that names nothing is listed und
 the others are still answered. An id asked twice is answered once, and more than 32 different ids
 in one request are a `400` that says so.
 
-Writes (`controls/KEY`, `volume`, `volume/stop`, `connect`, `eq/mode`, `eq/bands/N`, `eq/loudness`,
+Writes (`controls/KEY`, `volume`, `volume/stop`, `volume/gestures`, `connect`, `eq/mode`, `eq/bands/N`, `eq/loudness`,
 `presets`, `presets/recall`, `presets/rename`, `presets/delete`, `device-presets/recall`,
 `device-presets/save`, `device-presets/apply`, `hops`, `hops/edit`, `hops/remove`, `hops/move`)
 answer `401` to a guest
@@ -1672,6 +1687,31 @@ some seconds). `drag` is a number the page picks for each drag and
 sends with every step of it. With `"hold":true` nothing is written: `raw` is where the finger took
 hold, or came down to the volume, the step the page shows, and the steps of the drag are judged from
 there.
+
+`POST api/v1/devices/DEVICE/volume/gestures` takes what a hand did and leaves the counting to
+svolderd: `{"from", "run"?, "gestures"}`. `from` is a name the page makes up each time it is loaded,
+held to what a device's name can be (at most 40 characters, no control character, not blank; `422`
+otherwise), `run` the `run` of the goal it heard last, and `gestures` a list, oldest first, each with the page's
+next number as `n`, which counts up from 1, and what was done as `do`:
+
+- `{"n":1,"do":"press","by":-1}`: a press of so many steps, up or down;
+- `{"n":2,"do":"level","raw":45,"shown":50}`: a touch at `raw` while the page showed `shown`; one below
+  that can only lower the volume;
+- `{"n":3,"do":"hold","raw":50}` and `{"n":4,"do":"pull","raw":47}`: a pointer that took hold of the
+  volume, and where it is now;
+- `{"n":5,"do":"stop"}`: whatever is on its way up ends;
+- `{"n":6,"do":"most","raw":45}`: the volume is to be no higher than `raw`.
+
+It is answered at once, before the device has done anything:
+`{"taken":6,"goal":{"raw":45,"n":12,"run":"kJ3…","hands":[{"from":"p1","taken":6}]}}`. `taken` is the number
+of the last gesture svolderd has. A page sends every gesture again until it hears that number or a
+higher one, and one that is taken is never done twice. `goal` is where the volume is going by
+everything asked of it, by any hand, the knob included; `raw` is `null` while the volume was never
+read. Of two goals with one `run` the one with the higher `n` is newer; one with another `run` is newer
+than any before. `hands` lists the last pages and programs that sent gestures, with how far theirs are
+in the goal, and as `missed` (`{"n","text"}`) the last one that could not be done, with why. An empty
+list of gestures only asks for the goal. After a refusal (`4xx`) none of them is taken. After any other
+answer that is not `200`, or none, they may be, and a page sends them again. The stream sends the goal as a `goal` event each time it changes, to a guest without `hands`.
 
 `POST api/v1/host/speakers` is a write like the others and changes the computer's virtual speakers
 (No room · HRTF, With room · BRIR): `{"on"?, "set"?, "done"?}`, where `set` is the id of a fetched
@@ -1756,6 +1796,7 @@ below are all there is. The table is checked against the daemon's sources and th
 | GET | `api/v1/devices/DEVICE/series` | `?ids`, `?secs` |
 | GET | `api/v1/devices/DEVICE/strip` | not listed |
 | POST | `api/v1/devices/DEVICE/volume` | not listed |
+| POST | `api/v1/devices/DEVICE/volume/gestures` | not listed |
 | POST | `api/v1/devices/DEVICE/volume/stop` | not listed |
 | GET | `api/v1/events` | not listed |
 | GET | `api/v1/fleet` | not listed |

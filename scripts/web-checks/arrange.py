@@ -449,7 +449,7 @@ def inert(b, d):
     b.sleep(0.5)
     posts = posts_of(b)
     check('  after Done the same key steps the volume again', len(posts) == 1
-          and posts[0].endswith('/volume'), posts)
+          and posts[0].endswith('/volume/gestures'), posts)
 
 
 def swap_lands(b, d):

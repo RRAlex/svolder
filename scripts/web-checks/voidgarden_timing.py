@@ -96,9 +96,9 @@ def a_held_key_repeats_at_the_cores_pace(d):
             time.sleep(0.25)
             b.send('Input.dispatchKeyEvent', {**base, 'type': 'keyDown', 'autoRepeat': True})
         b.send('Input.dispatchKeyEvent', {**base, 'type': 'keyUp'})
-        stamps = [p[2] for p in vb.posts(b, '/volume')]
+        stamps = [at for _, at in vb.volume_hand(b)]
         time.sleep(0.6)
-        later = [p[2] for p in vb.posts(b, '/volume')]
+        later = [at for _, at in vb.volume_hand(b)]
         gaps = [b_ - a_ for a_, b_ in zip(stamps, stamps[1:])]
         rest = sorted(gaps[1:])
         median = rest[len(rest) // 2] if rest else None

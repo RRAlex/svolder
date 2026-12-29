@@ -9,8 +9,8 @@
 //
 // The pieces are one file each: write.js (the turn-away and the finish every write shares),
 // device-actions.js (the thin device writes), walk-actions.js (`actions.walk`: the device walk's
-// calls), autoeq-actions.js (the EQ library's calls), volume-actions.js (the volume's one-at-a-time
-// climb), computer-actions.js (`actions.computer`, the routes under `api/v1/host/`, with the points of
+// calls), autoeq-actions.js (the EQ library's calls), volume-actions.js (what a hand did to the
+// volume, sent by volume-hand.js), computer-actions.js (`actions.computer`, the routes under `api/v1/host/`, with the points of
 // computer-points.js and the tube stage of computer-tube.js), speakers-actions.js (the virtual
 // speakers), host-actions.js (the player's buttons and the hops) and navigation.js (showing a device,
 // signing out). This file joins them and names the default target.
@@ -24,17 +24,18 @@ import { createDeviceConfigActions } from './device-config-actions.js';
 import { createHostActions } from './host-actions.js';
 import { createNavigation } from './navigation.js';
 import { createVolumeActions } from './volume-actions.js';
+import { createVolumeHand } from './volume-hand.js';
 import { createWalkActions } from './walk-actions.js';
 import { createWrites, mayWrite } from './write.js';
 
 /** The actions over `store`, writing with `post` (api.js's), saying things with `toast`, moving the
  * address with `history` and loading pages with `location`. `computer` (the core's, optional) keeps
  * the point in hand, which a removal of that point clears; `needs()` gives the feeds the page asks
- * the stream for (the shown device's strip is read with its model only when `strip` is one); `held()`
- * the number of the pointer's hold (volume-actions.js `createHold`). */
+ * the stream for (the shown device's strip is read with its model only when `strip` is one); `hand` is
+ * the core's hand on the volume (volume-hand.js), made here for a caller that gives none. */
 export function createActions({
   store, post, toast, history, location, pending = null, ask = null, timing = {}, computer = null,
-  needs = () => [], held: holds = undefined,
+  needs = () => [], hand = createVolumeHand({ store, post, toast }),
 }) {
   const held = pending ?? createPending({ store, fetch: async () => ({ status: 0 }) });
   const writes = createWrites({ store, post, toast });
@@ -43,9 +44,7 @@ export function createActions({
   });
   /** Every call to a device, each acting on the device its last `options` name (`{ device }`). */
   const onDevice = {
-    ...createVolumeActions({
-      store, post, toast, writes, held: holds,
-    }),
+    ...createVolumeActions({ store, writes, hand }),
     ...createDeviceActions({ store, post, toast, writes }),
     ...createDeviceConfigActions({ store, post, writes }),
     ...createAutoEqActions({ store, post, writes }),
@@ -86,8 +85,10 @@ export function createActions({
      * says why when one is pressed anyway). */
     canWrite: (page = store.page()) => mayWrite(page),
 
+    pressVolume: (by, options) => onDevice.pressVolume(by, aimed(options)),
     setVolume: (raw, options) => onDevice.setVolume(raw, aimed(options)),
     holdVolume: (raw, options) => onDevice.holdVolume(raw, aimed(options)),
+    pullVolume: (raw, options) => onDevice.pullVolume(raw, aimed(options)),
     stopClimb: (options) => onDevice.stopClimb(aimed(options)),
     setControl: (key, body, options) => onDevice.setControl(key, body, aimed(options)),
     setMode: (mode, options) => onDevice.setMode(mode, aimed(options)),

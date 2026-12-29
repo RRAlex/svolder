@@ -3,8 +3,8 @@
 // Node harness for the visualizer's pure rules (viz-colour.js, viz-model.js): the base colour
 // scale and the stereo tint at the design's exact values, a frame decoded from the wire shape,
 // the smoothing and the 2 s max hold, the frame drop rule, the beats scheduled ahead from the
-// tempo and phase so they land on time behind a steady delay, the clock offset, the delay's
-// median and the band and pixel maps. Run: node viz.mjs
+// tempo and phase so they land on time behind a steady delay, the clock offset (a late hello, a drift,
+// a sleep, a clock set), the delay's median and the band and pixel maps. Run: node viz.mjs
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
@@ -374,26 +374,36 @@ ok('a_late_frame_is_dropped_only_when_a_newer_one_arrived', () => {
 
 // --- the clock offset and the delay -------------------------------------------------------------
 
-ok('the_clock_offset_comes_from_hello_and_frames_do_not_hide_the_delay', () => {
+ok('the_clock_offset_is_the_best_reading_of_the_last_20_s', () => {
   const m = new VizModel();
   assert.equal(m.offsetMs, null);
+  // The truth is 700: `hello` was read 200 ms late.
   m.hello(1_000_500, 1_000_000);
   assert.equal(m.offsetMs, 500);
   assert.equal(m.daemonClock(1_000_100), 1_000_600);
   assert.equal(m.pageClock(1_000_600), 1_000_100);
-  // A frame captured at daemon 1_000_700 that arrives at page 1_000_350 (350 ms behind: it was
-  // captured at page time 1_000_200) leaves the offset alone.
-  m.push(wireFrame({ t: 1_000_700 }), 1_000_350);
-  assert.equal(m.offsetMs, 500);
-  assert.equal(m.delayMs(1_000_350), 150);
-  // A frame stamped later than the page's clock allows (a daemon clock that jumped, or a hello
-  // read late) is no delay, and moves nothing either.
-  m.push(wireFrame({ t: 1_001_050 }), 1_000_360);
-  assert.equal(m.offsetMs, 500);
-  assert.equal(m.delayMs(1_000_360), 75, 'the median of 150 and 0, never negative');
-  // A second hello (a new stream) takes the daemon's clock afresh.
-  m.hello(2_000_000, 1_500_000);
-  assert.equal(m.offsetMs, 500_000);
+  // A frame read 5 ms after it was made tells it better, at once; that one has no delay.
+  m.push(wireFrame({ t: 1_000_800 }), 1_000_105);
+  assert.equal(m.offsetMs, 695);
+  assert.equal(m.delayMs(1_000_105), 0);
+  // One read 150 ms behind the best tells nothing new: that is its delay.
+  m.push(wireFrame({ t: 1_001_000 }), 1_000_455);
+  assert.equal(m.offsetMs, 695);
+  assert.equal(m.delayMs(1_000_455), 75, 'the median of 0 and 150');
+  // The best counts for 20 s; then the best of what came since does, not the newest.
+  assert.equal(VIZ.CLOCK_WINDOW_MS, 20_000);
+  m.push(wireFrame({ t: 1_010_000 }), 1_009_345);
+  m.push(wireFrame({ t: 1_020_700 }), 1_020_105);
+  assert.equal(m.offsetMs, 695, '20 s old');
+  m.push(wireFrame({ t: 1_020_800 }), 1_020_206);
+  assert.equal(m.offsetMs, 655);
+  // A second hello (a new stream) takes the daemon's clock afresh, a lower one too.
+  m.hello(1_020_000, 1_020_300);
+  assert.equal(m.offsetMs, -300);
+  // Without a hello the first frame is the first reading.
+  const bare = new VizModel();
+  bare.push(wireFrame({ t: 5_000 }), 1_000);
+  assert.equal(bare.offsetMs, 4_000);
 });
 
 ok('the_delay_is_the_median_of_the_last_2_s', () => {
@@ -422,12 +432,12 @@ ok('the_delay_is_the_median_of_the_last_2_s', () => {
   g.add(2000, 30);
   assert.equal(g.median(2000), 20);
   assert.equal(g.median(2001), 30);
-  // Through the model: frames each 150 ms behind, one at 700 ms, read at the end.
+  // Through the model: frames each 150 ms behind the hello, one in eight at 170 ms, read at the end.
   const m = new VizModel();
   m.hello(5000, 0);
   let now = 0;
   for (let i = 0; i < 80; i++, now += 33) {
-    const behind = i === 40 ? 700 : 150;
+    const behind = i % 8 === 3 ? 170 : 150;
     m.push(wireFrame({ t: now - behind + 5000 }), now);
     m.step(now);
   }
@@ -608,6 +618,183 @@ ok('a_flag_without_a_tempo_is_dropped_when_late_and_kept_when_not_yet_drawn', ()
   m.push(wireFrame({ t: 7_250, beat: 1 }), 2_260);
   assert.equal(m.beatDue(2_300), true);
   assert.equal(m.beatDue(2_301), false);
+});
+
+// --- the clock as it moves ---------------------------------------------------------------------
+
+// A page of 60 draws a second over a song at `bpm`, both on clocks of their own: `daemonAt(real)`
+// and `pageAt(real)` say what each reads at a real time, `readAt(real, i)` when the page reads the
+// frame made then. Gives each pulse as `{ beat, late }`: which beat of the song it was, and how long
+// after it, in real time.
+const live = ({
+  secs, bpm = 124, helloLate = 0, daemonAt = (r) => 1_000_000 + r, pageAt = (r) => r,
+  readAt = (r) => r + 2, fps = 30, draws = 60, m = new VizModel(),
+}) => {
+  const period = 60000 / bpm;
+  const quiet = wireFrame({ t: 0 });
+  const waiting = [];
+  const pulses = [];
+  m.hello(daemonAt(0), pageAt(helloLate));
+  let made = 0;
+  for (let k = 0; k / draws < secs; k++) {
+    const real = (k * 1000) / draws;
+    for (; (made * 1000) / fps <= real; made++) {
+      const r = (made * 1000) / fps;
+      waiting.push({ at: readAt(r, made), r });
+    }
+    while (waiting.length > 0 && waiting[0].at <= real) {
+      const { at, r } = waiting.shift();
+      const since = r % period;
+      m.push({
+        ...quiet, t: Math.floor(daemonAt(r)), bpm, phase: Math.floor((since / period) * 256),
+      }, pageAt(Math.max(at, helloLate)));
+    }
+    if (real < helloLate) continue;
+    if (m.beatDue(pageAt(real))) {
+      const beat = Math.floor((real + period / 4) / period);
+      pulses.push({ beat, late: real - beat * period });
+    }
+  }
+  return { m, pulses, period };
+};
+
+/** Every beat from the first pulse on, once. */
+const each = (pulses, what) => {
+  assert.ok(pulses.length > 0, `${what}: no pulses`);
+  assert.deepEqual(pulses.map((p) => p.beat), pulses.map((_, i) => pulses[0].beat + i), what);
+};
+const worst = (pulses) => Math.max(...pulses.map((p) => p.late));
+
+ok('a_hello_read_late_makes_no_beat_late', () => {
+  for (const helloLate of [90, 190, 450]) {
+    const { m, pulses } = live({ secs: 30, helloLate });
+    each(pulses, `hello ${helloLate} ms late`);
+    assert.ok(worst(pulses.slice(1)) < 23, `hello ${helloLate} ms late: ${worst(pulses.slice(1))} ms after a beat`);
+    near(m.offsetMs, 1_000_000, 4, 'the offset');
+  }
+});
+
+ok('delayed_bunched_and_jittering_frames_leave_the_beats_on_the_beat', () => {
+  let seed = 7;
+  const any = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+  let after = 0;
+  // in order, as a stream keeps them
+  const line = (ms) => { after = Math.max(after, ms); return after; };
+  const ways = {
+    jittering: (r) => line(r + 1 + 90 * any() ** 2),
+    // the page hands on what it got four times a second
+    bunched: (r) => Math.ceil((r + 1) / 250) * 250,
+    // a hitch of 3 s every 15: nothing is read meanwhile
+    held: (r) => (r % 15_000 > 12_000 ? Math.ceil(r / 15_000) * 15_000 : r + 3),
+  };
+  for (const [name, readAt] of Object.entries(ways)) {
+    after = 0;
+    const { pulses } = live({ secs: 90, helloLate: 150, readAt });
+    // the schedule ends a second into a silence: the beats of the rest of a hitch are not asked for
+    if (name === 'held') {
+      for (let i = 1; i < pulses.length; i++) assert.ok(pulses[i].beat > pulses[i - 1].beat, 'none twice');
+    } else each(pulses, name);
+    const settled = pulses.slice(2);
+    assert.ok(settled.length > 100, `${name}: ${settled.length} pulses`);
+    // a draw's 17 ms, and the 17 ms the quickest frame of a bunch waited
+    assert.ok(worst(settled) < 36, `${name}: ${worst(settled)} ms after a beat`);
+    assert.ok(Math.min(...settled.map((p) => p.late)) > -5, `${name}: before its beat`);
+  }
+});
+
+ok('two_clocks_that_drift_apart_stay_side_by_side_for_hours', () => {
+  for (const ppm of [100, -100]) {
+    const daemonAt = (r) => 1_000_000 + r * (1 + ppm / 1e6);
+    const { m, pulses } = live({
+      secs: 2 * 3600, daemonAt, fps: 10, draws: 30, readAt: (r, i) => r + 2 + (i % 7) * 9,
+    });
+    each(pulses, `${ppm} ppm`);
+    // over two hours the clocks went 720 ms apart
+    const late = pulses.slice(2).map((p) => p.late);
+    assert.ok(Math.max(...late) < 42 && Math.min(...late) > -5,
+      `${ppm} ppm: ${Math.min(...late)} to ${Math.max(...late)} ms`);
+    near(m.offsetMs - (daemonAt(7_200_000) - 7_200_000), 0, 6, `${ppm} ppm: the offset`);
+  }
+});
+
+ok('a_sleep_and_a_clock_set_forward_or_back_put_no_beat_off_the_music', () => {
+  const hour = 3_600_000;
+  // At 20 s the page's clock stands still for two hours, or the daemon's is set. No beat comes for
+  // the real time that is not there, so both clocks run on in real time from then.
+  for (const [what, jump] of [['a sleep of 2 h', 2 * hour], ['set forward 700 ms', 700],
+    ['set back an hour', -hour], ['set back half a second', -500]]) {
+    const daemonAt = (r) => 1_000_000 + r + (r >= 20_000 ? jump : 0);
+    const { m, pulses, period } = live({ secs: 60, daemonAt });
+    const later = pulses.filter((p) => p.beat * period > 21_500);
+    each(later, what);
+    assert.ok(later[0].beat * period < 21_500 + 2 * period, `${what}: the beats are back in a second`);
+    assert.ok(later.length > 75, `${what}: ${later.length} beats`);
+    for (const p of later) assert.ok(p.late > -5 && p.late < 23, `${what}: ${p.late} ms after a beat`);
+    // the song's place is counted from the same clock
+    near(m.daemonClock(60_000), daemonAt(60_000), 4, `${what}: the daemon's clock`);
+  }
+});
+
+ok('a_clock_set_back_while_no_frame_comes_stops_no_beat', () => {
+  // 30 s of a song, 5 s without a frame in which the daemon's clock is set back, 60 s of it again. The
+  // page hears of the pause (`clear`), or has only just been greeted (`hello`). `theirs` is a schedule
+  // of its own that reads the model's frames and offset, as Void Garden's director has one.
+  const period = 60000 / 124;
+  for (const back of [700, 30_000, 3_600_000]) {
+    for (const how of ['clear', 'hello']) {
+      const m = new VizModel();
+      const theirs = new BeatClock();
+      const pulses = { model: [], theirs: [] };
+      const daemonAt = (real) => 5_000_000 + real - (real >= 33_000 ? back : 0);
+      const quiet = wireFrame({ t: 0 });
+      m.hello(daemonAt(0), 0);
+      for (let real = 0; real < 95_000; real += 10) {
+        if (real === 30_000) m[how](daemonAt(real), real);
+        if (real % 30 === 0 && (real < 30_000 || real >= 35_000)) {
+          const since = real % period;
+          m.push({ ...quiet, t: Math.floor(daemonAt(real)), bpm: 124, phase: Math.floor((since / period) * 256) }, real + 2);
+        }
+        const { frame } = m.step(real + 3);
+        if (frame) theirs.observe(frame, real + 3);
+        if (m.beatDue(real + 3)) pulses.model.push(real);
+        if (theirs.due(real + 3, m.offsetMs)) pulses.theirs.push(real);
+      }
+      for (const [who, at] of Object.entries(pulses)) {
+        const what = `${who}, set back ${back} ms after a ${how}`;
+        const after = at.filter((real) => real >= 35_000);
+        assert.ok(after.length >= 122 && after.length <= 126, `${what}: ${after.length} beats in 60 s`);
+        // a page that was only greeted takes the offset of the hello for the 20 s that it counts
+        const late = after.filter((real) => real > (how === 'clear' ? 36_000 : 56_000)).map((real) => real % period);
+        assert.ok(late.every((ms) => ms < 25 || ms > period - 5), `${what}: ${Math.max(...late)} ms after a beat`);
+      }
+    }
+  }
+});
+
+ok('a_beat_the_offset_moves_over_is_pulsed_once_and_a_beat_time_passed_is_not', () => {
+  const at = { t: 10_000, beat: false, bpm: 120, phase: 0 };
+  const moved = new BeatClock();
+  moved.observe(at, 10_200);
+  assert.equal(moved.due(10_200, 0), false, 'the beat of the frame itself, 200 ms ago');
+  assert.equal(moved.due(10_490, 0), false);
+  // The clock turns out to be 180 ms further on: the beat at 10 500 was 170 ms ago.
+  assert.equal(moved.due(10_490, 180), true);
+  assert.equal(moved.due(10_500, 180), false, 'once');
+  // Back again by as much: that beat comes round a second time and is not pulsed twice.
+  for (let now = 10_510; now < 10_990; now += 10) assert.equal(moved.due(now, 0), false, `at ${now}`);
+  assert.equal(moved.due(11_000, 0), true);
+  // The same 170 ms lost by the page itself (no draw meanwhile): too late, as ever.
+  const stalled = new BeatClock();
+  stalled.observe(at, 10_200);
+  assert.equal(stalled.due(10_490, 0), false);
+  stalled.observe({ ...at, t: 10_660, phase: 82 }, 10_670);
+  assert.equal(stalled.due(10_670, 0), false);
+  // The director's own schedule hears of a clock set back from the frames alone.
+  const back = new BeatClock();
+  back.observe({ ...at, t: 9_000_000 }, 0);
+  assert.equal(back.due(0, 9_000_000), true);
+  back.observe({ ...at, t: 5_000_000 }, 100);
+  assert.equal(back.due(100, 4_999_900), true);
 });
 
 // --- band and pixel maps ------------------------------------------------------------------------

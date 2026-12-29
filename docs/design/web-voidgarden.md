@@ -47,7 +47,7 @@ release from the npm registry, checks its pinned sha256 and writes the four file
 WebGL2, the floor. A choice (below) can force either. When neither gives a context the theme draws a still of the valley
 (an SVG) and says `This theme needs WebGPU or WebGL2`; the keys still write and the feed steps once a second. When there
 is no adapter the theme sets the WebGL2 floor itself, so three.js's own console warning never fires. A lost device or
-context is not restored: scene and renderer are let go and the still says `The browser reset its graphics. …`.
+context is not restored in place: the theme is mounted anew, three times at most ([a lost GPU](web-voidgarden-lost.md)).
 
 The renderer's tier, the reason for it (`chosen`, `not a secure context`, `no adapter`), the vendor and the capability
 bag (compute, `maxParticles`, whether the neighbour pass exists, a GPU timer) are what `?vg-debug` words as `WebGPU ·
@@ -56,7 +56,7 @@ scene compiles every material with `compileAsync`, so the page stays live while 
 
 The scene holds the shared analysis stream only while it is shown (let go after the core's grace); the dash's `no music
 analysis: <why>` reads a second holder of the same stream, open only while the page shows. The clock for the cues is the
-analysis hello's offset to the daemon's.
+analysis' offset to the daemon's ([the visualizer](web-visualizer.md#time)).
 
 **Choosing the tier** (`tier-probe.js`). The Renderer row is Auto, WebGPU or WebGL2. Auto measures both on a browser's
 first visit (a moment each, behind a black frame) and keeps WebGPU unless WebGL2 is clearly faster (more than 10 % more
@@ -79,8 +79,8 @@ The features, the cues, the conductor, the no-flash rule, explore and determinis
 ## The rig and the layers
 
 `motion.js` holds the rig: the clock, the uniforms as time constants, the camera's flight along the
-river, and the accents. The flight is not rebased, so in 32-bit floats the vertex function drifts from
-the CPU mirror with the distance flown (0.02 units after 30000, about 0.07 after 3.5 hours).
+river, and the accents. In 32-bit floats the vertex function drifts from the CPU mirror with the distance flown
+(0.02 units after 30000), so past 50000 the depth starts over in the next black ([far flights](web-voidgarden-flight.md#far-flights)).
 
 **The pointer** (`pointer.js`). Live input only: the scene wire's `createPointer` hears the scene
 canvas's own pointer events (the corners, HUD and panel are other elements, so a press there never

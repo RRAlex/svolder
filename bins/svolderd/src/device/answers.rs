@@ -23,6 +23,7 @@ pub fn code_for(err: &BleError) -> u8 {
         | BleError::Unconfirmed { .. }
         | BleError::NotSent(_)
         | BleError::Overtaken
+        | BleError::Outdated
         | BleError::Unread
         | BleError::Unheard => CODE_TIMEOUT,
         BleError::Proto(_) | BleError::Profile(_) => CODE_USAGE,
@@ -32,6 +33,12 @@ pub fn code_for(err: &BleError) -> u8 {
 /// One link failure as a response.
 pub(crate) fn error_for(err: &BleError) -> Response {
     Response::error(code_for(err), err.to_string())
+}
+
+/// Whether `response` says that a step was not written, since the device has said more than what it was
+/// worked out from ([`BleError::Outdated`]).
+pub(crate) fn outdated(response: &Response) -> bool {
+    matches!(response, Response::Error { message, .. } if *message == BleError::Outdated.to_string())
 }
 
 /// A request turned away before any frame was built, carrying the code and words the

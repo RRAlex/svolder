@@ -3,10 +3,50 @@
 
 //! The last confirmed value of every control, folded from the device's status messages.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use svolder_proto::function::PASSPHRASE_REJECTED;
 use svolder_proto::{FunctionId, Message, Notification};
+use tokio::time::Instant;
+
+/// A place in the order in which reports are read and things are asked for: no two are the same.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Turn(u64);
+
+impl Turn {
+    /// The place after every one so far.
+    pub fn next() -> Turn {
+        static TURNS: AtomicU64 = AtomicU64::new(0);
+        Turn(TURNS.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
+/// One report of a function by the device: no two are the same, on whichever link or device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Word {
+    /// Its place among all.
+    pub turn: Turn,
+    /// The place of the first report in a row that said the same.
+    pub first: Turn,
+    /// When it was read.
+    pub at: Instant,
+    /// Since when the device has reported the value it says.
+    pub since: Instant,
+}
+
+impl Word {
+    /// A report read just now.
+    pub fn now() -> Word {
+        let (now, turn) = (Instant::now(), Turn::next());
+        Word {
+            turn,
+            first: turn,
+            at: now,
+            since: now,
+        }
+    }
+}
 
 /// Rolling counts of things that went wrong on the link.
 #[derive(Debug, Clone, Copy, Default)]
@@ -24,9 +64,9 @@ pub struct Counters {
 #[derive(Debug, Clone, Default)]
 pub struct DeviceState {
     values: BTreeMap<FunctionId, Message>,
-    /// The functions folded in since the values were last marked stale: the ones the device
-    /// has reported on the link the state now serves.
-    heard: BTreeSet<FunctionId>,
+    /// The functions folded in since the values were last marked stale, each with its last report:
+    /// the ones the device has reported on the link the state now serves.
+    heard: BTreeMap<FunctionId, Word>,
     counters: Counters,
     stale: bool,
     passphrase_rejected: bool,
@@ -51,8 +91,14 @@ impl DeviceState {
             self.counters.passphrase_rejections += 1;
             return;
         }
-        self.values.insert(message.id, message.clone());
-        self.heard.insert(message.id);
+        let mut word = Word::now();
+        let before = self.values.insert(message.id, message.clone());
+        if let Some(on) = self.heard.get(&message.id)
+            && before.is_some_and(|before| before.value == message.value)
+        {
+            (word.first, word.since) = (on.first, on.since);
+        }
+        self.heard.insert(message.id, word);
     }
 
     /// Count `messages` decoded messages that were left out of the map.
@@ -84,14 +130,19 @@ impl DeviceState {
 
     /// Whether the device has reported function `id` since the values were last marked stale.
     pub fn heard(&self, id: FunctionId) -> bool {
-        self.heard.contains(&id)
+        self.heard.contains_key(&id)
+    }
+
+    /// The last report of function `id` since the values were last marked stale.
+    pub fn word(&self, id: FunctionId) -> Option<Word> {
+        self.heard.get(&id).copied()
     }
 
     /// The confirmed messages the device has reported since the values were last marked stale,
     /// in function-id order: a reading kept from before a disconnect is not among them until the
     /// device reports it again.
     pub fn heard_since_stale(&self) -> impl Iterator<Item = &Message> {
-        self.values.values().filter(|m| self.heard.contains(&m.id))
+        self.values.values().filter(|m| self.heard(m.id))
     }
 
     /// Link-health counters.
@@ -142,6 +193,24 @@ mod tests {
         assert_eq!(s.get(FunctionId::one(10)).unwrap().value, Value::U8(109));
     }
 
+    /// Each report is a word of its own, and one of the value that is known already says since when the
+    /// device has said that.
+    #[test]
+    fn a_word_keeps_the_time_from_which_its_value_is_said() {
+        let id = FunctionId::one(10);
+        let mut s = DeviceState::default();
+        let mut words = Vec::new();
+        for raw in [5, 5, 7, 5] {
+            s.apply(&Message::status(id, Value::U8(raw)));
+            words.push(s.word(id).expect("a word"));
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(words[0] != words[1] && words[0].since == words[1].since);
+        assert!(words[1].first == words[0].turn && words[3].first == words[3].turn);
+        assert!(words.is_sorted_by(|a, b| a.turn < b.turn));
+        assert!(words[1].since < words[2].since && words[2].since < words[3].since);
+    }
+
     #[test]
     fn a_stale_reading_is_not_heard_until_the_device_reports_it_again() {
         let (a, b) = (FunctionId::one(10), FunctionId::one(11));
@@ -149,11 +218,14 @@ mod tests {
         s.apply(&Message::status(a, Value::U8(1)));
         s.apply(&Message::status(b, Value::U8(2)));
         assert_eq!(s.heard_since_stale().count(), 2);
+        let before = s.word(a);
         s.set_stale(true);
         assert_eq!(s.heard_since_stale().count(), 0);
         assert_eq!(s.messages().count(), 2, "the values stay");
         assert!(s.get(a).is_some() && s.current(a).is_none());
+        assert_eq!(s.word(a), None);
         s.apply(&Message::status(a, Value::U8(1)));
+        assert!(s.word(a).is_some() && s.word(a) != before, "another report");
         let heard: Vec<_> = s.heard_since_stale().map(|m| m.id).collect();
         assert_eq!(heard, vec![a]);
         assert!(s.current(a).is_some() && s.current(b).is_none());

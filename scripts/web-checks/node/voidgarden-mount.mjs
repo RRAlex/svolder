@@ -55,9 +55,10 @@ function rig({ side = 'device', raw = 40 } = {}) {
       device: () => null,
     }),
     freeze,
+    volume: strict('volume', { step: () => state.raw, on: () => () => {} }),
     actions: strict('actions', {
       canWrite: () => true,
-      setVolume: (value, options) => { did.push(['setVolume', value, options.device]); return Promise.resolve(); },
+      pressVolume: (by, options) => { did.push(['pressVolume', by, options.device]); return Promise.resolve(); },
       computer: strict('computer', {
         step: (delta) => { did.push(['computer.step', delta]); return Promise.resolve(); },
       }),
@@ -113,21 +114,21 @@ await ok('the_page_holds_the_wave_analysis_once_and_its_capture_reaches_the_dash
   mounted.unmount();
 });
 
-await ok('up_steps_the_dac_by_one_from_its_reading_and_a_down_right_after_takes_that_step_back', async () => {
+await ok('up_is_one_press_of_the_dacs_volume_and_a_down_right_after_another', async () => {
   const r = rig();
   const mounted = theme.mount(r.root, r.core);
   const up = r.press('ArrowUp');
   r.press('ArrowDown');
-  assert.deepEqual(r.did.slice(2), [['setVolume', 41, 'dac'], ['setVolume', 40, 'dac']]);
+  assert.deepEqual(r.did.slice(2), [['pressVolume', 1, 'dac'], ['pressVolume', -1, 'dac']]);
   assert.equal(up.defaultPrevented, true, 'the page does not scroll');
   mounted.unmount();
 });
 
-await ok('down_alone_steps_the_dac_by_one_from_its_reading', async () => {
+await ok('down_alone_is_one_press_of_the_dacs_volume', async () => {
   const r = rig();
   const mounted = theme.mount(r.root, r.core);
   r.press('ArrowDown');
-  assert.deepEqual(r.did.slice(2), [['setVolume', 39, 'dac']]);
+  assert.deepEqual(r.did.slice(2), [['pressVolume', -1, 'dac']]);
   mounted.unmount();
 });
 
@@ -137,19 +138,6 @@ await ok('on_the_computers_side_down_steps_the_computer', async () => {
   r.press('ArrowDown');
   r.press('ArrowUp');
   assert.deepEqual(r.did.slice(2), [['computer.step', -1], ['computer.step', 1]]);
-  mounted.unmount();
-});
-
-await ok('the_dac_step_is_held_to_its_range_and_a_step_that_changes_nothing_is_not_sent', async () => {
-  const r = rig({ raw: 100 });
-  const mounted = theme.mount(r.root, r.core);
-  r.press('ArrowUp');
-  r.state.raw = 0;
-  r.press('ArrowDown');
-  assert.deepEqual(r.did.slice(2), [], 'at the ends of the range nothing goes out');
-  r.state.raw = 99;
-  r.press('ArrowUp');
-  assert.deepEqual(r.did.slice(2), [['setVolume', 100, 'dac']]);
   mounted.unmount();
 });
 

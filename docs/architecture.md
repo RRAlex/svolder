@@ -77,7 +77,7 @@ Each says how a part works now and the principles behind it.
 - [Computer controls](design/host-control.md), [preamp](design/host-control-preamp.md),
   [crossfeed](design/crossfeed.md), [loudness](design/loudness.md),
   [virtual speakers](design/virtual-speakers.md).
-- [The life of one volume change](design/volume-change.md): a TUI key press to the reading back.
+- [The life of one volume change](design/volume-change.md): a TUI key press to the reading back; [one goal for the volume](design/volume-gestures.md): numbered gestures.
 - [The terminal UI](design/tui.md): the app and its loop, screens and boxes, the key table and the
   three key rules, roles and palettes, the intro, the squirrel and the animation layer; [the Visualizer
   tab](design/tui-visualizer.md).

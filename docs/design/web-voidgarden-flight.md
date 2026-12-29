@@ -150,3 +150,20 @@ at its ceiling draws no level at once and shows no hole: `node/voidgarden-camera
 lakes, badlands, cliffs, needles), `morph:1` runs the drift fast, `ripple:<seconds>` holds the kick's light band at that age ahead of the camera.
 
 [Back to the theme](web-voidgarden.md).
+
+## Far flights
+
+Everything in the scene stands at its place in the world, and the shaders count in 32-bit floats: at a depth of 100000
+units a step of a float is 0.008 units, at 276000 (an hour and a half of a fast flight) 0.03. The picture then trembles
+from frame to frame and flat faces break into stripes. The camera is not the origin, so nothing but the depth itself can
+start over, and a jump of the depth has to be hidden:
+
+- Past `HOME_FROM` (50000, half of where the first stripe was seen) the rig says `far()`, and `scene-wire.js` calls its
+  `home()` in the next black: a track change's, at the step that takes the new seed.
+- A long mix or a radio station has no track change. The conductor is told that the flight is far, and lets the next world
+  change that is not on a drop go through the black there is, a `dip`; the depth starts over at its switch, with the picture
+  black since 80 ms and for 120 ms more. In the songs of the checks that is at most 40 s after the flight came far.
+- The depth starts over before that step's pose is taken, so everything that keeps a pose of the new world (the ring a
+  rewind plays back, the distance a world's surfaces are laid along) has one from the new depth.
+- A flat face takes its slope (`dFdx`, `dFdy`) from the place seen from the camera, never from the place in the world, whose
+  difference between two pixels is lost first.

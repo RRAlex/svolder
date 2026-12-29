@@ -44,7 +44,7 @@ export const core = createCore({
   pick: (id) => switcher.to(id),
 });
 switcher = createSwitcher({ core, window, root: document.getElementById('theme') });
-core.remount = () => switcher.again(); // 0.46.0 5.10 hook
+core.remount = (options) => switcher.again(options); // 0.46.0 5.10 hook
 
 /** Post the link's code to `login`, which ends the code whether or not this browser needed it. */
 function spend() {

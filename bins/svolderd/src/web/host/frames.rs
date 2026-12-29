@@ -24,28 +24,26 @@
 //! stream is: a guest may, and a rotated token ends it. A page that reads slowly loses the frames
 //! it is too late for, never the capture's pace. With no host (off) the route is a 404.
 
-use std::convert::Infallible;
 use std::time::Duration;
 
 use axum::extract::{RawQuery, State};
-use axum::response::IntoResponse;
-use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::sse::Event;
 use futures::StreamExt;
 use hyper::{HeaderMap, StatusCode};
 use svolder_host::{Frame, unix_ms};
 use tokio::sync::{mpsc, watch};
-use tokio_stream::wrappers::ReceiverStream;
 
 use crate::host::{CaptureState, FramesEvent};
 use crate::web::api::reader;
+use crate::web::events::page_stream;
 use crate::web::router::{Answered, error};
 use crate::web::{Viewer, Web};
 
 /// How many events wait for the connection before newer frames are dropped.
 const QUEUE: usize = 8;
 
-/// How often a comment keeps the stream open, and shows a connection that is gone: short, as
-/// while the capture is unavailable no frame is written, and the stream holds the capture.
+/// How long the stream says nothing before it says it is alive, which shows a connection that is
+/// gone, here and to the page: short, as while the capture is unavailable no frame is written, and the stream holds the capture.
 const KEEP_ALIVE: Duration = Duration::from_secs(3);
 
 /// The frames stream, for a viewer who may read the page.
@@ -67,9 +65,7 @@ pub(super) async fn frames(
         with_wave: viewer == Viewer::Signed && with_wave(query.as_deref()),
     };
     tokio::spawn(follow(web.clone(), events, signed_out, tx, shape));
-    Ok(Sse::new(ReceiverStream::new(rx).map(Ok::<_, Infallible>))
-        .keep_alive(KeepAlive::new().interval(KEEP_ALIVE).text(""))
-        .into_response())
+    Ok(page_stream(rx, KEEP_ALIVE))
 }
 
 /// Send the events until the page goes or a rotated token signs it out; the stream, and with it

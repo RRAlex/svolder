@@ -20,7 +20,7 @@
 //                               gpuMs(), timer, lost, onLost, dispose() }`
 //   inLine(renderer, run)       run a compile once the ones queued before it settled (one at a time: the renderer keeps its
 //                               compile state in one slot)
-//   writeWhole(renderer, passes)  write the WebGL2 shaders of compute passes, each in one go (before their compile)
+//   ownBufferNames(renderer)    a program written with pauses keeps its own names for the buffers it reads (WebGL2)
 //   afterCompiles(renderer, free)  run `free` (the dispose of a target or pass a queued compile reads, or of the renderer)
 //                               at once when no compile is queued, else after the queued compiles settled
 //   compileOwnFormats(renderer)  each step of a compile reads its formats from the target the compile was started on (WebGPU)
@@ -338,15 +338,28 @@ export function inLine(renderer, run, capMs = LINE_CAP_MS) { // 0.44.0 1.4 hook
 }
 
 /**
- * Write the WebGL2 shader of each compute pass in one go, a task for each. three writes one with pauses for frames in it, and
- * names the buffers it feeds by a name kept on the buffer's node: a frame in a pause that builds a material reading the same
- * buffer gives it another name, and the program does not compile.
+ * Let a program written with pauses keep its own names for its buffers (WebGL2). three keeps the name a program gives a storage buffer on the
+ * buffer's node and reads it back at the end of the build, for the lines that hand the buffers on. A compile ahead pauses for frames, and a frame
+ * in a pause that writes another program on the same buffer leaves that one's name there: the first then names an attribute it does not declare,
+ * does not compile, and what it draws is missing. Each build puts its own names back right before three reads them.
  */
-export async function writeWhole(renderer, passes) {
-  for (const pass of passes) {
-    renderer._nodes.getForCompute(pass);
-    await new Promise((resolve) => { setTimeout(resolve, 0); });
-  }
+export function ownBufferNames(renderer) {
+  const { backend } = renderer;
+  const create = backend?.createNodeBuilder?.bind(backend);
+  if (!create) return;
+  backend.createNodeBuilder = (...of) => {
+    const builder = create(...of);
+    const lines = builder.getTransforms.bind(builder);
+    builder.getTransforms = (stage) => {
+      for (const { attributeNode } of builder.transforms) {
+        const node = attributeNode.getShared(builder); // (two nodes on one buffer are one to a build)
+        const own = builder.bufferAttributes.find((a) => a.node === node);
+        if (own) attributeNode.name = own.name;
+      }
+      return lines(stage);
+    };
+    return builder;
+  };
 }
 
 /** Start a compile of `scene` with what `show(true)` shows, hidden again (`show(false)`) before this returns: a compile reads the
@@ -456,8 +469,10 @@ export async function createGpu({
     device: deviceOf(tier === 'webgpu' ? adapter : null, renderer.backend?.gl),
     reason: tier === 'webgpu' ? null : (floor && why) || tierReason({ forced: floor, hasApi, secure }),
   };
-  if (tier === 'webgl2') flushAfterCompute(renderer);
-  else compileOwnFormats(renderer);
+  if (tier === 'webgl2') {
+    flushAfterCompute(renderer);
+    ownBufferNames(renderer);
+  } else compileOwnFormats(renderer);
   // Firefox's alone: Chromium notices finished work without it (and a phone pays for the submits)
   const unpoll = tier === 'webgpu' && firefox ? keepPolled(renderer, { timers }) : () => {};
   renderer.setPixelRatio(1);
@@ -512,10 +527,7 @@ export async function createGpu({
 
     /** Compile the compute passes `passes` without running them: a promise. */
     compileCompute(passes) {
-      return inLine(renderer, async () => {
-        if (tier !== 'webgpu') await writeWhole(renderer, passes);
-        return renderer.compileComputeAsync(passes);
-      });
+      return inLine(renderer, () => renderer.compileComputeAsync(passes));
     },
 
     /** A render target of `width` by `height` for a small readback. */

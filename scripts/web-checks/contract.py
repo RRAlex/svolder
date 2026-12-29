@@ -37,7 +37,7 @@ FLEET = [('fake-amp', 'Amp', '1112131415161718'), ('fake-five', 'Five', '2122232
 # the members of `core`, which every theme may rely on and none may find missing
 CORE = ['actions', 'analysis', 'analysisWave', 'ask', 'climb', 'clock', 'computer', 'curve', 'drag', 'driver', 'eq', 'frame',
         'freeze', 'hold', 'keys', 'levels', 'lifecycle', 'modal', 'model', 'mounted', 'plot', 'popups', 'prefs', 'registry', 'remount', 'repeat',
-        'router', 'scheme', 'stream', 'theme', 'title', 'toneNote', 'words']
+        'router', 'scheme', 'stream', 'theme', 'title', 'toneNote', 'volume', 'words']
 # the members of the parts of `core` a theme builds on, pinned like the core's own: the drag's
 # helpers and the hand's makers, the computer's side, the actions and the computer's actions
 CORE_DRAG = ['AXIS_HOLD_PX', 'BAND_PARAM', 'LABEL_GAP_PX', 'POINT_KEYS', 'POINT_TYPES', 'Q_HALVES_PX',
@@ -54,7 +54,7 @@ CORE_COMPUTER = ['addAt', 'bypassOf', 'drawable', 'eqOf', 'flip', 'kept', 'level
                  'volumeOf']
 CORE_ACTIONS = ['applySetting', 'autoEqImport', 'autoEqPreview', 'autoEqSearch', 'autoEqUpload',
                 'canWrite', 'computer', 'connect', 'deletePreset', 'holdVolume', 'hops', 'identify',
-                'makeDefault', 'overwritePreset', 'press', 'recallPreset', 'recallSlot', 'refuse',
+                'makeDefault', 'overwritePreset', 'press', 'pressVolume', 'pullVolume', 'recallPreset', 'recallSlot', 'refuse',
                 'removeDevice', 'renameDevice', 'renamePreset', 'savePreset', 'saveSlot',
                 'setBand', 'setControl', 'setLoudness', 'setMode', 'setPassphrase', 'setProfile',
                 'setVolume', 'showDevice', 'signInPrompt', 'signOut', 'stopClimb', 'walk']
@@ -239,9 +239,6 @@ def volume_and_mute(p):
     up = poll(lambda: p.model()['volume']['raw'] == vol['raw'] + 1)
     check(p.tag('volume_up_and_down: a step up raises the daemon\'s volume.raw by one'), up,
           [vol['raw'], p.model()['volume']['raw']])
-    # A step starts from the page's own value: the step down waits until the stream has brought
-    # the page the value the step up left at the daemon.
-    poll(lambda: p.b.page('__core.model.device().volume.raw') == p.model()['volume']['raw'])
     p.operate({'control': 'volume'}, {'step': -1})
     down = poll(lambda: p.model()['volume']['raw'] == vol['raw'])
     check(p.tag('volume_up_and_down: and a step down lowers it again'), down,
@@ -299,9 +296,9 @@ def refused_next(p, path, body):
 
 
 def refused_write(p):
-    """The daemon refuses a write of the volume: the theme shows the daemon's own words and nothing
-    changes. Another hand has moved the volume since the page last heard of it, so the page reads
-    another level than it shows: the volume stays on the page and shows that level."""
+    """A step up that the daemon cannot do: the theme shows the daemon's own words and nothing changes.
+    Another hand has moved the volume since the page last heard of it, so what the page draws is not the
+    level the device holds: the volume stays on the page and shows that level."""
     vol = p.model()['volume']
     check(p.tag('a_refused_write: the volume is reached'),
           p.reach({'control': 'volume'}) is True)
@@ -313,14 +310,14 @@ def refused_write(p):
           [vol['raw'], p.model()['volume']['raw'], p.b.page('__core.model.device().volume.raw')])
     words = refused_next(p, 'volume', {'raw': vol['raw'] - 4})
     vol = p.model()['volume']
-    p.operate({'control': 'volume'}, {'step': -1})
+    p.operate({'control': 'volume'}, {'step': 1})
     got = poll(lambda: words in p.state()['toasts'])
     check(p.tag('a_refused_write: the daemon\'s words are shown'), got, [words, p.state()])
     check(p.tag('a_refused_write: nothing changed'), p.model()['volume']['raw'] == vol['raw'],
           [vol['raw'], p.model()['volume']['raw']])
-    check(p.tag('a_refused_write_keeps_the_volume: the page has read the level the device holds'),
-          poll(lambda: p.b.page('__core.model.device().volume.raw') == vol['raw']),
-          [vol['raw'], p.b.page('__core.model.device().volume.raw')])
+    check(p.tag('a_refused_write_keeps_the_volume: the page draws the level the device holds'),
+          poll(lambda: p.b.page('__core.volume.step()') == vol['raw']),
+          [vol['raw'], p.b.page('__core.volume.step()')])
     check(p.tag('a_refused_write_keeps_the_volume: the volume is still on the page and shows it'),
           p.reach({'control': 'volume'}) is True
           and poll(lambda: p.shown({'control': 'volume'}) == p.model()['volume']['text']),

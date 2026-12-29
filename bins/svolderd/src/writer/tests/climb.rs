@@ -520,7 +520,7 @@ async fn a_mute_while_the_first_step_is_on_its_way_stops_the_climb_before_it_sta
 }
 
 /// An MCP glide waiting behind a volume write in flight is not replaced by a later MQTT slider
-/// command: both go out, the MCP's first.
+/// command: both go out, the MCP's first and no louder than the one behind it.
 #[tokio::test(start_paused = true)]
 async fn an_mcp_glide_waiting_is_not_replaced_by_a_later_mqtt_command() {
     let (writer, stand) = stand_in("gungnir2-v2", &[("volume", 63)]);
@@ -538,7 +538,7 @@ async fn an_mcp_glide_waiting_is_not_replaced_by_a_later_mqtt_command() {
             "{glided:?}"
         );
     }
-    assert_eq!(volume_steps(&stand), [60, 70, 65]);
+    assert_eq!(volume_steps(&stand), [60, 65, 65]);
 }
 
 /// A knob turned while a glide's first step waits in the line behind other writes ends the glide
@@ -561,10 +561,7 @@ async fn a_knob_turn_while_a_first_step_waits_ends_the_glide_and_the_step_is_nev
         answer.await.expect("an answer");
     }
     let glided = glided.await.expect("an answer");
-    assert!(
-        matches!(glided, Glided::Landed(Response::Value(_))),
-        "{glided:?}"
-    );
+    assert!(outdated(&glided), "{glided:?}");
     tokio::time::sleep(Duration::from_secs(5)).await;
     assert_eq!(volume(&stand), Some(30));
     assert!(
@@ -595,10 +592,7 @@ async fn a_knob_turn_ready_with_the_reply_that_releases_a_first_step_keeps_the_k
             answer.await.expect("an answer");
         }
         let glided = glided.await.expect("an answer");
-        assert!(
-            matches!(glided, Glided::Landed(Response::Value(_))),
-            "{glided:?}"
-        );
+        assert!(outdated(&glided), "{glided:?}");
         tokio::time::sleep(Duration::from_secs(5)).await;
         assert_eq!(volume(&stand), Some(70));
         assert!(
@@ -901,4 +895,10 @@ async fn a_last_step_that_waits_is_not_sent_after_a_lowering() {
     }
     tokio::time::sleep(Duration::from_secs(3)).await;
     assert_eq!(volume_steps(&stand), [40]);
+}
+
+/// Whether a glide was told that another hand has moved the volume since it was asked for.
+fn outdated(glided: &Glided) -> bool {
+    let why = "not done: the volume was changed meanwhile";
+    matches!(glided, Glided::Landed(Response::Error { message, .. }) if message == why)
 }

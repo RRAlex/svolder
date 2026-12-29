@@ -13,7 +13,9 @@ use futures::stream::{self, BoxStream};
 use svolder_host::cover::Cover;
 use svolder_ipc::host::HostView;
 use svolder_ipc::socket::protocol::ScenesView;
-use svolder_ipc::{Config, DeviceInfo, Event, Request, Response};
+use svolder_ipc::{
+    Config, DeviceInfo, Event, Request, Response, VolumeGestures, VolumeGoal, VolumeTaken,
+};
 use svolder_profiles::tone::preset::{self, Preset};
 use svolder_profiles::{Family, Profile};
 use svolder_proto::FunctionId;
@@ -27,13 +29,15 @@ use crate::recall::{Applied, Recalled};
 use crate::writer::{Glided, Mode, Options, Origin, Outcome, Planned, Recalling, Writer};
 use svolder_ipc::CODE_LINK;
 
-/// One device's live state as the web UI follows it: its feed (profile, readings, link) and the
-/// writer's climb.
+/// One device's live state as the web UI follows it: its feed (profile, readings, link), the
+/// writer's climb and the volume's goal.
 pub struct Watched {
     /// The device's feed.
     pub feed: tokio::sync::watch::Receiver<crate::device::Feed>,
     /// The writer's climb.
     pub climb: tokio::sync::watch::Receiver<Option<crate::writer::ClimbView>>,
+    /// Where the writer takes the volume.
+    pub goal: tokio::sync::watch::Receiver<VolumeGoal>,
     /// The daemon's recall memory for the device.
     pub recalled: tokio::sync::watch::Receiver<Option<String>>,
 }
@@ -140,6 +144,18 @@ pub trait Fleet: Send + Sync + 'static {
     /// or came down to it there, at raw step `raw`: nothing is written
     /// ([`Writer::hold`](crate::writer::Writer::hold)).
     fn hold(&self, _device: &DeviceInfo, _key: &str, _raw: i64, _drag: u64) {}
+
+    /// Take the numbered gestures `sent` on the volume of `device`, which its front end's cap lets go
+    /// to step `top` ([`Writer::gestures`](crate::writer::Writer::gestures)): the answer comes as soon
+    /// as they are taken. A fleet with no writer refuses them.
+    async fn gestures(
+        &self,
+        _device: &DeviceInfo,
+        _sent: VolumeGestures,
+        _top: i64,
+    ) -> Result<VolumeTaken, Response> {
+        Err(Response::error(CODE_LINK, "no daemon".to_string()))
+    }
 
     /// Write `command` to `device` through its writer, as this fleet's origin, waiting as
     /// `options` says: how the write ended.
@@ -479,6 +495,24 @@ impl Fleet for DaemonFleet {
         }
     }
 
+    async fn gestures(
+        &self,
+        device: &DeviceInfo,
+        sent: VolumeGestures,
+        top: i64,
+    ) -> Result<VolumeTaken, Response> {
+        let handle = match self.daemon() {
+            Ok(daemon) => daemon.resolve(Some(&device.name)),
+            Err(message) => return Err(Response::error(CODE_LINK, message)),
+        };
+        let taken = handle?.writer.gestures(self.origin, sent, top);
+        match tokio::time::timeout(ACTOR_DEADLINE, taken).await {
+            Ok(Ok(taken)) => Ok(taken),
+            Ok(Err(_)) => Err(actor_gone(&device.name)),
+            Err(_) => Err(actor_silent(&device.name, ACTOR_DEADLINE)),
+        }
+    }
+
     async fn submit(&self, device: &DeviceInfo, command: Command, options: Options) -> Outcome {
         let handle = match self.daemon() {
             Ok(daemon) => daemon.resolve(Some(&device.name)),
@@ -594,6 +628,7 @@ impl Fleet for DaemonFleet {
         Some(Watched {
             feed: handle.feed.clone(),
             climb: handle.writer.climb(),
+            goal: handle.writer.goal(),
             recalled: handle.writer.recalled(),
         })
     }

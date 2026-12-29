@@ -178,6 +178,33 @@ async fn the_memory_and_the_climb_are_pushed_as_events() {
     .expect("test timed out");
 }
 
+/// Each change of where the volume goes is pushed on the device's events, under its name.
+#[tokio::test]
+async fn the_goal_of_the_volume_is_pushed_as_an_event() {
+    let transport = Shows::new();
+    let handle = spawned_on(&transport, "1234").await;
+    let mut events = handle.events.subscribe();
+    let sent = r#"{"from":"p","gestures":[{"n":1,"do":"press","by":-1}]}"#;
+    let sent = serde_json::from_str(sent).expect("gestures");
+    let taken = handle
+        .writer
+        .gestures(crate::writer::Origin::Socket, sent, i64::MAX)
+        .await
+        .expect("an answer");
+    let pushed = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(Event::VolumeGoal { device, goal }) = events.recv().await
+                && !goal.hands.is_empty()
+            {
+                return (device, goal);
+            }
+        }
+    });
+    let (device, goal) = pushed.await.expect("a goal event");
+    assert_eq!(device, handle.name);
+    assert_eq!(goal, taken.goal);
+}
+
 /// A level that was on its way as the events said last and is no more is told again, whatever refreshed
 /// the feed in between.
 #[tokio::test]

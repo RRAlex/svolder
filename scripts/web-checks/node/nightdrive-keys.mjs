@@ -117,7 +117,7 @@ ok('the_keys_go_with_the_mount', () => {
 
 /** Night drive's real dash over a fake core whose side the test changes; `steps` and `writes` are
  * what was asked of the computer and of the device. */
-function dashRig({ walks = false } = {}) {
+function dashRig() {
   const p = page('<div id="root"><div id="nightdrive"><span id="nd-switch"></span><div id="nd-dash"></div></div></div>');
   const { window, document } = p;
   Object.assign(globalThis, { document, window, AbortController: window.AbortController });
@@ -125,7 +125,7 @@ function dashRig({ walks = false } = {}) {
   const device = {
     name: 'D', url: 'D', family: 'dac', inert: false, playing: null, controls: [],
     volume: {
-      text: '40', unit: 'dB', muted: false, raw: 40, lo: 0, hi: 300, mute: 'mute', ...(walks ? { walk_step_ms: 300 } : {}),
+      text: '40', unit: 'dB', muted: false, raw: 40, lo: 0, hi: 300, mute: 'mute',
     },
   };
   const model = {
@@ -146,15 +146,16 @@ function dashRig({ walks = false } = {}) {
     actions: {
       canWrite: () => true,
       computer: { step: async (delta) => { steps.push(delta); } },
-      setVolume: async (raw) => { writes.push(raw); return { ok: true }; },
+      pressVolume: async (by, { held }) => { writes.push([by, Boolean(held)]); return { ok: true }; },
     },
     eq: { bands: { wheelSteps: () => ({ steps: 0, rest: 0 }) } },
     frame: { covered: () => false },
+    volume: { step: () => 40 },
     repeat,
   };
   const dash = wireDash({
     root: document.getElementById('root'), core, live: { freeze() {}, thaw() {}, draw() {} },
-    act: { act: (_, __, run) => run(core.actions) }, view: { state: 'open', phone: () => false, asked: null },
+    act: { act: (_, __, run) => run(core.actions) }, view: { state: 'open', phone: () => false },
     signal: mount.signal,
   });
   dash.draw(model);
@@ -207,18 +208,16 @@ for (const hand of ['pointer', 'arrow']) {
   console.log('ok', 'a_held_enter_writes_nothing_to_the_device_once_the_side_has_changed');
 }
 
-for (const walks of [true, false]) {
-  const r = dashRig({ walks });
+{
+  const r = dashRig();
   r.over.side = 'dac';
   r.dash.volumeKey(new r.window.KeyboardEvent('keydown', { key: 'ArrowUp', cancelable: true }));
   await later(900);
   r.window.dispatchEvent(new r.window.KeyboardEvent('keyup', { key: 'ArrowUp' }));
-  if (walks) assert.deepEqual(r.writes, [41, 42], 'the device stands at 40');
-  else assert.ok(r.writes.length > 4 && r.writes.every((raw, i) => raw === 41 + i), `${r.writes}`);
+  assert.ok(r.writes.length > 4 && r.writes.every(([by, held], i) => by === 1 && held === i > 0), `${r.writes}`);
   r.stop();
   n++;
-  console.log('ok', walks ? 'a_key_kept_down_stops_2_steps_ahead_of_a_device_that_walks'
-    : 'a_key_kept_down_asks_every_step_of_a_device_that_does_not_walk');
+  console.log('ok', 'an_arrow_kept_down_is_one_press_and_then_the_steps_of_a_hold');
 }
 
 ok('a_notch_of_the_wheel_over_the_number_is_never_a_held_press', () => {

@@ -33,15 +33,16 @@ mod ring;
 
 #[cfg(test)]
 pub(crate) use answers::error_for;
-pub(crate) use answers::not_connected;
 pub use answers::{Refused, code_for, without_bluetooth};
+pub(crate) use answers::{not_connected, outdated};
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::sync::atomic::AtomicI64;
 use std::sync::{Arc, Mutex};
 
-use svolder_ble::{Advertisement, Basis, DeviceState, Episode, Heading, Session, Transport};
+use svolder_ble::{Advertisement, DeviceState, Episode, Heading, Look, Session, Transport, Word};
 use svolder_ipc::config::DeviceConfig;
-use svolder_ipc::{Event, OnWay, PassphraseNote, Response};
+use svolder_ipc::{Event, OnWay, PassphraseNote, Response, VolumeGoal};
 use svolder_profiles::history::Window;
 use svolder_profiles::{Profile, Registry};
 use svolder_proto::{FunctionId, Message, UnitId};
@@ -112,7 +113,9 @@ pub enum Command {
     /// are not written, and answered with the reading, but for a lowering with a louder step on its
     /// way, which is written as the reading; a press is counted again from the reading. While the
     /// device has not said where the level stands a press is refused, and a lowering of the volume
-    /// goes to three quarters of its range at most.
+    /// goes to three quarters of its range at most. One that names the report it was worked out from
+    /// ([`Look::word`]) may have to be worked out again, where the device has said more since
+    /// ([`svolder_ble::BleError::Outdated`]): the feed holds that by then.
     Step {
         /// The level's profile key.
         key: String,
@@ -120,8 +123,13 @@ pub enum Command {
         value: String,
         /// Send without waiting for the echoed status.
         no_wait: bool,
-        /// What the step was worked out from.
-        basis: Basis,
+        /// By what the step is looked at once more.
+        look: Look,
+        /// The lowest level asked for since: a step above it is outdated too.
+        most: Arc<AtomicI64>,
+        /// Where the step comes from that is worked out again in place of one that is outdated. It is
+        /// carried out before every other command that waits.
+        again: Option<oneshot::Receiver<Handing>>,
     },
     /// Set one function id directly.
     Raw {
@@ -192,6 +200,16 @@ pub enum Command {
 }
 
 impl Command {
+    /// What a step was worked out from, for a test's stand-in device.
+    #[cfg(test)]
+    pub fn look(&self) -> Option<Look> {
+        match self {
+            Command::Watched { command, .. } => command.look(),
+            Command::Step { look, .. } => Some(*look),
+            _ => None,
+        }
+    }
+
     /// A worked out step as the plain set it is, for a test's stand-in device; any other as it is.
     #[cfg(test)]
     pub fn into_set(self) -> Command {
@@ -342,6 +360,10 @@ pub struct Feed {
     /// ([`Session::heading`](svolder_ble::Session::heading)). In place before the write is answered,
     /// `Ack` included.
     pub headings: BTreeMap<FunctionId, Heading>,
+    /// The device's last report of each function, for those it has reported on the link that is up and
+    /// since it last came on ([`Session::word`](svolder_ble::Session::word)): the one that
+    /// [`Feed::readings`] shows.
+    pub words: BTreeMap<FunctionId, Word>,
 }
 
 impl Feed {
@@ -681,6 +703,7 @@ fn spawn_reporting(
         session: None,
         last_state: DeviceState::default(),
         written: HashMap::new(),
+        again: None,
         handed: None,
         awaited: Vec::new(),
         climb: writer.climb(),
@@ -699,6 +722,7 @@ fn spawn_reporting(
         feed_rx.clone(),
         writer.recalled(),
         writer.climb(),
+        writer.goal(),
         events.clone(),
         Arc::clone(&locked(&info).ring),
     ));
@@ -713,19 +737,21 @@ fn spawn_reporting(
     })
 }
 
-/// Push the writer's recall memory and climb on the device's events as they change, under the
-/// name the feed carries, and note each recall in the ring, until the writer stops.
+/// Push the writer's recall memory, its climb and the volume's goal on the device's events as they
+/// change, under the name the feed carries, and note each recall in the ring, until the writer
+/// stops.
 async fn forward(
     feed: watch::Receiver<Feed>,
     mut recalled: watch::Receiver<Option<String>>,
     mut climb: watch::Receiver<Option<ClimbView>>,
+    mut goal: watch::Receiver<VolumeGoal>,
     events: broadcast::Sender<Event>,
     ring: Arc<Mutex<ring::Ring>>,
 ) {
-    let (mut recalls_open, mut climbs_open) = (true, true);
+    let (mut recalls_open, mut climbs_open, mut goals_open) = (true, true, true);
     // The key of the climb last published, which its end is pushed under.
     let mut climbing: Option<String> = None;
-    while recalls_open || climbs_open {
+    while recalls_open || climbs_open || goals_open {
         tokio::select! {
             changed = recalled.changed(), if recalls_open => match changed {
                 Ok(()) => {
@@ -756,12 +782,56 @@ async fn forward(
                 }
                 Err(_) => climbs_open = false,
             },
+            changed = goal.changed(), if goals_open => match changed {
+                Ok(()) => {
+                    let goal = goal.borrow_and_update().clone();
+                    let device = feed.borrow().name.clone();
+                    let _ = events.send(Event::VolumeGoal { device, goal });
+                }
+                Err(_) => goals_open = false,
+            },
         }
     }
 }
 
+/// A command, with the channel its response goes back on.
+pub type Handing = (Command, oneshot::Sender<Response>);
+
 /// The command channel's receiving end.
-type Commands = mpsc::Receiver<(Command, oneshot::Sender<Response>)>;
+struct Commands {
+    line: mpsc::Receiver<Handing>,
+    /// What was taken from it while another command went first.
+    taken: VecDeque<Handing>,
+}
+
+impl From<mpsc::Receiver<Handing>> for Commands {
+    fn from(line: mpsc::Receiver<Handing>) -> Commands {
+        let taken = VecDeque::new();
+        Commands { line, taken }
+    }
+}
+
+impl Commands {
+    /// The next command, or `None` once every sender is gone. Cancel-safe.
+    async fn recv(&mut self) -> Option<Handing> {
+        match self.taken.pop_front() {
+            Some(next) => Some(next),
+            None => self.line.recv().await,
+        }
+    }
+
+    /// The command that `again` brings, before all that wait; `None` where it brings none. The line is
+    /// taken from meanwhile, so that who brings it is not held up by a full one.
+    async fn first(&mut self, mut again: oneshot::Receiver<Handing>) -> Option<Handing> {
+        loop {
+            tokio::select! {
+                biased;
+                first = &mut again => return first.ok(),
+                Some(next) = self.line.recv() => self.taken.push_back(next),
+            }
+        }
+    }
+}
 
 /// One device's supervision loop and everything it owns.
 struct Actor {
@@ -790,6 +860,8 @@ struct Actor {
     /// level is instead ([`Handed::counts`]): a step goes from it while it is below the reading, so
     /// a lowering whose answer is on its way, or lost, is never undone.
     written: HashMap<FunctionId, Handed>,
+    /// Where the step comes from that takes the place of the one just refused ([`Command::Step`]).
+    again: Option<oneshot::Receiver<Handing>>,
     /// The write last handed to a device that takes its time, until who watches it has it.
     handed: Option<Message>,
     /// The writes to such a device that wait for their answer.
@@ -823,7 +895,8 @@ impl Actor {
     ///
     /// A `Shutdown` is answered only after the session is closed, so a caller that awaits it
     /// knows the radio has been released.
-    async fn run(mut self, mut rx: Commands) {
+    async fn run(mut self, rx: mpsc::Receiver<Handing>) {
+        let mut rx = Commands::from(rx);
         while self.ensure_connected(&mut rx).await {
             let goes_on = self.serve_connected(&mut rx).await;
             self.drop_awaited();

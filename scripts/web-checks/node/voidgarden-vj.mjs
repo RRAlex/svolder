@@ -13,7 +13,7 @@ import { CATEGORIES } from '../../../bins/svolderd/web/themes/voidgarden/vj/cate
 import {
   TUNING, createVj, kindsOf,
 } from '../../../bins/svolderd/web/themes/voidgarden/vj/conductor.js';
-import { FLASH, flashLength } from '../../../bins/svolderd/web/themes/voidgarden/tsl/hits.js';
+import { FLASH, flashEnvelope, flashLength } from '../../../bins/svolderd/web/themes/voidgarden/tsl/hits.js';
 import { SCENE } from '../../../bins/svolderd/web/themes/voidgarden/vj/scenes.js';
 import { HEAVY, HITS, JERKY, RARE, createV } from '../../../bins/svolderd/web/themes/voidgarden/vj/state.js';
 import { levelOf } from '../../../bins/svolderd/web/themes/voidgarden/layers/light-rig.js';
@@ -52,7 +52,7 @@ const kindOfEvent = (e) => e.kind ?? e.part ?? (e.cat ? `${e.cat}:${e.item}` : '
  */
 function walk(songs, {
   rate = 30, motion = 'full', afford = ALL, force = null, memory, wallMs = 0, seed = 12.34,
-  onStep = null, pause = () => false, mute = () => false, gap = () => 0, worlds = null,
+  onStep = null, pause = () => false, mute = () => false, gap = () => 0, worlds = null, far = () => false,
 } = {}) {
   const feed = createFeed(memory ? { force, memory } : { force });
   const level = levelOf(motion);
@@ -83,7 +83,7 @@ function walk(songs, {
       });
       feed.vj.step(dt, {
         director: feed.director.state, values: step.values, events: evs, level, afford,
-        wallMs: wallMs + t * 1000, jump,
+        wallMs: wallMs + t * 1000, jump, far: far(t),
       });
       for (const e of evs) events.push({ at: t, ...e });
       onStep?.({ t, dt, step, feed }, feed.vj.V, evs);
@@ -1054,6 +1054,28 @@ ok('memory_survives_a_reload', () => {
   assert.ok(JSON.parse(db.get(KEY)).cats.moment, 'a rare is kept 2 h');
 });
 
+ok('a_page_closed_before_its_first_picture_leaves_the_memory_as_it_was', () => {
+  const now = 40 * 24 * 3600 * 1000;
+  const db = new Map();
+  const store = { getItem: (k) => db.get(k) ?? null, setItem: (k, v) => db.set(k, v) };
+  const shown = createMemory({ store });
+  for (let i = 0; i < 20; i++) shown.see('sky', `sky-${i}`, now - i * 60_000);
+  shown.save();
+  const was = db.get(KEY);
+  // opened in a tab nobody looks at and closed; a rare special asked for before the first pick is no time either
+  const unseen = createMemory({ store });
+  unseen.load();
+  unseen.save();
+  unseen.rareOk('moment', 'planet', now, 1);
+  unseen.save();
+  assert.equal(db.get(KEY), was);
+  const next = createMemory({ store });
+  next.load();
+  assert.equal(next.pick('sky', ['sky-3', 'sky-new'], now + 5000), 'sky-new');
+  next.save();
+  assert.equal(Object.keys(JSON.parse(db.get(KEY)).cats.sky).length, 20);
+});
+
 ok('a_rare_special_saved_with_the_clock_ahead_blocks_no_longer_than_one_just_shown', () => {
   const DAY = 24 * 3600 * 1000;
   const now = 10 * DAY;
@@ -1339,6 +1361,30 @@ ok('prepare_comes_before_every_world_change_by_a_bar', () => {
     }
     assert.ok(cuts >= 3 && journeys >= 3, `${cuts} cuts and ${journeys} journeys seen`);
   });
+});
+
+ok('a_flight_that_has_come_far_changes_its_world_through_black_which_hides_the_depth_starting_over', () => {
+  for (const kind of ['edm', 'dense']) {
+    for (const [motion, seed] of [['full', 1], ['calm', 2]]) {
+      const from = 40;
+      let homeAt = null;
+      let waiting = null; // the warp that ran as the flight came far
+      walk([{ kind, seed, bars: 64 }], {
+        seed: seed * 5.1,
+        motion,
+        far: (t) => t >= from && homeAt === null,
+        onStep: ({ t }, V) => {
+          if (t < from) { waiting = V.warp.kind; return; }
+          if (V.warp.kind !== waiting) waiting = null;
+          if (homeAt !== null || waiting !== null || V.warp.kind !== 'dip' || !V.warp.switched) return;
+          homeAt = t;
+          assert.equal(V.hit.kind, 'black');
+          assert.equal(flashEnvelope(V.hit.age, V.warp.switchAt, V.hit.dur), 1, 'the picture is black at the switch');
+        },
+      });
+      assert.ok(homeAt !== null && homeAt - from < 60, `${kind} ${motion}: ${homeAt === null ? 'never' : `after ${(homeAt - from).toFixed(0)} s`}`);
+    }
+  }
 });
 
 ok('a_forced_journey_prepares_its_world_a_bar_before_it_starts', () => {

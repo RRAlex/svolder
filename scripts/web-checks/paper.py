@@ -460,10 +460,9 @@ NEEDLE = """(() => { const n = document.getElementById('p-needle').getBoundingCl
     now: document.getElementById('p-needle').getAttribute('aria-valuenow') }; })()"""
 
 
-def volume_posts(b):
-    """The volume writes this page has sent so far: the raw each carried."""
-    got = b.page('window.__posts')
-    return [json.loads(body)['raw'] for url, body in got if url.endswith('/volume') and body]
+def volume_hand(b):
+    """What the hand did to the volume on this page so far, each gesture once."""
+    return [does for (does,) in common.volume_gestures(b.page('window.__posts'))]
 
 
 def volume(d):
@@ -548,11 +547,11 @@ def the_volume(b, d):
     drag(b, got['cx'], got['top'], got['left'] + 0.6 * got['width'])
     want = rounded(m, 0.6)
     check('dragging_the_needle_writes_its_steps: the model settles at the step of 60 % of the ruler',
-          settled(d, want, 10.0), [want, volume(d)['raw'], volume_posts(b)[-5:]])
-    check('  the last write is that step and the needle stands there',
-          volume_posts(b)[-1:] == [want]
+          settled(d, want, 10.0), [want, volume(d)['raw'], volume_hand(b)[-5:]])
+    check('  the last pull is that step and the needle stands there',
+          volume_hand(b)[-1:] == [{'do': 'pull', 'raw': want}]
           and abs(needle(b)['at'] - (want - lo) / (hi - lo)) * got['width'] <= 1.5,
-          [volume_posts(b)[-3:], needle(b)])
+          [volume_hand(b)[-3:], needle(b)])
     # a press on the ruler away from the needle moves it there
     got = needle(b)
     b.page('window.__posts.length = 0')
@@ -599,12 +598,12 @@ def the_volume(b, d):
     check('  PageUp raises ten', settled(d, lo + 41, 10.0), volume(d)['raw'])
     b.press('PageDown')
     check('  PageDown lowers ten', settled(d, lo + 31, 10.0), volume(d)['raw'])
-    count = len(volume_posts(b))
+    count = len(volume_hand(b))
     b.press('End')
     time.sleep(0.4)
     check('  End posts nothing and the needle keeps its step',
-          len(volume_posts(b)) == count and volume(d)['raw'] == lo + 31,
-          [count, volume_posts(b)[-2:]])
+          len(volume_hand(b)) == count and volume(d)['raw'] == lo + 31,
+          [count, volume_hand(b)[-2:]])
     b.press('Home')
     check('  Home goes to the bottom', settled(d, lo, 10.0), volume(d)['raw'])
     aria = b.page("(() => { const n = document.getElementById('p-needle');"
@@ -634,8 +633,8 @@ def the_cap():
         got = needle(b)
         b.page('window.__posts.length = 0')
         drag(b, got['cx'], got['top'], got['left'] + got['width'] + 40)
-        posts = volume_posts(b)
-        check('  no write goes above the cap', posts != [] and max(posts) <= cap, [cap, posts])
+        pulls = [does['raw'] for does in volume_hand(b) if does['do'] == 'pull']
+        check('  no pull goes above the cap', pulls != [] and max(pulls) <= cap, [cap, pulls])
         check('  the model settles at the cap', settled(capped, cap, 10.0), volume(capped)['raw'])
         got = needle(b)
         check('  and the needle stops at the cap\'s place',
@@ -698,7 +697,7 @@ def the_ask_again(b, d):
     click_el(b, '[data-act=volume-up]')
     time.sleep(0.9)
     check('a_step_asked_again_after_another_hand_set_the_device_back_is_written: `louder +` writes one step',
-          volume_posts(b) == [lo + 31], volume_posts(b))
+          volume_hand(b) == [common.pressed(1)], volume_hand(b))
     d.post(DEVICE, 'volume', {'raw': lo + 30})
     settled(d, lo + 30, 10.0)
     time.sleep(0.4)
@@ -708,7 +707,7 @@ def the_ask_again(b, d):
     check('  the step asked before is still under 3 s old, as the check needs',
           time.time() - asked_at < 3.0, time.time() - asked_at)
     check('  a step asked again after another hand set the device back is written',
-          volume_posts(b) == [lo + 31], volume_posts(b))
+          volume_hand(b) == [common.pressed(1)], volume_hand(b))
     check('  no page error', errors(b) == [], errors(b)[:3])
 
 
@@ -1027,9 +1026,9 @@ def one_listener(b, d):
     b.page('window.__posts.length = 0')
     click_el(b, '[data-act=volume-up]')
     time.sleep(1.0)
-    posts = volume_posts(b)
-    check('switching_to_ember_and_back_leaves_one_listener: one tap sends one volume write',
-          posts == [m['lo'] + 31], posts)
+    posts = volume_hand(b)
+    check('switching_to_ember_and_back_leaves_one_listener: one tap is one press',
+          posts == [common.pressed(1)], posts)
     check('  no page error', errors(b) == [], errors(b)[:3])
 
 def control(d, key):
@@ -1441,7 +1440,7 @@ def drag_across_a_switch():
         press(b, got['cx'], got['top'])
         for i in range(1, 4):
             move(b, got['cx'] + 6 * i, got['top'])
-        poll(lambda: len(volume_posts(b)) > 0, 5.0)
+        poll(lambda: len(volume_hand(b)) > 0, 5.0)
         click_el(b, '.p-also [data-go=device]')
         poll(lambda: b.page("document.querySelector('#p-title h1').textContent") == 'Amp', 8.0)
         time.sleep(0.5)
@@ -1451,7 +1450,7 @@ def drag_across_a_switch():
         time.sleep(0.8)
         release(b, got['cx'] + 120, got['top'])
         check('a_drag_that_outlives_a_device_switch_writes_nothing: the pointer kept moving after the amp '
-              'was shown and no volume was sent', volume_posts(b) == [], volume_posts(b))
+              'was shown and no volume was sent', volume_hand(b) == [], volume_hand(b))
         time.sleep(0.5)
         b.page("__core.actions.showDevice(__core.model.page().fleet.devices.find((d) => d.name === 'Gungnir 2').url)")
         poll(lambda: b.page("document.querySelector('#p-title h1').textContent") == 'Gungnir 2'
@@ -1461,26 +1460,29 @@ def drag_across_a_switch():
         b.page("document.getElementById('p-needle').focus()")
         b.press('ArrowLeft')
         check('  back on the Gungnir the volume is not held: a key press on the needle writes',
-              poll(lambda: len(volume_posts(b)) > 0, 5.0), volume_posts(b))
-        # a step asked of the Gungnir and not yet answered is not the new start of `louder +` after
-        # a switch: the writes are held back so the ask stays unanswered
-        b.page("""(() => { const f = window.fetch; window.__vol = [];
-          window.fetch = (...a) => { const u = String(a[0]);
-            if (u.endsWith('/volume')) { window.__vol.push(JSON.parse(String((a[1] || {}).body)).raw);
-              return new Promise((r) => setTimeout(r, 2500)).then(() => f(...a)); }
-            return f(...a); }; return 1; })()""")
-        base = b.page("__core.model.part('volume').raw")
+              poll(lambda: len(volume_hand(b)) > 0, 5.0), volume_hand(b))
+        # a press on the Gungnir that has no answer yet as another device is shown: the posts are held
+        # back so that it stays unanswered. The page lets go of it, so it is done once or not at all,
+        # and the press after the way back once
+        b.page("""(() => { const f = window.fetch; window.__posts.length = 0;
+          window.fetch = (...a) => (String(a[0]).endsWith('/volume/gestures')
+            ? new Promise((r) => setTimeout(r, 1500)).then(() => f(...a)) : f(...a)); return 1; })()""")
+        base = volume(fleet)['raw']
         click_el(b, '[data-act=volume-up]')
-        poll(lambda: b.page('window.__vol.length') == 1, 5.0)
         b.page("__core.actions.showDevice(__core.model.page().fleet.devices.find((d) => d.name === 'Amp').url)")
         poll(lambda: b.page("document.querySelector('#p-title h1').textContent") == 'Amp', 8.0)
         b.page("__core.actions.showDevice(__core.model.page().fleet.devices.find((d) => d.name === 'Gungnir 2').url)")
         poll(lambda: b.page("!!document.getElementById('p-needle')"), 8.0)
         time.sleep(0.5)
         click_el(b, '[data-act=volume-up]')
-        poll(lambda: b.page('window.__vol.length') == 2, 5.0)
-        check('  after a switch `louder +` steps from the device\'s own reading, not from the step asked '
-              'before', b.page('window.__vol') == [base + 1, base + 1], [base, b.page('window.__vol')])
+        # what is drawn is where the device is, and that is one press up or two
+        ends = lambda: (b.page('__core.volume.step()') == volume(fleet)['raw']
+                        and volume(fleet)['raw'] in (base + 1, base + 2))
+        check('  a press unanswered at a switch counts once at most and `louder +` after the way back once',
+              poll(ends, 8.0), [base, volume(fleet)['raw'], b.page('__core.volume.step()')])
+        end = volume(fleet)['raw']
+        time.sleep(3.5)
+        check('  and no late post adds to it', volume(fleet)['raw'] == end, [base, end, volume(fleet)['raw']])
         check('  no page error', errors(b) == [], errors(b)[:3])
     finally:
         b.close()

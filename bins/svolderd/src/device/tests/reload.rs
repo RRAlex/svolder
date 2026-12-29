@@ -40,7 +40,8 @@ async fn a_reload_during_an_attempt_reaches_the_session_it_hands_back() {
         let release = Arc::new(tokio::sync::Notify::new());
         let transport = Arc::new(ParkedScan::new(&started, &release)) as Arc<dyn Transport>;
         let mut actor = connected_actor(transport).await;
-        let (commands, mut rx) = mpsc::channel(COMMAND_QUEUE);
+        let (commands, rx) = mpsc::channel(COMMAND_QUEUE);
+        let mut rx = Commands::from(rx);
 
         let mut changed = fake_config("1234");
         changed.profile = Some("gungnir2-v1".into());
@@ -85,7 +86,8 @@ async fn an_attempt_that_finds_nothing_leaves_the_session_the_placeholder_profil
         let mut actor = connected_actor(transport).await;
         actor.advert = None;
         actor.profile = Registry::generic(0);
-        let (_commands, mut rx) = mpsc::channel(COMMAND_QUEUE);
+        let (_commands, rx) = mpsc::channel(COMMAND_QUEUE);
+        let mut rx = Commands::from(rx);
         let driver = async {
             started.notified().await;
             release.notify_one();

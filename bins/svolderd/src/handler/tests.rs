@@ -787,6 +787,35 @@ async fn a_recalled_request_for_an_unknown_device_is_refused() {
     );
 }
 
+/// A front end's name is held to what a device's is over the socket too, before any gesture is taken.
+#[tokio::test]
+async fn gestures_under_what_is_no_name_are_refused() {
+    let daemon = daemon();
+    written(&daemon.devices).devices = vec![slow_device("quiet", Duration::ZERO)];
+    for (from, why) in [
+        (" ".to_string(), "a front end needs a name"),
+        ("a\tb".to_string(), "cannot hold a control character"),
+        ("a".repeat(41), "at most 40 characters, not 41"),
+    ] {
+        let asked = Request::VolumeGestures {
+            device: Some("quiet".into()),
+            sent: svolder_ipc::VolumeGestures {
+                from,
+                run: None,
+                gestures: Vec::new(),
+            },
+        };
+        let answer = daemon
+            .handle_from(crate::writer::Origin::Socket, asked)
+            .await;
+        let Response::Error { code, message, .. } = &answer else {
+            panic!("{answer:?}");
+        };
+        assert_eq!(*code, CODE_USAGE, "{answer:?}");
+        assert!(message.contains(why), "{answer:?}");
+    }
+}
+
 /// The client's default bound is never shorter than what the daemon may take for one request: a
 /// write waits its deadline to be handed over and again for the answer, and a recall waits the
 /// actor deadline for its plan and for its end.

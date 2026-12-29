@@ -339,6 +339,9 @@ export function installLive(core, hooks, signal) {
     store.on('state', stateChanged),
     store.on('part', partChanged),
     store.on('volume', volumeRead),
+    core.volume.on((url) => {
+      if (url === shown() && !onComputer()) document.querySelector('sv-knob')?.follow();
+    }),
     store.on('level', levelRead),
     store.on('meters', metersRead),
     store.on('strip', stripRead),

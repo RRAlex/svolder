@@ -33,6 +33,7 @@ HELPERS = {
     'paper-rig': "the fixture page and the core's computer, for Paper's harnesses",
     'popup-rig': "the core over a fixture page and the daemon's fetch, for the Sound popup's harnesses",
     'tally': 'the case counter of the harnesses',
+    'volume-rig': "the core's real store, hand and actions over one volume, for the wires' harness",
     'voidgarden-rig': "the recorded and hand-made frames, for Void Garden's feed harnesses",
 }
 # voidgarden_*.py files that are no check: the shared helpers and the stills/shots tools.

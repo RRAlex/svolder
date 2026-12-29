@@ -8,7 +8,6 @@
 
 import { createIdleFade, fadeAfter as keptFade, runLater } from '../../core/idle-fade.js';
 import { TITLE, statusOf } from '../../core/title.js';
-import { ASK_MS } from '../../core/volume-ask.js';
 import { CROSSFEED, LOUDNESS, SOUND, SPEAKERS, TUBE } from '../../core/popups/listed.js';
 import { eqMarkup, noVolumeMarkup } from './draw/hud.js';
 import { inertOf } from '../../core/page-mood.js';
@@ -73,9 +72,8 @@ export function createFade({ root, schedule = runLater, ...how }) {
 const keyOf = (v) => (v ? `${v.raw ?? v.text ?? ''}|${Boolean(v.muted)}` : '');
 
 /**
- * Wire the HUD in `root` (`.nd-top`, `.nd-vol`, `.nd-eq`) to `core` and `view`. `view.asked` is
- * `{ raw, at }` while this page's own ask for a volume step is waiting (`at` in `performance.now()`
- * ms): the reading that answers it is not another hand's. Returns `{ draw(page), fade, stop() }`.
+ * Wire the HUD in `root` (`.nd-top`, `.nd-vol`, `.nd-eq`) to `core` and `view`. The volume's number is
+ * the step the core draws (`core.volume.step`). Returns `{ draw(page), fade, stop() }`.
  */
 export function wireHud({
   root, core, view, now = () => globalThis.performance.now(), schedule, doc,
@@ -108,6 +106,12 @@ export function wireHud({
     if (focus) el.querySelector(`#${CSS.escape(focus)}`)?.focus({ preventScroll: true });
   };
 
+  function drawVolume(model, comp) {
+    const v = volumeOf(model, comp, core.volume.step());
+    if (v.none) put(volume, 'volume', noVolumeMarkup(v.none));
+    else put(volume, 'volume', v.figures ? outrunVolume(v) : '');
+  }
+
   function draw(model) {
     const top = topLine(model, view.state);
     left.textContent = top.left;
@@ -120,9 +124,7 @@ export function wireHud({
     const line = eqLine(model, comp, comp ? core.computer.levelsOf(model) : null);
     put(eq, 'eq', eqMarkup(line, !inertOf(model)));
     eq.hidden = !line;
-    const v = volumeOf(model, comp);
-    if (v.none) put(volume, 'volume', noVolumeMarkup(v.none));
-    else put(volume, 'volume', v.figures ? outrunVolume(v) : '');
+    drawVolume(model, comp);
     seen ??= keyOf(model.device?.volume);
     seenComputer ??= computerKey();
     fade.hold(statusOf(model, view.state) !== TITLE.connected);
@@ -142,9 +144,10 @@ export function wireHud({
     const key = keyOf(store.page().device?.volume);
     if (key === seen) return;
     seen = key;
-    const asked = view.asked;
-    if (asked && asked.raw === data.raw && now() - asked.at < ASK_MS) return;
-    fade.showVolume(SHOW_VOLUME_MS);
+    if (!core.volume.own(data.raw)) fade.showVolume(SHOW_VOLUME_MS);
+  });
+  const offStep = core.volume.on((url) => {
+    if (url === core.model.shown()) drawVolume(core.model.page(), core.computer.view());
   });
 
   // The computer's volume moved by another hand shows the volume again, as the device's does.
@@ -161,6 +164,7 @@ export function wireHud({
     fade,
     stop() {
       off();
+      offStep();
       offHost();
       fade.stop();
     },

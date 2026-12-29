@@ -79,13 +79,16 @@ the write is over the session reads what has arrived and judges the step by it
 - **A climb's step**, the writer's or the TUI's own, is not written when the device reported less than
   it came from. The actor brings the feed up to date and answers with the reading, which ends the
   climb.
-- **A press**, a relative step or the web page's, is counted again when the last report is below
-  what it was worked out from, or below the steps on their way that it went on from: it goes as far
-  from that report as it was asked to go, and never above the step handed over. The echo of a step
-  written without waiting is no such report, and neither is the level read as the last of those went
-  out (`Session::follow_echoes`). The feed says what the press was written as (`Feed::recounted`),
-  and the writer works the next one out from there. A press on the web page that comes to a climb
-  goes with the climb: a knob turned down ends both.
+- **A write for gestures** is not counted again by the session but by the writer
+  ([volume gestures](volume-gestures.md)).
+- **A press**, a relative step, is counted again when the last report is below what it was worked out
+  from, or below the steps on their way that it went on from: it goes as far from that report as it was
+  asked to go, and never above the step handed over. The echo of a step written without waiting is no
+  such report, and neither is the level read as the last of those went out (`Session::follow_echoes`).
+  The feed says what the press was written as (`Feed::recounted`), and the writer works the next one out
+  from there. It takes that for a hand's turn too, though the report itself comes to it later: a raise
+  that waits behind the press is over (`Task::hear_recounted`). A press on the web page that comes to a
+  climb goes with the climb: a knob turned down ends both.
 - **A lowering** is not written over a lower level: one on the TUI's bar (`Writer::set_from`), a
   touch on the page's dial, and a level below the volume that the page, Home Assistant or an
   assistant asks for (`Writer::glide`). The writer keeps what such a level was asked for as
@@ -94,8 +97,10 @@ the write is over the session reads what has arrived and judges the step by it
   louder step on its way as the lower level is read would land after it, so the level read is
   written then, behind that step.
 - **A raise to a level asked for as such** goes out as asked where it lands at once, at three
-  quarters or below: the knob turned down meanwhile gives way to it. Above that its first step is a
-  climb's step, also on a muted or switched-off device, where no other follows.
+  quarters or below. Above that its first step is a climb's step, also on a muted or switched-off
+  device, where no other follows. The knob turned after it was asked for ends it, from every front end,
+  and who asked is told that the volume was changed meanwhile
+  ([volume gestures](volume-gestures.md), `Task::raise_over`).
 
 The look waits for no answer, so it delays a lowering of a level the device has reported by nothing:
 one waits for the write before it and the 20 ms between writes, no more. While the device has not
@@ -117,13 +122,15 @@ that one had left; a step of the TUI's bar does not take back a deeper one of an
 that one waits here (`Lowers::replaces`) or in the line (`Lowers::others`), and a level asked for
 above the one shown is a raise, which goes out as asked and takes its place. Above three quarters of
 the range only the command line's does: from the page, Home Assistant or an assistant it begins with
-a climb's step, which is not written just after power-on, and the lowering stays. After two seconds
-without an answer (`LEVEL_WAIT`) the lowering goes out all the same, to three quarters of the range
-at most (`Session::lower_unread`), and waits for no echo, so nothing waits behind it: who asked for
-the echo is told that nothing has confirmed it. With its link (`Feed::links`) it is dropped,
-whatever level the device comes back at, and so it is once the device has been off since it was
-asked for (`Feed::power_offs`), be it back on by then. A mute and a power-off do not wait for the
-answers to a refresh either, from no front end (`Session::set_and_wait`).
+a climb's step, which is not written just after power-on, and the lowering stays. A press down
+behind it joins it (`Task::join`) and goes from where it leaves the volume; one up is refused,
+unless it takes such a press back. After two seconds without an answer (`LEVEL_WAIT`) the lowering
+goes out all the same, to three quarters of the range at most (`Session::lower_unread`), and waits
+for no echo, so nothing waits behind it: who asked for the echo is told that nothing has confirmed
+it. With its link (`Feed::links`) it is dropped, whatever level the device comes back at, and so it
+is once the device has been off since it was asked for (`Feed::power_offs`), be it back on by then.
+A mute and a power-off do not wait for the answers to a refresh either, from no front end
+(`Session::set_and_wait`).
 
 **What lets sound through goes out behind that volume.** An unmute, a gain that is not lowered and a
 power-on (`safety::may_let_sound_through`) asked for while a lowering waits, or is with the actor on
@@ -193,72 +200,54 @@ before that hand's level (`rests`). The bar knows the steps it sent, so a late e
 them is not taken for another hand's level (`App::heard_at`). Once the pointer has gone below that
 level the drag has the volume again, and above where it began it asks for a raise.
 
-**A drag on the web page raises nothing from a level below the finger.** The finger is still on its
-way down where the device came back quieter or another hand lowered the volume, and it knows
-neither. So the page sends the number of the pointer's hold with each step (`createHold` in
-`web/core/volume-actions.js`), and where the pointer took hold, or came down to the volume, when
-that asks for nothing (`grip` in `web/core/volume-ask.js`, `Writer::hold`). The writer remembers a
-drag by its number, over a power-off and a lost link, with the steps it wrote and where the finger
-is (`Dragged`). While the level read is not one of those steps and is below the finger, no step of
-the drag is written; it is answered with the reading. A lower level another hand asks for counts
-before it is read (`Task::above_level`). Once the finger is at that level or below, the drag has the
-volume again.
-
-**The web page may read a step after the answer to a later one.** Its writes are answered on their
-own connections, and its readings come on the stream. So the page keeps the levels its own steps
-took the device through before the step it asked last (`before` in `core/volume-ask.js`), and a
-reading of one of them, in their order, is that step read late: the step asked still stands, for
-what is shown and for the next press. Any other reading after the answer is another front end's, or
-the device's knob, and the next press goes on from it; so is one of the page's own steps once a
-later one was read. Within `LATE_MS` of the answer another front end's change to just such a step,
-or any level read before the answer, cannot be told from a late reading: a press made then still
-goes no further than itself from there, by the rule below, and after it the page takes the reading
-as it is. While the device climbs to the step asked, that step stays the one shown, however long the
-climb takes. The computer's volume has no such rule, since its writes name a level only: Ember's
-dial takes every such reading for another program's.
+**The web page works no level out for itself.** It sends what its hand did and draws the goal the
+daemon tells ([volume-gestures.md](volume-gestures.md)); a drag, a press and a touch of it are
+judged there. A program that names a level at `api/v1/devices/DEVICE/volume`, as a page from before
+the gestures does, may say more with it. With each step of a drag it can send the number of the
+pointer's hold, and `hold` where the pointer took hold or came down to the volume, which asks for
+nothing (`Writer::hold`). The writer remembers a drag by its number, over a power-off and a lost
+link, with the steps it wrote and where the finger is (`Dragged`). While the level read is not one
+of those steps and is below the finger, no step of the drag is written; it is answered with the
+reading. A lower level another hand asks for counts before it is read (`Task::above_level`). Once
+the finger is at that level or below, the drag has the volume again.
 
 **A held `+` does not run ahead of a device that walks.** Where the profile says that the device
 goes to a level step by step (`walk_step_ms`, handed to the page with its volume), a raise that a
-button or a key kept down repeats asks nothing while what was asked is `HELD_AHEAD` (2) steps or
-more above where the device stands, also in a climb (`nudge` in `web/core/volume-ask.js`): the
-page's own ask while it shows that one, else the step the device is on its way to. So the volume
-stops within two steps of the release (after a Page Up kept down, within one of its jumps and a
-step), and what was asked stands. Each hand says of its press whether it is such a repeat; a tap, a
-notch of the wheel and a `−` never are held back. The terminal and `svolder set volume up`, which a
-desktop may have on a key, cannot tell a repeat from a press. There a raise that comes within 80 ms
-of the one before it is taken for one, and asks nothing while the end of the walk is more than that
-raise above where the device stands (`roles::held_ahead`, asked by `App::paces` and by the writer in
-`Task::held_ahead`). Home Assistant's buttons are not held back. No other device meets this: a held
-`+` slowed to its answers would climb slower than the daemon does.
+button or a key kept down repeats asks nothing while the step drawn is `HELD_AHEAD` (2) or more
+above where the device stands, also in a climb (`pressVolume` in `web/core/volume-actions.js`). So
+the volume stops within two steps of the release (after a Page Up kept down, within one of its jumps
+and a step), and what was asked stands. Each hand says of its press whether it is such a repeat; a
+tap, a notch of the wheel and a `−` never are held back. The terminal and `svolder set volume up`,
+which a desktop may have on a key, cannot tell a repeat from a press. There a raise that comes
+within 80 ms of the one before it is taken for one, and asks nothing while the end of the walk is
+more than that raise above where the device stands (`roles::held_ahead`, asked by `App::paces` and
+by the writer in `Task::held_ahead`). Home Assistant's buttons are not held back. No other device
+meets this: a held `+` slowed to its answers would climb slower than the daemon does.
 
 **A change worked out from a level says which.** Between the reading a front end shows and its write
 another one may have lowered the volume, and that lowering may not have been read back. Two kinds of
 write name the level they go from, and the writer judges both by the lower of the reading and the
-steps on their way (`Task::base`), as they arrive and again as they go out. A press on the web page
-(`from` in its body, the level it was counted from), or of Home Assistant's two volume buttons
+steps on their way (`Stands::base`), as they arrive and again as they go out. A press that names the
+level it was counted from (`from` in the body), or one of Home Assistant's two volume buttons
 ([mqtt-and-home-assistant.md](mqtt-and-home-assistant.md)), goes no further than itself from there
 (`Writer::press`, `Writer::step`, `safety::pressed`), or, for a press up during a climb, from the
 climb's target (`safety::pressed_from`): a lowering by anyone has ended that climb. The climb is on
 until its last step is answered (`Task::climb_reached`), so a press that comes while that step is on
 its way counts.
 
-The page sends one write at a time, and what a press replaces while it waits is never sent, so the
-press carries it (`onTop` in `web/core/volume-actions.js`). Presses add up, the ones down also when
-the newest was counted from another front end's level (and from where the ones before them landed,
-where that level was read before they did: `posted`). A press up on a dragged level becomes part of
-that level. So does a press down where the level is a raise from the write on its way: the two are
-sent as one press from there. Where the level is a lowering the press down goes alone, since sent as
-a level it could raise what someone else has lowered. A touch, `volume/stop`, is a press of no
-steps. While the device has reported nothing on this link both are refused (`ask_reading`), as are a
-band's and the loudness's step. A drag round Ember's dial is presses. A click on its ring, and a
-drag in Paper or Signal, names a level, no reading. A step of the TUI's own climb, and a lowering on
-its bar (`Request::SetFrom`), is worked out for one level only, so a raise is dropped once that
-level no longer holds, or while only a kept reading shows it (`Task::strays`), and a lowering is
-held to a deeper one (`Task::held_down`), and waits while the device has not said where the volume
-stands. With no daemon, `DirectBackend::set_from` judges that step the same way, against a knob
-turned meanwhile. The writer forgets a step without an answer once the device has said more (below)
-and the TUI does not, so a climb from a lowering that was never confirmed writes that lowering again
-first and goes on from its answer (`unconfirmed` in `tui/app/glide.rs`).
+A `volume/stop` is a press of no steps. While the device has reported nothing on this link both are
+refused (`ask_reading`), as are a band's and the loudness's step. A step of the TUI's own climb, and
+a lowering on its bar (`Request::SetFrom`), is worked out for one level only, so a raise is dropped
+once that level no longer holds, or while only a kept reading shows it (`Task::strays`), and a
+lowering is held to a deeper one (`Task::held_down`), and waits while the device has not said where
+the volume stands. A level up to three quarters of the range that is louder than the one the bar shows,
+but no louder than what was asked for before it may take the volume, is a lowering of that, and goes in the
+line, whatever the volume reads by then (`Task::turns_down`). A knob turned after it ends it, as it ends any
+raise that waits (`Task::raise_over`), also to the very level the bar was moved from; the TUI is answered
+with the reading. With no daemon, `DirectBackend::set_from` judges that step the same way, against
+a knob turned meanwhile. The writer forgets a step without an answer once the device has said more
+(below) and the TUI does not, so a climb from a lowering that was never confirmed writes that
+lowering again first and goes on from its answer (`unconfirmed` in `tui/app/glide.rs`).
 
 **Presses that wait are one write.** A button that names no level (`Writer::step`) adds its press to
 what the same front end has waiting in the line for that level: to the presses before it, or to its
@@ -281,9 +270,13 @@ it did before the write, and the device may stand at the step, so the lower of t
 step up as for a step down, however long ago the write was (`Handed` in `writer/handed.rs`, for the
 writer and for the actor). A report of the step itself ends that, and so does a report of another
 level once the echo can no longer come (`ECHO_WAIT`, 2 s): one that comes sooner may be from before
-the write, and one that repeats an earlier step of ours is that step's echo. Where the device said
-no more than that, it is asked for its readings 5 seconds after the write (`Handed::ask_due`). What
-it says on another link ends the doubt at once. Otherwise the step counts for `ASKED_LIFETIME`,
+the write, and one that repeats an earlier step of ours is that step's echo. The level from before the
+write, said once more, is no turn either, unless the device had left it in between (`Word::first`): that
+takes a hand, though the writer hears of it as one word (`Task::hear_sent`). Where the device said
+no more than that, it is asked for its readings 5 seconds after the write (`Handed::ask_due`), and
+where it has said nothing at all of the volume, as soon as the echo is given up on (`Task::unsaid`).
+[Gestures](volume-gestures.md) go on from the step meanwhile. What the device says on another link
+ends the doubt at once. Otherwise the step counts for `ASKED_LIFETIME`,
 those 5 seconds, unless it is read back, and one that still waits in the line counts for as long as
 it waits (`Task::fresh_asked`). A write that was refused never reached the device and leaves the
 step before it in doubt. A front end that names the level it goes from sees the one from before the

@@ -248,9 +248,14 @@ impl<T, R> Slots<T, R> {
         (writes, self.waiting.take().into_iter().collect())
     }
 
+    /// Whether a write is in flight on `id`.
+    pub fn flies(&self, id: FunctionId) -> bool {
+        self.flying.contains_key(&id)
+    }
+
     /// Whether a write is in flight on `id` or waiting for it.
     pub fn pending(&self, id: FunctionId) -> bool {
-        self.flying.contains_key(&id) || self.queue.iter().any(|(waiting, _)| *waiting == id)
+        self.flies(id) || self.queue.iter().any(|(waiting, _)| *waiting == id)
     }
 
     /// Whether a recall holds a write for function `id`.
@@ -264,6 +269,12 @@ impl<T, R> Slots<T, R> {
             .iter()
             .filter(move |(waiting, _)| *waiting == id)
             .map(|(_, queued)| &queued.item)
+    }
+
+    /// The write that waits last for function `id`, and how it waits.
+    pub fn last_for(&self, id: FunctionId) -> Option<(&T, Mode)> {
+        let last = self.queue.iter().rfind(|(waiting, _)| *waiting == id);
+        last.map(|(_, queued)| (&queued.item, queued.mode))
     }
 
     /// The writes waiting for function `id` that nothing takes the place of ([`Mode::Ordered`]), oldest

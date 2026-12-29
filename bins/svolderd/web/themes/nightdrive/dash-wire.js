@@ -7,9 +7,7 @@
 // where they are) and is logged by `act`. A viewer who may not write taps the same keys and the
 // core says why nothing happens.
 //
-// A step is asked as `view.asked = { raw, at }` before it is posted, so the reading that answers it
-// is not taken for another hand's (hud-wire.js); a raise starts from the step asked while it is
-// fresh. The dash is frozen (`live.freeze`) while a key is pressed or a list is open, so a reading
+// The dash is frozen (`live.freeze`) while a key is pressed or a list is open, so a reading
 // never replaces the key under the finger; what came meanwhile is drawn when the hand lets go.
 //
 // With the computer as the side shown (the switch: two keys by the menu button on a desktop, in the scene's top column
@@ -20,7 +18,6 @@ import { entryOf } from './hud.js';
 import {
   drawDash, markCoverFailed, moveProgress, placeFills, switchKeys,
 } from './draw/dash.js';
-import { createVolumeAsker, noteReading } from '../../core/volume-ask.js';
 import { pressEqKey } from './eq-key.js';
 import { inertOf } from '../../core/page-mood.js';
 import { keyClicks } from '../../core/repeat.js';
@@ -43,7 +40,6 @@ export function wireDash({
   const switchBox = root.querySelector('#nd-switch');
   const page = root.querySelector('#nightdrive');
   const store = core.model;
-  const now = () => globalThis.performance.now();
   let drawn = { sig: null };
   let hold = null;
   let shown = store.shown();
@@ -115,24 +111,10 @@ export function wireDash({
   signal.addEventListener('abort', () => clearInterval(timer), { once: true });
 
   // ---- the volume ----
-  /** The core's asker (core/volume-ask.js). A viewer who may not write is told so by the core and
-   * nothing is sent. */
-  const asker = createVolumeAsker({
-    view,
-    signal,
-    volume,
-    inert,
-    refuse: (step, target) => core.actions.setVolume(step, { device: target }),
-    write: (step, target, from) => act.act('volume', step,
-      (actions) => actions.setVolume(step, { device: target, from })),
-    now,
-    shown: () => store.shown(),
-  });
-
   /** The computer is the side shown: the keys are its volume's. */
   const onComputer = () => core.computer.side() === 'computer';
 
-  /** One step of the shown side's volume; `held` as the core's asker takes it (a button or a key kept down). */
+  /** One step of the shown side's volume; `held` for one that a button or a key kept down repeats. */
   const nudge = (delta, target, held) => {
     if (onComputer()) {
       core.actions.computer.step(delta).catch(() => {});
@@ -141,10 +123,13 @@ export function wireDash({
     // A viewer who may not write is told so even where the device has no volume reading (the core
     // turns the call away before it looks at the step).
     if (!core.actions.canWrite()) {
-      core.actions.setVolume(0, { device: target });
+      core.actions.refuse();
       return;
     }
-    asker.nudge(delta, target, held);
+    const device = target ?? store.shown();
+    if (!store.part('volume', device)) return;
+    act.act('volume', () => core.volume.step(device),
+      (actions) => actions.pressVolume(delta, { device, held })).catch(() => {});
   };
 
   // The same steps from the scene: the wheel over the big number, and `↑` `↓` when nothing has the focus.
@@ -152,19 +137,10 @@ export function wireDash({
     page, nudge, writable, side: () => core.computer.side(), wheelSteps: core.eq.bands.wheelSteps, covered: () => core.frame.covered(), signal,
   });
 
-  // A reading that is not the answer to the step asked is another hand's: the next step starts from it.
-  const offVolume = store.on('volume', (data) => {
-    if ((data.device ?? store.shown()) !== store.shown()) return;
-    noteReading(view, data.raw, data.target);
-    if (view.asked?.answered && data.raw !== view.asked.raw) view.asked = null;
-  });
-  signal.addEventListener('abort', offVolume, { once: true });
-
-  // Another device shown ends what was asked of the old one: a hold, a list, the step asked.
+  // Another device shown ends what a hand holds of the old one: a hold, a list.
   const offModel = store.on('model', () => {
     if (store.shown() === shown) return;
     shown = store.shown();
-    view.asked = null;
     hold?.end();
     volumeKeys.end();
     closeList();

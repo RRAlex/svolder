@@ -34,8 +34,8 @@ port) and `scripts/host-e2e/analyse.py` drives it over the socket:
   ridden out, the third leaving the EQ off);
 - the virtual speakers, phases V0 to V11 below;
 - phase U, the VU levels: the daemon runs with its web page on a free loopback port and a run token,
-  and the levels-only frames (`?only=levels`, events `hello`, `capture` and `frame` with just `t`
-  and `lv`) are read with the sink at 100 % (an earlier phase leaves it at 50 %): a sine at -18 dBFS
+  and the levels-only frames (`?only=levels`, events `hello`, `capture`, `frame` with just `t`
+  and `lv`, and `alive`) are read with the sink at 100 % (an earlier phase leaves it at 50 %): a sine at -18 dBFS
   RMS reads -18 dB (within 0.3 dB) in the RMS byte, a 0 dBFS square gives peak byte 255 in every
   frame, and a sine and a square at -0.1 dBFS stay at 254 or less. The pieces are
   `scripts/host-e2e/vu.py` and its self-check, `python3 -I scripts/host-e2e/vu_selftest.py` (no

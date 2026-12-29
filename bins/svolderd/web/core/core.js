@@ -1,7 +1,7 @@
 /* SPDX-FileCopyrightText: 2026 the svolder authors */
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 // The core a theme is given: the model of the page, the actions that change a device or the
-// computer, the side of the page this viewer looks at (the device or the computer), the question a
+// computer, the volume as it is drawn, the side of the page this viewer looks at (the device or the computer), the question a
 // theme can ask, the stack of modals, the router of the history, the preferences of the theme
 // mounted, light or dark, the lifecycle of a canvas, the host's analysis and its levels alone, the
 // tone curve's maths and gestures (`eq`: the bands' drag, the points' hand, the table), the plots'
@@ -47,7 +47,7 @@ import { createToneNote } from './tone-note.js';
 import { dismissToast, toast } from './toast.js';
 import { canvasLoop } from './lifecycle.js';
 import { watchVisible } from './visible.js';
-import { createHold } from './volume-actions.js';
+import { createVolumeHand } from './volume-hand.js';
 import * as clock from './clock.js';
 import * as freeze from './freeze.js';
 import * as plot from './plot.js';
@@ -84,10 +84,10 @@ export function createCore({
     // the tab's title names the open popup and its page
     changed: () => core.title?.refresh(),
   });
+  const hand = createVolumeHand({ store, post, toast, reload: () => window.location.reload() });
   const actions = createActions({
-    store, post, toast, history: router, location: window.location, pending, ask, computer,
+    store, post, toast, history: router, location: window.location, pending, ask, computer, hand,
     needs: () => core.stream.needed(),
-    held: createHold(window),
   });
   const climb = createClimb({ toast, dismissToast, body: document.body });
   const toneNote = createToneNote({ toast, now: () => window.performance.now() });
@@ -142,6 +142,9 @@ export function createCore({
   const core = {
     model: store,
     actions,
+    // the volume of the device shown as it is drawn: `step()` is the goal with what this page's hand
+    // did in it, `own(raw)` whether that hand has it there, `on(fn)` hears a change (volume-hand.js)
+    volume: { step: hand.step, own: hand.own, on: hand.on },
     computer,
     ask,
     modal,
@@ -269,6 +272,10 @@ export function createCore({
   store.on('volume', (data) => {
     if ((data.device ?? store.shown()) === store.shown()) climb.paint(store.part('volume'));
   });
+
+  // Nobody sees the volume of a page that is hidden or left: its hand lets go.
+  document.addEventListener('visibilitychange', () => { if (document.hidden) hand.leave(); });
+  window.addEventListener('pagehide', () => hand.leave());
 
   // A lost link ends the climb the page knew, and what the tone mode was is no longer known when
   // the link goes or comes back.

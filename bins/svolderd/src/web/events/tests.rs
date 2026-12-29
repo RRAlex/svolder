@@ -96,6 +96,7 @@ async fn the_stream_opens_with_the_model_then_the_components() {
             .map(|v| v.to_str().unwrap()),
         Some("text/event-stream")
     );
+    assert_eq!(response.headers()["x-accel-buffering"], "no");
     let seen = events_until(response.into_body(), |seen| {
         seen.iter().any(|(n, _)| n == "strip")
     })
@@ -751,6 +752,17 @@ async fn the_stream_refuses_a_stranger_and_an_unknown_device() {
     );
 }
 
+/// A stream with nothing to tell says so by an event, which the page hears, at least every 5 s: a
+/// page that hears nothing at all takes the connection for gone.
+#[tokio::test(start_paused = true)]
+async fn a_stream_with_nothing_to_tell_says_it_is_alive() {
+    let stub = Stub::new(true, true);
+    let body = open_stream(stub.clone(), "/api/v1/events").await;
+    let seen = events_within(body, |_| false, Duration::from_secs(61)).await;
+    let alive = all(&seen, "alive");
+    assert!((11..=12).contains(&alive.len()), "{seen:?}");
+}
+
 /// A device whose readings change ten times a second is sent the facts part at most once a
 /// second.
 #[tokio::test(start_paused = true)]
@@ -968,6 +980,80 @@ async fn a_reading_pushes_the_volume_and_a_recall_the_presets() {
     };
     let seen = events_until(body, after_model(act, pushed)).await;
     assert!(pushed(&seen), "{seen:?}");
+    dac.stop().await;
+}
+
+/// A page is told where the volume goes as its stream opens, and each time that changes: by its
+/// gestures, with how far they are taken, and by another front end's write.
+#[tokio::test]
+async fn a_gesture_and_another_front_end_push_the_goal() {
+    let dac = fake_daemon("gungnir2-v2", "dac").await;
+    let body = open_stream(Arc::clone(&dac.fleet), "/api/v1/events?device=dac").await;
+    let fleet = Arc::clone(&dac.fleet);
+    let sent = r#"{"from":"p","gestures":[{"n":7,"do":"level","raw":50,"shown":60}]}"#;
+    let sent: svolder_ipc::VolumeGestures = serde_json::from_str(sent).expect("gestures");
+    let act = move || {
+        tokio::spawn(async move {
+            let info = fleet.resolve(Some("dac")).expect("the device");
+            let set = |raw: &str| svolder_ipc::Request::Set {
+                device: Some("dac".into()),
+                key: "volume".into(),
+                value: raw.into(),
+                step: 1,
+                no_wait: false,
+                early: false,
+            };
+            let _ = fleet.request(set("60")).await;
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let taken = fleet.gestures(&info, sent, 127).await.expect("taken");
+            assert_eq!((taken.taken, taken.goal.raw), (7, Some(50)));
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let _ = fleet.request(set("45")).await;
+        });
+    };
+    let goals = |seen: &[(String, String)]| all(seen, "goal");
+    let done = |seen: &[(String, String)]| goals(seen).last().is_some_and(|on| on["raw"] == 45);
+    let seen = events_until(body, after_model(act, done)).await;
+    let goals = goals(&seen);
+    assert_eq!(goals[0]["hands"], serde_json::json!([]), "{seen:?}");
+    let on = |raw: i64| goals.iter().find(|on| on["raw"] == raw).expect("a goal");
+    assert_eq!(on(50)["hands"][0]["taken"], 7, "{seen:?}");
+    assert!(goals.iter().all(|on| on["run"] == goals[0]["run"]));
+    assert!(goals.iter().all(|on| on["device"] == "dac"));
+    assert!(goals.is_sorted_by_key(|on| on["n"].as_u64()), "{seen:?}");
+    dac.stop().await;
+}
+
+/// A guest is told where the volume goes, and nothing of the hands that move it: those are other pages
+/// and programs.
+#[tokio::test]
+async fn a_guest_is_told_the_goal_without_the_hands() {
+    let dac = fake_daemon("gungnir2-v2", "dac").await;
+    let guests = guest_page(Arc::clone(&dac.fleet));
+    let response = router(guests)
+        .oneshot(get("/api/v1/events?device=dac&follow=dac"))
+        .await
+        .unwrap();
+    let fleet = Arc::clone(&dac.fleet);
+    let sent = r#"{"from":"night-shift","gestures":[{"n":7,"do":"level","raw":50,"shown":40}]}"#;
+    let sent: svolder_ipc::VolumeGestures = serde_json::from_str(sent).expect("gestures");
+    let act = move || {
+        tokio::spawn(async move {
+            let info = fleet.resolve(Some("dac")).expect("the device");
+            fleet.gestures(&info, sent, 127).await.expect("taken");
+        });
+    };
+    let done = |seen: &[(String, String)]| {
+        let goals = all(seen, "goal");
+        goals.last().is_some_and(|on| on["raw"] == 50)
+    };
+    let seen = events_until(response.into_body(), after_model(act, done)).await;
+    for goal in all(&seen, "goal") {
+        assert_eq!(goal.get("hands"), None, "{seen:?}");
+        assert!(goal["run"].is_string() && goal["n"].is_u64(), "{goal}");
+    }
+    let named = |on: &(String, String)| on.1.contains("night-shift");
+    assert!(!seen.iter().any(named), "{seen:?}");
     dac.stop().await;
 }
 
@@ -1364,9 +1450,11 @@ fn the_models_parts_hold_every_key_of_the_streams_events() {
         }
     };
     // The events a device's components send, as the stream builds them from `model`.
+    let goal = svolder_ipc::VolumeGoal::default();
+    let viewer = crate::web::Viewer::Signed;
     let events =
         |model: &crate::web::model::DeviceModel, meters: bool| -> Vec<(&'static str, Value)> {
-            components_out("dev", model, meters, &mut Sent::default())
+            components_out("dev", model, (&goal, viewer), meters, &mut Sent::default())
                 .into_iter()
                 .map(|(name, data)| (name, serde_json::from_str(&data).expect("JSON")))
                 .collect()

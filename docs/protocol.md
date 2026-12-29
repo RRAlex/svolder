@@ -325,8 +325,12 @@ that reports every repeat the write-back cannot be unconditional, and its condit
 established here. A device that is already in a mode and is sent that mode reports it again, as it
 reports every write, a repeat included (seen on a Bifrost 3).
 
-Bifrost 3 extras: subsystems 1 Main PIC and 2 DSP, output levels
-2.0 Vrms single-ended and 4.0 Vrms balanced, and a 128-step attenuation table (-100..0 dB).
+Bifrost 3 extras: subsystems 1 Main PIC and 2 DSP, output levels 2.0 Vrms single-ended and 4.0 Vrms
+balanced, and a 128-step attenuation table (-100..0 dB). Its mute (`5`) stays on through a write of
+the volume (`10`), one step down as one step up: measured on one unit, by its own answer to a
+request for everything (`1`) right after each write and again 2 s later. Not known: whether that
+holds for any other device, the Kara above all; and nobody listened, so that it stays silent is the
+device's word.
 
 ### Power amps
 

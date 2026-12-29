@@ -159,6 +159,41 @@ await ok('an_error_marks_lost_closes_and_reopens_after_2000_ms', async () => {
   assert.deepEqual(lost, [true, false]);
 });
 
+await ok('a_stream_gone_silent_is_lost_and_asked_for_again_and_a_quiet_one_is_not', async () => {
+  const asked = [];
+  const { store, stream, source, watcher } = rig({
+    // a network that swallows everything: no answer until the question gives up by itself
+    sessionFetch: (path, options) => { asked.push(options.signal); return new Promise(() => {}); },
+  });
+  stream.open();
+  const first = source();
+  first.send('open');
+  // ten minutes in which nothing happens but the daemon's word that it is there
+  for (let i = 0; i < 120; i++) {
+    advance(5000);
+    first.send('alive', {});
+  }
+  assert.equal(store.state(), 'open');
+  assert.equal(FakeSource.all.length, 1);
+  advance(10_000);
+  assert.equal(store.state(), 'open', 'a short silence');
+  advance(5000);
+  assert.equal(store.state(), 'lost');
+  assert.equal(first.closed, true);
+  // the attempts of an hour neither open nor fail: one in 17 s, and no question left hanging
+  advance(3_600_000);
+  assert.ok(FakeSource.all.length > 200 && FakeSource.all.length < 215, `${FakeSource.all.length} in an hour`);
+  assert.ok(asked.every((signal) => signal instanceof AbortSignal), 'each question gives up by itself');
+  source().send('open');
+  assert.equal(store.state(), 'open', 'the network is back');
+  // a page at rest listens to nothing and loses nothing
+  const { length } = FakeSource.all;
+  watcher().onHide();
+  advance(3_600_000);
+  assert.equal(store.state(), 'resting');
+  assert.equal(FakeSource.all.length, length);
+});
+
 await ok('a_stream_that_opens_tells_the_store_even_when_the_link_was_not_lost', async () => {
   const { store, stream, source } = rig();
   const opened = [];
@@ -361,6 +396,18 @@ await ok('an_event_for_a_device_no_longer_followed_is_dropped', () => {
   source().send('meters', { device: 'Amp', live: false, meters: [] });
   assert.equal(parts.length, 0);
   assert.equal(store.part('power', 'Amp'), null);
+});
+
+await ok('where_the_volume_goes_is_told_on_for_the_devices_the_stream_follows', () => {
+  const page = pageOf('Gungnir%202', dac(), { followed: { Amp: amp() } });
+  const { store, stream, source } = rig({ page });
+  stream.follow(['Amp']);
+  stream.open();
+  const heard = [];
+  store.on('goal', (goal) => heard.push(goal));
+  const goals = ['Gungnir%202', 'Amp', 'Other'].map((device) => ({ device, raw: 40, n: 1, run: 'r', hands: [] }));
+  for (const goal of goals) source().send('goal', goal);
+  assert.deepEqual(heard, goals.slice(0, 2));
 });
 
 await ok('the_first_device_that_appears_on_the_no_device_page_is_taken_up', async () => {

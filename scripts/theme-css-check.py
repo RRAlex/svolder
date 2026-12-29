@@ -170,7 +170,8 @@ PURE = {
     "track.js": ALL,
     "viz-model.js": ALL,
     "vu-model.js": ALL,
-    "volume-ask.js": ALL,  # the ask's rules; `askExpiry` holds one timer, its own, per call
+    "volume-ask.js": ALL,  # the ask's rules; an asker holds one timer, its own, per call
+    "volume-gestures.js": ALL,  # the count of a hand's gestures for the picture, and the words of a step
     "words.js": ALL,
     # the shared widgets: each draws into the place it is given and reaches no service. Its one
     # piece of state is which list (or question) is open in each scope (a modal of the stack,

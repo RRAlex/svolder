@@ -456,9 +456,13 @@ alone.
 - Of the frames waiting for a draw only the newest is drawn, a late one alone is drawn, one older
   than the newest seen is refused. Proved by `node/viz.mjs`
   "a_late_frame_is_dropped_only_when_a_newer_one_arrived".
-- The clock offset comes from `hello` and no frame moves it; the delay is the median of the last
-  2 s. Proved by `node/viz.mjs` "the_clock_offset_comes_from_hello_..." and
-  "the_delay_is_the_median_of_the_last_2_s".
+- The clock offset is the best reading (`hello` or a frame) of the last 20 s; the delay is the median
+  of the last 2 s behind it. Proved by `node/viz.mjs` "the_clock_offset_is_the_best_reading_..." and
+  "the_delay_is_the_median_...".
+- A `hello` read late, frames that jitter, come in bunches or are held up, clocks that drift for
+  hours, a sleep and a clock set forward or back leave every beat on the music, once. Proved by
+  `node/viz.mjs` "a_hello_read_late_...", "delayed_bunched_and_jittering_frames_...",
+  "two_clocks_that_drift_apart_...", "a_sleep_and_a_clock_set_..." and "a_beat_the_offset_moves_...".
 - A beat's pulse is drawn on the beat, scheduled ahead of the frames, behind a delay of 0, 60, 150
   or 400 ms; a beat frame that arrives late is not pulsed twice; without a tempo a flag pulses once;
   a stream that stops or a tempo that clears ends the pulses. Proved by `node/viz.mjs`
@@ -751,7 +755,8 @@ drawn. Each is proved in node, on fakes for the stream, the clock, storage and t
   a failed mount leaves no wants (`node/switch.mjs`). The shown device's strip is a need
   (`strip`, listed only by Ember): without it the stream's `strip` events are dropped and a device
   switch reads the model without `?strip=1` (`node/core-actions.mjs`). Proved by
-  `node/core-stream.mjs`.
+  `node/core-stream.mjs`. A stream that says nothing, not even `alive`, for three looks is lost and asked
+  for again, one attempt in 17 s: "a_stream_gone_silent_is_lost_...".
 - The actions: each posts today's request; a guest's call sends nothing and offers Sign in, a
   read-only page's says why; a refusal is toasted with the daemon's words and the model read again;
   the answer's toast is said and its parts applied; the volume is written one at a time with the
@@ -878,7 +883,8 @@ drawn. Each is proved in node, on fakes for the stream, the clock, storage and t
   tone mode's note on a change into Flat or Loudness or the person's own click within 8 s:
   `node/core-climb.mjs`. The canvas loop (on show only, a long gap held to 0.1 s,
   one still frame for reduced motion) and the analysis frames (one stream for every holder, a late
-  holder told what was said, a doubling wait): `node/core-loop.mjs`. A loop may keep running under
+  holder told what was said, a doubling wait, a stream gone silent closed and asked for again, one that
+  only says `alive` kept): `node/core-loop.mjs`. A loop may keep running under
   reduced motion (`reduced: 'theme'`, the theme reads `loop.reduced`; the default `'still'` is as
   before) and draw at a pace (a timer for 100 ms or more, then one frame; every frame below; `dt`
   held to twice the pace, never under 0.1 s; nothing drawn while hidden; a pace that changes
@@ -899,11 +905,24 @@ drawn. Each is proved in node, on fakes for the stream, the clock, storage and t
   also the pointer leaving the button or the button losing the capture); a viewer who may not write
   gets one step, no repeat; a context menu over the held button is prevented; `onStart`/`onEnd`
   bracket it once (`node/core-repeat.mjs`).
-- A held `+` before a device that walks its volume (`walk_step_ms`): it stays 2 steps ahead of where the
-  device stands, also in a climb, stops within them after the release and is no slower till then; taps,
-  the wheel's notches and a `−` are never held back (`node/core-volume-held.mjs`); a device that does not
-  walk is sent the same posts held or tapped, a climb's and a slow device's too
-  (`node/core-volume-press.mjs`). That a button, a key and
+- What a hand does to the volume, and where that leaves it, is counted by svolderd; the page counts the same
+  for its picture alone (`core/volume-gestures.js`). One table, `node/fixtures/volume-cases.json`, holds both
+  to it: the goal, the gestures and the level expected, for presses, touches, drags, stops, the cap, a climb
+  and another hand in between (`node/core-volume-gestures.mjs`; svolderd's half is
+  `writer/tests/gesture_cases.rs`).
+- The way of those gestures to svolderd (`core/volume-hand.js`): each has a number, a post carries all that has
+  no answer, at most two posts are out and none longer than svolderd takes, a drag has one out and only its
+  newest step in the next; what a lost request, a lost answer, a post that hangs, a goal that comes late and an
+  svolderd that started again do; what is let go of as the stream is lost or rests, or another device is shown;
+  the messages of a lower volume that never arrived, of a raise without a stream, one that fails as the stream
+  is lost, one that is too old or that another hand's lower volume came after, and of what svolderd could not
+  do; that a raise given up is taken back where it arrives after all; random plays of two pages over a way
+  that loses, doubles and swaps posts, where every gesture is done once and in its order; and plays with an
+  svolderd that stands still, never louder than what was drawn (`node/core-volume-hand.mjs`;
+  `HAND_RUNS=20000` plays more). That a page hidden or left lets go, with a post that outlives it:
+  `node/core-mounted.mjs`. A held `+` before a device that walks its
+  volume (`walk_step_ms`) stays 2 steps ahead of where the device stands; a tap, a notch and a `−` are never
+  held back. That a button, a key and
   Enter kept down say that they are held, in every theme and the Device controls popup:
   `node/core-volume-wires.mjs`, `node/voidgarden-dash.mjs`, `node/nightdrive-keys.mjs` (`↑`, and the wheel, which
   does not), `node/ember-keys.mjs` and `node/core-popups-controls.mjs`; which clicks are Enter's repeats:
@@ -928,15 +947,12 @@ drawn. Each is proved in node, on fakes for the stream, the clock, storage and t
   cases, the last two for `daemonNow`: the one clock every theme counts the track time on, keyed by the daemon's
   `now_ms` value, so a redraw never takes the time back; a page-wide table of first sights, shared on purpose; the
   Ember part swap and Signal's bar and hop redraws are in `node/playing.mjs` and `node/signal-draw.mjs`).
-  The volume ask Signal, Paper and Night drive share (`core/volume-ask.js`): the step shown until the device
-  answers or the ask is old, the step a change starts from, the expiry timer, and Night drive's dash over the real
-  store in both orders of the write's answer and the stream's reading (`node/core-volume-ask.mjs`). That a press is
-  never louder than itself after another hand's lowering, in random orders of the writes, answers and readings, that
-  quick presses down add up under one, and that a drag ends where it was asked to and its number goes only its way,
-  below three quarters and in the climb above, with the readings up to 300 ms late and in their order:
-  `node/core-volume-press.mjs`, over a model of the daemon (its writes 15 to 250 ms). That the step asked stays shown
-  through a climb: both. That a late reading of the page's own step, or of its climb, costs no press in any theme, and
-  that every theme's press names the step it was counted from: `node/core-volume-wires.mjs`, `node/voidgarden-dash.mjs` and `node/core-popups-controls.mjs`. That the Devices popup's `stamp`, `ages` and `signal` selectors match what it draws: `core-device-wire.mjs`
+  The step Ember's knob asked the computer's volume for (`core/volume-ask.js`): shown until the computer answers
+  or the ask is old, the step a change starts from, the timer that ends a stale ask, what is skipped and what is
+  sent again (`node/core-volume-ask.mjs`). That a press, a wheel, a drag, a touch, a stop and a key of every theme
+  are each one gesture for the device shown, that the picture is the goal with the page's own gestures on it, also
+  through a climb and a late reading, and that nothing is drawn or asked twice: `node/core-volume-wires.mjs`,
+  `node/voidgarden-dash.mjs`, `node/nightdrive-hud.mjs`, `node/signal-draw.mjs` and `node/core-popups-controls.mjs`. That the Devices popup's `stamp`, `ages` and `signal` selectors match what it draws: `core-device-wire.mjs`
   (`the_ages_are_kept_by_the_cores_ticker_with_the_selectors_of_the_page`, `the_readings_ages_are_kept_by_the_same_ticker_as_the_signals`)
   and `completeness.py`, "the ages step" (the popup's facts and readings, once per theme, Chromium).
 
@@ -2092,7 +2108,7 @@ later tasks through `openers`.
   offset while the page is hidden, movement again once it shows).
 - The DAC's first screen. `node/signal-draw.mjs`: `the_volume_reads_the_devices_db_with_its_unit`
   (the number and the unit, the track's slider values, the three buttons, `muted` after a mute),
-  `the_volume_shows_the_step_asked_for_until_it_is_read_back`, `the_cap_is_marked_on_the_track`,
+  `the_volume_stands_at_the_step_the_core_draws`, `the_cap_is_marked_on_the_track`,
   `the_curve_has_one_point_per_band` (a point at each band's marker, the curve's 181 points, Flat
   dashed, Loudness without points, an unread band without its point), `the_choices_are_chips_with_the_one_on_marked` (the input chips; the mode chips come from `modeRow`; no Preset chip),
   `a_guests_controls_are_drawn_inert` (every guest and read-only fixture: every button and slider

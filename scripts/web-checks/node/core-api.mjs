@@ -105,4 +105,12 @@ await ok('an_aborted_request_is_status_0_marked_aborted_and_the_signal_is_passed
   assert.equal((await get('api/v1/x', dead.io)).aborted, undefined, 'a dead link is not an abort');
 });
 
+await ok('a_request_may_outlive_the_page_that_sends_it', async () => {
+  const seen = [];
+  const io = { fetch: async (_path, init) => { seen.push(init.keepalive); return { status: 204, json: async () => null }; }, signedOut() {} };
+  await post('api/v1/x', {}, { ...io, keepalive: true });
+  await post('api/v1/x', {}, io);
+  assert.deepEqual(seen, [true, undefined]);
+});
+
 console.log(`${n} core-api checks passed`);

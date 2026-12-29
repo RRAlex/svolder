@@ -7,7 +7,8 @@
 // and keys are gone, and a theme that returns a bare function mounts and unmounts. The
 // frame records the last focus inside `#theme` (`core.frame.lastFocus()`): the menu, its button
 // and a modal do not overwrite it, an element that left the page is none, a theme switch clears
-// it, and its zone is found in the key table of the theme on show. The
+// it, and its zone is found in the key table of the theme on show. A page that is hidden or left lets go
+// of the volume with a post that outlives it. The
 // real core over a jsdom page (apt `node-jsdom`) with the real switch of themes.
 // Run: node core-mounted.mjs
 import assert from 'node:assert/strict';
@@ -26,7 +27,7 @@ const MODEL = {
 
 /** The real core over a page, with the themes `themes` registered; `mount(id)` puts one on show
  * as the page's switch does and `rows()` reads the menu's rows as drawn. */
-function rig(themes, { popups } = {}) {
+function rig(themes, { popups, device = null } = {}) {
   const p = page('<div id="theme"></div><div id="toasts"></div>');
   globalThis.window = p.window;
   globalThis.document = p.document;
@@ -35,7 +36,7 @@ function rig(themes, { popups } = {}) {
   p.window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
   p.window.fetch = async () => ({ status: 200, ok: true, json: async () => ({}) });
   const core = createCore({
-    page: structuredClone(MODEL), themes: [], window: p.window, ...(popups ? { popups } : {}),
+    page: { ...structuredClone(MODEL), device }, themes: [], window: p.window, ...(popups ? { popups } : {}),
   });
   for (const theme of themes) core.registry.add(theme);
   const root = p.document.getElementById('theme');
@@ -50,6 +51,34 @@ function rig(themes, { popups } = {}) {
   };
   return { ...p, core, mount, rows };
 }
+
+await ok('a_page_that_is_hidden_or_left_lets_go_of_the_volume', async () => {
+  for (const how of ['hidden', 'left']) {
+    const volume = { raw: 40, lo: 0, hi: 100, cap: null, target: null, text: '40' };
+    const r = rig([], { device: { url: 'A', volume } });
+    const posts = [];
+    globalThis.fetch = (path, { body, keepalive }) => new Promise((done) => {
+      posts.push({ path, keepalive, gestures: JSON.parse(body).gestures, done });
+    });
+    r.core.model.setState('open');
+    r.core.actions.pressVolume(2);
+    await Promise.resolve();
+    assert.deepEqual(posts.map((on) => on.gestures), [[{ n: 1, do: 'press', by: 2 }]]);
+    const turned = (hidden) => {
+      Object.defineProperty(r.document, 'hidden', { value: hidden, configurable: true });
+      r.document.dispatchEvent(new r.window.Event('visibilitychange'));
+    };
+    turned(false);
+    assert.equal(posts.length, 1, 'it is on show');
+    if (how === 'hidden') turned(true);
+    else r.window.dispatchEvent(new r.window.Event('pagehide'));
+    const last = posts.at(-1);
+    assert.deepEqual([last.gestures, last.keepalive], [[{ n: 2, do: 'most', raw: 42 }], true], how);
+    const goal = { raw: 40, n: 1, run: 'r', hands: [] };
+    for (const { done } of posts) done({ status: 200, json: async () => ({ taken: 2, goal }) });
+    r.window.close();
+  }
+});
 
 const heading = (text) => () => [{ kind: 'heading', text }];
 const base = (id, over) => ({ id, label: id, needs: [], schemes: ['dark'], ...over });

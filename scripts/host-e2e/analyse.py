@@ -3125,8 +3125,8 @@ def main():
         st = vu_play('sine-rms-18', vu.sine(rms_dbfs=-18.0))
         check(vu.only_levels_shape([f for _, f in levels.frames]), 'U every frame of ?only=levels is exactly {t, lv} with four bytes')
         names = [e[1] for e in levels.events]
-        check(names[:1] == ['hello'] and set(names) <= {'hello', 'capture', 'frame'},
-              'U the levels-only stream sends hello, capture and frames only (%s)' % sorted(set(names)))
+        check(names[:1] == ['hello'] and set(names) <= {'hello', 'capture', 'frame', 'alive'},
+              'U the levels-only stream sends hello, capture, frames and alive only (%s)' % sorted(set(names)))
         state = [e[2] for e in levels.events if e[1] in ('hello', 'capture')][-1]
         check(state.get('capture') == 'running' and state.get('sink') == SINK_DESCRIPTION,
               'U the capture runs on the private sink (%s on %s)' % (state.get('capture'), state.get('sink')))

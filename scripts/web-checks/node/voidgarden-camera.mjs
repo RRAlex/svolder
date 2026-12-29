@@ -65,6 +65,29 @@ await ok('a_reseed_starts_the_new_tracks_shot_count_over: the first world of a n
   assert.equal(changes(used), fresh, 'the world count of the last track does not cap the new one');
 });
 
+await ok('a_flight_says_when_it_has_come_far_and_starts_its_depth_over_when_told_and_only_then', async () => {
+  const rig = createRig({ seed: 5 });
+  const depth = () => -rig.cam.z;
+  const step = (fade = 1) => rig.step(1 / 30, {
+    motion: 'full', aspect: 1.6, features: { loud: 1 }, director: { ...dir('drop', 1), fade }, events: [],
+  });
+  for (let i = 0; i < 300; i++) step();
+  assert.equal(rig.far(), false);
+  let steps = 0;
+  while (!rig.far() && steps++ < 300_000) step();
+  assert.ok(depth() > 49_900 && depth() < 50_100, `far at ${depth().toFixed(0)}`);
+  // a black and a new seed change nothing by themselves: the scene knows which step's picture is black
+  step(0);
+  rig.reseed(8);
+  step();
+  assert.ok(depth() > 49_900, 'a new seed keeps the depth');
+  assert.equal(rig.far(), true);
+  rig.home();
+  step();
+  assert.ok(Math.abs(depth()) < 100, 'started over');
+  assert.equal(rig.far(), false);
+});
+
 await ok('every_shot_is_reachable_and_the_sections_lean_differently', async () => {
   const seen = new Map();
   const bySection = Object.fromEntries(SECTIONS.map((s) => [s, new Map()]));

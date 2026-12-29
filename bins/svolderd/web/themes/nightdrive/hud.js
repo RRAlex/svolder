@@ -7,6 +7,7 @@
 import { computerOf, dacOf as dacWordsOf } from '../../core/path-words.js';
 import { fitWords, overlayNote } from '../../core/plot.js';
 import { TITLE, statusOf } from '../../core/title.js';
+import { wordsAt } from '../../core/volume-gestures.js';
 import { HUD } from './words.js';
 
 /** The shown device's entry in the fleet's list, or `null`. */
@@ -149,7 +150,7 @@ function dacOf(page) {
  * with no volume of its own (else `null`). With the computer as the side shown it is the computer's: `42`
  * and `%`, the figure kept (and dimmed) while muted, `—` and no unit before the first read.
  */
-export function volumeOf(page, comp = null) {
+export function volumeOf(page, comp = null, step = null) {
   if (comp?.side === 'computer') {
     const c = comp.volume;
     return {
@@ -165,7 +166,7 @@ export function volumeOf(page, comp = null) {
   }
   const unit = v.unit || HUD.defaultUnit;
   const muted = Boolean(v.muted);
-  const text = String(v.text ?? '').trim();
+  const text = String(wordsAt(v, step) ?? '').trim();
   const cut = text.endsWith(unit) ? text.slice(0, -unit.length).trim() : text;
   const figures = muted ? HUD.silence : cut.replace(/^[-\u2212]/, '−');
   const aria = muted

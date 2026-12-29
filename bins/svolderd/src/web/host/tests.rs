@@ -213,6 +213,7 @@ async fn the_frames_stream_opens_with_hello_and_the_daemon_clock() {
             .map(|v| v.to_str().unwrap()),
         Some("text/event-stream")
     );
+    assert_eq!(response.headers()["x-accel-buffering"], "no");
     let seen = events_until(response.into_body(), |seen| {
         seen.iter().filter(|(name, _)| name == "frame").count() >= 3
     })
@@ -428,22 +429,25 @@ async fn a_closed_connection_lets_the_capture_go_while_no_frames_flow() {
     assert!(gone, "the hold outlived the closed connection");
 }
 
-/// An idle frames stream (no frames flow) writes a keep-alive comment every 3 s, so a connection
-/// that went away without a close is found by a write within that.
+/// An idle frames stream (no frames flow) says `alive` every 3 s, so a connection that went away
+/// without a close is found by a write within that, and by a page that hears no word.
 #[tokio::test]
 async fn an_idle_frames_stream_writes_a_keep_alive_within_4_s() {
     use crate::http_slot::Server;
     use tokio::io::AsyncReadExt;
     let dac = fake_daemon("gungnir2-v2", "dac").await;
     let (server, mut stream, _) = unavailable_frames_page(&dac).await;
-    let mut chunk = [0u8; 256];
+    let mut text = String::new();
     let heard = tokio::time::timeout(Duration::from_secs(4), async {
-        let n = stream.read(&mut chunk).await.unwrap();
-        String::from_utf8_lossy(&chunk[..n]).into_owned()
+        let mut chunk = [0u8; 256];
+        while !text.contains("event: alive\ndata: {}\n\n") {
+            let n = stream.read(&mut chunk).await.unwrap();
+            assert_ne!(n, 0, "the stream ended: {text:?}");
+            text.push_str(&String::from_utf8_lossy(&chunk[..n]));
+        }
     })
     .await;
     server.stop().await;
     dac.stop().await;
-    let text = heard.expect("nothing written for 4 s");
-    assert!(text.contains(':'), "a comment line: {text:?}");
+    assert!(heard.is_ok(), "no word for 4 s: {text:?}");
 }

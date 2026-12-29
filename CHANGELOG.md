@@ -8,6 +8,42 @@ SPDX-License-Identifier: GPL-3.0-or-later
 Each version below becomes the top of its release notes. 0.25.4 is the first version with
 downloads; the versions before it were source only.
 
+## 0.50.2
+
+Every theme lands on the beat, and a page that stays open for days stays right.
+
+- **Lights and beats land on the beat** from the start of a visit, in every theme. They came 130 to
+  200 milliseconds late.
+- **A page whose connection goes silent** notices within 15 seconds and connects again. Before, it
+  could stand still for as long as it was open.
+- **A picture that fails to draw** costs that picture alone. It used to stop the theme until you
+  loaded the page again.
+- **Void Garden comes back by itself** after the browser resets its graphics, and stays sharp and
+  steady in mixes and radio that run for hours.
+- **Fixed:** behind nginx the page's live streams work without a setting; the beats go on when the
+  computer's clock is set back during a pause; Void Garden remembers which scenes it showed, also when
+  it is closed before its first picture; on WebGL2 it no longer leaves a thing undrawn now and then
+  when a scene is prepared beside the picture.
+
+## 0.50.1
+
+The volume goes where your hand put it, also over a slow or a broken connection.
+
+- **svolder's daemon counts the volume now, not the web page.** The page says what the hand did. Two
+  quick presses count as two on any connection, also from two pages at once, and each page shows where
+  the volume is going.
+- **A volume turned down is carried out**, or the page says that it was not: also where the link
+  breaks, a report is lost or the knob is turned in the same moment. svolder tries for ten seconds.
+- **The last action wins, the knob included.** A louder volume that still waits is dropped when the
+  volume is turned by hand or lowered elsewhere after it, and the page is told.
+- **Stopping the volume, or turning it down, also ends what was asked for before** and still waits: a
+  knob turned lower around that time is no longer turned up again by it.
+- **Before the device has said how loud it is,** a press down waits for it and a press up is refused
+  with a message.
+- **Fixed:** a drag upwards no longer goes over a knob turned down in the same moment, and a volume-up
+  whose answer was lost no longer comes back later. Holding + on a Kara could, very rarely, stop
+  svolder's daemon until it was started again.
+
 ## 0.50.0
 
 The web page can be served over HTTPS as well, so a sign-in need not cross your network in the

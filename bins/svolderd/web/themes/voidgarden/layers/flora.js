@@ -539,6 +539,8 @@ export const floraLayer = (ctx) => {
     // the height mist summed at the vertex (its noise is tens of units across, a tree a few)
     const toCam = world.sub(cameraPosition);
     const vMist = varying(sh.mistI(toCam, length(toCam)), 'tMist');
+    // (a face's slope is taken from the place seen from the camera: far out, the world's own numbers are too coarse for one)
+    const vE = varying(toCam, 'tE');
     const vBark = kind === 7 ? float(0) : varying(attribute('bark', 'float'), 'tB');
     const vT = kind === 7 ? varying(spireT, 'tT') : float(0);
     // a spire's smooth normal (turned with it) and the height of its foot
@@ -557,7 +559,7 @@ export const floraLayer = (ctx) => {
       const V = vW.sub(cameraPosition);
       const dist = length(V);
       const vd = V.div(dist);
-      let n = kind === 7 ? normalize(vN) : normalize(cross(dFdx(vW), dFdy(vW)));
+      let n = kind === 7 ? normalize(vN) : normalize(cross(dFdx(vE), dFdy(vE)));
       if (kind === 7) {
         // the rock's grain bumps the smooth normal along the face and up it
         const tan = normalize(vec3(n.z.negate(), 0, n.x).add(1e-4));

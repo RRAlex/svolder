@@ -4,6 +4,9 @@
 //! A mute does not wait behind the writes that wait in the line, and a power-off behind none but a
 //! lowering of the volume, which a device in standby may not take.
 
+use svolder_ipc::VolumeMove;
+
+use super::gestures::Page;
 use super::*;
 
 const ORIGINS: [Origin; 4] = [Origin::Mqtt, Origin::Web, Origin::Socket, Origin::Mcp];
@@ -108,17 +111,21 @@ async fn a_mute_takes_the_place_of_an_unmute_that_waits() {
 
 /// A level below one that waits before it is a lowering, though it is above the one the device reads,
 /// and so is one below a level the knob was turned to while it waited: a power-off lets it go first,
-/// so that the device does not come back at the louder one, which is written only where it is on its
-/// way as the power-off is asked for.
+/// so that the device does not come back at the louder one. That is written only where its turn comes
+/// before the power-off is asked for, and no louder than the level behind it.
 #[tokio::test(start_paused = true)]
 async fn a_power_off_lets_a_level_go_first_that_lowers_a_louder_one_before_it() {
-    for (louder, knob) in [(Some("90"), None), (None, Some(80))] {
+    // The write that is out, the louder level behind it, and the knob.
+    for (out, louder, knob) in [
+        (("volume", "41"), Some("90"), None),
+        (("input", "2"), None, Some(80)),
+    ] {
         for glides in [false, true] {
             for asked in [1, 2] {
                 let readings = [("volume", 40), ("mute", 0), ("power", 1), ("gain", 1)];
                 let (writer, stand) = stand_in("freya2", &readings);
                 stand.gate.forget_permits(1000);
-                let _first = writer.submit(Origin::Socket, set("volume", "41"), Mode::Ordered);
+                let _first = writer.submit(Origin::Socket, set(out.0, out.1), Mode::Ordered);
                 let volume = |to| writer.submit(Origin::Socket, set("volume", to), Mode::Ordered);
                 let _louder = louder.map(volume);
                 let _lower = match glides {
@@ -134,9 +141,13 @@ async fn a_power_off_lets_a_level_go_first_that_lowers_a_louder_one_before_it() 
                 tokio::time::sleep(Duration::from_millis(10)).await;
                 let _off = writer.submit(Origin::Web, set("power", "off"), Mode::Ordered);
                 let sent = done(&writer, &stand).await;
-                let mut wanted = vec!["set volume 41"];
-                wanted.extend(louder.filter(|_| asked == 2).map(|_| "set volume 90"));
-                wanted.extend(["set volume 45", "set power off"]);
+                let mut wanted = vec![format!("set {} {}", out.0, out.1)];
+                wanted.extend(
+                    louder
+                        .filter(|_| asked == 2)
+                        .map(|_| "set volume 45".into()),
+                );
+                wanted.extend(["set volume 45", "set power off"].map(String::from));
                 assert_eq!(sent, wanted, "glides {glides}, after {asked}");
             }
         }
@@ -215,8 +226,11 @@ async fn a_first_step_dropped_with_its_climb_raises_nothing() {
 enum Then {
     /// Set the volume.
     To(&'static str),
-    /// Glide the volume there, as a web page does.
+    /// Glide the volume there, as the web API does.
     Glide(i64),
+    /// Touch the bar of a page there, or make as many presses.
+    Touch(i64),
+    Press(i64),
     /// Set the volume from the level that is shown, as the terminal's bar does.
     From(i64, i64),
     Unmute,
@@ -228,8 +242,8 @@ enum Then {
 /// unmute.
 #[tokio::test(start_paused = true)]
 async fn a_power_off_lets_no_raise_out_and_the_last_level_that_lowers_alone() {
-    use Then::{From, Glide, To, Unmute};
-    let cases: [(i64, &str, bool, &[Then], &str); 16] = [
+    use Then::{From, Glide, Press, To, Touch, Unmute};
+    let cases: [(i64, &str, bool, &[Then], &str); 21] = [
         (40, "41", false, &[To("90"), To("45")], "45"),
         (40, "41", false, &[To("90"), Glide(45)], "45"),
         (40, "41", false, &[To("90"), From(90, 45)], "40"),
@@ -245,6 +259,12 @@ async fn a_power_off_lets_no_raise_out_and_the_last_level_that_lowers_alone() {
         (100, "99", true, &[To("50"), Glide(105)], "50, 95"),
         (110, "109", false, &[To("50"), Glide(100)], "50"),
         (110, "109", false, &[Glide(100)], "100"),
+        // So does what a page asks for.
+        (100, "99", false, &[To("50"), Touch(105)], "50"),
+        (110, "109", false, &[To("50"), Touch(100)], "50"),
+        (100, "99", false, &[To("50"), Press(55)], "50"),
+        (100, "99", false, &[To("50"), Touch(105), Press(-2)], "50"),
+        (110, "109", false, &[Touch(100)], "100"),
         // A level the device does not have is refused.
         (60, "59", false, &[To("20"), To("999")], "20, 999"),
         // An unmute never plays a level louder than the one asked for before it.
@@ -269,11 +289,14 @@ async fn a_power_off_lets_no_raise_out_and_the_last_level_that_lowers_alone() {
         stand.gate.forget_permits(1000);
         let ask = |key, value| writer.submit(Origin::Socket, set(key, value), Mode::Ordered);
         let mut answers = vec![ask("volume", first)];
+        let mut page = Page::new(&writer, "a");
         for then in then {
             match *then {
                 To(raw) => answers.push(ask("volume", raw)),
                 Unmute => answers.push(ask("mute", "off")),
                 Glide(raw) => drop(writer.glide(Origin::Web, "volume".into(), raw, Mode::Latest)),
+                Touch(raw) => drop(page.make(VolumeMove::Level { raw, shown: raw })),
+                Press(by) => drop(page.make(VolumeMove::Press { by })),
                 From(from, raw) => {
                     let volume = "volume".to_string();
                     answers.push(writer.set_from(Origin::Socket, volume, raw, from, Some(1)));
@@ -303,14 +326,14 @@ async fn a_power_off_lets_no_raise_out_and_the_last_level_that_lowers_alone() {
 
 /// A slider's level that took the place of a lowering of a kind nothing replaces stays before the
 /// power-off whatever is asked for after that: only a newer level of a slider that lowers goes there in
-/// its place, and stays as well.
+/// its place, and stays as well. It goes no higher than a lower level asked for since.
 #[tokio::test(start_paused = true)]
 async fn a_lowering_before_a_power_off_stays_whatever_is_asked_after_it() {
     use Mode::{Latest, Ordered};
     let cases: [(&[(&str, Mode)], &str); 6] = [
         (&[("96", Ordered)], "20"),
         (&[("96", Latest)], "20"),
-        (&[("10", Ordered)], "20"),
+        (&[("10", Ordered)], "10"),
         (&[("10", Latest)], "10"),
         (&[("10", Latest), ("96", Ordered)], "10"),
         (&[("10", Latest), ("96", Latest)], "10"),

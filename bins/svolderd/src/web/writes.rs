@@ -45,14 +45,16 @@ use axum::routing::post;
 use hyper::{HeaderMap, StatusCode};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
-use svolder_ipc::{Reason, Request, Response as Answer, ValueObject};
+use svolder_ipc::{
+    Reason, Request, Response as Answer, ValueObject, VolumeGesture, VolumeGestures,
+};
 use svolder_profiles::safety::{self, Rules, Situation};
 use svolder_profiles::units::{self, Outside, Refusal};
 use svolder_profiles::{Control, ControlKind, roles};
 
 use super::api::{Loaded, access, load_live, load_off_thread};
 use super::model::{self, Part};
-use super::router::{Answered, bad_body, bare, error, parse};
+use super::router::{Answered, bad_body, bare, error, parse, refusal};
 use super::view::{self, minus};
 use super::{Viewer, Web, viewer};
 use crate::device::Command;
@@ -69,6 +71,7 @@ pub(crate) fn routes() -> Router<Web> {
         .route("/api/v1/devices/{device}/controls/{key}", post(control))
         .route("/api/v1/devices/{device}/volume", post(volume))
         .route("/api/v1/devices/{device}/volume/stop", post(stop))
+        .route("/api/v1/devices/{device}/volume/gestures", post(gestures))
         .route("/api/v1/devices/{device}/connect", post(connect))
         .route("/api/v1/devices/{device}/identify", post(identify))
         .merge(tone::routes())
@@ -386,13 +389,7 @@ async fn glide(web: &Web, device: &Loaded, control: &Control, raw: i64, hand: Ha
         &Rules::web(web.config.max_volume_db),
     );
     if let Some(capped) = judged.capped.filter(|c| c.refused) {
-        return error(
-            StatusCode::CONFLICT,
-            minus(&format!(
-                "Capped at {:.1} dB by [web] max_volume_db: no step is that quiet",
-                capped.cap_db
-            )),
-        );
+        return below_every_step(capped.cap_db);
     }
     let words = |raw: i64| minus(&units::text(control, raw).unwrap_or_else(|| raw.to_string()));
     let (key, target) = (&control.key, judged.target);
@@ -414,6 +411,65 @@ async fn glide(web: &Web, device: &Loaded, control: &Control, raw: i64, hand: Ha
         Glided::Superseded => bare(StatusCode::NO_CONTENT),
         Glided::Landed(other) | Glided::Refused(other) => refused(other),
     }
+}
+
+/// The refusal of a cap that no step of the volume is as quiet as.
+fn below_every_step(cap_db: f64) -> Response {
+    error(
+        StatusCode::CONFLICT,
+        minus(&format!(
+            "Capped at {cap_db:.1} dB by [web] max_volume_db: no step is that quiet"
+        )),
+    )
+}
+
+/// What hands did to the volume, each gesture with its number ([`VolumeGestures`]): answered as soon
+/// as they are taken, with how far they are and where the volume goes with them ([`VolumeTaken`]), so
+/// a page that hears nothing sends them again. The cap clamps a press or a level. Of an answer that is
+/// a refusal (4xx) none was taken; where nobody can say, it is a failure's ([`refusal`]).
+///
+/// [`VolumeTaken`]: svolder_ipc::VolumeTaken
+async fn gestures(
+    State(web): State<Web>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+    body: axum::body::Bytes,
+) -> Answered {
+    let device = writable(&web, &headers, &name)?;
+    let sent = parse::<VolumeGestures>(&body)?.named();
+    let sent = sent.map_err(|why| error(StatusCode::UNPROCESSABLE_ENTITY, why))?;
+    let control = volume_of(&device)?;
+    let (sent, top) = capped(control, sent, web.config.max_volume_db)?;
+    match web.fleet.gestures(&device.info, sent, top).await {
+        Ok(taken) => Ok(axum::Json(taken).into_response()),
+        Err(why) => Err(refusal(why)),
+    }
+}
+
+/// `sent`, and the highest step the cap `max_db` lets them take the volume `control` to. A cap that no
+/// step is as quiet as lets none raise it, and a lowering lands on the quietest step.
+fn capped(
+    control: &Control,
+    mut sent: VolumeGestures,
+    max_db: Option<f64>,
+) -> Result<(VolumeGestures, i64), Response> {
+    let (lo, hi) = control.range.unwrap_or_default();
+    let Some(cap) = roles::volume_cap(control, max_db) else {
+        return Ok((sent, hi));
+    };
+    if let Some(top) = roles::capped_step(control, cap) {
+        return Ok((sent, top));
+    }
+    let asks = !sent.gestures.is_empty();
+    sent.gestures = sent
+        .gestures
+        .into_iter()
+        .filter_map(|on| on.does.twice().map(|does| VolumeGesture { does, ..on }))
+        .collect();
+    if asks && sent.gestures.is_empty() {
+        return Err(below_every_step(cap));
+    }
+    Ok((sent, roles::quietest_step(control).unwrap_or(lo)))
 }
 
 /// A touch on the dial: glide to the live reading, which ends the climb on, whoever owns it, and is

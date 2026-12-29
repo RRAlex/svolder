@@ -18,16 +18,21 @@ export function createAct(core, { now }) {
   return {
     /**
      * Send the change of `field` to `value` with `call` (given `core.actions`, resolving the
-     * answer), noting when it was asked and when and how it was answered. Resolves the answer; a
+     * answer), noting when it was asked and when and how it was answered. A `value` that is a function
+     * is read once the call is made (the step a press leaves drawn). Resolves the answer; a
      * call that throws or rejects is logged as refused and rejects the same way. An answer
      * without `ok: true` counts as refused.
      */
     async act(field, value, call) {
-      const entry = { field, value, at: now(), answeredAt: null, ok: null };
+      const entry = {
+        field, value: null, at: now(), answeredAt: null, ok: null,
+      };
       entries.push(entry);
       if (entries.length > KEPT) entries.shift();
       try {
-        const answer = await call(core.actions);
+        const asked = call(core.actions);
+        entry.value = typeof value === 'function' ? value() : value;
+        const answer = await asked;
         entry.ok = answer?.ok === true;
         return answer;
       } catch (error) {

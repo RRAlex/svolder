@@ -828,6 +828,22 @@ impl Daemon {
                 })
                 .await
             }
+            Request::VolumeGestures { device, sent } => {
+                let sent = match sent.named() {
+                    Ok(sent) => sent,
+                    Err(why) => return Response::error(CODE_USAGE, why),
+                };
+                let device = match self.resolve(device.as_deref()) {
+                    Ok(device) => device,
+                    Err(refused) => return refused.into(),
+                };
+                let taken = device.writer.gestures(origin, sent, i64::MAX);
+                match tokio::time::timeout(ACTOR_DEADLINE, taken).await {
+                    Ok(Ok(taken)) => Response::VolumeTaken(taken),
+                    Ok(Err(_)) => actor_gone(&device.name),
+                    Err(_) => actor_silent(&device.name, ACTOR_DEADLINE),
+                }
+            }
             Request::Raw {
                 device,
                 id,

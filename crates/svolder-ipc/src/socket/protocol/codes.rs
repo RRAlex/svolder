@@ -131,6 +131,11 @@ pub const FEATURE_HOST_WAVE: &str = "host_wave";
 /// the level it was worked out from no longer holds.
 pub const FEATURE_SET_FROM: &str = "set_from";
 
+/// The feature a daemon lists when it takes numbered gestures on the volume
+/// ([`Request::VolumeGestures`](super::Request::VolumeGestures)) and tells where the volume is going
+/// ([`Event::VolumeGoal`](super::Event::VolumeGoal)).
+pub const FEATURE_VOLUME_GESTURES: &str = "volume_gestures";
+
 /// Everything this build's daemon supports, as its `version` answer lists it: the one place the
 /// list is kept. A front end asks through `DaemonInfo::supports`.
 pub const FEATURES: &[&str] = &[
@@ -151,6 +156,7 @@ pub const FEATURES: &[&str] = &[
     FEATURE_ADAPTER_HINT,
     FEATURE_HOST_WAVE,
     FEATURE_SET_FROM,
+    FEATURE_VOLUME_GESTURES,
 ];
 
 /// The message of the code-3 [`Response::Error`] a daemon answers a command with while it holds no

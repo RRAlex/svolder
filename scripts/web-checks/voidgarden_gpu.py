@@ -34,8 +34,8 @@ comparisons of known colours, never golden images and never a frame rate; the bu
   no_gpu_shows_the_still_and_the_keys_write  the still SVG, the quiet line, steps still sent, the volume key writes
   the_palette_reads_as_its_hex               three palette hexes through `lib.colour`, within 2/255; raw floats are not
   a_neighbour_read_needs_the_pbo_path        `lib.neighbours` gives the neighbour sums; a plain read is the spike's WebGL2 fault
-  a_pass_made_among_frames_is_whole          a compute pass compiled ahead with a pause at every step, a frame in each building a material
-                                             on its buffers: no shader error, and both buffers hold its result
+  a_program_made_among_frames_is_whole       a compute pass, then a mesh, compiled ahead with a pause at every step, a frame in each building a
+                                             material on their buffers: no shader error, and both buffers hold the pass's result
   sprites_take_a_size_per_instance           px and world sprites of 4, 8, 16, 32 give squares of those sizes
   no_console_error_warning_or_csp            every page of the cell: none
 Usage: python3 voidgarden_gpu.py chromium|firefox [webgl2,webgpu,none]"""
@@ -537,8 +537,8 @@ GPU_CASES = """(async () => {
     return { got, want: Array.from({ length: N }, (_, i) => v(i + 1) + v(i - 1)) };
   };
   out.neighbourTwice = { cpu: await twice('cpu'), computed: await twice('computed') };
-  // a pass compiled ahead while each frame builds a material that reads its buffers: three writes a pass with pauses for frames
-  // (here at every step) and keeps the name a pass feeds a buffer by on the buffer's node
+  // a pass and a mesh compiled ahead while each frame builds a material that reads their buffers: three writes them with pauses for
+  // frames (here at every step) and keeps the name a program gives a buffer on the buffer's node
   {
     const inp = lib.cpuBuffer(N); lib.upload(inp, [1, 2, 3, 4, 5, 6, 7, 8]);
     const twiceIn = lib.computeBuffer(N); const plusOne = lib.computeBuffer(N);
@@ -550,15 +550,18 @@ GPU_CASES = """(async () => {
     const clock = performance.now; let skipped = 0;
     const error = console.error; const logged = [];
     let live = true; let frames = 0;
+    const onThem = (uniforms) => {
+      const m = new T.MeshBasicNodeMaterial();
+      let moved = S.float(0);
+      for (let k = 0; k < uniforms; k++) moved = moved.add(S.uniform(k));
+      m.positionNode = S.positionLocal.add(S.vec3(moved, plusOne.element(S.instanceIndex), twiceIn.element(S.instanceIndex)).mul(0.001));
+      const scene = new T.Scene(); const mesh = new T.InstancedMesh(new T.PlaneGeometry(1, 1), m, N); mesh.frustumCulled = false; scene.add(mesh);
+      return scene;
+    };
     const draw = () => {
       if (!live) return;
       frames++;
-      const m = new T.MeshBasicNodeMaterial();
-      let moved = S.float(0);
-      for (let k = 0; k <= frames % 5; k++) moved = moved.add(S.uniform(k));
-      m.positionNode = S.positionLocal.add(S.vec3(moved, plusOne.element(S.instanceIndex), twiceIn.element(S.instanceIndex)).mul(0.001));
-      const scene = new T.Scene(); const mesh = new T.InstancedMesh(new T.PlaneGeometry(1, 1), m, N); mesh.frustumCulled = false; scene.add(mesh);
-      gpu.render(scene, cam);
+      gpu.render(onThem(1 + frames % 5), cam);
       requestAnimationFrame(draw);
     };
     try {
@@ -566,10 +569,12 @@ GPU_CASES = """(async () => {
       console.error = (...a) => { logged.push(a.map(String).join(' ').slice(0, 400)); };
       requestAnimationFrame(draw);
       await gpu.compileCompute([pass]);
+      out.passFrames = frames;
+      await gpu.compile(onThem(7), cam);
     } finally { live = false; delete performance.now; console.error = error; }
     await gpu.renderer.computeAsync(pass);
     const read = async (buffer) => Array.from(new Float32Array(await gpu.renderer.getArrayBufferAsync(buffer.value))).slice(0, N);
-    out.madeAmongFrames = { frames, logged, twiceIn: await read(twiceIn), plusOne: await read(plusOne) };
+    out.madeAmongFrames = { frames: [out.passFrames, frames - out.passFrames], logged, twiceIn: await read(twiceIn), plusOne: await read(plusOne) };
   }
   // the audio the shaders read, uploaded twice with other values, read at k != 0 in a render of 32
   // pixels (one k each) and compared with the SECOND upload
@@ -647,8 +652,8 @@ def gpu_cases(b, d, cell):
     check(f'[{cell}] a neighbour read of a compute-written buffer follows the second upload',
           nt['computed']['got'] == nt['computed']['want'], nt['computed'])
     am = got['madeAmongFrames']
-    check(f'[{cell}] a compute pass compiled while frames build materials on its buffers is whole and runs',
-          am['frames'] > 0 and am['logged'] == [] and am['twiceIn'] == [2, 4, 6, 8, 10, 12, 14, 16]
+    check(f'[{cell}] a compute pass and a mesh compiled while frames build materials on their buffers are whole, and the pass runs',
+          min(am['frames']) > 0 and am['logged'] == [] and am['twiceIn'] == [2, 4, 6, 8, 10, 12, 14, 16]
           and am['plusOne'] == [2, 3, 4, 5, 6, 7, 8, 9], am)
     for mode in ('px', 'world'):
         s = got['sprites'][mode]

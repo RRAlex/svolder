@@ -340,12 +340,13 @@ export function caveMouthLayer(ctx) {
   const vW = varying(world, 'cmW');
   const toCam = world.sub(cameraPosition);
   const vMist = varying(mistI(toCam, length(toCam)), 'cmMist');
+  const vE = varying(toCam, 'cmE');
   const vCm = varying(attribute('cm', 'vec2'), 'cmA');
   material.colorNode = Fn(() => {
     const V = vW.sub(cameraPosition);
     const dist = length(V);
     const vd = V.div(dist);
-    let n = normalize(cross(dFdx(vW), dFdy(vW)));
+    let n = normalize(cross(dFdx(vE), dFdy(vE)));
     n = select(dot(n, vd).greaterThan(0), n.negate(), n);
     // the rock's grain: two scales of noise lean the face, and strata run along it
     const a = nd2(vec2(vW.x.add(vW.z.mul(0.37)).mul(0.21), vW.y.mul(0.21)));

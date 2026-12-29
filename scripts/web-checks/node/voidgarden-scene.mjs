@@ -27,9 +27,10 @@ import { palette as paletteOf } from '../../../bins/svolderd/web/themes/voidgard
 import { frameStats } from '../../../bins/svolderd/web/themes/voidgarden/layers.js';
 import { createRig, keepFrame, motionOf, paceOf } from '../../../bins/svolderd/web/themes/voidgarden/motion.js';
 import {
-  NO_GPU_WORDS, RESET_WORDS, budgetView, coverSize, createFeed, spectrumOf, wireScene,
+  NO_GPU_WORDS, RESET_WORDS, RETURN_MS, RETURN_WORDS, budgetView, coverSize, createFeed, spectrumOf, wireScene,
 } from '../../../bins/svolderd/web/themes/voidgarden/scene-wire.js';
 import { BANDS } from '../../../bins/svolderd/web/core/viz-model.js';
+import { songOf } from './fixtures/vj-songs.mjs';
 
 let n = 0;
 const ok = async (name, fn) => { await fn(); n++; console.log('ok', name); };
@@ -235,6 +236,97 @@ await ok('a_scene_that_fails_to_build_over_a_lost_gpu_says_the_browser_reset_its
   });
   await tick();
   assert.equal(r.document.getElementById('vg-quiet').textContent, RESET_WORDS);
+});
+
+await ok('no_face_takes_its_slope_from_the_place_in_the_world', () => {
+  // far out the world's own numbers are too coarse for the difference of two pixels
+  const root = new URL('../../../bins/svolderd/web/themes/voidgarden/', import.meta.url);
+  const files = readdirSync(root, { recursive: true }).filter((f) => f.endsWith('.js'));
+  assert.ok(files.length > 50);
+  for (const file of files) {
+    assert.doesNotMatch(readFileSync(new URL(file, root), 'utf8'), /dFd[xy]\((vW|world)\)/, file);
+  }
+});
+
+await ok('after_a_graphics_reset_the_scene_comes_back_by_itself_three_times_and_then_asks_for_a_reload', async () => {
+  const store = new Map();
+  // one mount of the page: its GPU, the timers it set and the remounts it asked for
+  const mount = async (how, { made = [] } = {}) => {
+    const f = fakes({ tier: 'webgpu', fail: how === 'refused' });
+    const r = rig(() => PAGES.base);
+    const timers = [];
+    const page = { covered: false, hidden: false };
+    r.window.setTimeout = (fn, ms) => { timers.push({ fn, ms }); return timers.length; };
+    Object.defineProperty(r.window, 'sessionStorage', {
+      value: { getItem: (key) => store.get(key) ?? null, setItem: (key, value) => store.set(key, value) },
+    });
+    Object.defineProperty(r.document, 'hidden', { get: () => page.hidden });
+    r.core.frame = { covered: () => page.covered };
+    r.core.remount = (options) => { made.push(options); };
+    r.wire(f.seams);
+    await tick();
+    const lose = () => { f.gpu.lost = true; f.gpu.onLost(); };
+    // the renderer is let go after a wait of its own
+    const back = () => timers.findLast((t) => RETURN_MS.includes(t.ms) || t.ms === 1000);
+    return { r, made, page, lose, back, timers, words: () => r.document.getElementById('vg-quiet')?.textContent };
+  };
+  assert.deepEqual([...RETURN_MS], [3000, 30000, 120000]);
+
+  const none = await mount('refused');
+  assert.equal(none.words(), NO_GPU_WORDS, 'no graphics from the start is no reset');
+  assert.equal(none.back(), undefined, 'and nothing to come back to');
+
+  const first = await mount('fine');
+  first.lose();
+  assert.equal(first.words(), RETURN_WORDS);
+  assert.equal(first.back().ms, 3000);
+  // not over an open menu, not while hidden; then once
+  first.page.covered = true;
+  first.back().fn();
+  first.page.covered = false;
+  first.page.hidden = true;
+  first.back().fn();
+  assert.deepEqual(first.made, []);
+  assert.equal(first.back().ms, 1000, 'looked at again');
+  first.page.hidden = false;
+  first.back().fn();
+  assert.deepEqual(first.made, [{ focus: false }], 'nobody asked, so the focus is not moved');
+  // the core drops the ask while a switch of themes is going, and says nothing: looked at again until the page is left
+  const { length } = first.timers;
+  first.back().fn();
+  assert.equal(first.made.length, 2);
+  assert.equal(first.timers.length, length + 1);
+  assert.equal(first.back().ms, 1000);
+  first.r.control.abort();
+  first.back().fn();
+  assert.equal(first.made.length, 2, 'the page was mounted anew');
+
+  const second = await mount('refused');
+  assert.equal(second.words(), RETURN_WORDS, 'graphics refused after a loss are no missing WebGPU');
+  assert.equal(second.back().ms, 30000);
+  second.r.control.abort();
+  second.back().fn();
+  assert.deepEqual(second.made, [], 'a theme that was left is not brought back');
+
+  // it comes back, and brings the graphics down again within the hour
+  const third = await mount('fine');
+  third.r.draw(0.1, 1);
+  third.lose();
+  assert.equal(third.back().ms, 120000);
+  const fourth = await mount('fine');
+  for (let i = 0; i < 100; i++) fourth.r.draw(0.1, i / 10);
+  fourth.lose();
+  assert.equal(fourth.words(), RESET_WORDS);
+  assert.equal(fourth.back(), undefined, 'a scene that kills the graphics does not come back for ever');
+  const reload = await mount('refused');
+  assert.equal(reload.words(), RESET_WORDS);
+
+  // an hour of drawing, and a loss is a first one again
+  const healed = await mount('fine');
+  for (let i = 0; i <= 36_100; i++) healed.r.draw(0.1, i / 10);
+  healed.lose();
+  assert.equal(healed.words(), RETURN_WORDS);
+  assert.equal(healed.back().ms, 3000);
 });
 
 await ok('the_renderers_device_loss_is_told_on_the_gpu_and_its_own_handler_still_runs', async () => {
@@ -1580,6 +1672,73 @@ await ok('a_forced_word_keeps_its_vj_rung_on_whatever_the_ladder_has_shed', () =
   assert.equal(budgetView(b, {}, words('?vg-debug=moment:drift')).drift, 1, 'and the drift moment');
   assert.equal(words('?vg-debug=vj:off,moment:shatter'), null, 'vj:off forces nothing');
   assert.equal(b.vjfx, false, 'the budget itself is untouched');
+});
+
+await ok('a_flight_that_came_far_starts_its_depth_over_with_a_new_world_in_the_black_and_never_in_the_open', async () => {
+  const f = fakes();
+  const page = clone(PAGES.base);
+  const r = rig(() => page);
+  let drawn = null;
+  const { makeLayers } = f.seams;
+  f.seams.makeLayers = (...args) => Object.assign(makeLayers(...args), { update: (frame) => { drawn = frame; } });
+  r.wire({ ...f.seams, clock: () => 0, wall: () => 0, storage: null });
+  await tick();
+  r.seen.watch.onShow();
+  let at = 0;
+  let was = null;
+  // the changes of the world and the falls of the depth, as the layers are given them
+  let changes = [];
+  const step = (dt) => {
+    at += dt;
+    r.draw(dt, at);
+    const now = { seed: drawn.seed, depth: -drawn.cam.z };
+    const over = was !== null && now.depth < was.depth - 10_000;
+    if (was !== null && (over || now.seed !== was.seed)) {
+      const { warp } = drawn.vj;
+      const black = drawn.director.fade === 0 ? 'track' : (warp.kind === 'dip' && warp.switched ? 'world' : 'open');
+      changes.push({ black, change: now.seed !== was.seed, over, depth: Math.abs(now.depth) });
+    }
+    was = now;
+  };
+  const capture = (state) => r.seen.listeners.capture({ capture: state, sink: null, why: null });
+  const flyFar = async () => {
+    capture('unavailable');
+    for (let i = 0; i < 2000 && !(was?.depth > 50_050); i++) {
+      step(100);
+      if (i < 3) await tick();
+    }
+    assert.ok(was.depth > 50_050, `far: ${was.depth}`);
+    changes = [];
+  };
+  let open = 0;
+  for (const headline of ['Eight', 'One']) {
+    // a new track fades through the black
+    await flyFar();
+    page.host.track = { ...page.host.track, headline };
+    for (let i = 0; i < 60; i++) step(0.1);
+    assert.deepEqual(changes.map(({ depth, ...c }) => c), [{ black: 'track', change: true, over: true }], headline);
+    assert.ok(changes[0].depth < 100, `${headline}: the new track's first depth is ${changes[0].depth}`);
+
+    // 50 s of its music, from four bars before the drop: the world may change on the drop, and then changes in the black
+    await flyFar();
+    capture('running');
+    const song = songOf('edm', { seed: 1 });
+    const base64 = (list) => Buffer.from(list).toString('base64');
+    r.seen.listeners.hello({ now_ms: Math.round(at * 1000) });
+    for (let i = 1; i <= 500 && was.depth > 50_000; i++) {
+      const got = song.frameAt(i / 10 + 28 * (240 / song.bpm));
+      r.seen.listeners.frame(JSON.stringify({
+        t: Math.round((at + 0.1) * 1000), l: base64(got.left), r: base64(got.right), lv: [...got.levels], beat: got.beat ? 1 : 0, bpm: got.bpm, phase: got.phase,
+      }));
+      step(0.1);
+    }
+    const last = changes.pop();
+    for (const c of changes) assert.deepEqual([c.black, c.change, c.over], ['open', true, false], headline);
+    open += changes.length;
+    assert.deepEqual([last?.black, last?.change, last?.over], ['world', true, true], `${headline}: started over in a black`);
+    assert.ok(last.depth < 100, `${headline}: the new world's first depth is ${last.depth}`);
+  }
+  assert.ok(open > 0, 'some world changed in the open before');
 });
 
 await ok('a_still_resets_the_atmosphere_wear_before_its_layers_are_built', async () => {

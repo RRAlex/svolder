@@ -89,8 +89,8 @@ Still stops every moment, hit, warp and drift. Void Garden keeps no flash limit.
   `scene-wire.js` `drewOf`: a drift held, a heavy moment or a frame warp, the world's own effects, the lenses at
   once): idle draws never bring one back; the trial waits (the way up shut, the kept tier the step below) until
   5 s of such draws held, so a phone climbs only where the feature really ran cheap.
-- **Memory**: loaded when the scene mounts, saved every 60 s of the page's clock (the first a minute after the first
-  tick), on `pagehide`, when the page turns hidden and on unmount. The wall clock reaches only `vj/memory.js`.
+- **Memory**: loaded when the scene mounts, saved every 60 s of the page's clock (first a minute after the first tick), on
+  `pagehide`, when the page hides and on unmount, never before a picture was drawn. The wall clock reaches only `vj/memory.js`.
 - **The words** (`?vg-debug=`): `vj:off`, `part:<part>`, `moment:<name>`, `hit:<name>`, `warp:<name>`,
   `journey:<kind>`, `title`, `memory:off` (and `world:<kind>`, the worlds' own word, which the conductor also takes for
   every world of the set, so its world changes never run another kind's journey). A forced moment, hit or warp fires on the next downbeat and again 2 bars after
@@ -132,7 +132,7 @@ director's `jump(index, cover)` is its one hand on the world (see "The seams" fo
   a drop's first downbeat or the first after a breakdown, from 12 bars (a pending drop gives it from the beat grid, its `section` event being 3.5 s
   late), else on the 8-bar grid (`cadence.gridBars`) from bar 16. No bar counts while quiet, paused, muted, gapped or at Still; a new track
   restarts it. Bars come from `beat % 4 === 0` events, the director's beat count when none came for 3 s. A breakdown ends a running moment, and so does a change owed on a drop's downbeat (the drop wins) or in the scene's last bar.
-  Transitions: warps (`streaks`, `portal`, `fold`, `flash`, `drift`, `dip` = a fade through black, not at a drop) and journeys, never a plain crossfade. A change is one memory pick among the warps and, when the two worlds have one, their journey (one item both ways; no `flip` at Calm, no `dissolve` at `vjfx` 0), so a journey takes its turn. **No frame holds at a world change**: on every downbeat the
+  Transitions: warps (`streaks`, `portal`, `fold`, `flash`, `drift`, `dip` = a fade through black, not at a drop) and journeys, never a plain crossfade. A change is one memory pick among the warps and, when the two worlds have one, their journey (one item both ways; no `flip` at Calm, no `dissolve` at `vjfx` 0), so a journey takes its turn. `input.far` (the flight has come [far](web-voidgarden-flight.md#far-flights)) makes the next change off a drop a `dip`. **No frame holds at a world change**: on every downbeat the
   conductor chooses the world the next change goes to (the freshest of the next 4 for the part the music heads to, a
   build heading for its drop) and pushes `vj-prepare { kind, seed }`, which the scene hands to the layers (worlds
   `prepare`: built and compiled in a scratch scene while the world on show draws); a visit's pick stands until the music turns to a drop or leaves one. A journey

@@ -345,8 +345,9 @@ ok('wire_hud_holds_the_fade_for_every_trouble_word', () => {
     prefs: { get: () => 2 },
     model: { on: () => () => {}, shown: () => DAC.url, page: () => page() },
     computer: { switchOf: () => null, side: () => 'dac', view: () => null },
+    volume: { step: () => null, own: () => false, on: () => () => {} },
   };
-  const view = { state: 'open', asked: null };
+  const view = { state: 'open' };
   const schedule = (fn, ms) => {
     const timer = { at: t + ms, fn };
     timers.push(timer);

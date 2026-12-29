@@ -796,10 +796,9 @@ def settled(d, raw, secs=10.0):
     return poll(lambda: volume(d)['raw'] == raw, secs)
 
 
-def volume_posts(b):
-    """The volume writes this page has sent so far: [raw, time in ms]."""
-    return [[json.loads(body)['raw'], at] for url, body, at in b.page('window.__posts')
-            if url.endswith('/volume') and body]
+def volume_hand(b):
+    """What the hand did to the volume on this page so far, each gesture once: [gesture, time in ms]."""
+    return common.volume_gestures(b.page('window.__posts'))
 
 
 
@@ -889,7 +888,7 @@ def the_dash_hold(b, d):
     lo = volume(d)['lo']
 
     def count():
-        return len(volume_posts(b))
+        return len(volume_hand(b))
 
     def start():
         start_at(b, d, lo + 20)
@@ -913,7 +912,7 @@ def the_dash_hold(b, d):
     time.sleep(1.0)
     synth(b, '#nd-vup', 'pointerup')
     time.sleep(0.4)
-    posts = volume_posts(b)
+    posts = volume_hand(b)
     held = len(posts)
     # the press's own step at once, the next about 380 ms on, then about every 70 ms (a write waits for
     # the one before it, so the posts can come a little less often than the steps)
@@ -974,7 +973,7 @@ def the_dash_ask_again(b, d):
     b.press('Enter')
     time.sleep(0.9)
     check('a_step_asked_again_after_another_hand_set_the_device_back_is_written: Enter on `+` writes one step',
-          len(volume_posts(b)) == 1, len(volume_posts(b)))
+          len(volume_hand(b)) == 1, len(volume_hand(b)))
     start_at(b, d, lo + 20)
     b.page('window.__posts.length = 0')
     b.page("document.getElementById('nd-vup').focus()")
@@ -983,21 +982,7 @@ def the_dash_ask_again(b, d):
     check('  the step asked before is still under 3 s old, as the check needs',
           time.time() - asked_at < 3.0, time.time() - asked_at)
     check('  a step asked again after another hand set the device back is written',
-          len(volume_posts(b)) == 1, len(volume_posts(b)))
-    # a device that answers a write and reads nothing new: after the 3 s the step asked is not held
-    b.page("""(() => { const f = window.fetch; window.fetch = (...a) => String(a[0]).endsWith('/volume')
-      ? (window.__posts.push([String(a[0]), String((a[1] || {}).body || ''), performance.now()]),
-         Promise.resolve(new Response('{"ok":true}', { status: 200, headers: { 'Content-Type': 'application/json' } })))
-      : f(...a); return 1; })()""")
-    start_at(b, d, lo + 20)
-    b.page('window.__posts.length = 0')
-    b.page("document.getElementById('nd-vup').focus()")
-    b.press('Enter')
-    time.sleep(3.4)
-    b.press('Enter')
-    time.sleep(0.6)
-    check('  a step asked again 3 s after a write that no reading followed is written',
-          len(volume_posts(b)) == 2, [p[0] for p in volume_posts(b)])
+          len(volume_hand(b)) == 1, len(volume_hand(b)))
     check('  no page error', errors(b) == [], errors(b)[:3])
 
 
@@ -1016,11 +1001,12 @@ def the_dash_cap():
         start_at(b, capped, cap - 4)
         b.page('window.__posts.length = 0')
         synth(b, '#nd-vup', 'pointerdown')
-        time.sleep(1.6)
+        end, levels = time.time() + 1.6, []
+        while time.time() < end:
+            levels.append(volume(capped)['raw'])
         synth(b, '#nd-vup', 'pointerup')
-        posts = [p[0] for p in volume_posts(b)]
-        check('  a held `+` past the cap writes the cap and nothing above it',
-              posts != [] and max(posts) == cap, [cap, posts])
+        check('  a held `+` past the cap brings the device to the cap and never above it',
+              max(levels) == cap and len(volume_hand(b)) > 4, [cap, sorted(set(levels)), len(volume_hand(b))])
         check('  the model settles at the cap', settled(capped, cap), volume(capped)['raw'])
         check('  no page error', errors(b) == [], errors(b)[:3])
     finally:
@@ -1278,10 +1264,10 @@ def dash_fades(b, d, label, corner):
     synth(b, '#nd-vup', 'pointerup', buttons=0)
     time.sleep(0.6)
     check('a_tap_on_a_faded_key_only_wakes_the_dash: nothing is posted and the dash is awake',
-          volume_posts(b) == [] and dash_alpha(b) == 1 and volume(d)['raw'] == lo + 20, [volume_posts(b), dash_alpha(b), volume(d)['raw']])
+          volume_hand(b) == [] and dash_alpha(b) == 1 and volume(d)['raw'] == lo + 20, [volume_hand(b), dash_alpha(b), volume(d)['raw']])
     synth(b, '#nd-vup', 'pointerdown')
     synth(b, '#nd-vup', 'pointerup', buttons=0)
-    check('  the next tap writes', poll(lambda: len(volume_posts(b)) == 1, 5.0) and settled(d, lo + 21), [volume_posts(b), volume(d)['raw']])
+    check('  the next tap writes', poll(lambda: len(volume_hand(b)) == 1, 5.0) and settled(d, lo + 21), [volume_hand(b), volume(d)['raw']])
     poll(lambda: dash_alpha(b) == 0.2, 12.0)
     synth(b, '#nd-tr-1', 'pointerdown')
     synth(b, '#nd-tr-1', 'pointerup', buttons=0)
@@ -1355,7 +1341,7 @@ def the_dash_press_while_faded(b, d):
     click_el(b, '#nd-vup')
     woke = [b.page(FADED), b.page(f'{OPACITY}(".nd-top")'), dash_alpha(b)]
     check('a_press_on_the_dash_while_faded_acts_and_wakes: a mouse arriving wakes it and its press on `+` posts the volume',
-          poll(lambda: len(volume_posts(b)) == 1, 5.0) and settled(d, lo + 21), [volume_posts(b), volume(d)['raw']])
+          poll(lambda: len(volume_hand(b)) == 1, 5.0) and settled(d, lo + 21), [volume_hand(b), volume(d)['raw']])
     check('  and shows the top again', woke == [False, 1, 1], woke)
     check('  no page error', errors(b) == [], errors(b)[:3])
 

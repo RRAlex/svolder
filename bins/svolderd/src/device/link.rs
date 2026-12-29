@@ -365,15 +365,21 @@ impl Actor {
                     self.farewell = Some(reply);
                     return false;
                 }
-                Woke::Command(Some((command, reply))) => {
-                    let response = self.run_command(command).await;
-                    let _ = reply.send(response);
-                    if std::mem::take(&mut self.drop_due) {
-                        self.release_for_adapter().await;
-                        return true;
-                    }
-                    if self.release_after_refusal().await {
-                        return true;
+                Woke::Command(mut next) => {
+                    while let Some((command, reply)) = next {
+                        let response = self.run_command(command).await;
+                        let _ = reply.send(response);
+                        if std::mem::take(&mut self.drop_due) {
+                            self.release_for_adapter().await;
+                            return true;
+                        }
+                        if self.release_after_refusal().await {
+                            return true;
+                        }
+                        next = match self.again.take() {
+                            Some(again) => rx.first(again).await,
+                            None => None,
+                        };
                     }
                 }
                 Woke::Status(Some(m)) => {

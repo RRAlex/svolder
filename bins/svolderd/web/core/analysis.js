@@ -4,8 +4,11 @@
 // stream shared by everyone holding it, open while at least one holds it. A holder gives what it
 // hears (`hello` with the daemon's clock, `capture` with the capture's state, `frame` with a
 // frame's text as it came); a holder that joins late is told the last `hello` and `capture` at
-// once. A stream the browser gave up on is asked for again, after a wait that doubles at each
-// failure and starts over at a good open.
+// once. A stream the browser gave up on, or one that went silent (the daemon says `alive` when it has
+// nothing else to say: no sound, a pause), is asked for again, after a wait that doubles at each
+// failure (not at a silence, which was a wait of its own) and starts over at a good open.
+
+import { watchSilence } from './stream.js';
 
 /** The first wait before asking again, and the longest, in milliseconds. */
 const RETRY_MS = 3000;
@@ -29,6 +32,7 @@ export function createAnalysis({ EventSource, url = 'api/v1/host/frames' }) {
   let retryIn = RETRY_MS;
   let hello = null;
   let capture = null;
+  let silence = null;
 
   /** Tell one holder; one that throws does not stop the rest. */
   function tell(holder, name, data) {
@@ -48,6 +52,7 @@ export function createAnalysis({ EventSource, url = 'api/v1/host/frames' }) {
     retry = 0;
     source?.close();
     source = null;
+    silence?.stop();
     hello = null;
     capture = null;
   }
@@ -56,6 +61,22 @@ export function createAnalysis({ EventSource, url = 'api/v1/host/frames' }) {
     shut();
     const mine = new EventSource(url);
     source = mine;
+    const again = (failed) => {
+      if (source !== mine) return;
+      mine.close();
+      silence.stop();
+      source = null;
+      retry = setTimeout(() => {
+        retry = 0;
+        if (holders.size > 0 && !source) connect();
+      }, retryIn);
+      if (failed) retryIn = Math.min(RETRY_MAX_MS, retryIn * 2);
+    };
+    silence = watchSilence(() => again(false));
+    // an attempt that fails at once is heard as well: the browser goes on with those by itself
+    for (const name of ['open', 'hello', 'capture', 'frame', 'alive', 'error']) {
+      mine.addEventListener(name, () => silence.heard());
+    }
     mine.addEventListener('hello', (event) => {
       const data = parse(event.data);
       if (!data || !Number.isFinite(data.now_ms)) return;
@@ -73,13 +94,7 @@ export function createAnalysis({ EventSource, url = 'api/v1/host/frames' }) {
     mine.addEventListener('frame', (event) => each('frame', event.data));
     mine.addEventListener('open', () => { retryIn = RETRY_MS; });
     mine.addEventListener('error', () => {
-      if (source !== mine || mine.readyState !== EventSource.CLOSED) return;
-      source = null;
-      retry = setTimeout(() => {
-        retry = 0;
-        if (holders.size > 0 && !source) connect();
-      }, retryIn);
-      retryIn = Math.min(RETRY_MAX_MS, retryIn * 2);
+      if (mine.readyState === EventSource.CLOSED) again(true);
     });
   }
 

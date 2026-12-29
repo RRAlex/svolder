@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use super::READINGS_SPAN_SECS;
 use super::{
     AutoEqOp, DeviceConfigOp, HostEqOp, HttpsOp, MqttOp, PresetOp, SceneOp, Server, SpeakersOp,
-    WalkOp,
+    VolumeGestures, WalkOp,
 };
 
 /// The `cmd` of every [`Request`] kind, in the enum's order. The server tells a kind it does not
@@ -21,6 +21,7 @@ pub(crate) const REQUEST_CMDS: &[&str] = &[
     "get",
     "set",
     "set_from",
+    "volume_gestures",
     "raw",
     "history",
     "readings",
@@ -120,6 +121,17 @@ pub enum Request {
         /// number only the newest is written, of others the lowest
         #[serde(default, skip_serializing_if = "Option::is_none")]
         drag: Option<u64>,
+    },
+    /// What a hand did to the volume, each gesture with its number: answered
+    /// [`Response::VolumeTaken`](super::Response::VolumeTaken) as soon as they are taken. A daemon
+    /// without the feature [`FEATURE_VOLUME_GESTURES`](super::FEATURE_VOLUME_GESTURES) answers the
+    /// unknown-request error
+    VolumeGestures {
+        /// device selector
+        device: Option<String>,
+        /// the gestures, and whose they are
+        #[serde(flatten)]
+        sent: VolumeGestures,
     },
     /// Set by raw function ID and type
     Raw {

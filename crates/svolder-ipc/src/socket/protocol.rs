@@ -26,6 +26,7 @@ mod adapter_hint;
 mod autoeq;
 mod codes;
 mod device_config;
+mod gestures;
 mod host_cover;
 mod host_eq;
 mod https;
@@ -53,10 +54,14 @@ pub use codes::{
     CODE_USAGE, FEATURE_ADAPTER_HINT, FEATURE_ADAPTER_SWITCH, FEATURE_AUTOEQ, FEATURE_DEVICE_CRUD,
     FEATURE_GUEST_SWITCH, FEATURE_HOST_COVER, FEATURE_HOST_WAVE, FEATURE_HTTPS, FEATURE_MQTT_SET,
     FEATURE_PRESET_WRITE, FEATURE_SCENES, FEATURE_SERVER_SWITCH, FEATURE_SET_FROM,
-    FEATURE_SPEAKERS, FEATURE_UNKNOWN_REQUEST_CODE, FEATURE_WALK, FEATURES, NO_DEVICES_CONFIGURED,
-    NOT_CONNECTED, NOT_FOUND_YET, WEB_OFF, no_bluetooth, not_found_yet,
+    FEATURE_SPEAKERS, FEATURE_UNKNOWN_REQUEST_CODE, FEATURE_VOLUME_GESTURES, FEATURE_WALK,
+    FEATURES, NO_DEVICES_CONFIGURED, NOT_CONNECTED, NOT_FOUND_YET, WEB_OFF, no_bluetooth,
+    not_found_yet,
 };
 pub use device_config::{ConfiguredDevice, DeviceConfigOp, PassphraseKind, ProfileChoice};
+pub use gestures::{
+    VolumeGesture, VolumeGestures, VolumeGoal, VolumeHand, VolumeMissed, VolumeMove, VolumeTaken,
+};
 pub use host_cover::{COVER_CHUNK_BYTES, CoverReader, cover_chunk};
 pub use host_eq::{HostEqOp, TubeChange};
 pub use https::HttpsOp;
@@ -400,6 +405,9 @@ pub enum Response {
     /// `early`, asks for waits for the device to say where the volume stands, and is written once
     /// it has; or the write of a `set` request with `early` waits behind such a lowering
     Waiting,
+    /// How far the gestures of a `volume_gestures` request are taken, and where the volume goes with
+    /// them: before the device has done anything
+    VolumeTaken(VolumeTaken),
     /// List of devices
     Devices {
         /// list of devices
@@ -638,6 +646,14 @@ pub enum Event {
         key: String,
         /// where it climbs to; absent once it has ended
         target: Option<i64>,
+    },
+    /// The volume is going somewhere else, a gesture was taken, or one was not carried out. Sent to a
+    /// subscriber of a daemon that lists [`FEATURE_VOLUME_GESTURES`].
+    VolumeGoal {
+        /// device name
+        device: String,
+        /// where it is going
+        goal: VolumeGoal,
     },
     /// The player or the route changed. Sent on a subscription that asked for the host
     /// (`host: true`), whatever device it names: it belongs to the daemon, not to a device.

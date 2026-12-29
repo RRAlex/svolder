@@ -174,10 +174,10 @@ def a_guest_taps_get_the_cores_words(cell):
         vb.click_el(b, '#vg-vup')
         time.sleep(0.8)
         toasts = b.page("[...document.querySelectorAll('#toasts .toast')].map((t) => t.textContent)")
-        check('  a tap on `+` writes nothing and the core says why', vb.posts(b, '/volume') == [] and len(toasts) >= 1, [vb.posts(b), toasts])
+        check('  a tap on `+` writes nothing and the core says why', vb.volume_hand(b) == [] and len(toasts) >= 1, [vb.posts(b), toasts])
         b.press('ArrowUp')
         time.sleep(0.6)
-        check('  nor does ↑', vb.posts(b, '/volume') == [], vb.posts(b))
+        check('  nor does ↑', vb.volume_hand(b) == [], vb.posts(b))
         b.press('a')
         time.sleep(0.3)
         check('  `A` still cycles the audio panel (it changes the view, not the device)',

@@ -753,9 +753,10 @@ async fn a_press_on_levels_that_wait_does_not_undo_the_knob_turned_after_it() {
     }
 }
 
-/// The slider's raise waits with presses on it: it goes out as asked, whatever the knob did.
+/// The slider's raise waits with presses on it, and the knob is turned down: the raise is over, and the
+/// presses go from the knob.
 #[tokio::test(start_paused = true)]
-async fn presses_on_a_raise_that_waits_go_from_the_slider() {
+async fn presses_on_a_raise_that_waits_go_from_a_knob_turned_down() {
     let mut rig = Rig::at(40).await;
     rig.transport.lose_answers(true);
     rig.typed("40");
@@ -766,7 +767,7 @@ async fn presses_on_a_raise_that_waits_go_from_the_slider() {
     rig.run(250).await;
     rig.turn(20);
     rig.run(5000).await;
-    assert_eq!(rig.volume(), 61, "{:?}", rig.steps());
+    assert_eq!(rig.volume(), 21, "{:?}", rig.steps());
 }
 
 /// A lowering whose echo is lost is not undone by the press after it, which goes out all the same.

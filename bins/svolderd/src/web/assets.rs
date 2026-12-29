@@ -238,6 +238,16 @@ const FILES: &[Entry] = &[
         web_bytes!("core/volume-actions.js"),
     ),
     (
+        "core/volume-hand.js",
+        "text/javascript; charset=utf-8",
+        web_bytes!("core/volume-hand.js"),
+    ),
+    (
+        "core/volume-gestures.js",
+        "text/javascript; charset=utf-8",
+        web_bytes!("core/volume-gestures.js"),
+    ),
+    (
         "core/walk-actions.js",
         "text/javascript; charset=utf-8",
         web_bytes!("core/walk-actions.js"),

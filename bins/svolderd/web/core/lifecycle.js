@@ -9,12 +9,17 @@
 // reduced motion too and the theme reads `loop.reduced`. A theme that draws less often gives
 // `pace()`, the least milliseconds between two draws: 0 or null is every frame, 100 or more is
 // waited on a timer (then one frame), `dt` held to twice the pace (never under a tenth of a second).
+// A `draw` that throws costs its own frame: the browser is told of the first of a row, and the loop
+// goes on, until MAX_FAILS in a row say that the theme does not come back from it.
 
 /** The longest step a frame is told of, in seconds. */
 const MAX_DT = 0.1;
 
 /** The shortest pace that is waited on a timer rather than drawn at every frame, in ms. */
 const MIN_PACE = 100;
+
+/** The frames in a row that may fail before the loop ends: ten seconds of them on most screens. */
+const MAX_FAILS = 600;
 
 /**
  * The loop of `canvas`. `watchVisible` is visible.js's, `matchMedia` the window's. Returns
@@ -34,6 +39,7 @@ export function canvasLoop({
   let timer = 0;
   let last = null;
   let size = null;
+  let fails = 0;
 
   /** Tell `resize` the canvas's size when it changed. */
   function fit() {
@@ -58,8 +64,15 @@ export function canvasLoop({
     const longest = Math.max(MAX_DT, (2 * wait) / 1000);
     const dt = last === null ? 0 : Math.min(longest, Math.max(0, now - last));
     last = now;
-    fit();
-    draw(dt, now);
+    try {
+      fit();
+      draw(dt, now);
+      fails = 0;
+    } catch (error) {
+      fails++;
+      if (fails >= MAX_FAILS) throw error;
+      if (fails === 1) globalThis.reportError?.(error);
+    }
     if (wait >= MIN_PACE) {
       timer = globalThis.setTimeout(() => {
         timer = 0;

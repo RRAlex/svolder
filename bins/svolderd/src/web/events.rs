@@ -55,8 +55,8 @@ pub(super) const COMPONENTS_AFTER: Duration = Duration::from_millis(50);
 /// The least time between two sends of the facts part: it holds every reading, so a meter's
 /// ten changes a second would otherwise redraw a table the page can age by itself.
 pub(super) const FACTS_AFTER: Duration = Duration::from_secs(1);
-/// How often a comment keeps an idle stream open.
-pub(super) const KEEP_ALIVE: Duration = Duration::from_secs(15);
+/// How long an idle stream says nothing before it says it is alive.
+const KEEP_ALIVE: Duration = Duration::from_secs(5);
 /// The strip the snapshot carries, in seconds.
 pub(super) const SNAPSHOT_STRIP: u64 = 300;
 
@@ -184,10 +184,20 @@ async fn events(State(web): State<Web>, headers: HeaderMap, RawQuery(query): Raw
     });
     let (tx, rx) = mpsc::channel(64);
     tokio::spawn(run(cx, shown, followed, route, signed_out, tx));
+    Ok(page_stream(rx, KEEP_ALIVE))
+}
+
+/// The answer that sends a page the events of `rx`, and an `alive` event once nothing was written
+/// for `every`. An event and not a comment, which a page never hears of: a connection that is gone
+/// without a word is told from one with nothing to say by it (`core/stream.js`). A proxy is told not
+/// to hold the events back, as nginx does unless the answer says so.
+pub(super) fn page_stream(rx: mpsc::Receiver<Event>, every: Duration) -> Response {
     let stream = ReceiverStream::new(rx).map(Ok::<_, Infallible>);
-    Ok(Sse::new(stream)
-        .keep_alive(KeepAlive::new().interval(KEEP_ALIVE).text(""))
-        .into_response())
+    let alive = KeepAlive::new()
+        .interval(every)
+        .event(Event::default().event("alive").data("{}"));
+    let unbuffered = [("x-accel-buffering", "no")];
+    (unbuffered, Sse::new(stream).keep_alive(alive)).into_response()
 }
 
 /// The device `name` names for `viewer` and its live state; a 404 saying so when there is none.

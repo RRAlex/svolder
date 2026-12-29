@@ -45,6 +45,12 @@ fn drag(handle: &DeviceHandle, from: i64, raw: i64) -> tokio::sync::oneshot::Rec
         .set_from(Origin::Socket, volume, raw, from, None)
 }
 
+/// Whether a glide was told that another hand came after it.
+fn outdated(glided: &Glided) -> bool {
+    let why = "not done: the volume was changed meanwhile";
+    matches!(glided, Glided::Landed(Response::Error { message, .. }) if message == why)
+}
+
 /// The level a landed glide was answered with.
 fn landed(glided: &Glided) -> Option<i64> {
     match glided {
@@ -96,7 +102,7 @@ async fn a_lower_level_asked_for_is_not_written_over_a_knob_turned_below_it() {
 }
 
 /// The same behind a lowering of its own still on its way, whose answer comes with the knob's
-/// report, so svolder has read the knob's level as it writes.
+/// report, so svolder has read the knob's level as it writes. A raise is told that the knob came after it.
 #[tokio::test(start_paused = true)]
 async fn a_level_that_waits_behind_the_one_before_it_is_not_written_over_the_knob() {
     for origin in ASKING {
@@ -120,7 +126,11 @@ async fn a_level_that_waits_behind_the_one_before_it_is_not_written_over_the_kno
             let top = highest(&transport, Duration::from_secs(3)).await;
             assert_eq!(top, 10, "{case}");
             let glided = asked.await.expect("an answer");
-            assert_eq!(landed(&glided), Some(10), "{case}: {glided:?}");
+            let answered = match to > before {
+                true => outdated(&glided),
+                false => landed(&glided) == Some(10),
+            };
+            assert!(answered, "{case}: {glided:?}");
         }
     }
 }
@@ -217,7 +227,11 @@ async fn a_raise_on_a_muted_device_is_not_written_over_a_knob_turned_below_it() 
                 let ends = if turned { i64::from(knob) } else { 95 };
                 assert_eq!(top, ends, "{case}");
                 let glided = asked.await.expect("an answer");
-                assert_eq!(landed(&glided), Some(ends), "{case}: {glided:?}");
+                let answered = match turned {
+                    true => outdated(&glided),
+                    false => landed(&glided) == Some(95),
+                };
+                assert!(answered, "{case}: {glided:?}");
             }
         }
     }

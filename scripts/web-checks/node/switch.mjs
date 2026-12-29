@@ -398,6 +398,9 @@ await ok('again_mounts_the_theme_on_show_anew_and_gives_the_menu_button_the_focu
   assert.deepEqual(r.log.mounted, ['paper', 'paper']);
   assert.deepEqual(r.log.unmounted, ['paper']);
   assert.deepEqual(button.focused, [2], 'once, after the new mount');
+  await r.switcher.again({ focus: false });
+  assert.deepEqual(r.log.mounted, ['paper', 'paper', 'paper']);
+  assert.deepEqual(button.focused, [2], 'a mount nobody asked for leaves the focus alone');
 });
 
 await ok('a_second_again_or_a_pick_while_one_goes_is_dropped_and_a_pick_after_it_works', async () => {
@@ -426,3 +429,5 @@ await ok('a_remount_that_throws_falls_back_to_ember_and_keeps_it_with_the_focus_
 });
 
 console.log(`${n} switch checks passed`);
+// the pages' streams are still open, each with its watch
+process.exit(0);

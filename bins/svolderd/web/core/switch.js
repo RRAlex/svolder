@@ -258,14 +258,14 @@ export function createSwitcher({ core, window, root, timeoutMs = LOAD_MS }) {
     },
 
     /** The theme on show unmounts and mounts again with its files in place (a setting that only a
-     * fresh mount can take, such as the renderer a canvas is made for). Nothing before the first
-     * mount or while a switch is going. */
-    async again() {
+     * fresh mount can take, such as the renderer a canvas is made for). `focus: false` when nobody
+     * asked for it. Nothing before the first mount or while a switch is going. */
+    async again({ focus = true } = {}) {
       if (!current || busy) return;
       busy = true;
       try {
         // the focus goes to the menu button, as after a pick (the new mount has placed it anew)
-        if (await swap(current, current.id)) document.getElementById('fx-button')?.focus();
+        if (await swap(current, current.id) && focus) document.getElementById('fx-button')?.focus();
       } finally {
         busy = false;
       }

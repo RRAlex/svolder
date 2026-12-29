@@ -887,6 +887,28 @@ class Firefox:
         remove_tree(self.profile)
 
 
+def volume_gestures(posts):
+    """What the hand did to a device's volume, from the `posts` a check recorded (`[url, body, ...]`): each
+    gesture once and in its order, as `(does, *rest)` of the first post that carried it. A post carries again
+    what the page has no answer for, and numbers say which those are."""
+    seen, out = set(), []
+    for url, body, *rest in posts or []:
+        if not (url.endswith('/volume/gestures') and body):
+            continue
+        said = json.loads(body)
+        for does in said['gestures']:
+            number = (said['from'], does.pop('n'))
+            if number not in seen:
+                seen.add(number)
+                out.append((does, *rest))
+    return out
+
+
+def pressed(by):
+    """The gesture of a press of `by` steps."""
+    return {'do': 'press', 'by': by}
+
+
 def center(b, selector):
     """The viewport centre of an element, from the page."""
     r = b.ev(f"(() => {{ const r = document.querySelector({json.dumps(selector)})"

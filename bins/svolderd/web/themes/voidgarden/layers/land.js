@@ -1295,13 +1295,14 @@ export const landLayer = (ctx) => {
       // the height mist summed at the vertex (its noise is tens of units across, a cell a few tenths)
       const toCam = placed.sub(S.cameraPosition);
       const vMist = varying(sh.mistI(toCam, S.length(toCam)), 'vMist');
+      const vE = varying(toCam, 'vE');
       const colourOf = (direct) => {
         const lit = hooks.colour(Fn(() => terrainColour({
           ctx, sh, nodes, cache, direct, frag, hero, groove, vW, vLo, vRel, uInner, vMist, wallC,
         }))());
         // 0.46.0 5.1 hook: the cover's reflection in the ground and the tube's walls (a branch skipped at 0)
         const look = normalize(vW.sub(S.cameraPosition));
-        const flat = normalize(S.cross(S.dFdx(vW), S.dFdy(vW)));
+        const flat = normalize(S.cross(S.dFdx(vE), S.dFdy(vE)));
         return Fn(() => S.vec4(reflectRgb(ctx, lit.rgb, vW, flat, look), lit.a))();
       };
       into.colorNode = colourOf(false); // 0.44.0 1.4 hook

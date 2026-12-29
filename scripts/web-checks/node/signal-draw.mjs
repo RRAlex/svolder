@@ -36,7 +36,7 @@ const ok = (name, fn) => { fn(); n++; console.log('ok', name); };
 const fixture = JSON.parse(readFileSync(new URL('./fixtures/ember-parts.json', import.meta.url), 'utf8'));
 const clone = (value) => JSON.parse(JSON.stringify(value));
 const pageOf = (name) => clone(fixture.cases.find((c) => c.name === name).page);
-const view = { asked: null, now: 0, phone: () => false };
+const view = { step: () => null, now: 0, phone: () => false };
 
 /** The start tags of `html` named `tag`, each as its attributes (and `text`: what follows up to the
  * next tag). */
@@ -84,13 +84,11 @@ ok('the_volume_reads_the_devices_db_with_its_unit', () => {
     ['volume-down', 'volume-up'], 'no mute key, no Mute');
 });
 
-ok('the_volume_shows_the_step_asked_for_until_it_is_read_back', () => {
+ok('the_volume_stands_at_the_step_the_core_draws', () => {
   const { device } = pageOf('dac');
-  const asked = { raw: 64, at: 0, answered: false };
-  const html = volumeBox(device, { asked, now: 100 });
-  assert.match(html, new RegExp(`<small>dB</small>`));
-  assert.ok(html.includes('aria-valuenow="64"'), html);
-  assert.ok(volumeBox(device, { asked, now: 5000 }).includes('aria-valuenow="63"'), 'it gives way');
+  const html = volumeBox(device, { ...view, step: () => 64 });
+  assert.ok(html.includes('aria-valuenow="64"') && html.includes(`aria-valuetext="${device.volume.texts[64]}"`), html);
+  assert.ok(volumeBox(device, view).includes('aria-valuenow="63"'), 'and at the reading while nothing is known of it');
 });
 
 ok('the_cap_is_marked_on_the_track', () => {

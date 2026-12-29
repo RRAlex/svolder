@@ -987,7 +987,8 @@ future front end other than `svolder` itself, not only for the CLI. A client sen
 `{"id": <u64>, "request": {"cmd": ...}}`; the daemon answers with a `Reply` tagged `"msg"`, either
 `"response"` (the same `id`, and a `"result"`-tagged response) or `"event"` (pushed on a stream a
 `subscribe` request opened, tagged `"event"`). Requests: `devices`, `state`, `get`, `set`,
-`set_from`, `raw`, `eq_show`, `eq_set` (`band` is 1-based, as the user typed it), `eq_mode`,
+`set_from`, `volume_gestures`, `raw`, `eq_show`, `eq_set` (`band` is 1-based, as the user typed it),
+`eq_mode`,
 `passphrase`, `identify`, `history`, `readings`, `recalled`, `web_pair`, `web_link`,
 `web_link_open`, `https` (ops `on`, `off`, `renew`, `authority`, from the socket alone), `scan` (`window_ms` is held to 30 seconds by the daemon, which answers for the
 window it listened for without saying so), `subscribe`, `reload`, `version`, `stop`, `host`,
@@ -1021,6 +1022,15 @@ of the same control takes its place, a mute that of an unmute and of a gain, and
 all of them (`a newer write to NAME took this one's place`); with the link it is dropped. A daemon
 that takes `set_from` lists it among the `features` of `version`; an older one takes `early` for
 nothing and answers at the write.
+
+`volume_gestures` (`{"cmd":"volume_gestures","device":null,"from":"p1","gestures":[{"n":1,"do":"press","by":-1}]}`)
+says what a hand did to the volume and leaves the counting to the daemon: the same body as the web's
+[`volume/gestures`](web-ui.md), with the device, and `from` held to the same. The answer comes at once,
+`{"result":"volume_taken","taken":1,"goal":{"raw":44,"n":7,"run":"kJ3…","hands":[{"from":"p1","taken":1}]}}`,
+and every `subscribe` stream carries
+`{"event":"volume_goal","device":"dac","goal":{…}}` each time the goal changes. A front end sends each
+gesture again until it hears that it was taken. A daemon that takes them lists `volume_gestures` among
+the `features` of `version`.
 
 See `crates/svolder-ipc/src/socket/protocol.rs` for every field's shape. A line the daemon cannot
 parse as a request is answered with `{"result":"error","code":1,"message":"bad request: ..."}` —

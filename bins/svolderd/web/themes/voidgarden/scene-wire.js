@@ -133,8 +133,26 @@ const AFFORD_ALL = Object.freeze({ drift: 1, vjfx: true, wfx: true });
 /** The quiet line of a canvas that has no GPU scene. */
 export const NO_GPU_WORDS = 'This theme needs WebGPU or WebGL2';
 
-/** The quiet line of a scene whose GPU device or context was lost. */
+/** The quiet line of a scene whose GPU device or context was lost, once it no longer comes back by itself. */
 export const RESET_WORDS = 'The browser reset its graphics. Reload the page to get the scene back.';
+
+/** The same while it does. */
+export const RETURN_WORDS = 'The browser reset its graphics. The scene comes back by itself.';
+
+/** The waits before a scene that lost its GPU is mounted anew, ms (after two losses in a row Chromium
+ * gives an address no graphics for over a minute), and how often a page that is hidden or covered then is looked at again. */
+export const RETURN_MS = Object.freeze([3000, 30000, 120000]);
+const RETURN_LOOK_MS = 1000;
+
+/** How long a scene draws before a loss counts as a first one again, seconds: a scene that brings the
+ * graphics down itself comes back three times and no more. */
+const HEALED_S = 3600;
+
+/** The returns made since a scene last drew that long: they outlast a remount. */
+const returns = { made: 0 };
+
+/** The tab's word that its graphics were lost, so that a reload finding none says why. */
+const LOST_KEY = 'svolder-vg-lost';
 
 /** The 64 log bins of the spectrum from the two sides' 240 smoothed bands (the larger side, the
  * bin's mean over the bands it spans). */
@@ -274,6 +292,7 @@ export function createFeed({
      * read.
      */
     step(dt, pageMs, {
+      far = false, // whether the flight's depth is to start over in the next change's black
       page, changed = false, side = 'device', nowMs = null, level = 1, afford = AFFORD_ALL, wallMs = 0, gapS = 0, holdBuild = false, slowStart = null, // 0.44.0 1.4 hook
     }) {
       const running = capture?.state === 'running';
@@ -328,6 +347,7 @@ export function createFeed({
         vjIn.gapS = gapS; // 0.43.0 1.6 hook
         vjIn.slowStart = slowStart; // 0.46.0 5.2 hook
         vjIn.holdBuild = holdBuild; // 0.44.0 1.4 hook
+        vjIn.far = far;
         vj.step(dt, vjIn);
       }
       history.push(features.values, dt);
@@ -628,6 +648,37 @@ export function wireScene(vg, {
     run.still = still;
   }
 
+  /** Whether this tab lost its graphics before. */
+  function lostBefore() {
+    try {
+      return win.sessionStorage.getItem(LOST_KEY) !== null;
+    } catch {
+      return returns.made > 0;
+    }
+  }
+
+  /** The still of a scene whose graphics were reset. The theme is mounted anew after the next wait, once
+   * the page is on show with no menu or popup over it (a remount shuts them); after the last one it is the person's to reload. */
+  function reset() {
+    try {
+      win.sessionStorage.setItem(LOST_KEY, '1');
+    } catch {
+      // a browser that keeps nothing: `returns` knows it for the page's life
+    }
+    if (feed.director.state.time >= HEALED_S) returns.made = 0;
+    const wait = core.remount ? RETURN_MS[returns.made] : undefined;
+    fallback(wait === undefined ? RESET_WORDS : RETURN_WORDS);
+    if (wait === undefined) return;
+    returns.made++;
+    const back = () => {
+      if (signal.aborted) return;
+      if (!doc.hidden && !core.frame.covered()) core.remount({ focus: false });
+      // the mount ends this page's `signal`; an ask that came to nothing (a switch of themes is going) is made again
+      win.setTimeout(back, RETURN_LOOK_MS);
+    };
+    win.setTimeout(back, wait);
+  }
+
   /** The browser took the GPU away (`gpu.lost`): nothing draws on it again, so the scene and the
    * renderer are let go, and the still says why. */
   function lost(gpu) {
@@ -642,7 +693,7 @@ export function wireScene(vg, {
       globalThis.console?.info?.('Void Garden: the lost scene did not free all', error);
     }
     disposeAfterFrames(gpu, win);
-    fallback(RESET_WORDS);
+    reset();
   }
 
   /** Whether the browser offers a GPU canvas at all (checked before the vendored files load). */
@@ -692,14 +743,16 @@ export function wireScene(vg, {
       gpu.onLost = () => lost(gpu);
       if (gpu.lost) lost(gpu);
     } catch (error) {
-      // a throw over a lost device, here or in the probe, is the browser's reset, not a missing GPU
-      const reset = gpu?.lost === true || probeLost;
+      // a throw over a lost device, here or in the probe, or graphics refused after a loss, is the
+      // browser's reset, not a missing GPU
+      const wasReset = gpu?.lost === true || probeLost || lostBefore();
       gpu?.dispose?.();
       run.gpu = null;
       run.layers = null;
       if (!signal.aborted) {
         globalThis.console?.info?.('Void Garden: no GPU scene', error);
-        fallback(reset ? RESET_WORDS : NO_GPU_WORDS);
+        if (wasReset) reset();
+        else fallback();
       }
     }
   }
@@ -788,6 +841,7 @@ export function wireScene(vg, {
     const { offsetMs } = feed.model;
     const nowMs = Number.isFinite(offsetMs) ? ms + offsetMs : null;
     const state = feed.step(dt, ms, {
+      far: rig.far(),
       page: model,
       changed: computerOf(model).changes,
       side: core.computer?.side?.() ?? 'device',
@@ -800,6 +854,15 @@ export function wireScene(vg, {
       holdBuild: run.hold.active, // 0.44.0 1.4 hook (the change waits for its world: the journey and its cover wait too)
     });
     const live = pointer.step(dt);
+    // a new seed reaches the rig before its step, the layers after it (whichever came up first). A flight that has come
+    // far starts its depth over in the black that hides the change, so the new world's first pose is where it goes on from
+    if (state.seed !== run.rigSeed) {
+      run.rigSeed = state.seed;
+      rig.reseed(state.seed);
+      const { warp } = state.vj;
+      const black = state.director.fade === 0 || (warp.kind === 'dip' && warp.switched);
+      if (black && rig.far()) rig.home();
+    }
     rig.step(dt, {
       motion: run.motion,
       mouse: live.mouse,
@@ -848,12 +911,6 @@ export function wireScene(vg, {
     }
     if (state.running && state.silent) run.quietSince ??= seconds;
     else run.quietSince = null;
-    // a seed (the first track's, or a new track's at black) reaches the rig and the layers,
-    // whichever came up first
-    if (state.seed !== run.rigSeed) {
-      run.rigSeed = state.seed;
-      rig.reseed(state.seed);
-    }
     if (run.layers && needsBuild(run.layers, state.seed, state.director.worldKind)) {
       // a world made ahead and still compiling is waited for, up to a bar: the build would block on its link
       if (!run.hold.wait(run.layers.waiting?.(state.seed, state.director.worldKind) === true, seconds)) { // 0.44.0 1.4 hook

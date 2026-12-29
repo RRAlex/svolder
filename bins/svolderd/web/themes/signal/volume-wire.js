@@ -4,12 +4,12 @@
 // `−`, `+` and `Mute` buttons. Every write goes through `core.actions` (the cap, the pacing, the
 // refusals and the glide stay where they are) and is logged by `act`.
 //
-// The knob shows the step asked for at once (`view.asked`) and the device's own once it reports it
-// or `ASK_MS` pass. A drag takes a hold of the open area (`keep`, shared with the tone's), so what
-// the device reports meanwhile is drawn when the hand lets go, from the newest reading, never from the one at the touch.
+// The knob stands at the step the core draws (`core.volume.step`), which has every gesture in it at
+// once. A drag takes a hold of the open area (`keep`, shared with the tone's), so what the device
+// reports meanwhile is drawn when the hand lets go, from the newest reading, never from the one at the touch.
 
-import { askExpiry, createVolumeAsker, noteReading } from '../../core/volume-ask.js';
-import { rawAt, showVolume } from './draw/volume.js';
+import { climbing } from '../../core/volume-gestures.js';
+import { fractionOf, rawAt, showVolume } from './draw/volume.js';
 import { dragAlong, sliderKeys } from '../../core/gestures.js';
 import { keyClicks } from '../../core/repeat.js';
 
@@ -24,92 +24,84 @@ export function wireVolume({
   const volume = () => store.part('volume');
   const section = () => box.querySelector('#sg-volume');
   const inert = () => Boolean(store.device()?.inert);
-  const climbing = (v) => v.target !== null && v.target !== undefined && v.raw !== null
-    && v.target > v.raw;
-
-  /** The knob and its words from the model and what is asked, in place. */
-  function show() {
-    const v = volume();
-    const at = section();
-    if (v && at) showVolume(at, v, view);
-  }
-
-  /** The step asked for stops standing in for the reading after `ASK_MS`: the area is drawn again
-   * then, from the reading. */
-  const expiry = askExpiry({ view, now: Date.now, redraw: () => live.draw('open'), signal });
-
-  /** Ask, nudge and base: the core's asker (core/volume-ask.js). A viewer who may not write is
-   * told so by the core and the knob does not move. */
-  const asker = createVolumeAsker({
-    view,
-    signal,
-    volume,
-    inert,
-    refuse: (step, device) => core.actions.setVolume(step, { device }),
-    write: (step, device, from) => act.act('volume', step,
-      (actions) => actions.setVolume(step, { device, from })),
-    hold: (step, device) => core.actions.holdVolume(step, { device }),
-    show,
-    expiry,
-    now: Date.now,
-    shown: () => store.shown(),
-  });
-  const { ask, grip, nudge } = asker;
-
-  live.onReading('volume', () => {
-    if (noteReading(view, volume()?.raw, volume()?.target)) show();
-  });
 
   // A drag along the track, from the knob or from a press elsewhere on it.
   let gripped = false;
-  // The device the drag began on: every write of the drag goes to it.
+
+  /** The knob and its words at the step drawn, in place. Under a finger that rests the knob stays:
+   * where another hand has moved the volume, it goes there with the finger's next move or its release. */
+  function show() {
+    const v = volume();
+    const at = section();
+    if (!v || !at || (gripped && !core.volume.own(core.volume.step()))) return;
+    showVolume(at, v, view);
+  }
+
+  signal.addEventListener('abort', core.volume.on((url) => {
+    if (url === store.shown()) show();
+  }), { once: true });
+
+  /** What the hand did, logged with the step it leaves drawn. A viewer who may not write is told so by
+   * the core, and the knob does not move. */
+  const did = (call) => {
+    if (volume()) act.act('volume', () => core.volume.step(), call).catch(() => {});
+  };
+  const press = (by, held) => did((actions) => actions.pressVolume(by, { held }));
+
+  // The device the drag began on: every gesture of the drag goes to it. Where the pointer is, and how far
+  // from it the knob stands.
   let device = null;
+  let at = null;
+  let offset = 0;
   dragAlong(box, {
     signal,
     pick: (event) => event.target.closest?.('#sg-vtrack'),
-    onStart(at) {
+    onStart(where) {
       const v = volume();
       gripped = false;
       if (!v || v.raw === null || v.raw === undefined) return;
       if (inert()) {
-        ask(rawAt(v, at));
+        core.actions.refuse();
         return;
       }
       gripped = true;
       device = store.shown();
-      if (climbing(v)) core.actions.stopClimb();
+      const onKnob = rawAt(v, where) === core.volume.step();
+      if (climbing(v, core.volume.step())) core.actions.stopClimb({ device });
       keep.take();
-      grip(rawAt(v, at), device);
+      // A press on the knob takes it from where it stands once a climb has ended.
+      offset = onKnob ? fractionOf(v, core.volume.step()) - where : 0;
+      at = rawAt(v, where + offset);
+      if (at !== core.volume.step()) did((actions) => actions.setVolume(at, { device }));
+      core.actions.holdVolume(at, { device });
     },
-    onMove(at) {
+    onMove(where) {
       const v = volume();
-      if (gripped && v) grip(rawAt(v, at), device, true);
+      const to = gripped && v ? rawAt(v, where + offset) : at;
+      if (to === at) return;
+      at = to;
+      did((actions) => actions.pullVolume(to, { device }));
     },
     onEnd() {
       if (!gripped) return;
       gripped = false;
       keep.drop();
+      show();
       box.querySelector('#sg-vtrack')?.focus({ preventScroll: true });
     },
   });
 
-  // Another device is shown: what was asked of the old one is not asked of this one, and a drag
-  // still going ends, so it never writes to the one now shown (the shared hold is reset by the
-  // tone's own switch handler, so it is not given back here).
+  // Another device is shown: a drag still going ends, so it never writes to the one now shown (the
+  // shared hold is reset by the tone's own switch handler, so it is not given back here).
   live.onSwitch(() => {
-    view.asked = null;
-    expiry.clear();
     gripped = false;
   });
 
   sliderKeys(box, {
     signal,
     match: '#sg-vtrack',
-    step: (delta, _track, held) => nudge(delta, undefined, held),
-    home() {
-      const v = volume();
-      if (v) ask(v.lo);
-    },
+    step: (delta, _track, held) => press(delta, held),
+    home: () => did((actions) => actions.setVolume(volume().lo)),
   });
 
   // A held `−` or `+` is the core's hold: one step at the press, then, after a pause, steps at a
@@ -136,7 +128,7 @@ export function wireVolume({
     hold = core.repeat(event, {
       root: box,
       el: button,
-      step: (el, held) => nudge(el.dataset.act === 'volume-up' ? 1 : -1, undefined, held),
+      step: (el, held) => press(el.dataset.act === 'volume-up' ? 1 : -1, held),
       live: () => !inert() && !quiet(),
       leave: true,
       cap: Infinity,
@@ -162,7 +154,7 @@ export function wireVolume({
     const v = volume();
     // A press of the pointer stepped already (above); a click with no pointer is a key: one step.
     if (word.matches(STEPS)) {
-      if (event.detail === 0) nudge(word.dataset.act === 'volume-up' ? 1 : -1, undefined, clicks.held(event));
+      if (event.detail === 0) press(word.dataset.act === 'volume-up' ? 1 : -1, clicks.held(event));
     } else if (word.dataset.act === 'mute' && v) {
       const value = !v.muted;
       act.act('mute', value, (actions) => actions.setControl(word.dataset.key, { value }))

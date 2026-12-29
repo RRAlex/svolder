@@ -46,8 +46,26 @@ animation frames are stopped at once when the card is not on show (not after the
 running only while the capture's state is `running`: with no capture possible, or while it starts,
 nothing animates. The page follows `capture` events on an open stream, so a capture that comes back
 (`pw-record` started, the sink returned) is drawn without a reload; a stream the browser gave up
-on is asked for again while the card is on show, after 3 s, then 6, 12 and up to 30 s, starting over
-at a good open.
+on, or one gone silent (below), is asked for again while the card is on show, after 3 s; the wait
+doubles at each failure, up to 30 s, and starts over at a good open.
+
+## A stream that goes silent
+
+A connection can go without a word: a phone changes its network, a router forgets it, the computer
+with the daemon is switched off at the plug. The browser then believes the stream open for minutes,
+and old readings stand as if they were live. So the daemon always has something to say: `alive`,
+after 3 s on the frames stream and 5 s on the device stream when nothing else was sent. It is an
+event because a page never hears of a comment. No sound, a pause and a device out of range are
+therefore not a silence, and a hidden tab has no stream to listen to.
+
+`watchSilence` (`core/stream.js`, for both streams) looks every 5 s, and three looks in a row with
+nothing heard end the stream as an error does: the device stream dims the page, says so and tries again
+2 s later, the frames stream after the wait above, which a silence does not double. Looks are counted,
+not time, so that a page busy for half a minute, or a computer that slept, comes back to one late look
+and not to three. An attempt that gets no answer is watched as well, which makes one attempt every 17 or
+18 s on a network that swallows everything, or in a browser whose few connections for one address are
+all taken; the questions the device stream asks beside it give up after 5 s, or they would take up those.
+Both streams forbid a proxy to hold them back (`X-Accel-Buffering: no`): held back, `alive` is a silence.
 
 ## The looks
 
@@ -126,16 +144,28 @@ to transparent, so a stalled stream falls and never freezes.
 
 ## Time
 
-The clock offset is taken from each stream's `hello` (the daemon's clock against the page's
-`performance.timeOrigin + performance.now()`), and not corrected by frames: a frame's `t` against
-that offset is its delay. Correcting by `t` would hide the steady delay that the page is to show and
-plan around, and the offset is taken again on every stream, so it cannot drift for long. The
-median of the last 2 s is the Device fold-out's "Visualizer delay N ms" row (Ember's `facts.js`
-`setVizDelay`, written only while the card runs). A look that moves continuously tolerates a frame
-up to about 120 ms behind the sound, and a frame is dropped only when a newer one has arrived. A
-beat is scheduled ahead from the tempo and phase, so its pulse lands on time even with a steady
-delay; with no tempo, a beat flag more than 120 ms late is not pulsed, since a late pulse is worse
-than none. The card itself does not pulse on beats (the effects layer does).
+Every theme keeps the daemon's clock beside the page's in `VizModel`. The `hello` and each frame's
+`t` are readings of it, and none is read before it was made: a reading is the true offset less its
+own way to the page, so the largest is the nearest to it. The offset is the best reading of the last
+20 s (`CLOCK_WINDOW_MS`). A better one counts at once, and a worse one only when nothing better is
+left in the window. `hello` alone is not enough: it comes while the page starts and is busiest, and
+was read 100 to 200 ms late, which put every beat of the visit late by as much. Nor is the best
+reading kept for ever: two clocks drift apart (100 parts in a million are 2 ms in 20 s), and the
+daemon's may be set. The page's clock stands still while the computer sleeps, so the first frame
+after it is hours ahead and is taken at once, as is a clock set forward. A frame more than 100 ms older
+than the one before it (`SET_BACK_MS`) says the clock was set back, since a stream keeps its order: the
+model and each `BeatClock` then start afresh from it. The beats are kept on the daemon's clock, so
+none is pulsed twice when the offset moves, and one that the offset moves over is pulsed at once
+instead of being left out as too late.
+
+What a frame waits beyond the quickest one is its delay (the least way there is, a few ms at home,
+cannot be told from the clocks' difference). The median of the last 2 s is the Device fold-out's
+"Visualizer delay N ms" row (Ember's `facts.js` `setVizDelay`, written only while the card runs). A
+look that moves continuously tolerates a frame up to about 120 ms behind the sound, and a frame is
+dropped only when a newer one has arrived. A beat is scheduled ahead from the tempo and phase, so
+its pulse lands on time however late its frame is; with no tempo, a beat flag more than 120 ms late is
+not pulsed, since a late pulse is worse than none. The card itself does not pulse on beats (the
+effects layer does).
 
 ## The box
 

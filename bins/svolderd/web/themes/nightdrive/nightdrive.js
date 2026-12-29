@@ -89,8 +89,6 @@ function mount(root, core, { signal }) {
     /** The tuning on the mountains and the sheet of the device: their parts come with them. */
     tune: null,
     sheet: null,
-    /** The volume step this page asked for and is waiting on, `{ raw, at }`, so the reading that answers it is its own. */
-    asked: null,
     /** Open the sheet of the device from `opener` (the dash's `DEVICE ▴` or the menu's row) and close it
      * (sheet-wire.js). */
     openSheet: () => {},

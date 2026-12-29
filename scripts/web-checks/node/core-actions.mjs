@@ -29,7 +29,7 @@ const SIGNED = { signed_in: true, guest: false, writes: true, read_only: null };
 
 // Everything the actions touch, faked. `reply(path, body)` answers a post: a status and JSON.
 function rig({
-  viewer = SIGNED, page, reply = () => ({ status: 200 }), model, needs = [], held,
+  viewer = SIGNED, page, reply = () => ({ status: 200 }), model, needs = [],
 } = {}) {
   const posts = [];
   const gets = [];
@@ -51,14 +51,12 @@ function rig({
     history: { pushState: (...args) => pushed.push(args) },
     location: { assign: (to) => assigned.push(to) },
     needs: () => needs,
-    held,
   });
   return { store, actions, posts, gets, toasts, pushed, assigned };
 }
 
 await ok('each_action_posts_todays_request', async () => {
   const table = [
-    [(a) => a.setVolume(30), 'api/v1/devices/Gungnir%202/volume', { raw: 30 }],
     [(a) => a.setControl('input', { value: 'USB' }), 'api/v1/devices/Gungnir%202/controls/input',
       { value: 'USB' }],
     [(a) => a.setMode('eq'), 'api/v1/devices/Gungnir%202/eq/mode', { mode: 'eq' }],
@@ -80,7 +78,6 @@ await ok('each_action_posts_todays_request', async () => {
     [(a) => a.press('next'), 'api/v1/host/press', { button: 'next' }],
     [(a) => a.connect(), 'api/v1/devices/Gungnir%202/connect', {}],
     [(a) => a.identify(), 'api/v1/devices/Gungnir%202/identify', {}],
-    [(a) => a.stopClimb(), 'api/v1/devices/Gungnir%202/volume/stop', {}],
     [(a) => a.setControl('mute', { value: true }, { device: 'Amp' }),
       'api/v1/devices/Amp/controls/mute', { value: true }],
     [(a) => a.hops.add({ name: 'HD 650', kind: 'headphones' }), 'api/v1/hops',
@@ -96,27 +93,6 @@ await ok('each_action_posts_todays_request', async () => {
     assert.equal(answer.ok, true, path);
     assert.equal(JSON.stringify(posts[0][1]), JSON.stringify(body), `${path}: the body's order`);
   }
-});
-
-await ok('a_drags_steps_wait_until_the_daemon_knows_where_it_took_hold', async () => {
-  const gates = [];
-  const { actions, posts } = rig({
-    held: () => 7, reply: () => new Promise((resolve) => { gates.push(resolve); }),
-  });
-  const hold = actions.holdVolume(30);
-  const step = actions.setVolume(28);
-  await flush();
-  const path = 'api/v1/devices/Gungnir%202/volume';
-  assert.deepEqual(posts, [[path, { raw: 30, drag: 7, hold: true }]]);
-  gates[0]({ status: 204 });
-  await hold;
-  await flush();
-  assert.deepEqual(posts.at(-1), [path, { raw: 28, drag: 7 }]);
-  gates[1]({ status: 204 });
-  await step;
-  const still = rig();
-  await still.actions.holdVolume(30);
-  assert.deepEqual(still.posts, [], 'no pointer is down');
 });
 
 await ok('a_guest_action_sends_nothing_and_offers_sign_in', async () => {
@@ -191,71 +167,6 @@ await ok('identify_says_its_words_with_the_gap_the_facts_carry', async () => {
   assert.deepEqual(dead.toasts, [['The device did not answer.']]);
 });
 
-await ok('the_cap_clamps_and_a_raise_waits_for_a_live_stream', async () => {
-  const capped = rig({ page: pageOf(SIGNED, { device: dac({ volume: volume({ cap: 40 }) }) }) });
-  await capped.actions.setVolume(45);
-  assert.deepEqual(capped.posts, [['api/v1/devices/Gungnir%202/volume', { raw: 40 }]]);
-  await capped.actions.setVolume(150);
-  assert.equal(capped.posts.at(-1)[1].raw, 40);
-  const live = rig({ page: pageOf(SIGNED, { device: dac({ volume: volume({ raw: 40, cap: 50 }) }) }) });
-  live.store.setState('lost');
-  const raised = await live.actions.setVolume(41);
-  assert.deepEqual(live.posts, [], 'a raise is not sent while the link is lost');
-  assert.equal(raised.ok, false);
-  assert.equal(raised.dropped, true, 'the answer says it was not sent');
-  await live.actions.setVolume(39);
-  assert.deepEqual(live.posts, [['api/v1/devices/Gungnir%202/volume', { raw: 39 }]], 'a lowering goes');
-  live.store.setState('waiting');
-  await live.actions.setVolume(45);
-  assert.equal(live.posts.length, 1, 'nor while the page waits on waking');
-  live.store.setState('open');
-  await live.actions.setVolume(45);
-  assert.equal(live.posts.at(-1)[1].raw, 45);
-});
-
-await ok('a_raise_queued_for_a_device_no_longer_shown_is_not_sent', async () => {
-  const gates = [];
-  const { actions, posts, store } = rig({
-    // The first write waits for the test; any later one is answered at once.
-    reply: () => (gates.length === 0
-      ? new Promise((resolve) => gates.push(resolve)) : Promise.resolve({ status: 200 })),
-    model: () => ({ status: 200, body: { device: amp(), strip: null } }),
-  });
-  const first = actions.setVolume(25);
-  actions.setVolume(35);
-  await flush();
-  assert.deepEqual(posts.map(([, b]) => b.raw), [25], 'a lowering is in flight, a raise waits');
-  await actions.showDevice('Amp');
-  assert.equal(store.device('Gungnir%202'), null);
-  gates[0]({ status: 200 });
-  const answer = await first;
-  assert.deepEqual(posts.map(([, b]) => b.raw), [25], 'the raise has no gesture behind it now');
-  assert.equal(answer.dropped, true);
-});
-
-await ok('a_raise_the_sender_drops_after_a_refusal_does_not_replace_the_refusal', async () => {
-  const gates = [];
-  let r = null;
-  // The refusal is heard (the model is read again) while the link is lost, and a raise is asked
-  // for then: the sender takes it next and drops it, the run's answer stays the refusal.
-  r = rig({
-    reply: () => new Promise((resolve) => gates.push(resolve)),
-    model: () => {
-      r.store.setState('lost');
-      r.actions.setVolume(60);
-      return { status: 200, body: { device: dac(), strip: null } };
-    },
-  });
-  const first = r.actions.setVolume(25);
-  await flush();
-  gates[0]({ status: 409, error: 'Refused: loud' });
-  const answer = await first;
-  assert.equal(r.posts.length, 1, 'the raise was not sent');
-  assert.equal(answer.ok, false);
-  assert.equal(answer.dropped, undefined, 'the answer is the refusal, not the dropped raise');
-  assert.equal(answer.error, 'Refused: loud');
-});
-
 await ok('a_refusal_with_no_words_says_the_words_it_always_did', async () => {
   const bare = () => ({ status: 409 });
   const said = async (run) => {
@@ -269,86 +180,6 @@ await ok('a_refusal_with_no_words_says_the_words_it_always_did', async () => {
   assert.equal(await said((a) => a.setVolume(31)), 'Refused.');
   assert.equal(await said((a) => a.setBand(1, 'g', { step: 1 })), 'Refused.');
   assert.equal(await said((a) => a.press('next')), 'Refused.');
-});
-
-await ok('one_volume_write_is_in_flight_and_the_newest_waits', async () => {
-  const gates = [];
-  const { actions, posts } = rig({
-    reply: (path, body) => new Promise((resolve) => {
-      gates.push(() => resolve({ status: 200, landed: { raw: body.raw } }));
-    }),
-  });
-  const first = actions.setVolume(31);
-  const second = actions.setVolume(32);
-  const third = actions.setVolume(33);
-  await flush();
-  assert.deepEqual(posts.map(([, b]) => b.raw), [31], 'one in flight');
-  gates.shift()();
-  await flush();
-  assert.deepEqual(posts.map(([, b]) => b.raw), [31, 33], 'the newest waited, 32 was replaced');
-  gates.shift()();
-  const answer = await first;
-  assert.equal(answer.ok, true);
-  assert.equal(answer.landed.raw, 33, 'the run that began it answers with the last write\'s answer');
-  assert.equal((await second).queued, true);
-  assert.equal((await third).queued, true);
-});
-
-await ok('a_volume_step_is_sent_with_the_step_it_was_counted_from', async () => {
-  const gates = [];
-  const { actions, posts } = rig({
-    reply: () => new Promise((resolve) => { gates.push(() => resolve({ status: 200 })); }),
-  });
-  const first = actions.setVolume(31, { from: 30 });
-  actions.setVolume(32, { from: 30 });
-  actions.setVolume(33, { from: 31 });
-  await flush();
-  gates.shift()();
-  await flush();
-  gates.shift()();
-  await first;
-  assert.deepEqual(posts.map(([, b]) => b), [{ raw: 31, from: 30 }, { raw: 33, from: 31 }],
-    'the write that waited keeps the step of its own press');
-});
-
-await ok('a_press_on_top_of_a_step_that_waits_counts_from_where_that_one_did', async () => {
-  const gates = [];
-  const { actions, posts } = rig({
-    reply: () => new Promise((resolve) => { gates.push(() => resolve({ status: 200 })); }),
-  });
-  /** What goes out when `asks` come while a press is on its way. */
-  const behind = async (...asks) => {
-    posts.length = 0;
-    const first = actions.setVolume(31, { from: 30 });
-    for (const [raw, from] of asks) actions.setVolume(raw, { from });
-    await flush();
-    gates.shift()();
-    await flush();
-    gates.shift()();
-    await first;
-    return posts.map(([, b]) => b).slice(1);
-  };
-  assert.deepEqual(await behind([32, 31], [33, 32], [34, 33]), [{ raw: 34, from: 31 }], 'three presses');
-  assert.deepEqual(await behind([32, 31], [31, 32]), [{ raw: 31, from: 31 }], 'one up and one down');
-  assert.deepEqual(await behind([50], [51, 50]), [{ raw: 51 }], 'on top of a level: a level');
-  assert.deepEqual(await behind([51, 50], [20]), [{ raw: 20 }], 'a level replaces a press');
-  assert.deepEqual(await behind([33, 31], [21, 20]), [{ raw: 21, from: 20 }],
-    'a press counted from another step stands alone');
-});
-
-await ok('a_refused_volume_write_drops_what_waited_and_reads_the_model', async () => {
-  const gates = [];
-  const { actions, posts, toasts, gets } = rig({
-    reply: () => new Promise((resolve) => gates.push(resolve)),
-  });
-  const first = actions.setVolume(31);
-  actions.setVolume(32);
-  await flush();
-  gates[0]({ status: 409, error: 'Refused: loud' });
-  await first;
-  assert.equal(posts.length, 1, 'the waiting write goes with the refusal');
-  assert.deepEqual(toasts, [['Refused: loud']]);
-  assert.equal(gets.length, 1);
 });
 
 await ok('a_device_that_cannot_be_shown_stays_and_says_so', async () => {
@@ -377,13 +208,14 @@ await ok('a_device_that_cannot_be_shown_stays_and_says_so', async () => {
 
 await ok('every_device_action_acts_on_the_shown_device_when_it_names_none', async () => {
   const table = [
-    [(a) => a.setVolume(30), 'volume'], [(a) => a.setControl('input', { value: 'USB' }), 'controls/input'],
+    [(a) => a.setVolume(30), 'volume/gestures'], [(a) => a.pressVolume(-1), 'volume/gestures'],
+    [(a) => a.setControl('input', { value: 'USB' }), 'controls/input'],
     [(a) => a.setMode('eq'), 'eq/mode'], [(a) => a.setBand(2, 'g', { step: 1 }), 'eq/bands/2'],
     [(a) => a.setLoudness({ step: -1 }), 'eq/loudness'], [(a) => a.recallPreset('W'), 'presets/recall'],
     [(a) => a.savePreset('M'), 'presets'], [(a) => a.renamePreset('M', 'Y'), 'presets/rename'],
     [(a) => a.deletePreset('M'), 'presets/delete'], [(a) => a.recallSlot(2), 'device-presets/recall'],
     [(a) => a.saveSlot(2, true), 'device-presets/save'], [(a) => a.applySetting('W'), 'device-presets/apply'],
-    [(a) => a.connect(), 'connect'], [(a) => a.identify(), 'identify'], [(a) => a.stopClimb(), 'volume/stop'],
+    [(a) => a.connect(), 'connect'], [(a) => a.identify(), 'identify'], [(a) => a.stopClimb(), 'volume/gestures'],
   ];
   for (const [run, path] of table) {
     const { actions, posts } = rig();
@@ -395,7 +227,6 @@ await ok('every_device_action_acts_on_the_shown_device_when_it_names_none', asyn
 await ok('every_device_action_acts_on_the_device_it_names_while_another_is_shown', async () => {
   const B = { device: 'Amp' };
   const table = [
-    [(a) => a.setVolume(30, B), 'volume', { raw: 30 }],
     [(a) => a.setControl('input', { value: 'USB' }, B), 'controls/input', { value: 'USB' }],
     [(a) => a.setMode('eq', B), 'eq/mode', { mode: 'eq' }],
     [(a) => a.setBand(2, 'g', { step: 1 }, B), 'eq/bands/2', { param: 'g', step: 1 }],
@@ -409,7 +240,6 @@ await ok('every_device_action_acts_on_the_device_it_names_while_another_is_shown
     [(a) => a.applySetting('Warm', B), 'device-presets/apply', { name: 'Warm' }],
     [(a) => a.connect(B), 'connect', {}],
     [(a) => a.identify(B), 'identify', {}],
-    [(a) => a.stopClimb(B), 'volume/stop', {}],
   ];
   for (const [run, path, body] of table) {
     const { actions, posts, store } = rig();

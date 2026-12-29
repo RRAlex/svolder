@@ -69,6 +69,7 @@ async fn page_of(
             ..Feed::default()
         },
         climb: None,
+        goal: svolder_ipc::VolumeGoal::default(),
         presets: Vec::new(),
         writable: Ok(()),
         host: Default::default(),
@@ -847,6 +848,7 @@ async fn an_away_dacs_model_judges_the_output_only_while_no_dac_is_connected() {
             info: away,
             feed: Feed::default(),
             climb: None,
+            goal: svolder_ipc::VolumeGoal::default(),
             presets: Vec::new(),
             writable: Ok(()),
             host: view.borrow().clone(),

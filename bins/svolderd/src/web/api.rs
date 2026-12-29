@@ -14,7 +14,7 @@ use axum::response::Response;
 use axum::routing::get;
 use hyper::{HeaderMap, StatusCode};
 use svolder_ipc::host::HostView;
-use svolder_ipc::{Config, DeviceInfo, Request, Response as Answer};
+use svolder_ipc::{Config, DeviceInfo, Request, Response as Answer, VolumeGoal};
 use svolder_profiles::tone::preset::Preset;
 use svolder_profiles::{Profile, roles};
 
@@ -81,6 +81,8 @@ pub(crate) struct Loaded {
     pub(crate) info: DeviceInfo,
     pub(crate) feed: Feed,
     pub(crate) climb: Option<ClimbView>,
+    /// Where the volume is going.
+    pub(crate) goal: VolumeGoal,
     /// The presets that fit its tone control, each with whether it is a built-in.
     pub(crate) presets: Vec<(svolder_profiles::tone::preset::Preset, bool)>,
     /// Whether the daemon may write its configuration, or why not.
@@ -141,10 +143,12 @@ pub(crate) fn load_live(web: &Web, name: &str) -> Result<Loaded, Response> {
         .ok_or_else(|| error(StatusCode::NOT_FOUND, format!("no device named {name}")))?;
     let feed = watched.feed.borrow().clone();
     let climb = watched.climb.borrow().clone();
+    let goal = watched.goal.borrow().clone();
     Ok(Loaded {
         info,
         feed,
         climb,
+        goal,
         presets: Vec::new(),
         writable: Ok(()),
         host: web.fleet.host_view(),

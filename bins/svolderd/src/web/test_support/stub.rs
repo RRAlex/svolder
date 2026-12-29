@@ -34,6 +34,7 @@ pub(crate) struct Stub {
     pub(crate) feed: tokio::sync::watch::Sender<Feed>,
     pub(crate) climb: tokio::sync::watch::Sender<Option<ClimbView>>,
     pub(crate) recalled: tokio::sync::watch::Sender<Option<String>>,
+    pub(crate) goal: tokio::sync::watch::Sender<svolder_ipc::VolumeGoal>,
     pub(crate) watches: std::sync::atomic::AtomicUsize,
     /// The computer's player and route; none until a test sends one.
     pub(crate) host: tokio::sync::watch::Sender<HostView>,
@@ -57,6 +58,7 @@ impl Stub {
         };
         let feed = Feed {
             heard_at: Default::default(),
+            words: Default::default(),
             kept: Default::default(),
             overtaken: Default::default(),
             recounted: Default::default(),
@@ -83,6 +85,7 @@ impl Stub {
             feed: tokio::sync::watch::channel(feed).0,
             climb: tokio::sync::watch::channel(None).0,
             recalled: tokio::sync::watch::channel(None).0,
+            goal: tokio::sync::watch::channel(svolder_ipc::VolumeGoal::default()).0,
             watches: std::sync::atomic::AtomicUsize::new(0),
             host: tokio::sync::watch::channel(HostView::default()).0,
             other_dac: std::sync::atomic::AtomicBool::new(false),
@@ -251,6 +254,7 @@ impl Fleet for Stub {
         Some(Watched {
             feed: self.feed.subscribe(),
             climb: self.climb.subscribe(),
+            goal: self.goal.subscribe(),
             recalled: self.recalled.subscribe(),
         })
     }

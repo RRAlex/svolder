@@ -158,6 +158,11 @@ def posts(b, tail=''):
     return [p for p in b.page('window.__posts') or [] if p[0].endswith(tail)]
 
 
+def volume_hand(b):
+    """What the hand did to the volume on this page so far, each gesture once: [gesture, ms]."""
+    return common.volume_gestures(posts(b))
+
+
 def click_el(b, selector):
     # a row low in a long menu is under the menu's own scroll: bring it into view first
     b.ev(f"(document.querySelector({json.dumps(selector)}).scrollIntoView({{ block: 'nearest' }}), 1)")

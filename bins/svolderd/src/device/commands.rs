@@ -7,7 +7,9 @@
 //! Every command answers at once when the link is down, so a front end is never left waiting on
 //! a device that is away.
 
-use svolder_ble::{Basis, BleError, DeviceState};
+use std::sync::atomic::Ordering;
+
+use svolder_ble::{Basis, BleError, DeviceState, Look, Word};
 use svolder_ipc::Response;
 use svolder_profiles::roles;
 use svolder_profiles::{ControlKind, EqMode, EqParam, ProfileError, intent};
@@ -15,11 +17,11 @@ use svolder_proto::function::IDENTIFY;
 use svolder_proto::{FunctionId, Message, ProtoError, Value, ValueType};
 
 use super::answers::{
-    Refused, error_for, no_eq, not_connected, usage, usage_error, without_bluetooth,
+    Refused, error_for, no_eq, not_connected, outdated, usage, usage_error, without_bluetooth,
 };
 use super::{Actor, Command};
 use crate::log;
-use crate::writer::Handed;
+use crate::writer::{Handed, Says};
 use svolder_ipc::{CODE_LINK, CODE_TIMEOUT, CODE_USAGE, Reason};
 
 impl Actor {
@@ -44,7 +46,7 @@ impl Actor {
                 step,
                 no_wait,
             } => match self.build_set(&key, &value, step) {
-                Ok((message, basis)) => self.send(message, no_wait, basis).await,
+                Ok((message, basis)) => self.send(message, no_wait, basis.map(Look::from)).await,
                 Err(refused) => {
                     if refused.code == CODE_TIMEOUT
                         && let Some(session) = self.session.as_mut()
@@ -59,9 +61,19 @@ impl Actor {
                 key,
                 value,
                 no_wait,
-                basis,
+                look,
+                most,
+                again,
             } => match intent(&self.profile, &key, &value) {
-                Ok(message) => self.send(message, no_wait, Some(basis)).await,
+                Ok(message) => {
+                    let above = message.value.as_i64() > Some(most.load(Ordering::Relaxed));
+                    let response = match above {
+                        true => error_for(&BleError::Outdated),
+                        false => self.send(message, no_wait, Some(look)).await,
+                    };
+                    self.again = again.filter(|_| outdated(&response));
+                    response
+                }
                 Err(e) => usage_error(&e.to_string()),
             },
             Command::Raw {
@@ -117,14 +129,15 @@ impl Actor {
     /// is even reached: the firmware-update family and the passphrase function are turned
     /// away, so the session's own codec check is a second line of defence, not the first.
     ///
-    /// With a `basis` the message is a level's step ([`Command::Step`]), which the session looks at
+    /// With a `look` the message is a level's step ([`Command::Step`]), which the session looks at
     /// once more: one it does not write is answered with the level's reading, or refused while there
-    /// is none to go by, and one it counts again is what the answer and the feed tell.
+    /// is none to go by or it is to be worked out again, and one it counts again is what the answer
+    /// and the feed tell.
     pub(super) async fn send(
         &mut self,
         mut message: Message,
         no_wait: bool,
-        basis: Option<Basis>,
+        look: Option<Look>,
     ) -> Response {
         if let Some(refusal) = refuse(message.id) {
             return refusal;
@@ -139,17 +152,17 @@ impl Actor {
         let handed = self.level_step(&message);
         let outcome = {
             let session = self.session.as_mut().expect("a link implies a session");
-            match (no_wait, basis) {
+            match (no_wait, look) {
                 (true, None) => {
                     let sent = session.set_no_wait(message.clone()).await;
                     sent.map(|()| None)
                 }
-                (true, Some(basis)) => {
-                    let sent = session.set_step_no_wait(&mut message, basis).await;
+                (true, Some(look)) => {
+                    let sent = session.set_step_no_wait(&mut message, look).await;
                     sent.map(|()| None)
                 }
                 (false, None) => session.set(message.clone()).await.map(Some),
-                (false, Some(basis)) => session.set_step(&mut message, basis).await.map(Some),
+                (false, Some(look)) => session.set_step(&mut message, look).await.map(Some),
             }
         };
         let step = self.level_step(&message);
@@ -203,11 +216,14 @@ impl Actor {
                 if let (BleError::Unread, Some((id, _))) = (&e, step) {
                     return self.unread(id);
                 }
-                if matches!(e, BleError::Unheard) {
-                    if let Some(session) = self.session.as_mut() {
-                        session.ask_again();
-                    }
-                    // Who waits for the level sees in the feed that it is still to come.
+                if matches!(e, BleError::Unheard)
+                    && let Some(session) = self.session.as_mut()
+                {
+                    session.ask_again();
+                }
+                if matches!(e, BleError::Unheard | BleError::Outdated) {
+                    // Who waits for the level sees in the feed that it is still to come, and who works
+                    // the step out again what the device has said.
                     self.refresh_feed();
                 }
                 let reading = step
@@ -436,7 +452,7 @@ impl Actor {
         let ended = match takes_time {
             // A step passed on the way says nothing of where the level ends.
             true => written.raw == raw || !on_its_way,
-            false => written.heard(raw),
+            false => written.heard(raw, Word::now(), true) == Says::Step,
         };
         if ended || written.left_behind(link) {
             self.written.remove(&m.id);
