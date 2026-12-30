@@ -16,6 +16,7 @@
 // so the parts follow the tempo and never a clock.
 
 import { hashStr, mulberry } from '../rng.js';
+import { clamp, smooth } from '../num.js';
 
 export const NEWTRACK_BARS = 4;
 export const DROP_BARS = 4;
@@ -24,12 +25,6 @@ export const LIFT_RISE = 0.15;
 /** The least bars between a drop and a lift. */
 const LIFT_HOLDOFF_BARS = 16;
 const TENSION_EASE_S = 1;
-
-const clamp = (v, a = 0, b = 1) => (v < a ? a : v > b ? b : v);
-const smooth = (x) => {
-  const t = clamp(x);
-  return t * t * (3 - 2 * t);
-};
 
 export function createGrammar({ seed = 0 } = {}) {
   const out = {

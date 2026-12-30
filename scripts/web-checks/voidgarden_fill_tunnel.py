@@ -1,16 +1,16 @@
 # SPDX-FileCopyrightText: 2026 the svolder authors
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The tunnel's fill in a browser: eleven surfaces, five set pieces and three lives of the tunnel world. A cell
+"""The tunnel's fill in a browser: twelve surfaces, five set pieces and three lives of the tunnel world. A cell
 is one engine at one tier (as voidgarden_fill.py); every cell is the software renderer. The pixel cases are a 640 x 400 readback
 (mean absolute difference of two of them).
   the_old_styles_are_neutral     `tunnel:<style>` of today's four styles with the kit draws the same pixels as `fill:off,tunnel:<style>`, both with the round section (`tubeform:round`) and no fork (`tubefork:off`, so the pictures are the base's)
                                  (the kit's blend of one surface is the style's own hook)
   highs_move_the_wall_colour     the same visit with the highs at 0 and at 1 differs (the lamps' colour leans to the accent)
-  every_surface_differs          each of the eleven surfaces forced by its word differs from the visit as it comes (the schedule) and
+  every_surface_differs          each of the twelve surfaces forced by its word differs from the visit as it comes (the schedule) and
                                  from every other surface (the least pair is reported), and is deterministic (the same word twice)
   every_piece_differs            each of the five pieces forced by its word is one instanced mesh in the window, differs from the visit
                                  and from the other pieces, and its own pixels show (hidden, the picture changes by more than a floor)
-  the_life_shows                 the racers, the steam and a snare's sparks are in the picture (each hidden changes it), and a snare
+  the_life_shows                 the rows of lamps, the jets and a snare's sparks are in the picture (each hidden changes it), and a snare
                                  throws sparks
   the_streaks_light_the_wall     after beat events the streak pool adds lit pixels to the wall and darkens none (no NaN blocks)
   a_scheduled_visit_swaps        the visit flown past several boundaries swaps its pair and keeps drawing
@@ -66,7 +66,7 @@ SETUP = vb.page_js("""
 
 
 STYLES = ['rings', 'hex', 'veins', 'data']
-SURFACES = STYLES + ['carved', 'vents', 'geode', 'led', 'ice', 'glass', 'liquid']
+SURFACES = STYLES + ['carved', 'vents', 'geode', 'led', 'ice', 'glass', 'liquid', 'books']
 PIECES = ['chamber', 'branch', 'catwalk', 'fan', 'gate']
 
 CASES = """(async (withShots, surfaces, pieces, styles) => {""" + SETUP + """
@@ -80,11 +80,15 @@ CASES = """(async (withShots, surfaces, pieces, styles) => {""" + SETUP + """
     snap[s] = g[1];
     if (withShots) out.shots[s] = png(g);
   }
-  // today's styles with the kit against the same with `fill:off`, the walls alone (the fill's pieces and life hidden)
+  // today's styles with the kit against the same with `fill:off`, the walls alone (the fill's pieces and life hidden, the air down
+  // the tube the wall's own: the end lights it)
+  const { wallOf } = await import(base + 'tsl/tunnel.js');
+  const { TUBE } = await import(base + 'worlds/tunnel.js');
   const bare = async (w) => {
     await shot(w);
     const f = layers.ctx.fill.live;
     if (f) f.root.visible = false;
+    wallOf(layers.ctx, TUBE).haze.value.set(0, 0, 0, 0);
     layers.draw(); layers.draw();
     const g = grab(); await tick(); return g[1];
   };
@@ -157,7 +161,7 @@ CASES = """(async (withShots, surfaces, pieces, styles) => {""" + SETUP + """
   const lifeShot = await shot('world:tunnel');
   const fill = layers.ctx.fill.live;
   const pool = (n) => fill.root.children.find((c) => c.name === n);
-  for (const n of ['racers', 'steam']) {
+  for (const n of ['rails', 'steam']) {
     pool(n).visible = false; layers.draw(); layers.draw();
     out.life[n] = diff(lifeShot[1], grab()[1]); await tick();
     pool(n).visible = true;
@@ -292,10 +296,10 @@ def cases(b, cell):
     check(f'[{cell}] the_streaks_light_the_wall: {sr["live"]} streaks live add {sr["added"]} lit pixels (40 to 2 % of the frame), none darker ({sr["darker"]}), no black blocks ({sr["nan"]})',
           sr['live'] >= 1 and 40 <= sr['added'] <= 5120 and sr['darker'] == 0 and sr['nan'] == 0, sr)
     lf = got['life']
-    check(f'[{cell}] the_life_shows: hiding the racers changes the picture by {lf["racers"]:.2f}, the steam by {lf["steam"]:.2f}',
-          lf['racers'] > 0.15 and lf['steam'] > 0.05, lf)
+    check(f'[{cell}] the_life_shows: hiding the rows of lamps changes the picture by {lf["rails"]:.2f}, the jets by {lf["steam"]:.2f}',
+          lf['rails'] > 0.15 and lf['steam'] > 0.05, lf)
     check(f'[{cell}] the_life_shows: a snare throws {lf["sparksLive"]} sparks, hiding them changes the picture by {lf["sparks"]:.2f}',
-          lf['sparksLive'] == 6 and lf['sparks'] > 0.02, lf)
+          lf['sparksLive'] == 8 and lf['sparks'] > 0.02, lf)
     rn = got['run']
     check(f'[{cell}] a_scheduled_visit_swaps: flown over about 2000 units the pair changed {rn["swaps"]} times ({rn["distinct"]} pairs), the picture differs by {rn["differs"]:.1f}',
           rn['swaps'] >= 3 and rn['distinct'] >= 3 and rn['differs'] > 3, rn)

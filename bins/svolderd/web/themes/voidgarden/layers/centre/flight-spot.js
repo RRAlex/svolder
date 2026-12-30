@@ -8,7 +8,9 @@
 //                                 flight line at `z`, for the flight `cam` (`x`, `y`, `z`, `anchorY`, `anchorZ`) over
 //                                 `terrain` (`height`, `flightX` or `riverX`, `tube`); returns `out`
 //   spotOf(cam, terrain, out)      the spot `SPOT_AHEAD` units down the line from the camera's anchor
-//   easeTo(from, to, k)           `from` moved the share `k` of the way to `to`
+//   recordAt(out, { t, sdt }, size, at, foot)
+//                                 writes the record of a piece that has no swarm (../centre.js `createHeroRecord`): so big, its middle
+//                                 `at`, its light from `foot`
 
 /** Units down the flight line the centre piece hangs at (the camera's shots pivot on this spot). */
 export const SPOT_AHEAD = 23;
@@ -33,4 +35,21 @@ export function spotAt(z, cam, terrain, out) {
 
 export const spotOf = (cam, terrain, out) => spotAt((cam.anchorZ ?? cam.z) - SPOT_AHEAD, cam, terrain, out);
 
-export const easeTo = (from, to, k) => from + (to - from) * k;
+export function recordAt(out, { t, sdt }, size, at, foot = at) {
+  out.t = t;
+  out.sdt = sdt;
+  out.at.x = at.x;
+  out.at.y = at.y;
+  out.at.z = at.z;
+  out.at.size = size;
+  out.pos[0] = foot.x;
+  out.pos[1] = foot.y;
+  out.pos[2] = foot.z;
+  out.hs = size;
+  out.form = 0;
+  out.swarm = 0;
+  out.kick = 0;
+  out.lift = 0;
+  out.px = 1;
+  out.foc = 1;
+}

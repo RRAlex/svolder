@@ -5,10 +5,14 @@
 // reachable, a song has its own character (height, pace, field of view, how often it cuts), a shot
 // ends by the music and by the section and never by a clock, a wild cut now and then on a drop
 // (not every drop), every shot keeps the flight's clearance over the real terrain seeds, the drag
-// composes with every shot, a peak shakes the camera (u.shock), and all of it is pure. Run:
-//   node voidgarden-camera.mjs   (VG_NUMBERS=1 prints the worst cases)
+// composes with every shot, a peak shakes the camera (u.shock), and all of it is pure. Each case runs
+// in a process of its own, four at a time. Run:
+//   node voidgarden-camera.mjs   (VG_NUMBERS=1 prints the worst cases, VG_ONLY=words the cases with these
+//   words in their name, all in this process)
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import {
   CUTS, FLY, SHOTS, createRig, cutOf, pickShot, shotOf, songOf,
 } from '../../../bins/svolderd/web/themes/voidgarden/motion.js';
@@ -17,12 +21,18 @@ import { createTerrain, formOfWord } from '../../../bins/svolderd/web/themes/voi
 
 import { createTimewarp } from '../../../bins/svolderd/web/themes/voidgarden/vj/timewarp.js';
 import { vOf, swap, digestOf } from './fixtures/vj-parts.mjs';
+import { overGround } from './fixtures/land-rigs.mjs';
 import { createV } from '../../../bins/svolderd/web/themes/voidgarden/vj/state.js';
 import { rankShots } from '../../../bins/svolderd/web/themes/voidgarden/motion.js';
 
 let n = 0;
+const { VG_ONLY, VG_CASE } = process.env;
+/** So many cases at a time, at most: each is a process that fills one core. */
+const SIDE_BY_SIDE = 4;
+const waiting = [];
 const ok = async (name, fn) => {
-  if (process.env.VG_ONLY && !name.includes(process.env.VG_ONLY)) return;
+  if (!VG_ONLY && !VG_CASE) { waiting.push(name); return; }
+  if (VG_CASE ? name !== VG_CASE : !name.includes(VG_ONLY)) return;
   await fn(); n++; console.log('ok', name);
 };
 const SECTIONS = ['intro', 'build', 'drop', 'break'];
@@ -256,7 +266,6 @@ await ok('each_cut_kind_does_its_move_a_whip_a_snap_to_top_down_and_a_field_of_v
 
 await ok('every_shot_keeps_the_flights_clearance_and_the_hero_in_view_over_the_real_terrain_seeds_with_cuts_and_drags', async () => {
   const swings = [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, -1], [0, 0]];
-  const ring = [[3, 0], [-3, 0], [0, 3], [0, -3], [2.1, 2.1], [-2.1, -2.1], [2.1, -2.1], [-2.1, 2.1]];
   const seeds = Number(process.env.VG_SEEDS ?? 16);
   const out = {};
   for (const name of SHOTS) {
@@ -276,19 +285,8 @@ await ok('every_shot_keeps_the_flights_clearance_and_the_hero_in_view_over_the_r
         plain.step(1 / 30, { ...input, swing: undefined });
         const c = rig.cam;
         assert.ok(Number.isFinite(c.x + c.y + c.z + c.lookX + c.lookY + c.lookZ + c.fov + c.roll), `finite ${name} ${seed}`);
-        worst.under = Math.min(worst.under, c.y - Math.max(terrain.height(c.x, c.z), 0));
         worst.move = Math.max(worst.move, Math.hypot(c.x - plain.cam.x, c.y - plain.cam.y, c.z - plain.cam.z));
-        for (const [ox, oz] of ring) {
-          worst.wall = Math.max(worst.wall, Math.max(terrain.height(c.x + ox, c.z + oz), 0) - c.y);
-        }
-        const az = c.anchorZ - 23;
-        const hx = (terrain.flightX ?? terrain.riverX)(az);
-        const hy = Math.max(Math.max(terrain.height(hx, az), 0) + 4.1, c.anchorY * 0.35 + 4.1) + 0.6;
-        for (let k = 1; k < 20; k++) {
-          const t = k / 20;
-          const o = Math.max(terrain.height(c.x + (hx - c.x) * t, c.z + (az - c.z) * t), 0) - (c.y + (hy - c.y) * t);
-          worst.occl = Math.max(worst.occl, o);
-        }
+        overGround(worst, c, terrain);
       }
     }
     out[name] = worst;
@@ -374,34 +372,38 @@ function heroOnScreen(c, terrain) {
 }
 
 await ok('no_shot_jumps_the_camera_mid_shot_without_a_drag_or_a_cut_30_seeds_120_s', async () => {
-  let worst = 0;
-  let near3 = 0;
-  for (let seed = 1; seed <= 30; seed++) {
-    const terrain = createTerrain(seed);
-    const rig = createRig({ seed });
-    let prev = null;
-    let lastDrop = -999;
-    for (let i = 0; i < 30 * 120; i++) {
-      const sections = Math.floor(i / 500);
-      const section = SECTIONS[sections % 4];
-      if (i % 500 === 0 && section === 'drop') lastDrop = i;
-      rig.step(1 / 30, {
-        motion: 'full', aspect: 1.6, terrain, features: { loud: 0.2 + 0.6 * Math.sin(i / 200) ** 2, flux: 0.15 },
-        cues: { volume: 0.5 }, director: dir(section, sections), events: [],
-      });
-      const c = rig.cam;
-      const p = [c.x, c.y - c.anchorY, c.z - c.anchorZ];
-      if (prev && i - lastDrop > 90) {
-        const j = Math.hypot(p[0] - prev[0], p[1] - prev[1], p[2] - prev[2]);
-        worst = Math.max(worst, j);
-        if (j > 1) near3++;
+  // (a camera that circles turns with the line's bends: the fast flight takes them sooner, so its own bound is higher)
+  for (const [fly, most] of [['now', 1.1], ['fast', 1.3]]) {
+    let worst = 0;
+    let near3 = 0;
+    for (let seed = 1; seed <= 30; seed++) {
+      const terrain = createTerrain(seed);
+      const rig = createRig({ seed, force: { shot: null, cut: false, fly } });
+      let prev = null;
+      let lastDrop = -999;
+      for (let i = 0; i < 30 * 120; i++) {
+        const sections = Math.floor(i / 500);
+        const section = SECTIONS[sections % 4];
+        if (i % 500 === 0 && section === 'drop') lastDrop = i;
+        rig.step(1 / 30, {
+          motion: 'full', aspect: 1.6, terrain, features: { loud: 0.2 + 0.6 * Math.sin(i / 200) ** 2, flux: 0.15 },
+          cues: { volume: 0.5 }, director: dir(section, sections), events: [],
+        });
+        const c = rig.cam;
+        // (off the flight: the line's own bends are not the shot's, and a fast flight takes them sooner)
+        const p = [c.x - terrain.riverX(c.anchorZ), c.y - c.anchorY, c.z - c.anchorZ];
+        if (prev && i - lastDrop > 90) {
+          const j = Math.hypot(p[0] - prev[0], p[1] - prev[1], p[2] - prev[2]);
+          worst = Math.max(worst, j);
+          if (j > 1) near3++;
+        }
+        prev = p;
       }
-      prev = p;
     }
+    if (process.env.VG_NUMBERS) console.log('jump', worst, near3);
+    // (a longer spiral shot runs its own smooth pace up to 1.054 a frame for 17 frames at the end of seed 12's run: a pace, not a jump)
+    assert.ok(worst <= most, `${fly}: no frame moves the camera more than ${most} units off the flight (worst ${worst})`);
   }
-  if (process.env.VG_NUMBERS) console.log('jump', worst, near3);
-  // (a longer spiral shot runs its own smooth pace up to 1.054 a frame for 17 frames at the end of seed 12's run: a pace, not a jump)
-  assert.ok(worst <= 1.1, `no frame moves the camera more than 1.1 units off the flight (worst ${worst})`);
 });
 
 await ok('the_view_is_never_past_85_degrees_down_whatever_the_cut_shot_orbit_and_drag_add', async () => {
@@ -588,7 +590,7 @@ await ok('the_rig_allocates_nothing_per_step_beyond_the_pick', async () => {
 
 
 // the song's parts in the layers
-// re-pinned for the eleven shots of 0.43.0 3.9 and again for the race and the slalom of L2.4 (the picks draw from a longer list; the flights carry the lens bands); OLD_NUMBERS pins the six old shots' numbers
+// re-pinned for the eleven shots and again for the race and the slalom (the picks draw from a longer list; the flights carry the lens bands); OLD_NUMBERS pins the six old shots' numbers
 const PINNED_PICKS = 'e086d91071eb83b7';
 // re-pinned for the 2.1 camera (the speed floor, drop base and ceiling, the lens range, the shots' phrase-bound changes, the calm
 // passages' held shot speed, the lens' soft top, a shot's length in bars on the scene clock's phrases)
@@ -605,8 +607,12 @@ await ok('empty_memory_picks_are_unchanged', async () => {
     for (const section of SECTIONS) {
       for (const prev of [null, 'orbit']) picks.push(pickShot({ seed, section, count: 2, n: 3, prev, loud: 0.4 }));
     }
+    // (the pinned flight is the plain factor's, `fly:now`; its camera carries no speed of its own)
+    const plain = run(seed, 600, feed, { force: { shot: null, cut: false, fly: 'now' } }).rig;
+    const { v, ...flown } = plain.cam;
+    assert.equal(v, 0);
+    flights.push([plain.shotName(), flown]);
     const a = run(seed, 600, feed).rig;
-    flights.push([a.shotName(), { ...a.cam }]);
     // a rig with a neutral V picks the same shots and flies the same path as one with none
     const V = createV();
     const b = run(seed, 600, (i) => ({ ...feed(i), vj: V })).rig;
@@ -659,8 +665,8 @@ await ok('swap_applies_until_the_next_pick', async () => {
 });
 
 await ok('build_tension_speeds_up_and_narrows_the_lens_the_dolly_zoom', async () => {
-  const flown = (V) => {
-    const rig = createRig({ seed: 12, force: { shot: 'plain' } });
+  const flown = (V, fly = 'fast') => {
+    const rig = createRig({ seed: 12, force: { shot: 'plain', fly } });
     for (let i = 0; i < 30 * 40; i++) rig.step(1 / 30, partsInput('build', 1, { vj: V }));
     return rig;
   };
@@ -674,8 +680,9 @@ await ok('build_tension_speeds_up_and_narrows_the_lens_the_dolly_zoom', async ()
   const drop = flown(vOf({ part: 'drop', tension: 1 }));
   // (a drop's lens eases at its own rate: the same number to rounding)
   assert.ok(Math.abs(drop.cam.fov - rest.cam.fov) < 1e-9);
-  // (its tension does nothing; a drop's own base speed carries it further)
-  assert.ok(Math.abs(drop.cam.z) > Math.abs(rest.cam.z));
+  // (its tension does nothing; under the plain factor a drop's own base speed carries it further, by the music's drive the word alone does not)
+  assert.ok(Math.abs(flown(vOf({ part: 'drop', tension: 1 }), 'now').cam.z) > Math.abs(flown(vOf({ part: 'build', tension: 0 }), 'now').cam.z));
+  assert.ok(Math.abs(drop.cam.z / rest.cam.z - 1) < 0.01, `${drop.cam.z} against ${rest.cam.z}`);
 });
 
 await ok('break_favours_aerial_and_orbit', async () => {
@@ -708,13 +715,14 @@ await ok('no_vj_input_is_todays_behaviour', async () => {
   // a running conductor does whip on the downbeat (5.6), so it is the one difference
   // (no build in the feed: a seeded build's dolly zoom is the music's move, which level 0 does not show)
   const calmFeed = (i) => partsInput(['intro', 'drop', 'break', 'intro'][Math.floor(i / 90) % 4], Math.floor(i / 90) + 1);
-  const a2 = run(21, 900, calmFeed).rig;
+  // (reduced motion flies the plain factor, `fly:now`, whatever setting is in force)
+  const a2 = run(21, 900, calmFeed, { force: { shot: null, cut: false, fly: 'now' } }).rig;
   const c = run(21, 900, (i) => ({ ...calmFeed(i), vj: vOf({ part: 'groove', tension: 1, level: 0 }) })).rig;
   assert.deepEqual({ ...a2.cam }, { ...c.cam });
 });
 
 
-// 0.43.0 3.9: five more shots (crane, spiral, handheld, chase, dutch) and three more cuts (barrel, zoom, reverse)
+// five more shots (crane, spiral, handheld, chase, dutch) and three more cuts (barrel, zoom, reverse)
 const NEW_SHOTS = ['crane', 'spiral', 'handheld', 'chase', 'dutch'];
 const NEW_CUTS = ['barrel', 'zoom', 'reverse'];
 // re-pinned for the 2.1 camera (a shot's music allowance `until` is longer, and the lens bands wide and tele are 85-95 and 33-38)
@@ -786,14 +794,12 @@ await ok('the_ranked_picks_include_every_new_shot_and_a_break_still_favours_aeri
 
 await ok('each_new_shot_keeps_the_clearance_over_40_seeds_on_the_rivers_line_and_on_a_worlds_flight_line_on_every_second_seed', async () => {
   const swings = [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, -1], [0, 0]];
-  const ring = [[3, 0], [-3, 0], [0, 3], [0, -3], [2.1, 2.1], [-2.1, -2.1], [2.1, -2.1], [-2.1, 2.1]];
   const out = {};
   for (const name of NEW_SHOTS) {
     const worst = { wall: -99, occl: -99, under: 99 };
     for (let seed = 1; seed <= 40; seed++) {
       for (const woven of seed % 2 ? [false] : [false, true]) {
         const terrain = woven ? wovenOf(seed) : createTerrain(seed);
-        const line = terrain.flightX ?? terrain.riverX;
         const rig = createRig({ seed, force: { shot: name, cut: CUTS[seed % CUTS.length] } });
         assert.ok(SHOTS.includes(name), `${name} is a shot`);
         for (let i = 0; i < 30 * 26; i++) {
@@ -804,15 +810,7 @@ await ok('each_new_shot_keeps_the_clearance_over_40_seeds_on_the_rivers_line_and
           });
           const c = rig.cam;
           assert.ok(Number.isFinite(c.x + c.y + c.z + c.lookX + c.lookY + c.lookZ + c.fov + c.roll), `finite ${name} ${seed}`);
-          worst.under = Math.min(worst.under, c.y - Math.max(terrain.height(c.x, c.z), 0));
-          for (const [ox, oz] of ring) worst.wall = Math.max(worst.wall, Math.max(terrain.height(c.x + ox, c.z + oz), 0) - c.y);
-          const az = c.anchorZ - 23;
-          const hx = line(az);
-          const hy = Math.max(Math.max(terrain.height(hx, az), 0) + 4.1, c.anchorY * 0.35 + 4.1) + 0.6;
-          for (let k = 1; k < 20; k++) {
-            const t = k / 20;
-            worst.occl = Math.max(worst.occl, Math.max(terrain.height(c.x + (hx - c.x) * t, c.z + (az - c.z) * t), 0) - (c.y + (hy - c.y) * t));
-          }
+          overGround(worst, c, terrain);
         }
       }
     }
@@ -1016,7 +1014,7 @@ await ok('while_a_journey_runs_no_cut_starts_and_no_shot_is_picked_and_both_resu
   }
 });
 
-// 0.43.0 L2.4: the lens' bands by part, the breathe, the vertigo, the race and the slalom
+// the lens' bands by part, the breathe, the vertigo, the race and the slalom
 const { WIDE_FOV, TELE_FOV, FOV_MAX, TUBE_SHOTS } = await import('../../../bins/svolderd/web/themes/voidgarden/motion.js');
 
 await ok('the_cameras_final_lens_never_passes_the_clamp_after_a_journey_or_the_timewarp_widen_it', async () => {
@@ -1230,8 +1228,8 @@ await ok('the_race_and_the_slalom_are_words_the_drops_and_builds_favour_the_race
 });
 
 await ok('a_race_speeds_up_on_a_drop_and_is_low_and_wide_a_slalom_weaves_and_banks', async () => {
-  const speedOf = (seed, section) => {
-    const rig = createRig({ seed, force: { shot: 'race' } });
+  const speedOf = (seed, section, fly = 'now', shot = 'race', rush = null) => {
+    const rig = createRig({ seed, force: { shot, fly, rush } });
     const terrain = createTerrain(seed);
     const zs = [];
     for (let i = 0; i < 30 * 40; i++) {
@@ -1249,6 +1247,11 @@ await ok('a_race_speeds_up_on_a_drop_and_is_low_and_wide_a_slalom_weaves_and_ban
     plain += (d / c);
   }
   assert.ok(sped >= 12, `a race on a drop speeds up (${sped} of 20)`);
+  // (where the heat alone gives the speed a race is at its own within seconds, the fastest of the shots on the same music; with the gaits the
+  // music says how fast, whatever the shot)
+  let ahead = 0;
+  for (let seed = 1; seed <= 10; seed++) if (speedOf(seed, 'drop', 'fast', 'race', 'off')[1] < 1.2 * speedOf(seed, 'drop', 'fast', 'aerial', 'off')[1]) ahead++;
+  assert.ok(ahead >= 8, `a race outruns an aerial on the same music (${ahead} of 10)`);
   for (let seed = 1; seed <= 10; seed++) {
     const sh = shotOf({ seed, name: 'race', section: 'drop' });
     assert.ok(sh.ramp > 0.4 && sh.alt / songOf(seed).height < 3.1 && sh.fov - songOf(seed).fov >= 60 && sh.fov2 > sh.fov, `race ${seed}`);
@@ -1294,4 +1297,21 @@ await ok('a_tube_takes_only_shots_that_look_down_it_and_no_cut_that_turns_the_vi
   assert.ok(TUBE_SHOTS.includes(rig.shotName()));
 });
 
-console.log(`voidgarden-camera: ${n} cases passed`);
+if (VG_CASE) assert.equal(n, 1, `one case is called ${VG_CASE}`);
+else {
+  const bad = [];
+  const run = (name) => new Promise((done) => {
+    const own = spawn(process.execPath, [fileURLToPath(import.meta.url)], { env: { ...process.env, VG_CASE: name } });
+    const said = { stdout: '', stderr: '' };
+    for (const way of ['stdout', 'stderr']) own[way].setEncoding('utf8').on('data', (text) => { said[way] += text; });
+    own.on('error', (e) => { said.stderr += e.stack; });
+    own.on('close', (status) => {
+      process.stdout.write(said.stdout);
+      if (status === 0) n++; else { bad.push(name); console.log(`FAIL ${name}\n${said.stderr.split('\n').slice(0, 14).join('\n')}`); }
+      done();
+    });
+  });
+  await Promise.all(Array.from({ length: SIDE_BY_SIDE }, async () => { while (waiting.length) await run(waiting.shift()); }));
+  assert.deepEqual(bad, [], `${bad.length} cases fail`);
+  console.log(`voidgarden-camera: ${n} cases passed`);
+}

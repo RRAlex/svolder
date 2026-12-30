@@ -12,7 +12,8 @@ pictures are 400 x 250 readbacks (0 to 255).
                                     over the limit
   the_waters_draw_no_bright_pixel   a seed of each water (layers/water-kinds.js) down its river, and six more places of the data stream, portrait: the brightest pixel of the scene, and of
                                     the river drawn alone (the land hides what a phone still blends), is under the limit
-  the_worlds_draw_no_bright_pixel   every world, portrait: the brightest pixel of the scene, and of each of its meshes alone
+  the_worlds_draw_no_bright_pixel   every world and every drawn land and scene (proto/places.js), portrait: the brightest pixel of
+                                    the scene, and of each of its meshes alone
   no console error or warning, no CSP violation, no page error
 Usage: python3 voidgarden_bright.py chromium|firefox [webgl2,webgpu]"""
 import sys
@@ -46,6 +47,7 @@ CASES = """(async () => {
   const { WATER, waterIndexOf } = await import(base + 'layers/water-kinds.js');
   const { WORLD_KINDS } = await import(base + 'worlds/index.js');
   const { SCENE_MAX } = await import(base + 'tsl/post.js');
+  const { loadPlaces, placesReady } = await import(base + 'proto/places.js');
   // the limit of the sweeps where the build has none of its own
   const LIMIT = SCENE_MAX ?? 64;
   // what the page is at, for the log: each step with the seconds it took
@@ -179,7 +181,8 @@ CASES = """(async () => {
   const DATA = WATER.findIndex((w) => w.word === 'data');
   for (const s of [57, 166]) for (const z of [-20, -700, -1300]) if (waterIndexOf(s) === DATA) await water(DATA, s, z);
   Object.assign(cam, { x: 0, y: 7, z: -20, lookX: 4, lookY: 4, lookZ: -54 });
-  for (const kind of WORLD_KINDS) { out.worlds.push({ kind, seed: 12, whole: await place(12, kind), alone: await alone((all) => all) }); step(kind); }
+  await loadPlaces();
+  for (const kind of [...WORLD_KINDS, ...placesReady()]) { out.worlds.push({ kind, seed: 12, whole: await place(12, kind), alone: await alone((all) => all) }); step(kind); }
   return out;
 })()"""
 
@@ -217,7 +220,8 @@ def load(b, url):
             time.sleep(20)
 
 
-def poll_cases(b, limit=1500.0):
+def poll_cases(b, limit=900.0):
+    """The cases' answer; `limit` is the longest one step may take, seconds: a busy machine draws the whole list slowly."""
     b.page(f"(() => {{ window.__done = null; window.__err = null; {CASES}.then((r) => {{ window.__done = r; }}, "
            "(e) => { window.__err = String((e && e.stack) || e); }); return 1; })()")
     end = time.time() + limit
@@ -227,6 +231,7 @@ def poll_cases(b, limit=1500.0):
             for line in b.page(f'(window.__steps ?? []).slice({told})') or []:
                 print('info', line, flush=True)
                 told += 1
+                end = time.time() + limit
             err = b.page('window.__err')
             if err:
                 raise RuntimeError(err)
@@ -236,7 +241,7 @@ def poll_cases(b, limit=1500.0):
         except TimeoutError:
             print('info retry: asking the page for the cases timed out, asking again', flush=True)
         time.sleep(1.0)
-    raise RuntimeError(f'the cases did not finish in {limit:.0f} s')
+    raise RuntimeError(f'the cases took no step in {limit:.0f} s')
 
 
 def sound(r):
@@ -269,6 +274,7 @@ def cases(b, cell):
               sound(w['whole']) and w['alone']['found'] == [], [w['whole'], w['alone']['found']])
     check(f'[{cell}] the_waters_draw_no_bright_pixel: the data stream is read over {sum(w["water"] == "data" for w in got["waters"])} places',
           sum(w['water'] == 'data' for w in got['waters']) == 7, len(got['waters']))
+    check(f'[{cell}] the_worlds_draw_no_bright_pixel: {len(got["worlds"])} worlds, 13 of them drawn places', len(got['worlds']) == 21, len(got['worlds']))
     for w in got['worlds']:
         check(f'[{cell}] the_worlds_draw_no_bright_pixel: {w["kind"]} (seed {w["seed"]}): the scene {w["whole"]["max"]}, the brightest of {w["alone"]["n"]} meshes alone {w["alone"]["max"]}',
               sound(w['whole']) and w['alone']['found'] == [], [w['whole'], w['alone']['found']])

@@ -8,6 +8,7 @@
 // water's pick is the one the conductor names. Run: node voidgarden-flora.mjs
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { Group, Mesh, own, quiet } from './fixtures/stand-ins.mjs';
 import { hashStr, mulberry } from '../../../bins/svolderd/web/themes/voidgarden/rng.js';
 import {
   CLASSIC, FLORA, FLORA_WORDS, KELP, KINDS, LAND_ROWS, SPIRE_COVERS, SPIRE_FORMS, SPIRE_WORDS, floraRowOf,
@@ -17,23 +18,25 @@ import {
   WATER, WATER_WORDS, waterIndexOf, waterRowOf,
 } from '../../../bins/svolderd/web/themes/voidgarden/layers/water-kinds.js';
 import {
-  GRIDS, LATHE, SINK, SPIRE, floraLayer, lathe, ribbons, spireShape, treesAround,
+  GRIDS, LATHE, LEAFY, PLANTED, SINK, SPIRE, TRUNK, crown, floraLayer, keptCells, lathe, ribbons, spireShape, treesAround,
 } from '../../../bins/svolderd/web/themes/voidgarden/layers/flora.js';
 import { ARCHETYPES, LANDS, createTerrain } from '../../../bins/svolderd/web/themes/voidgarden/layers/land.js';
 import { debugOf } from '../../../bins/svolderd/web/themes/voidgarden/debug.js';
 import { kindsOf } from '../../../bins/svolderd/web/themes/voidgarden/vj/conductor.js';
+import { cases, n } from './tally.mjs';
 
-let n = 0;
-const ok = (name, fn) => { fn(); n++; console.log('ok', name); };
+const { ok } = cases(process.argv[2]);
 
 const AHEAD = { x: 0, z: -1 };
 const camAt = (t, z) => ({ x: t.riverX(z), z });
 
-ok('every turned tree and plant stands upright: its profile runs up from the foot, taller than wide, on a thin stem', () => {
-  for (const kind of [0, 1, 2, 5, 6, 8, 11, 12]) {
+const aroundOf = (kind) => (kind === 5 ? LATHE.around : LATHE.round);
+
+ok('every turned plant stands upright: its profile runs up from the foot, taller than wide, on a thin stem', () => {
+  for (const kind of [5, 8, 11, 12]) {
     const { position } = lathe(kind);
-    const ring = (r) => Array.from({ length: LATHE.around }, (_, a) => {
-      const i = (r * LATHE.around + a) * 3;
+    const ring = (r) => Array.from({ length: aroundOf(kind) }, (_, a) => {
+      const i = (r * aroundOf(kind) + a) * 3;
       return { y: position[i + 1], r: Math.hypot(position[i], position[i + 2]) };
     });
     const all = Array.from({ length: LATHE.rings }, (_, r) => ring(r));
@@ -43,6 +46,36 @@ ok('every turned tree and plant stands upright: its profile runs up from the foo
     assert.ok(high >= 0.95, `kind ${kind}: ${high} high`);
     assert.ok(kind > 7 || high > 0.7 * wide, `kind ${kind}: ${high} high, ${wide} wide`);
     assert.ok(all[1].every((c) => c.r <= 0.25), `kind ${kind}: a stem or a point at the foot`);
+  }
+});
+
+ok('a leafy tree is grown: wood with a foot under the ground, a heart inside it and cards of leaves out to its rim, round as a whole and no two sides alike', () => {
+  assert.deepEqual([...LEAFY], [0, 1, 2, 6]);
+  for (const kind of LEAFY) {
+    const { position, index, bark, leaf, out } = crown(kind);
+    const n = bark.length;
+    assert.ok(position.length === n * 3 && out.length === n * 3 && leaf.length === n * 4, `kind ${kind}: ${n}`);
+    assert.ok([...position, ...leaf, ...out].every(Number.isFinite));
+    assert.ok(index.length % 3 === 0 && index.every((i) => i >= 0 && i < n));
+    assert.ok(n < 520, `kind ${kind}: ${n} corners a tree, of which 1700 may stand near`);
+    const at = Array.from({ length: n }, (_, i) => ({
+      x: position[i * 3], y: position[i * 3 + 1], z: position[i * 3 + 2], bark: bark[i], u: leaf[i * 4], v: leaf[i * 4 + 1], own: leaf[i * 4 + 2], deep: leaf[i * 4 + 3], out: out.slice(i * 3, i * 3 + 3),
+    }));
+    assert.ok(at.every((c) => Math.abs(Math.hypot(...c.out) - 1) < 1e-6), 'it looks one way at every corner');
+    const wood = at.filter((c) => c.bark === 1);
+    const heart = at.filter((c) => c.bark === 0 && c.deep < 0);
+    const cards = at.filter((c) => c.bark === 0 && c.deep >= 0);
+    assert.ok(Math.min(...wood.map((c) => c.y)) <= -0.09, `kind ${kind}: its foot goes on under the ground`);
+    assert.ok(heart.length > 10 && cards.length > 100 && cards.every((c) => Math.abs(c.u) <= 1 && Math.abs(c.v) <= 1.1));
+    const top = Math.max(...at.map((c) => c.y));
+    assert.ok(top > 0.9 && top < 1.25, `kind ${kind}: ${top} high`);
+    const reach = (list) => Math.max(...list.map((c) => Math.hypot(c.x, c.z)));
+    assert.ok(reach(heart) < 0.85 * reach(cards), `kind ${kind}: the heart is inside, ${reach(heart)} of ${reach(cards)}`);
+    // its outline differs from side to side
+    const sides = Array.from({ length: 8 }, (_, k) => reach(cards.filter((c) => Math.floor(((Math.atan2(c.z, c.x) / Math.PI + 1) / 2) * 7.999) === k)));
+    assert.ok(Math.max(...sides) > 1.08 * Math.min(...sides), `kind ${kind}: ${sides.map((v) => v.toFixed(2))}`);
+    assert.ok(new Set(cards.map((c) => c.own)).size > 18, 'each card has a number of its own');
+    assert.deepEqual(crown(kind), crown(kind), 'the same each time');
   }
 });
 
@@ -89,11 +122,18 @@ ok('the water pick is the conductor\'s name for the seed', () => {
   assert.equal(seen.size, 8, 'every row comes up over 200 seeds');
 });
 
-ok('the new lathe shapes are 8 rings of 6, finite, inside their box, the foot on the ground', () => {
+ok('the new lathe shapes are 8 round rings, finite, inside their box, the foot on the ground, smooth all round', () => {
   for (const kind of [8, 11, 12]) {
-    const { position, bark } = lathe(kind);
-    assert.equal(position.length, LATHE.rings * LATHE.around * 3);
-    assert.equal(bark.length, LATHE.rings * LATHE.around);
+    const { position, bark, out } = lathe(kind);
+    assert.ok(LATHE.round >= 12);
+    assert.equal(position.length, LATHE.rings * LATHE.round * 3);
+    assert.equal(bark.length, LATHE.rings * LATHE.round);
+    assert.equal(out.length, position.length);
+    for (let i = 0; i < out.length; i += 3) {
+      assert.ok(Math.abs(Math.hypot(out[i], out[i + 1], out[i + 2]) - 1) < 1e-6);
+      // (it looks out from the axis, not in)
+      assert.ok(Math.hypot(position[i], position[i + 2]) < 0.02 || out[i] * position[i] + out[i + 2] * position[i + 2] > -0.3 * Math.hypot(position[i], position[i + 2]), `kind ${kind}, corner ${i / 3}`);
+    }
     let top = 0;
     for (let i = 0; i < position.length; i += 3) {
       const [x, y, z] = [position[i], position[i + 1], position[i + 2]];
@@ -106,10 +146,10 @@ ok('the new lathe shapes are 8 rings of 6, finite, inside their box, the foot on
   }
   // the lamp is a thin pole under a wider head; the mushroom a thin stem under a wide cap
   const lamp = lathe(11).position;
-  const radius = (ring) => Math.hypot(lamp[ring * 18], lamp[ring * 18 + 2]);
+  const radius = (ring) => Math.hypot(lamp[ring * LATHE.round * 3], lamp[ring * LATHE.round * 3 + 2]);
   assert.ok(radius(3) < 0.1 && radius(5) > 2 * radius(3), 'pole then head');
   const cap = lathe(8).position;
-  const capR = (ring) => Math.hypot(cap[ring * 18], cap[ring * 18 + 2]);
+  const capR = (ring) => Math.hypot(cap[ring * LATHE.round * 3], cap[ring * LATHE.round * 3 + 2]);
   assert.ok(capR(2) < 0.2 && capR(4) > 0.6, 'stem then cap');
 });
 
@@ -129,6 +169,45 @@ ok('the new ribbon shapes are finite triangles over their own vertices, strands 
   const high = (k) => Math.max(...ribbons(k).position.filter((_, i) => i % 3 === 1));
   assert.ok(high(9) > 0.85, 'kelp tall');
   assert.ok(high(10) > 0.4 && high(10) < 1.1, 'cables arch');
+});
+
+ok('a bare tree and a palm stand on a round trunk whose foot goes on under the ground, on a slope too', () => {
+  const n = TRUNK.around * TRUNK.rings.length;
+  for (const kind of [3, 4]) {
+    const { position } = ribbons(kind);
+    const corners = Array.from({ length: n }, (_, i) => position.slice(i * 3, i * 3 + 3));
+    const ringOf = (r) => corners.slice(r * TRUNK.around, (r + 1) * TRUNK.around);
+    const middle = (ring) => [0, 2].map((k) => ring.reduce((sum, c) => sum + c[k], 0) / ring.length);
+    for (let r = 0; r < TRUNK.rings.length; r++) {
+      const ring = ringOf(r);
+      const [mx, mz] = middle(ring);
+      // round from every side: no turned view of a ring is under half as wide as another
+      const across = [0, 0.5, 1, 1.5, 2, 2.5, 3].map((a) => {
+        const v = ring.map((c) => (c[0] - mx) * Math.cos(a) + (c[2] - mz) * Math.sin(a));
+        return Math.max(...v) - Math.min(...v);
+      });
+      assert.ok(Math.min(...across) > 0.5 * Math.max(...across), `kind ${kind} ring ${r}: ${across}`);
+    }
+    // the steepest ground a tree is kept on (a normal of 0.8 up, a slope of 0.75) still covers the lowest ring, for a tree of 12
+    for (const c of ringOf(0)) {
+      assert.ok(c[1] - SINK / 12 < -Math.hypot(c[0], c[2]) * 0.75, `kind ${kind}: a foot's corner at ${c}`);
+    }
+    assert.ok(Math.hypot(...middle(ringOf(0))) < 0.02, `kind ${kind}: the foot is under the trunk`);
+    // every branch grows out of the trunk: its foot is under the trunk's top, near its axis, and no point
+    const top = Math.max(...corners.map((c) => c[1]));
+    const strip = 7 * 2;
+    for (let at = n; at * 3 < position.length; at += strip * 2) {
+      const [a, b, c, d] = [0, 1, 2, 3].map((i) => position.slice((at + i) * 3, (at + i) * 3 + 3));
+      const foot = a.map((v, i) => (v + b[i]) / 2);
+      const near0 = corners.reduce((best, e) => (Math.abs(e[1] - foot[1]) < Math.abs(best[1] - foot[1]) ? e : best));
+      assert.ok(foot[1] <= top, `kind ${kind}: a branch starts at ${foot[1]}, over the trunk's ${top}`);
+      assert.ok(Math.hypot(foot[0] - near0[0], foot[2] - near0[2]) < 0.12, `kind ${kind}: a branch starts beside the trunk`);
+      const across = [a[0] - b[0], a[2] - b[2]];
+      const next = [c[0] - d[0], c[2] - d[2]];
+      const turn = (across[0] * next[0] + across[1] * next[1]) / (Math.hypot(...across) * Math.hypot(...next));
+      assert.ok(turn > 0.99, `kind ${kind}: a branch twists at its foot (${turn})`);
+    }
+  }
 });
 
 ok('a forced row plants only its own kinds, on the mirror, still clear of the water', () => {
@@ -267,6 +346,25 @@ ok('the land\'s swap never plants the same later row in two worlds in a row (wor
 const SRC = '../../../bins/svolderd/web/themes/voidgarden/layers/';
 const source = (name) => readFileSync(new URL(SRC + name, import.meta.url), 'utf8');
 
+ok('a far tree leans and breathes with the music as a near one does', () => {
+  const src = source('flora.js');
+  const [near, far] = [src.slice(src.indexOf('function treeMesh('), src.indexOf('const makeFar =')), src.slice(src.indexOf('const makeFar ='), src.indexOf('const farSets ='))];
+  for (const [name, part] of [['near', near], ['far', far]]) {
+    for (const what of [/ctx\.u\.to\?\.trees\?\.bend/, /\bLEAN\b/, /u\.time\.mul\(1\.1\)\.add\((a|at)\.x\.mul\(0\.06\)\)\.add\((a|at)\.z\.mul\(0\.04\)\)/, /u\.bass\.mul\(0\.1\)\.add\(0\.05\)/, /u\.time\.mul\(2\.3\)/]) {
+      assert.match(part, what, `the ${name} trees`);
+    }
+  }
+});
+
+ok('no attribute of a tree has a name that a shader language keeps for itself', () => {
+  const src = source('flora.js');
+  const names = [...src.matchAll(/setAttribute\('(\w+)'/g)].map((m) => m[1]);
+  assert.ok(names.length >= 5, `${names}`);
+  const kept = ['in', 'out', 'inout', 'flat', 'smooth', 'sample', 'common', 'partition', 'active', 'filter', 'input', 'output', 'half', 'fixed', 'texture', 'mod', 'mix', 'fract', 'var', 'let', 'fn', 'loop', 'ptr', 'array', 'override'];
+  for (const name of names) assert.ok(!kept.includes(name), `the attribute ${name}`);
+  for (const [, name] of src.matchAll(/attribute\('(\w+)'/g)) assert.ok(names.includes(name) || name === 'position', `nothing sets the attribute ${name}`);
+});
+
 ok('the river has one material per surface kind: no per-surface branch in the shared shader', () => {
   const src = source('river.js');
   assert.ok(!/If\(\s*wk\b/.test(src) && !/\bwk\b/.test(src), 'no one-hot surface uniform');
@@ -278,7 +376,7 @@ ok('the river has one material per surface kind: no per-surface branch in the sh
 ok('the plants past the trees: their own far sprites and near meshes show only while planted', () => {
   const src = source('flora.js');
   assert.ok(/makeFar\(true\)/.test(src) && /makeFar\(false\)/.test(src), 'two far sprite meshes');
-  const trees = src.slice(src.indexOf('} else {\n        const pine'), src.indexOf('Discard(shape'));
+  const trees = src.slice(src.indexOf('// (in the tree\'s own measure'), src.indexOf('Discard(shape'));
   assert.ok(trees.length > 100 && !/mushroom|kelp|cactus|lamp|cable/.test(trees), 'trees\' sprite has no plant shapes');
   assert.ok(/mesh\.visible = kind < 8/.test(src), 'a plant mesh starts hidden');
   assert.ok(/m\.kind >= 8\) m\.mesh\.visible = n > 0/.test(src), 'visible while it has instances');
@@ -287,14 +385,6 @@ ok('the plants past the trees: their own far sprites and near meshes show only w
 
 ok('the plants past the trees stay out of the first compile (the page compiles them after its first draw)', () => {
   // stand-ins for the GPU side (a TSL node, a buffer) that read as 0
-  const quiet = () => new Proxy(function standIn() {}, {
-    get: (_, key) => (key === 'then' ? undefined : key === Symbol.toPrimitive ? () => 0 : quiet()),
-    apply: () => quiet(),
-    construct: () => quiet(),
-  });
-  const own = (o) => new Proxy(o, { get: (t, k) => (k in t ? t[k] : quiet()[k]) });
-  class Mesh { constructor() { this.visible = true; this.count = 0; } }
-  class Group { constructor() { this.children = []; } add(o) { this.children.push(o); } }
   const far = [];
   const warms = [];
   const ctx = {
@@ -511,14 +601,6 @@ ok('the crystal grove is shaded by crystalShade and glints only on hat events: n
   const src = source('flora.js');
   assert.ok(/import \{[^}]*crystalShade[^}]*\} from '\.\.\/tsl\/crystal\.js'/.test(src), 'the grove imports 4.3\'s shading');
   assert.ok(/kind === 5\) \{[^}]*crystalShade\(ctx/.test(src.replace(/\n/g, ' ')), 'kind 5 is shaded by it');
-  const quiet = () => new Proxy(function standIn() {}, {
-    get: (_, key) => (key === 'then' ? undefined : key === Symbol.toPrimitive ? () => 0 : quiet()),
-    apply: () => quiet(),
-    construct: () => quiet(),
-  });
-  const own = (o) => new Proxy(o, { get: (t, k) => (k in t ? t[k] : quiet()[k]) });
-  class Mesh { constructor() { this.visible = true; this.count = 0; } }
-  class Group { constructor() { this.children = []; } add(o) { this.children.push(o); } }
   const ctx = {
     T: own({ Mesh, Group }), S: quiet(), lib: quiet(), u: quiet(),
     sprites: { make: () => ({ visible: true, count: 0, material: quiet() }) },
@@ -541,15 +623,8 @@ ok('the crystal grove is shaded by crystalShade and glints only on hat events: n
 });
 
 ok('a still is pure: building a world clears the grove\'s glint, a hat before it leaves nothing', () => {
-  const quiet = () => new Proxy(function standIn() {}, {
-    get: (_, key) => (key === 'then' ? undefined : key === Symbol.toPrimitive ? () => 0 : quiet()),
-    apply: () => quiet(),
-    construct: () => quiet(),
-  });
-  class Mesh { constructor() { this.visible = true; this.count = 0; } }
-  class Group { constructor() { this.children = []; } add(o) { this.children.push(o); } }
   const ctx = {
-    T: new Proxy({ Mesh, Group }, { get: (t, k) => (k in t ? t[k] : quiet()[k]) }), S: quiet(), lib: quiet(), u: quiet(),
+    T: own({ Mesh, Group }), S: quiet(), lib: quiet(), u: quiet(),
     sprites: { make: () => ({ visible: true, count: 0, material: quiet() }) },
     skyWarm: () => {},
   };
@@ -574,10 +649,8 @@ ok('every tree kind builds its colour: no shading branch leaves the one colour v
     Fn: (cb) => (...a) => cb(a),
     mix: (first) => { if (first === undefined) undef++; return quiet(); },
   }, { get: (t, k) => (k in t ? t[k] : quiet()[k]) });
-  class Mesh { constructor() { this.visible = true; this.count = 0; } }
-  class Group { constructor() { this.children = []; } add(o) { this.children.push(o); } }
   const ctx = {
-    T: new Proxy({ Mesh, Group }, { get: (t, k) => (k in t ? t[k] : quiet()[k]) }), S, lib: quiet(), u: quiet(),
+    T: own({ Mesh, Group }), S, lib: quiet(), u: quiet(),
     sprites: { make: () => ({ visible: true, count: 0, material: quiet() }) },
     skyWarm: () => {},
   };
@@ -589,6 +662,172 @@ ok('the spire mesh is ONE instanced mesh: no pipeline per form, the cover is an 
   const src = source('flora.js');
   assert.equal((src.match(/treeMesh\(7,/g) ?? []).length, 1, 'one spire mesh');
   assert.ok(!/kind === 7 &&[^\n]*form|spireForm\s*===/.test(src), 'the form is no compile-time branch');
+});
+
+/** A terrain that counts how often its height is asked for. */
+const counted = (seed) => {
+  const t = createTerrain(seed);
+  const height = t.height;
+  const asked = { n: 0 };
+  t.height = (...a) => { asked.n++; return height(...a); };
+  return { t, asked };
+};
+
+ok('the cells kept from one planting to the next give the same trees: along a flight, through turns, thinning and the land\'s drift', () => {
+  let trees = 0;
+  let rocks = 0;
+  for (const seed of [2, 11, 23]) {
+    const t = createTerrain(seed);
+    const kept = keptCells();
+    for (let i = 0; i < 60; i++) {
+      const z = -200 - i * 7;
+      const turn = Math.round(3 * Math.sin(i * 0.4)) * (Math.PI / 12);
+      const forward = { x: Math.sin(turn), z: -Math.cos(turn) };
+      const share = i % 20 < 15 ? 1 : 0.5;
+      if (i % 9 === 8) t.setMorph([i / 60, (i % 7) / 7, 0.3, i / 90]);
+      const cam = { x: t.riverX(z) + 3 * Math.sin(i), z };
+      const only = i % 3 === 0 ? ['near', 'far', 'spire'] : ['near'];
+      const lane = i % 2 === 0;
+      for (const name of ['near', 'far', 'spire']) kept.renew(name, t, null, lane, Infinity);
+      const found = treesAround(t, seed, cam, forward, share, only, null, null, lane, kept);
+      assert.deepEqual(found, treesAround(t, seed, cam, forward, share, only, null, null, lane), `seed ${seed}, step ${i}`);
+      trees += found.near.length + found.far.length;
+      rocks += found.spires.length;
+    }
+  }
+  assert.ok(trees > 5000 && rocks > 100, `${trees} trees, ${rocks} spires`);
+});
+
+ok('a wood is worked out some cells a frame, the near ones first, and comes out the same as in one piece; a flight on is one frame\'s work', () => {
+  const all = ['near', 'far', 'spire'];
+  for (const seed of [3, 11, 27]) {
+    const { t, asked } = counted(seed);
+    const kept = keptCells();
+    const plant = (z, ...more) => treesAround(t, seed, camAt(t, z), AHEAD, 1, all, null, null, true, ...more);
+    const near = plant(-300).near.length;
+    let frames = 0;
+    let found = null;
+    let had = 0;
+    do {
+      kept.left = PLANTED;
+      kept.whole = true;
+      asked.n = 0;
+      found = plant(-300, kept);
+      assert.ok(asked.n <= 3 * PLANTED, `seed ${seed}: ${asked.n} heights for ${PLANTED} cells`);
+      const has = found.near.length + found.far.length;
+      assert.ok(has >= had, `seed ${seed}: the wood only grows`);
+      assert.ok(found.far.length === 0 || found.near.length === near, `seed ${seed}: a far tree before the near ones are all there`);
+      had = has;
+      frames++;
+    } while (!kept.whole && frames < 60);
+    assert.ok(kept.whole && frames > 1 && frames <= 30, `seed ${seed}: whole after ${frames} frames`);
+    assert.deepEqual(found, plant(-300), `seed ${seed}: the same wood`);
+    kept.left = PLANTED;
+    const on = plant(-306, kept);
+    assert.ok(kept.whole, `seed ${seed}: six units on are one frame's work`);
+    assert.deepEqual(on, plant(-306), `seed ${seed}: the same wood further on`);
+  }
+});
+
+ok('a cell kept is of its own land: another land under the same cells is planted anew', () => {
+  const kept = keptCells();
+  for (const seed of [4, 5, 4]) {
+    const t = createTerrain(seed);
+    const at = (...more) => treesAround(t, seed, { x: 0, z: -300 }, AHEAD, 1, ['near', 'far'], ...more);
+    assert.deepEqual(at(null, null, false, kept), at(), `seed ${seed}`);
+    const row = floraRowOf('cacti');
+    assert.deepEqual(at(row, null, false, kept), at(row), `seed ${seed}, a forced row`);
+    const rocks = (...more) => treesAround(t, seed, { x: 0, z: -300 }, AHEAD, 1, ['spire'], null, ...more);
+    assert.deepEqual(rocks(null, false, kept), rocks(null), `seed ${seed}, the spires`);
+    const ask = { form: 2, cover: 1 };
+    assert.deepEqual(rocks(ask, false, kept), rocks(ask), `seed ${seed}, a forced look of the spires`);
+  }
+});
+
+ok('when the land drifts the trees take its new lie a few at a time, and end as a forest planted anew', () => {
+  const { t, asked } = counted(23);
+  const kept = keptCells();
+  const plant = (...more) => treesAround(t, 23, camAt(t, -300), AHEAD, 1, ['near', 'far', 'spire'], null, null, false, ...more);
+  const before = plant(kept);
+  assert.equal(kept.renew('far', t, null, false, 100), false, 'nothing is owed while the land lies still');
+  t.setMorph([0.8, 0.3, 0.4, 0.2]);
+  assert.deepEqual(plant(kept), before, 'they stand as they stood until they are looked at');
+  let frames = 0;
+  for (const name of ['near', 'far', 'spire']) {
+    for (let done = false; !done; frames++) {
+      asked.n = 0;
+      done = kept.renew(name, t, null, false, 100);
+      assert.ok(asked.n <= 300, `${asked.n} heights for 100 trees`);
+    }
+  }
+  assert.ok(frames > 10, `${frames} frames`);
+  const after = plant(kept);
+  assert.notDeepEqual(after, before);
+  assert.deepEqual(after, plant());
+});
+
+/** The flora layer over the terrain of `seed` with nothing drawn, and what a frame at `z`, turned by `turn`, asks of the land and shows. */
+function forest(seed) {
+  const { t, asked } = counted(seed);
+  const land = { mirror: t };
+  const layer = floraLayer({
+    T: new Proxy({ Mesh, Group }, { get: (x, k) => (k in x ? x[k] : quiet()[k]) }), S: quiet(), lib: quiet(), u: quiet(),
+    sprites: { make: () => ({ visible: true, count: 0, material: quiet() }) },
+    skyWarm: () => {}, land,
+  });
+  layer.build(seed);
+  const at = (z, { turn = 0, looping = true } = {}) => {
+    asked.n = 0;
+    const x = land.mirror.riverX(z);
+    layer.update({
+      dt: 0.016, looping, events: [], u: { light: 1 }, budget: { flora: 1 },
+      cam: { x, z, lookX: x + 10 * Math.sin(turn), lookZ: z - 10 * Math.cos(turn) },
+    });
+    return { asked: asked.n, stands: layer.object.children.reduce((sum, o) => sum + (o.count ?? 0), 0) };
+  };
+  return { at, layer, land };
+}
+
+ok('the layer asks the land for the few cells a step brings, not for the whole forest', () => {
+  const { at } = forest(11);
+  const whole = at(-300, { looping: false }).asked;
+  assert.ok(whole > 1000, `the first planting asks ${whole} times`);
+  let steps = 0;
+  let most = 0;
+  for (let z = -304; z > -420; z -= 4) {
+    const n = at(z).asked;
+    steps += n;
+    most = Math.max(most, n);
+  }
+  assert.ok(steps > 0, 'the flight brings new cells');
+  assert.ok(most < 0.2 * whole, `${most} at most in a step, ${whole} for the whole forest`);
+});
+
+ok('a new land\'s wood comes over some live frames, a still\'s at once, and a wood that stands is left until its next one is whole', () => {
+  const still = forest(11).at(-300, { looping: false }).stands;
+  const { at, layer, land } = forest(11);
+  const come = () => {
+    const stands = [];
+    for (let i = 0; i < 40; i++) stands.push(at(-300).stands);
+    return stands;
+  };
+  const first = come();
+  assert.ok(first[0] > 0 && first[0] < still, `${first[0]} of ${still} in the first frame`);
+  assert.ok(first.every((v, i) => i === 0 || v >= first[i - 1]), 'it only grows');
+  assert.equal(first.at(-1), still, 'and is the whole wood');
+  // the view swings round: every cell is a new one
+  const swung = [];
+  for (let i = 0; i < 40; i++) swung.push(at(-300, { turn: Math.PI }));
+  const change = swung.findIndex((f) => f.stands !== still);
+  assert.ok(change > 1, `another wood after ${change} frames`);
+  assert.ok(swung.slice(0, change).every((f) => f.asked > 0), 'worked out meanwhile');
+  assert.equal(new Set(swung.slice(change).map((f) => f.stands)).size, 1, 'and there in one frame');
+  // another land: nothing of the old wood is left on it
+  land.mirror = createTerrain(12);
+  layer.build(12);
+  const next = come();
+  assert.ok(next[0] < next.at(-1), `${next[0]} of ${next.at(-1)} in the next land's first frame`);
+  assert.equal(next.at(-1), forest(12).at(-300, { looping: false }).stands);
 });
 
 console.log(`${n} passed`);

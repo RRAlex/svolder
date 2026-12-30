@@ -14,9 +14,10 @@ import { mulberry } from '../../../bins/svolderd/web/themes/voidgarden/rng.js';
 import * as T from '../../../bins/svolderd/web/themes/voidgarden/vendor/three.core.js';
 import { debugOf } from '../../../bins/svolderd/web/themes/voidgarden/debug.js';
 import { createLib } from '../../../bins/svolderd/web/themes/voidgarden/tsl/lib.js';
+import { createWave } from '../../../bins/svolderd/web/themes/voidgarden/wave.js';
+import { cases, n } from './tally.mjs';
 
-let n = 0;
-const ok = (name, fn) => { fn(); n++; console.log('ok', name); };
+const { ok } = cases(process.argv[2]);
 
 /** An independent OKLCH of `#rrggbb` (the test's own matrices from the published OKLab definition). */
 function oklchOf(text) {
@@ -62,7 +63,7 @@ function assertRoles(roles, label) {
   assert.ok(Math.abs(roles.secondary[0] - SECONDARY_L) < 1e-9 && Math.abs(roles.accent[0] - ACCENT_L) < 1e-9, label);
 }
 function assertHexes(hexes, label) {
-  assert.equal(hexes.length, 5, label);
+  assert.equal(hexes.length, 6, label);
   for (const h of hexes) assert.ok(HEXRE.test(h), `${label} ${h}`);
 }
 
@@ -244,7 +245,7 @@ const lib = () => createLib(T, new Proxy({}, {
   get: (_, k) => (k === 'uniform' ? (value) => ({ value }) : () => ({})),
 }), 'webgl2');
 
-ok('set_uniforms_writes_cola_colb_and_the_accent_and_base_and_a_drop_takes_the_split_secondary', () => {
+ok('set_uniforms_writes_cola_colb_and_the_accent_and_base_and_a_drop_turns_the_light_to_the_split_secondary', () => {
   const l = lib();
   const u = l.uniformBlock();
   const hexes = hexesOf(clustersOf(cover((x) => (x < 20 ? RED : BLUE))), 'a');
@@ -253,7 +254,7 @@ ok('set_uniforms_writes_cola_colb_and_the_accent_and_base_and_a_drop_takes_the_s
   assert.ok(same(u.colA.value, hexes[HEX.lit]) && same(u.colB.value, hexes[HEX.secondary]));
   assert.ok(same(u.colAccent.value, hexes[HEX.accent]) && same(u.colBase.value, hexes[HEX.base]));
   l.setUniforms(u, { colRate: 1 }, hexes, 'drop');
-  assert.ok(same(u.colB.value, hexes[HEX.split]), 'the drop takes the split secondary');
+  assert.ok(same(u.colA.value, hexes[HEX.split]) && same(u.colB.value, hexes[HEX.lit]), 'the drop turns the light to the split secondary');
   l.setUniforms(u, { colRate: 1 }, hexes, 'break');
   assert.ok(same(u.colB.value, hexes[HEX.secondary]), 'a break goes back');
   // the ease: half a step moves half way
@@ -279,6 +280,79 @@ ok('the_pal_debug_word_forces_the_colours_of_a_made_up_cover_for_the_stills', ()
   const [dark, mono, colour, none] = PAL_WORDS.map((k) => forcedPalette(k, 'seed 7'));
   assert.equal(new Set([dark[0], mono[0], colour[0], none[0]]).size, 4, 'four different looks');
   assert.ok(hueGap(oklchOf(mono[HEX.accent])[2], oklchOf(mono[HEX.lit])[2]) > 120, 'one colour: split-complement accent');
+});
+
+const hueOfLit = (hexes) => oklchOf(hexes[HEX.lit])[2];
+/** How far two sets' three bright colours are apart, weighted 60-30-10 (the test's own OKLab). */
+const setGap = (p, q) => [0.6, 0.3, 0.1].reduce((sum, w, i) => {
+  const [a, b] = [p[i], q[i]].map((hex) => {
+    const [L, C, h] = oklchOf(hex);
+    return [L, C * Math.cos((h * Math.PI) / 180), C * Math.sin((h * Math.PI) / 180)];
+  });
+  return sum + w * Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+}, 0);
+
+const COVERS = {
+  one: cover(() => RED),
+  two: cover((x) => (x < 20 ? RED : BLUE)),
+  three: cover((x) => (x < 14 ? RED : x < 24 ? BLUE : GREEN)),
+  neon: cover((x, y) => (y < 24 ? [8, 6, 14] : x < 16 ? [255, 0, 200] : [0, 255, 230])),
+  grey: cover(() => [90, 90, 90]),
+  black: cover(() => [0, 0, 0]),
+  none: null,
+};
+
+ok('every_cover_has_five_clearly_different_colourings_and_no_two_scenes_in_a_row_lead_alike', () => {
+  for (const [name, px] of Object.entries(COVERS)) {
+    for (let t = 0; t < 20; t++) {
+      const text = { title: `t${t}`, artist: 'b' };
+      const scenes = Array.from({ length: 30 }, (_, n) => palette(px, text, n));
+      const looks = [];
+      for (const s of scenes) {
+        assertHexes(s, name);
+        if (looks.every((o) => setGap(s, o) >= 0.05)) looks.push(s);
+      }
+      assert.ok(looks.length >= 5, `${name} ${t}: ${looks.length} colourings`);
+      for (let n = 1; n < scenes.length; n++) {
+        const gap = hueGap(hueOfLit(scenes[n]), hueOfLit(scenes[n - 1]));
+        assert.ok(gap > 38, `${name} ${t}: scene ${n} leads ${gap} from the one before`);
+      }
+      assert.deepEqual(palette(px, text, 7), scenes[7], 'pure');
+    }
+  }
+});
+
+ok('a_still_is_the_cover_as_it_is_a_song_starts_with_its_colour_and_the_covers_other_colours_take_the_lead', () => {
+  const px = COVERS.three;
+  const text = { title: 'a', artist: 'b' };
+  assert.deepEqual(palette(px, text), hexesOf(clustersOf(px), 'a\u0000b'));
+  assert.ok(hueGap(hueOfLit(palette(px, text, 0)), hueOfLit(palette(px, text))) < 16);
+  const hues = Array.from({ length: 40 }, (_, n) => hueOfLit(palette(px, text, n)));
+  for (const c of [RED, BLUE, GREEN]) {
+    const want = oklchOf(`#${c.map((v) => v.toString(16).padStart(2, '0')).join('')}`)[2];
+    assert.ok(hues.some((h) => hueGap(h, want) < 20), `${c} leads a scene`);
+  }
+});
+
+ok('the_drop_wave_waits_for_a_transition_runs_a_bar_and_ends', () => {
+  const w = createWave();
+  const at = (drop, busy, full = true) => ({ drop, busy, full, bpm: 120 });
+  assert.equal(w.step(0.1, at(false, false)).k, null);
+  let r = w.step(0.1, at(true, true));
+  assert.deepEqual([r.split, r.start, r.k], [false, false, null], 'held behind the transition');
+  r = w.step(0.1, at(true, false));
+  assert.deepEqual([r.split, r.start, r.k], [true, true, 0]);
+  r = w.step(1, at(true, false));
+  assert.ok(r.k > 0.49 && r.k < 0.51, `a bar at 120 bpm is 2 s: ${r.k}`);
+  r = w.step(1.1, at(true, false));
+  assert.deepEqual([r.split, r.k], [true, null]);
+  assert.equal(w.step(0.1, at(false, false)).split, false);
+  r = w.step(0.1, at(true, false, false));
+  assert.deepEqual([r.split, r.start, r.k], [true, false, null], 'Calm and Still ease as before');
+  w.step(0.1, at(false, false));
+  w.step(0.1, at(true, false));
+  w.switched();
+  assert.equal(w.step(0.1, at(true, false)).k, null, 'a switch ends a running front');
 });
 
 console.log(`${n} ok`);

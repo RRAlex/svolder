@@ -37,8 +37,12 @@ import { createFlyers } from './objects/flyers.js';
 import { createArt } from './objects/art.js';
 import { createFilm } from './objects/film.js';
 import { createLightshow } from './objects/lightshow.js';
+import { groundOf, heardIn } from './marks.js';
 
 /** The factory of the layer. */
+/** The height over which an object belongs to the sky, units. */
+const SKYWARD = 34;
+
 export const objectsLayer = (ctx) => {
   const {
     T, lib, sprites, u, S,
@@ -55,11 +59,12 @@ export const objectsLayer = (ctx) => {
   } = S;
 
   /** The palette's colour of a hue value: 0 to 1 from the first colour to the second, 1 to 2
-   * toward white; 4 to 5 is a warm ramp from red-orange to a hot yellow-white. */
+   * toward white; 4 to 5 is the ramp of the visit's heat, from its deep glow to its hottest. */
+  const heat = lib.own('heat');
   const tint = (hue) => {
     const base = mix(u.colA, u.colB, S.min(hue, 1));
     const cover = mix(base, vec3(1, 1, 1), clamp(hue.sub(1), 0, 1).mul(0.8));
-    const warm = mix(vec3(1, 0.26, 0.05), vec3(1, 0.86, 0.5), clamp(hue.sub(4), 0, 1));
+    const warm = mix(heat.main.mul(1.3), heat.accent, clamp(hue.sub(4), 0, 1));
     return select(hue.greaterThan(3.5), warm, cover);
   };
 
@@ -171,22 +176,24 @@ export const objectsLayer = (ctx) => {
   quads.count = 0;
   quads.renderOrder = 2;
   object.add(quads);
+  // what flies high over the land (a moon's ring, a comet, the stars) stays in the sky when the land folds
+  const grounded = (buffer) => () => {
+    const p = buffer.element(instanceIndex);
+    return vec3(p.x, p.y, select(p.y.greaterThan(SKYWARD), ctx.fold.nodes().uni.eye.z, p.z));
+  };
+  (ctx.standing ??= []).push({ mesh: dots, at: grounded(lPos) }, { mesh: smoke, at: grounded(pPos) }, { mesh: quads, at: grounded(g0) });
 
   for (const g of groups) {
     const extra = g.build(ctx);
     if (extra) object.add(extra);
   }
 
-  let terrain = null;
   let pendingFrame = null; // the frame whose update ran and whose late step is due
-  const world = {
-    riverX: (z) => (terrain ? (terrain.flightX ?? terrain.riverX)(z) : 0), // 0.43.0 2.2a hook: the flight line
-    half: (z) => (terrain ? terrain.riverS(z) + terrain.params.ter[3] * 1.05 : 6),
-    ground: (x, z) => (terrain ? Math.max(0, terrain.height(x, z, 5)) : 0),
-  };
+  const { world, read } = groundOf(ctx);
   const input = {
     t: 0, dt: 0, cam: null, events: null, director: null, live: null, world, q: 1, calm: false,
     moonUp: false, eclUp: false, worldKind: null, vj: null, light: 1,
+    rhythm: null,
   };
   const shown = {
     lights: 0, puffs: 0, bodies: 0, glyphs: 0, shed: false,
@@ -195,8 +202,8 @@ export const objectsLayer = (ctx) => {
   const lensHole = {
     on: false, x: 0.5, y: 0.5, r: 0,
   };
-  ctx.lensHole = lensHole; // 0.41.0 3.4 fix 1 hook (read by layers/post.js)
-  ctx.objectLights = lights; // 0.43.0 L2.1 hook (the bullet's subjects)
+  ctx.lensHole = lensHole; // read by layers/post.js
+  ctx.objectLights = lights; // the bullet's subjects
   const spot = new T.Vector3();
   const sun = new T.Vector3();
 
@@ -245,11 +252,11 @@ export const objectsLayer = (ctx) => {
     hide() {
       for (const g of groups) g.shed?.();
     },
-    probe: () => ({ plan, shown, lensHole, groups }), // 0.43.0 3.5 hook (the checks read the film group's probe)
+    probe: () => ({ plan, shown, lensHole, groups }), // the checks read the film group's probe
     build(seed) {
       plan.reset(seed);
       plan.force(ASKED?.obj ?? null, true);
-      terrain = ctx.land?.mirror ?? null;
+      read(true);
       lensHole.on = false;
       for (const d of [bodiesDraw, dots, smoke, quads]) d.count = 0;
     },
@@ -264,21 +271,15 @@ export const objectsLayer = (ctx) => {
         });
         lensHole.on = false;
         for (const d of [bodiesDraw, dots, smoke, quads]) d.count = 0;
-        for (const g of groups) g.shed?.(); // 0.43.0 3.6 hook (the eclipse's dimming goes with the layer)
+        for (const g of groups) g.shed?.(); // the eclipse's dimming goes with the layer
         pendingFrame = null;
         return;
       }
-      terrain = ctx.land?.mirror ?? terrain;
-      input.t = frame.t;
-      input.dt = frame.dt ?? 0;
-      input.cam = frame.cam;
-      input.events = frame.events ?? null;
-      input.director = frame.director ?? null;
-      input.live = frame.live ?? null;
-      input.vj = frame.vj ?? null; // 0.43.0 1.1 hook
-      input.q = frame.budget?.q ?? 1;
-      input.calm = (frame.u?.calm ?? 0) > 0.5;
-      input.light = frame.u?.light ?? 1; // 0.43.0 3.11 hook
+      read();
+      heardIn(input, frame);
+      input.vj = frame.vj ?? null;
+      input.rhythm = frame.rhythm ?? null;
+      input.light = frame.u?.light ?? 1;
       // the sky's own moon (and the blood moon's red disc) and its eclipse disc are up: the moon and the eclipse kinds wait
       // (a world that hides the sky still runs the sky's light update: its eclipse and blood values count only where the sky shows)
       const skyShown = !(ctx.world?.off ?? []).includes('sky');

@@ -23,12 +23,13 @@
 //                       units). `pose` keeps that jump: when `epoch` (the layers' build count) changes during a
 //                       journey it takes the offset between the camera it gave last and the one the rig gives
 //                       now (the position and the look-at point) and eases it to nothing over the second
-//                       half of the journey (the first half is the cover's). With the `seam` (the layers' terrain) it
+//                       half of the journey (the first half is the cover's); on the way out of the tunnel, and on the way in
+//                       where nothing covers it, it takes the new camera as it is. With the `seam` (the layers' terrain) it
 //                       also keeps the camera `CLEAR` over that land (`FLOOR_CLEAR` over the world's own `floorAt`) while a journey moves it. One object per mount
 //   COVERS, coverOf(J, out, to)
 //                       the cover of the switch, in the post chain (tsl/post.js): each kind names its colour (the
 //                       dissolve and the glyph rise draw in their own layer, layers/journey-cover.js: the post chain
-//                       asks with `to` 'post' and gets 0 for them), and `coverOf` writes `{ strength, r, g, b }` for the journey's `k` into `out`: 0 at the
+//                       asks with `to` 'post' and gets 0 for them), and `coverOf` writes `{ strength, r, g, b, lit }` for the journey's `k` into `out`: 0 at the
 //                       ends, 1 over the middle (the world changes under it), a smooth rise and fall. The land
 //                       never vanishes in one frame: the picture goes to the cover's colour first
 //
@@ -38,14 +39,15 @@
 // each time (nothing is allocated a step). With no journey between the two worlds it answers `done` at once with
 // `cam` handed back as it is and `kind` null.
 
+import { sst } from '../num.js';
 import { journeyBetween } from '../worlds/index.js';
-import { approachMove } from '../worlds/tunnel.js'; // 0.43.0 2.7 hook
-import { diveMove } from '../worlds/underwater.js'; // 0.43.0 2.6 hook
-import { flipMove } from '../worlds/mirror.js'; // 0.43.0 2.6 hook
-import { moveDissolve } from '../worlds/grid.js'; // 0.43.0 2.8 hook
-import { moveGlyphRise } from '../worlds/data.js'; // 0.43.0 2.8 hook
-import { climbMove } from '../worlds/sky.js'; // 0.43.0 2.5 hook
-import { climbFurtherMove } from '../worlds/space.js'; // 0.43.0 2.5 hook
+import { approachMove } from '../worlds/tunnel.js';
+import { diveMove } from '../worlds/underwater.js';
+import { flipMove } from '../worlds/mirror.js';
+import { moveDissolve } from '../worlds/grid.js';
+import { moveGlyphRise } from '../worlds/data.js';
+import { climbMove } from '../worlds/sky.js';
+import { climbFurtherMove } from '../worlds/space.js';
 
 export const JOURNEYS = Object.freeze({
   climb: Object.freeze({ dur: 7 }),
@@ -60,13 +62,13 @@ export const JOURNEYS = Object.freeze({
 const straight = () => {};
 
 export const MOVES = {
-  climb: climbMove, // 0.43.0 2.5 hook
-  'climb-further': climbFurtherMove, // 0.43.0 2.5 hook
-  dive: diveMove, // 0.43.0 2.6 hook
-  approach: approachMove, // 0.43.0 2.7 hook
-  dissolve: moveDissolve, // 0.43.0 2.8 hook
-  flip: flipMove, // 0.43.0 2.6 hook
-  'glyph-rise': moveGlyphRise, // 0.43.0 2.8 hook
+  climb: climbMove,
+  'climb-further': climbFurtherMove,
+  dive: diveMove,
+  approach: approachMove,
+  dissolve: moveDissolve,
+  flip: flipMove,
+  'glyph-rise': moveGlyphRise,
 };
 
 /** Write `cam` moved by the journey `kind` at `k` into `out`. */
@@ -85,26 +87,27 @@ export function journeyPose(cam, J, t = 0) {
 
 /** Where in a journey the world changes (a fraction of it), the conductor's. */
 const SWITCH = 0.5;
-const smooth = (a, b, v) => {
-  const x = v < a ? 0 : v > b ? 1 : (v - a) / (b - a);
-  return x * x * (3 - 2 * x);
-};
 
 /** The colour each journey covers the switch with (display colour, 0 to 1): the sky's cloud, the dark of
- * space, the sea's green, the tunnel's black, a grid's pale line, the mirror's white, the data's green. */
+ * space, the sea's green, the tunnel's black, a grid's pale line, the mirror's glint, the data's green. `lit`: where the post chain draws the cover in the scene's
+ * own light (tsl/hits.js `journeyCover`), 1 as banks of cloud (3: streaming up past a dive), 2 as the lamps of the bore the flight is in: a cover lasts seconds, and one flat colour so long is a white screen or a
+ * black one. What the way in shows last is held round the opening while the tunnel breaks open (tsl/way-out.js), so its lamps go on streaming past. */
 export const COVERS = Object.freeze({
-  climb: Object.freeze({ r: 0.86, g: 0.9, b: 0.96 }),
-  'climb-further': Object.freeze({ r: 0.03, g: 0.04, b: 0.1 }),
-  dive: Object.freeze({ r: 0.08, g: 0.3, b: 0.4 }),
+  climb: Object.freeze({ r: 0.43, g: 0.45, b: 0.48, lit: 1 }),
+  'climb-further': Object.freeze({ r: 0.03, g: 0.04, b: 0.1, lit: 1 }),
+  dive: Object.freeze({ r: 0.08, g: 0.3, b: 0.4, lit: 3 }),
   approach: Object.freeze({
-    r: 0.02, g: 0.02, b: 0.03, from: 0.32, fallFrom: 0.52, fallTo: 0.64,
-  }), // 0.44.0 4.3 hook (the cover rises late, so the hillside shows first, and clears early, so the tube's first metres show)
+    r: 0.02, g: 0.02, b: 0.03, lit: 2, from: 0.38, to: 0.48, fallFrom: 0.52, fallTo: 0.64,
+    back: Object.freeze([0.44, 0.49, 0.515, 0.56]),
+  }), // the cover rises late, so the hillside shows first, and clears early, so the tube's first metres show
   dissolve: Object.freeze({ r: 0.55, g: 0.85, b: 0.95, own: true }),
-  flip: Object.freeze({ r: 0.92, g: 0.92, b: 0.96 }),
+  flip: Object.freeze({ r: 0.46, g: 0.46, b: 0.48, lit: 1 }),
   'glyph-rise': Object.freeze({ r: 0.04, g: 0.16, b: 0.08, own: true }),
 });
 
-/** The cover's strength: rises over k 0.18 to 0.46, full to 0.54, falls to 0.82 (a kind's `from`, `fallFrom` and `fallTo` move those on its forward journey only: the approach's rises 0.32 to 0.46, is full to 0.52 and falls to 0.64; its reverse keeps the numbers above). // 0.44.0 4.3 hook
+/** The cover's strength: rises over k 0.18 to 0.46, full to 0.54, falls to 0.82 (a kind's `from`, `to`, `fallFrom` and `fallTo` move those on its forward journey only: the approach's rises 0.38 to 0.48, is full to 0.52 and falls to 0.64; its reverse keeps the numbers above).
+ * The way out of the tunnel has none (`J.clear`: its pass draws the change, tsl/way-out.js), and without that pass a short one (`back`); on the way in
+ * it stays until that pass breaks it open (`J.open`).
  * The dissolve's and the glyph rise's covers are
  * their own (`own`: layers/journey-cover.js draws them from the effect, in the palette's two colours): `coverOf(J, out, 'post')`,
  * what the post chain asks, gives them no flat colour (strength 0); the camera and the cover layer read the whole. */
@@ -112,10 +115,19 @@ export function coverOf(J, out, to = null) {
   const c = J.kind ? COVERS[J.kind] : null;
   if (!c) {
     out.strength = 0;
+    out.lit = 0;
     return out;
   }
-  const fwd = !J.reverse; // 0.44.0 4.3 hook: the kind's own timing is for the forward journey
-  out.strength = to === 'post' && c.own ? 0 : smooth((fwd && c.from) || 0.18, 0.46, J.k) * (1 - smooth((fwd && c.fallFrom) || 0.54, (fwd && c.fallTo) || 0.82, J.k)); // 0.44.0 4.3 hook
+  out.lit = c.lit ?? 0;
+  const fwd = !J.reverse; // the kind's own timing is for the forward journey
+  if (c.back && (!fwd || J.clear)) {
+    out.strength = fwd ? (J.open ? 0 : sst(c.from, c.to, J.k)) : J.clear ? 0 : sst(c.back[0], c.back[1], J.k) * (1 - sst(c.back[2], c.back[3], J.k));
+    out.r = c.r;
+    out.g = c.g;
+    out.b = c.b;
+    return out;
+  }
+  out.strength = to === 'post' && c.own ? 0 : sst((fwd && c.from) || 0.18, (fwd && c.to) || 0.46, J.k) * (1 - sst((fwd && c.fallFrom) || 0.54, (fwd && c.fallTo) || 0.82, J.k));
   out.r = c.r;
   out.g = c.g;
   out.b = c.b;
@@ -128,6 +140,10 @@ const LOOK = ['lookX', 'lookY', 'lookZ'];
 /** The most the camera, and its look-at point, may move in 1/30 s through a swap (units): the rig's own catch-up
  * after a terrain swap (a drop of tens of units to the new ground) never moves faster than this a second / 30. */
 export const MAX_STEP = 1.6;
+/** A flight faster than that (`cam.v`, units a second) may move this much over its own speed: a journey's lift and fall, and the catch-up. */
+const OWN_STEP = 1.3;
+/** The most such a flight's view turns past the switch and until the camera has caught up, degrees a second: ground that lifts the camera or lets it go shows in its place, not in where it looks. */
+const VIEW_TURN = 55;
 
 /** How far over the seam's land a journey's camera stays (units), and over a world's own floor (`seam.floorAt`: the
  * sky's sea level, say; null for the land). */
@@ -154,7 +170,7 @@ const coverScratch = {};
 /** Raise `o` toward `CLEAR` over the land of `seam` (and `FLOOR_CLEAR` over its `floorAt`) at its place, while a journey
  * moves it (the eased offset holds the old world's place, which is a hillside in the new one); the lift is capped by
  * `floorCap` (`behind`: how far across the land the camera is held back from `o`). */
-function clearOf(o, J, seam, behind = 0, on = !!J.kind) { // 0.43.0 2.7 hook
+function clearOf(o, J, seam, behind = 0, on = !!J.kind) {
   if (!seam || !on) return;
   o.y = Math.max(o.y, lineAt(seam, o.x, o.z, o.y, floorCap(J, behind)));
 }
@@ -200,6 +216,26 @@ export function createJourneyCam() {
     if (d <= step) return false;
     const f = step / d;
     for (const key of keys) o[key] = last[key] + (o[key] - last[key]) * f;
+    return true;
+  };
+  /** The view of `o` turned no further than `most` radians from where it was last, its place and its distance kept; whether it held it back. */
+  const steady = (o, most) => {
+    const ax = last.lookX - last.x;
+    const ay = last.lookY - last.y;
+    const az = last.lookZ - last.z;
+    const bx = o.lookX - o.x;
+    const by = o.lookY - o.y;
+    const bz = o.lookZ - o.z;
+    const la = Math.sqrt(ax * ax + ay * ay + az * az);
+    const lb = Math.sqrt(bx * bx + by * by + bz * bz);
+    if (!(la > 0 && lb > 0)) return false;
+    const angle = Math.acos(Math.min(1, Math.max(-1, (ax * bx + ay * by + az * bz) / (la * lb))));
+    if (angle <= most || angle > 3) return false;
+    const p = (lb * Math.sin(angle - most)) / (la * Math.sin(angle));
+    const q = Math.sin(most) / Math.sin(angle);
+    o.lookX = o.x + ax * p + bx * q;
+    o.lookY = o.y + ay * p + by * q;
+    o.lookZ = o.z + az * p + bz * q;
     return true;
   };
   /** `o`'s place clamped to the floor (`clearOf`) and moved no further than `MAX_STEP` from where it was last, the
@@ -259,26 +295,31 @@ export function createJourneyCam() {
       seen = null;
     },
 
-    pose(cam, J, t = 0, epoch = 0, seam = null) { // 0.43.0 2.7 hook: the seam's ground keeps the camera over it
+    pose(cam, J, t = 0, epoch = 0, seam = null) { // the seam's ground keeps the camera over it
       const moved = journeyPose(cam, J, t);
       const dt = lastT === null ? 1 / 30 : Math.min(0.25, Math.max(1e-3, t - lastT));
       lastT = t;
-      step = MAX_STEP * dt * 30;
+      step = Math.max(MAX_STEP * 30, OWN_STEP * (cam.v ?? 0)) * dt; // a fast flight's own pace
       if (!J.kind || !active) clear(); // a journey ends and starts with no offset
       active = !!J.kind;
       if (epoch !== seen) {
         const first = seen === null;
         seen = epoch;
+        // into the tunnel and out of it the picture is cut at the change (what was held goes on round the new world): so is the camera
+        const cut = J.kind === 'approach' && (J.reverse || J.clear);
+        if (cut) have = false;
         const take = !first && J.kind && have;
         for (const key of AXES) off[key] = take ? last[key] - moved[key] : 0;
         lag = take;
       }
-      const w = J.kind && J.k > SWITCH ? 1 - smooth(SWITCH, 1, J.k) : J.kind ? 1 : 0;
+      const w = J.kind && J.k > SWITCH ? 1 - sst(SWITCH, 1, J.k) : J.kind ? 1 : 0;
       const covered = coverOf(J, coverScratch).strength >= COVER_FREE;
+      const turn = (J.kind ? J.k > SWITCH : lag) && have && cam.v > 0 ? (VIEW_TURN * dt * Math.PI) / 180 : Infinity;
       if (!lag && (w === 0 || !offset())) {
         // in view the floor's rise is step-limited; a held-back rise leaves the camera behind: it catches up next calls
         if (!covered && seam && have && J.kind) lag = rise(moved, J, seam);
-        else clearOf(moved, J, seam); // 0.43.0 2.7 hook
+        else clearOf(moved, J, seam);
+        if (turn < Infinity && steady(moved, turn)) lag = true;
         keep(moved);
         return moved;
       }
@@ -289,11 +330,12 @@ export function createJourneyCam() {
       if (covered) {
         const held = limit(POS);
         lag = limit(LOOK) || held;
-        clearOf(out, J, seam); // 0.43.0 2.7 hook
+        clearOf(out, J, seam);
       } else {
-        const held = rise(out, J, seam); // 0.43.0 2.7 hook: the floor's clamp, step-limited
+        const held = rise(out, J, seam); // the floor's clamp, step-limited
         lag = limit(LOOK) || held;
       }
+      if (turn < Infinity && steady(out, turn)) lag = true;
       keep(out);
       return out;
     },

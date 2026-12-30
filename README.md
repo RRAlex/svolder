@@ -80,7 +80,7 @@ the strip with − Mute +, the input, the track, the transport and Device">
 ### Void Garden
 
 Void Garden is the web UI's visualizer theme (`?theme=voidgarden`, dark only, needs WebGL2 or
-WebGPU): a scene that moves with the music that is playing, in eight worlds, with the controls kept
+WebGPU): a scene that moves with the music that is playing, in eight worlds and thirteen places, with the controls kept
 to two corners that fade away. These two stills are single frames with the controls hidden: the
 ground world and the space world.
 

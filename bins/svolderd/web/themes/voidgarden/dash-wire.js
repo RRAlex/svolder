@@ -14,7 +14,7 @@
 // The dash fades away after the idle time (3 s, 4 s on a phone; opacity only: it stays in the tab
 // order and the accessibility tree) and any input brings it back; the input that wakes a faded dash
 // only wakes it. Trouble, a held key, an open list, the keyboard focus and a mouse resting over it
-// keep it up. The explore keys (`New seed`, `Next scene`, `Effect`) tell the scene as an `explore`
+// keep it up. The explore keys (`New look`, `Next scene`, `Effect`) tell the scene as an `explore`
 // event on `vg.steps`; on a phone the features chip opens the panel (`data-feat` on the page, told
 // to the panel as `feat` on `vg.steps`) and `⋯` opens the sheet (`data-sheet` on the dash).
 //

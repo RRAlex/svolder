@@ -107,8 +107,8 @@ const WORDS = {
   voidgarden: [
     [['↑', '↓'], 'page', 'Volume one step'],
     ['A', 'page', 'Cycle the audio panel'],
-    ['S', 'page', 'New seed: a new world for this track'],
-    ['N', 'page', 'Next scene: another world on the same track'],
+    ['S', 'page', 'New look: the same place in another sky, other colours and shapes'],
+    ['N', 'page', 'Next scene: another kind of scene, one not seen lately'],
     ['E', 'page', 'Effect: fire one of the scene’s effects'],
     ['Esc', '#vg-dash', 'Close the phone\u2019s sheet'],
   ],

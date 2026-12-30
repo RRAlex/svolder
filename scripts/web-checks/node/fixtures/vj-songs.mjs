@@ -19,13 +19,22 @@
 //                           no page): `{ feed, steps: [{ t, dt, frame, raw, values, events, section }],
 //                           V }`, `V` the feed's state after the last step. `motion` (`full`, `calm`,
 //                           `still`) sets the VJ's level, `afford` what the budget affords it.
+//   MIX                     the kinds of an evening's songs, in their order
+//   storeOf()               a browser's store that nothing else sees
+//   createEvening({ seed, force, songs, from })
+//                           songs one after another as the page plays them, with a memory: `{ feed, memory, steps(seconds, { rate, level,
+//                           afford, between }) }`, `steps` yields `{ t, dt, events, tokens }` after each step (`tokens` what the VJ had before
+//                           it); `between(t)` is called after the director's step and before the VJ's. `songs`: the list, else `MIX` without
+//                           end; `from`: `createFeed` and `createMemory` of another copy of the theme
 import { Features } from '../../../../bins/svolderd/web/themes/voidgarden/features.js';
 import { levelOf } from '../../../../bins/svolderd/web/themes/voidgarden/layers/light-rig.js';
 import { hashStr, mulberry } from '../../../../bins/svolderd/web/themes/voidgarden/rng.js';
 import { createFeed } from '../../../../bins/svolderd/web/themes/voidgarden/scene-wire.js';
+import { createMemory } from '../../../../bins/svolderd/web/themes/voidgarden/vj/memory.js';
 import { frame as makeFrame, rmsByte } from '../voidgarden-rig.mjs';
 
 export const KINDS = Object.freeze(['edm', 'flat', 'calm', 'dense', 'silence']);
+export const MIX = Object.freeze(['edm', 'flat', 'dense', 'edm', 'calm', 'flat', 'edm', 'dense']);
 
 /** The frames a second the stream sends. */
 const FRAME_RATE = 30;
@@ -167,6 +176,21 @@ export function songOf(kind, { seed = 1, bars = null, bpm = 128 } = {}) {
   };
 }
 
+/** What the director hears of a song's `step`, `now` seconds in. */
+export const heardOf = (step, now = step.t) => ({
+  frame: step.frame, raw: step.raw, values: step.values, now: now * 1000, offsetMs: 0, mute: false, pause: false,
+});
+
+/** One `step` of a song through a `feed` (scene-wire.js `createFeed`), `now` seconds in: the director's events. `more` is what else its show is told. */
+export function stepFeed(feed, step, more = {}, now = step.t) {
+  const events = feed.director.step(step.dt, heardOf(step, now));
+  feed.vj.step(step.dt, {
+    director: feed.director.state, values: step.values, events, level: 1, afford: { drift: 1, vjfx: true }, wallMs: now * 1000,
+    jump: (i, c) => feed.director.jump(i, c), ...more,
+  });
+  return events;
+}
+
 export function runFeed(song, {
   rate = 30, motion = 'full', afford = { drift: 1, vjfx: true }, force = null, memory, wallMs = 0,
 } = {}) {
@@ -179,15 +203,7 @@ export function runFeed(song, {
       feed.director.state.seed = 12.34;
       first = false;
     }
-    const events = feed.director.step(step.dt, {
-      frame: step.frame,
-      raw: step.raw,
-      values: step.values,
-      now: step.t * 1000,
-      offsetMs: 0,
-      mute: false,
-      pause: false,
-    });
+    const events = feed.director.step(step.dt, heardOf(step));
     if (!force?.off) {
       feed.vj.step(step.dt, {
         director: feed.director.state,
@@ -210,4 +226,46 @@ export function runFeed(song, {
     });
   }
   return { feed, steps: out, V: feed.vj.V };
+}
+
+export function storeOf() {
+  const kept = new Map();
+  return { getItem: (k) => kept.get(k) ?? null, setItem: (k, v) => kept.set(k, v) };
+}
+
+export function createEvening({
+  seed, force = null, songs = null, from: made = { createFeed, createMemory },
+}) {
+  const memory = made.createMemory({ store: storeOf() });
+  const feed = made.createFeed({ memory, force });
+  const { director, vj } = feed;
+  director.state.seed = 12.34 + seed;
+  const songAt = (track) => {
+    if (songs) return songs[track];
+    const kind = MIX[track % MIX.length];
+    return songOf(kind, { seed: seed + track, bars: kind === 'edm' ? null : 90 });
+  };
+  function* steps(seconds, {
+    rate = 20, level = 1, afford = { drift: 1, vjfx: true, wfx: true }, between = null,
+  } = {}) {
+    let from = 0;
+    for (let track = 0; from < seconds && (!songs || track < songs.length); track++) {
+      const song = songAt(track);
+      if (track > 0) director.track(`t${track}`, `a${seed + track}`);
+      for (const step of song.steps(rate)) {
+        const t = from + step.t;
+        if (t > seconds) break;
+        const events = director.step(step.dt, heardOf(step, t));
+        between?.(t);
+        const { tokens } = vj;
+        vj.step(step.dt, {
+          director: director.state, values: step.values, events, level, afford,
+          wallMs: t * 1000, jump: (i, c, k) => director.jump(i, c, events, k),
+        });
+        yield { t, dt: step.dt, events, tokens };
+      }
+      from += song.seconds;
+    }
+  }
+  return { feed, memory, steps };
 }

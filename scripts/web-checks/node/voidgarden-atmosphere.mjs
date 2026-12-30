@@ -9,23 +9,32 @@
 // sessions of an hour from `ATMO_FROM` (default 0): the proof run is `ATMO_SEEDS=250 ATMO_FROM=<n>` in shards.
 import assert from 'node:assert/strict';
 import {
-  ATMOS, CARRY, FITS, RAIN_MAX, RAIN_MIN, ROLL_CHANCE, energyBand, rainAmount, pickAtmo, rollIn, rollPick,
+  ATMOS, CARRY, FITS, RAIN_MAX, RAIN_MIN, REPAINT, REST, ROLL_CHANCE, energyBand, openTo, rainAmount, pickAtmo, rollIn, rollPick,
 } from '../../../bins/svolderd/web/themes/voidgarden/layers/atmosphere-kinds.js';
+import { CALLS } from '../../../bins/svolderd/web/themes/voidgarden/proto/guests.js';
 import { KINDS, atmosphereLayer } from '../../../bins/svolderd/web/themes/voidgarden/layers/atmosphere.js';
-import { BOLT, SEGMENTS, boltDue, flashAt, strikeFork } from '../../../bins/svolderd/web/themes/voidgarden/layers/atmo/storm.js';
-import { LIGHTS } from '../../../bins/svolderd/web/themes/voidgarden/layers/atmo/noir.js';
+import {
+  BOLT, CLOUD, SEGMENTS, boltDue, flashAt, gradeStorm, strikeFork,
+} from '../../../bins/svolderd/web/themes/voidgarden/layers/atmo/storm.js';
+import { mulberry } from '../../../bins/svolderd/web/themes/voidgarden/rng.js';
+import { airAhead } from '../../../bins/svolderd/web/themes/voidgarden/layers/atmo/ahead.js';
+import { LIGHTS, keptOf } from '../../../bins/svolderd/web/themes/voidgarden/layers/atmo/noir.js';
 import { ASH, LIGHT_SHARE, gradeAsh, pickAshLook } from '../../../bins/svolderd/web/themes/voidgarden/layers/atmo/ash.js';
 import { SAND, gradeSand } from '../../../bins/svolderd/web/themes/voidgarden/layers/atmo/sandstorm.js';
 import { SNOW, gradeSnow } from '../../../bins/svolderd/web/themes/voidgarden/layers/atmo/snow.js';
-import { luma, tintTo } from '../../../bins/svolderd/web/themes/voidgarden/layers/atmo/drift.js';
+import {
+  GRADE, gustAt, sameHue, tintTo,
+} from '../../../bins/svolderd/web/themes/voidgarden/layers/atmo/drift.js';
+import { LAMPS, gradeNight } from '../../../bins/svolderd/web/themes/voidgarden/layers/atmo/neonrain.js';
+import { luma, oklchLinear, sceneColours } from '../../../bins/svolderd/web/themes/voidgarden/palette.js';
+import { THINGS, tonesOf } from '../../../bins/svolderd/web/themes/voidgarden/tones.js';
 import { debugOf } from '../../../bins/svolderd/web/themes/voidgarden/debug.js';
 import {
   IDENTITY, WORLD_KINDS, createWorldRuntime, moduleOf,
 } from '../../../bins/svolderd/web/themes/voidgarden/worlds/index.js';
 import { worldOf } from '../../../bins/svolderd/web/themes/voidgarden/worlds/index.js';
-import { createFeed } from '../../../bins/svolderd/web/themes/voidgarden/scene-wire.js';
-import { createMemory } from '../../../bins/svolderd/web/themes/voidgarden/vj/memory.js';
-import { songOf } from './fixtures/vj-songs.mjs';
+import { bareGpu } from './fixtures/bare-gpu.mjs';
+import { createEvening } from './fixtures/vj-songs.mjs';
 import { cases, n } from './tally.mjs';
 
 const only = process.argv[2];
@@ -72,7 +81,7 @@ ok('pick_atmo_is_pure_fits_the_world_and_never_repeats_the_visit_before', () => 
   }
   assert.deepEqual([...seen].sort(), [...ATMOS].sort(), 'every name is reachable on the ground');
   const share = carried / total;
-  assert.ok(share > 0.6 && share < 0.78, `about 2 in 3 visits carry one (${share.toFixed(3)})`);
+  assert.ok(share > 0.24 && share < 0.42, `about 1 in 3 visits carry one (${share.toFixed(3)})`);
   assert.equal(pickAtmo(1, 1, 'ground', 0.5, null, ['noir']) === 'noir' || pickAtmo(1, 1, 'ground', 0.5, null, ['noir']) === null, true, 'only the names asked for');
   assert.equal(pickAtmo(1, 1, 'space', 0.5, null, ['storm']), null, 'a world that fits none of the names asked for carries none');
   assert.ok(CARRY.ground > CARRY.other);
@@ -101,9 +110,13 @@ ok('roll_in_is_pure_seeded_and_brings_a_fitting_name', () => {
     assert.equal(rollIn(12.5, s), rollIn(12.5, s));
     if (rollIn(s * 0.31, 3)) rolled++;
   }
-  assert.ok(Math.abs(rolled / 4000 - 0.3) < 0.04 && ROLL_CHANCE === 0.3, `the roll-in rate is ${(rolled / 4000).toFixed(3)}`);
+  assert.ok(Math.abs(rolled / 4000 - 0.05) < 0.015 && ROLL_CHANCE === 0.05, `the roll-in rate is ${(rolled / 4000).toFixed(3)}`);
   for (const world of WORLD_KINDS) {
-    for (let s = 0; s < 40; s++) assert.ok(FITS[world].includes(rollPick(s * 1.3, s, world, 0.5)), `${world}: a fit`);
+    const fits = FITS[world].filter((name) => !REPAINT.includes(name));
+    for (let s = 0; s < 40; s++) {
+      const name = rollPick(s * 1.3, s, world, 0.5);
+      assert.ok(fits.length ? fits.includes(name) : name === null, `${world}: a fit that does not repaint the picture`);
+    }
   }
   assert.equal(rollPick(1, 1, 'space', 0.5, ['storm']), null);
 });
@@ -112,17 +125,18 @@ ok('roll_in_is_pure_seeded_and_brings_a_fitting_name', () => {
  * atmosphere before it is `prev`. `names` the modules there are. */
 function visitor(names = ATMOS) {
   const kept = new Map();
+  const past = [];
   let key = null;
   let name = null;
   let visit = 0;
   return (seed, kind, energy) => {
     const k = `${seed}|${kind}`;
-    if (k !== key) {
-      visit = key === null ? 0 : visit + 1;
-      if (kept.get(k) && kept.get(k) === name) kept.delete(k);
-      key = k;
-    }
-    if (!kept.has(k)) kept.set(k, pickAtmo(seed, visit, kind, energy, name, names));
+    if (k === key) return name;
+    visit = key === null ? 0 : visit + 1;
+    if (key !== null) past.push(name);
+    key = k;
+    const open = openTo(past, names);
+    if (!kept.has(k) || (kept.get(k) && !open.includes(kept.get(k)))) kept.set(k, pickAtmo(seed, visit, kind, energy, null, open));
     name = kept.get(k);
     return name;
   };
@@ -131,67 +145,46 @@ function visitor(names = ATMOS) {
 /** One session of `seconds` through the real conductor (as voidgarden-worlds.mjs `groundShare`): the share of the time the
  * ground shows, and of it the plain ground (no atmosphere), and the visits' pairs. `songs` are looped. */
 function session(seed, seconds, rate = 20) {
-  const KINDS_OF_SONG = ['edm', 'flat', 'dense', 'edm', 'calm', 'flat', 'edm', 'dense'];
-  const store = new Map();
-  const memory = createMemory({ store: { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v) } });
-  const feed = createFeed({ memory });
-  feed.director.state.seed = 12.34 + seed;
+  const { feed, steps } = createEvening({ seed });
   const pick = visitor();
-  let T = 0;
-  let track = 0;
   const out = {
-    all: 0, ground: 0, plain: 0, visits: 0, repeats: 0, carried: 0, names: {}, bad: 0,
+    all: 0, ground: 0, plain: 0, visits: 0, repeats: 0, carried: 0, names: {}, bad: 0, groundVisits: 0, groundCarried: 0,
   };
   let last = null;
   let lastKey = null;
-  while (T < seconds) {
-    const kind = KINDS_OF_SONG[track % KINDS_OF_SONG.length];
-    const song = songOf(kind, { seed: seed + track, bars: kind === 'edm' ? null : 90 });
-    if (track > 0) feed.director.track(`t${track}`, `a${seed + track}`);
-    for (const step of song.steps(rate)) {
-      const t = T + step.t;
-      if (t > seconds) break;
-      const events = feed.director.step(step.dt, {
-        frame: step.frame, raw: step.raw, values: step.values, now: t * 1000, offsetMs: 0, mute: false, pause: false,
-      });
-      feed.vj.step(step.dt, {
-        director: feed.director.state, values: step.values, events, level: 1, afford: { drift: 1, vjfx: true, wfx: true },
-        wallMs: t * 1000, jump: (i, c, k) => feed.director.jump(i, c, events, k),
-      });
-      const d = feed.director.state;
-      const key = `${d.seed}|${d.worldKind}`;
-      let name = last;
-      if (key !== lastKey) {
-        name = pick(d.seed, d.worldKind, d.groove.energy);
-        out.visits++;
-        if (name !== null) out.names[name] = (out.names[name] ?? 0) + 1;
-        if (name !== null && name === last) out.repeats++;
-        if (name !== null && !FITS[d.worldKind].includes(name)) out.bad++;
-        if (name !== null) out.carried++;
-        last = name;
-        lastKey = key;
-      }
-      out.all += step.dt;
-      if (d.worldKind === 'ground') {
-        out.ground += step.dt;
-        if (name === null) out.plain += step.dt;
-      }
+  for (const { dt } of steps(seconds, { rate })) {
+    const d = feed.director.state;
+    const key = `${d.seed}|${d.worldKind}`;
+    let name = last;
+    if (key !== lastKey) {
+      name = pick(d.seed, d.worldKind, d.groove.energy);
+      out.visits++;
+      if (name !== null) out.names[name] = (out.names[name] ?? 0) + 1;
+      if (name !== null && name === last) out.repeats++;
+      if (name !== null && !FITS[d.worldKind].includes(name)) out.bad++;
+      if (name !== null) out.carried++;
+      if (d.worldKind === 'ground') { out.groundVisits++; if (name !== null) out.groundCarried++; }
+      last = name;
+      lastKey = key;
     }
-    T += song.seconds;
-    track++;
+    out.all += dt;
+    if (d.worldKind === 'ground') {
+      out.ground += dt;
+      if (name === null) out.plain += dt;
+    }
   }
   return out;
 }
 
-ok('the_ground_shows_a_quarter_of_the_time_and_the_plain_ground_an_eighth_at_most', () => {
+ok('the_ground_shows_a_quarter_of_the_time_and_nearly_half_of_its_visits_carry_a_weather', () => {
   const seeds = Number(process.env.ATMO_SEEDS ?? 8);
   const from = Number(process.env.ATMO_FROM ?? 0);
   const sum = {
-    all: 0, ground: 0, plain: 0, visits: 0, repeats: 0, carried: 0, bad: 0, names: {},
+    all: 0, ground: 0, plain: 0, visits: 0, repeats: 0, carried: 0, bad: 0, names: {}, groundVisits: 0, groundCarried: 0,
   };
   for (let s = from; s < from + seeds; s++) {
     const r = session(s, 3600);
-    for (const k of ['all', 'ground', 'plain', 'visits', 'repeats', 'carried', 'bad']) sum[k] += r[k];
+    for (const k of ['all', 'ground', 'plain', 'visits', 'repeats', 'carried', 'bad', 'groundVisits', 'groundCarried']) sum[k] += r[k];
     for (const [name, c] of Object.entries(r.names)) sum.names[name] = (sum.names[name] ?? 0) + c;
   }
   const ground = sum.ground / sum.all;
@@ -199,7 +192,10 @@ ok('the_ground_shows_a_quarter_of_the_time_and_the_plain_ground_an_eighth_at_mos
   console.log(`  ${seeds} sessions x 1 h from ${from}: ground ${ground.toFixed(3)}, plain ground ${plain.toFixed(3)}, `
     + `${sum.visits} visits, ${(sum.carried / sum.visits).toFixed(3)} carry one, names ${JSON.stringify(sum.names)}`);
   assert.ok(ground >= 0.2 && ground <= 0.3, `the ground shows ${ground.toFixed(3)} of the time (0.20 to 0.30)`);
-  assert.ok(plain <= 0.125, `the plain ground shows ${plain.toFixed(3)} of the time (at most 0.125)`);
+  const share = sum.groundCarried / sum.groundVisits;
+  console.log(`  ${share.toFixed(3)} of the ${sum.groundVisits} visits to the ground carry one`);
+  // (0.475 over 24 sessions; eight have some 220 visits, so chance alone moves their share by 0.1 either way)
+  assert.ok(share >= 0.37 && share <= 0.58, `${share.toFixed(3)} of the ground's visits carry a weather (0.37 to 0.58)`);
   assert.equal(sum.repeats, 0, 'no two visits in a row carry the same atmosphere');
   assert.equal(sum.bad, 0, 'an atmosphere always fits its world');
   assert.deepEqual(Object.keys(sum.names).sort(), [...ATMOS].sort(), 'every atmosphere shows');
@@ -214,7 +210,7 @@ function fakeCtx(kind = 'ground') {
 }
 
 /** Fake modules `storm` and `noir` that log what they are asked, one record for each instance made. */
-function fakeKinds() {
+function fakeKinds(names = ['storm', 'noir']) {
   const log = [];
   const instances = [];
   const make = (name) => () => {
@@ -243,12 +239,57 @@ function fakeKinds() {
       },
     };
   };
-  return { kinds: { storm: make('storm'), noir: make('noir') }, log, instances };
+  return { kinds: Object.fromEntries(names.map((name) => [name, make(name)])), log, instances };
 }
 
 const FRAME = (o = {}) => ({
   dt: 0.05, u: { light: 1, loud: 0.5 }, director: { groove: { energy: 0.6 }, sections: 1, bpm: 120 }, events: [], looping: true, budget: { wfx: true },
   cam: { x: 0, y: 5, z: 0, lookX: 0, lookY: 4, lookZ: -10 }, ...o,
+});
+
+ok('the_atmospheres_that_repaint_the_picture_are_rare_rest_ten_visits_and_never_follow_each_other', () => {
+  assert.deepEqual([...REPAINT], ['noir', 'blacklight']);
+  // live sessions of the layer itself: new worlds (N), other seeds of the same world (S), and the way back (the last worlds again)
+  const HERE = ['ground', 'space', 'underwater', 'tunnel', 'sky', 'grid', 'mirror', 'data'];
+  let painted = 0;
+  let total = 0;
+  const seen = new Set();
+  for (let run = 0; run < 40; run++) {
+    const ctx = fakeCtx();
+    const quiet = () => ({ build() {}, update() {}, dispose() {} });
+    const layer = atmosphereLayer(ctx, { kinds: Object.fromEntries(ATMOS.map((n) => [n, quiet])), asked: null });
+    const r = mulberry(run + 1);
+    const names = [];
+    const visits = [];
+    for (let v = 0; v < 120; v++) {
+      const u = r();
+      const last = visits[visits.length - 1];
+      let next = [r() * 1000, HERE[Math.floor(r() * 8)]];
+      if (last && u < 0.25) next = [r() * 1000, last[1]];
+      else if (visits.length > 2 && u < 0.35) next = visits[visits.length - 2];
+      visits.push(next);
+      ctx.world.kind = next[1];
+      if (r() < 0.6) layer.prepare(next[1], next[0], FRAME({ director: { groove: { energy: r() } } }))?.release();
+      layer.build(next[0], false);
+      names.push(ctx.atmo.name);
+      // a part of the song changes in the middle of the visit: whatever rolls in never repaints
+      for (let k = 0; k < 3; k++) layer.update(FRAME({ events: [{ type: 'section', section: 'drop' }], director: { groove: { energy: r() }, sections: v * 4 + k, bpm: 120 } }));
+      assert.ok(ctx.atmo.name === names[v] || !REPAINT.includes(ctx.atmo.name), `${ctx.atmo.name} rolled in`);
+    }
+    names.forEach((name, v) => {
+      total++;
+      if (name !== null) assert.ok(!names.slice(Math.max(0, v - REST), v).includes(name), `run ${run} visit ${v}: ${name} again within ${REST}`);
+      if (!REPAINT.includes(name)) return;
+      painted++;
+      seen.add(name);
+      assert.ok(!REPAINT.includes(names[v - 1]), `run ${run} visit ${v}: ${name} right after ${names[v - 1]}`);
+    });
+  }
+  console.log(`  the picture is repainted in ${(painted / total).toFixed(3)} of the scenes`);
+  assert.ok(painted / total <= 1 / 8 && painted / total > 0.05, `${(painted / total).toFixed(3)} of the scenes are repainted`);
+  assert.equal(seen.size, 2);
+  assert.deepEqual(openTo(['storm', 'noir']), ATMOS.filter((n) => !REPAINT.includes(n) && n !== 'storm'));
+  assert.deepEqual(openTo(['blacklight', 'storm']), ATMOS.filter((n) => n !== 'storm' && n !== 'blacklight'));
 });
 
 ok('the_layer_builds_a_kind_only_when_it_is_picked_and_frees_it_with_the_visit', () => {
@@ -264,7 +305,7 @@ ok('the_layer_builds_a_kind_only_when_it_is_picked_and_frees_it_with_the_visit',
     layer.update(FRAME());
   }
   const made = fk.instances.length;
-  assert.ok(made > 10 && made < 30, `${made} of 30 visits carried a kind`);
+  assert.ok(made > 2 && made < 12, `${made} of 30 visits carried a kind`);
   assert.equal(made, names.filter(Boolean).length, 'one module build for each visit that carries one');
   for (const rec of fk.instances.slice(0, -1)) assert.equal(rec.disposed, 1, 'a module is freed by the next visit');
   layer.dispose();
@@ -301,7 +342,7 @@ ok('a_still_builds_with_its_own_wfx_whatever_the_last_live_update_read', () => {
 
 ok('a_rolled_in_atmosphere_is_the_live_one_so_the_next_visit_never_repeats_it', () => {
   let found = 0;
-  for (let o = 0; o < 80; o++) {
+  for (let o = 0; o < 400; o++) {
     const ctx = fakeCtx();
     const fk = fakeKinds();
     const layer = atmosphereLayer(ctx, { kinds: fk.kinds, asked: null });
@@ -387,7 +428,7 @@ ok('an_adopt_needs_the_same_effects_and_a_still_never_takes_the_prepare', () => 
 
 ok('a_revisited_seed_never_repeats_the_atmosphere_of_the_visit_just_shown', () => {
   const ctx = fakeCtx();
-  const fk = fakeKinds();
+  const fk = fakeKinds([...ATMOS]);
   const layer = atmosphereLayer(ctx, { kinds: fk.kinds, asked: null });
   ctx.world.kind = 'ground';
   const names = [];
@@ -401,7 +442,7 @@ ok('a_revisited_seed_never_repeats_the_atmosphere_of_the_visit_just_shown', () =
   }
   let repeats = 0;
   for (let i = 1; i < names.length; i++) if (names[i] !== null && names[i] === names[i - 1]) repeats++;
-  assert.ok(names.filter(Boolean).length > 20, 'the visits carry kinds');
+  assert.ok(names.filter(Boolean).length > 4, `the visits carry kinds: ${names.filter(Boolean).length}`);
   assert.equal(repeats, 0, 'no two visits in a row the same, revisits included');
   layer.dispose();
 });
@@ -462,14 +503,16 @@ ok('a_forced_word_shows_that_atmosphere_for_every_seed_and_world_and_none_shows_
   assert.equal(debugOf('?vg-debug=nosky').atmo, null);
 });
 
+/** Two that the music leans between, neither of which repaints the picture. */
+const PAIR = ['storm', 'sandstorm'];
 ok('the_next_visits_atmosphere_is_built_ahead_beside_the_world_and_the_build_keeps_its_pick', () => {
   const ctx = fakeCtx();
-  const fk = fakeKinds();
+  const fk = fakeKinds(PAIR);
   const layer = atmosphereLayer(ctx, { kinds: fk.kinds, asked: null });
   ctx.world.kind = 'ground';
   // a first visit that carries none (so the next one has both kinds to choose from)
   let first = 1.5;
-  while (pickAtmo(first, 0, 'ground', 0.3, null, ['storm', 'noir']) !== null) first += 0.37;
+  while (pickAtmo(first, 0, 'ground', 0.3, null, PAIR) !== null) first += 0.37;
   layer.build(first);
   layer.update(FRAME());
   const onShow = ctx.atmo.name;
@@ -478,8 +521,8 @@ ok('the_next_visits_atmosphere_is_built_ahead_beside_the_world_and_the_build_kee
   let next = null;
   for (let s = 2; s < 400 && !next; s++) {
     const seed = s * 1.1;
-    const loud = pickAtmo(seed, 1, 'grid', 0.6, onShow, ['storm', 'noir']);
-    const calm = pickAtmo(seed, 1, 'grid', 0.05, onShow, ['storm', 'noir']);
+    const loud = pickAtmo(seed, 1, 'grid', 0.6, onShow, PAIR);
+    const calm = pickAtmo(seed, 1, 'grid', 0.05, onShow, PAIR);
     if (loud && calm && loud !== calm) next = { seed, name: loud };
   }
   assert.ok(next, 'some next visit leans with the music');
@@ -526,23 +569,17 @@ ok('a_prepared_post_hook_is_the_one_the_build_uses_and_the_pair_is_composed_once
   const ctx = fakeCtx('mirror');
   const layer = atmosphereLayer(ctx, { kinds: only, asked: null });
   const worldHook = (t) => t;
-  // a visit with none on show, and a next visit that carries noir
-  let show = null;
-  let next = null;
-  for (let s = 1; s < 300 && !(show !== null && next !== null); s++) {
-    const there = fakeCtx('mirror');
-    const l2 = atmosphereLayer(there, { kinds: only, asked: null });
-    l2.build(s * 1.3, false);
-    if (there.atmo.name === null && show === null) show = s * 1.3;
-    else if (there.atmo.name === 'noir' && next === null) next = s * 1.7;
-  }
-  assert.ok(show !== null && next !== null);
-  layer.build(show, false);
+  // a visit with none on show, then the first of the next visits that carries noir (it comes rarely: it repaints the picture)
+  let show = 1.3;
+  while (show < 400 && (layer.build(show, false), ctx.atmo.name !== null)) show += 1.3;
   assert.equal(ctx.atmo.name, null);
-  const rec = layer.prepare('mirror', 5.5, FRAME());
-  const ahead = layer.prepare('mirror', next, FRAME());
-  const rolled = [rec, ahead].find((r) => r && r.name === 'noir');
-  assert.ok(rolled, 'a prepared noir');
+  let next = 1.7;
+  let rolled = null;
+  for (; next < 900; next += 1.7) {
+    rolled = layer.prepare('mirror', next, FRAME());
+    if (rolled?.name === 'noir') break;
+  }
+  assert.equal(rolled?.name, 'noir', 'a prepared noir');
   const hook = ctx.atmo.compose(worldHook, rolled.post);
   assert.notEqual(hook, worldHook);
   ctx.world.kind = 'mirror';
@@ -562,6 +599,116 @@ ok('a_prepared_post_hook_is_the_one_the_build_uses_and_the_pair_is_composed_once
   assert.equal(same.prepare('mirror', 5.5, FRAME()), null, 'the atmosphere on show is not made again');
 });
 
+ok('a_drawn_place_carries_no_atmosphere_none_rolls_in_and_none_is_made_ahead_but_a_word_still_shows_one', () => {
+  const ctx = fakeCtx();
+  const fk = fakeKinds([...ATMOS]);
+  const layer = atmosphereLayer(ctx, { kinds: fk.kinds, asked: null });
+  const enter = (seed, place) => { Object.assign(ctx.world, { kind: 'ground', place }); layer.build(seed); };
+  for (let s = 1; s <= 40; s++) {
+    assert.equal(ctx.atmo.prepare('ground', s, FRAME(), 'stairs'), null, 'none ahead');
+    enter(s, 'stairs');
+    assert.equal(ctx.atmo.name, null, 'none at the build');
+    for (let k = 0; k < 12; k++) {
+      layer.update(FRAME({ events: [{ type: 'section', section: 'drop' }], director: { groove: { energy: 0.6 }, sections: k, bpm: 120 } }));
+    }
+    assert.equal(ctx.atmo.name, null, 'none rolls in');
+  }
+  assert.equal(fk.instances.length, 0, 'nothing is made for one');
+  let plain = 0;
+  for (let s = 1; s <= 40; s++) { enter(s, null); if (ctx.atmo.name) plain++; }
+  assert.ok(plain > 8 && plain < 22, `the ground of the same seeds carries one in ${plain} of 40`);
+  layer.force('storm');
+  enter(3, 'stairs');
+  assert.equal(ctx.atmo.name, 'storm', 'the word shows it anywhere');
+  layer.dispose();
+});
+
+ok('the_guest_of_a_drawn_place_rests_as_any_weather_does_after_it', () => {
+  const ctx = fakeCtx();
+  const guest = { name: null, level: 1 };
+  ctx.guests = { get name() { return guest.name; }, get level() { return guest.level; }, of: () => guest.name };
+  const fk = fakeKinds([...ATMOS]);
+  const layer = atmosphereLayer(ctx, { kinds: fk.kinds, asked: null });
+  const plain = { kind: 'ground', place: null, off: [] };
+  let met = 0;
+  for (let seed = 1; seed <= 400; seed++) {
+    // what the ground of this seed would carry with nothing seen before
+    const own = atmosphereLayer(fakeCtx(), { kinds: fk.kinds, asked: null });
+    own.build(seed);
+    guest.name = ['snow', 'ash', 'storm', 'sandstorm'][seed % 4];
+    Object.assign(ctx.world, { kind: 'ground', place: 'garden', off: [] });
+    layer.build(seed + 1000);
+    layer.update(FRAME());
+    assert.equal(ctx.atmo.name, guest.name);
+    const ahead = ctx.atmo.prepare('ground', seed, FRAME());
+    Object.assign(ctx.world, plain);
+    layer.build(seed);
+    assert.notEqual(ctx.atmo.name, guest.name, 'the weather that was just a guest');
+    if (ctx.atmo.name) { met++; assert.equal(ahead?.name, ctx.atmo.name, 'and what is shown was made ahead'); }
+  }
+  assert.ok(met > 20, `${met} of 400 have one`);
+});
+
+ok('a_drawn_place_takes_in_the_guest_the_music_calls_as_much_of_it_as_is_wanted_now', () => {
+  const ctx = fakeCtx();
+  const guest = { name: 'snow', level: 0 };
+  const asked = [];
+  let open = 1;
+  ctx.env = { mist: { value: 0.1 } };
+  ctx.guests = { get name() { return guest.name; }, get level() { return guest.level; }, of: (place, seed, forms) => { asked.push([place, seed, forms]); return guest.name; } };
+  ctx.airy = () => open;
+  const fk = fakeKinds([...ATMOS]);
+  const lit = [];
+  for (const [name, make] of Object.entries(fk.kinds)) fk.kinds[name] = () => { const m = make(); const { update } = m; m.update = (c, frame, k) => { lit.push(c.env); update.call(m, c, frame, k); }; return m; };
+  const layer = atmosphereLayer(ctx, { kinds: fk.kinds, asked: null });
+  // made ahead, and the same shown
+  Object.assign(ctx.world, { kind: 'ground', place: 'waves', off: [] });
+  layer.build(1);
+  layer.update(FRAME());
+  assert.equal(ctx.atmo.name, 'snow');
+  guest.name = 'storm';
+  const ahead = ctx.atmo.prepare('ground', 4, FRAME(), 'stairs', ['a', 'b']);
+  assert.ok(ahead !== null && ahead.name === 'storm', 'it is made ahead');
+  assert.deepEqual(asked, [['stairs', 4, ['a', 'b']]]);
+  const before = fk.instances.length;
+  Object.assign(ctx.world, { place: 'stairs' });
+  layer.build(4);
+  assert.equal(fk.instances.length, before, 'what was made ahead is what is shown');
+  const shown = fk.instances.at(-1);
+  // its first frame draws it, so that nothing of it is made later; then only when it is there
+  layer.update(FRAME());
+  assert.ok(ctx.atmo.root.visible !== false && shown.updates.at(-1) === 0);
+  layer.update(FRAME());
+  assert.equal(ctx.atmo.root.visible, false, 'none of it is there: nothing is drawn');
+  guest.level = 0.4;
+  layer.update(FRAME());
+  assert.ok(ctx.atmo.root.visible && shown.updates.at(-1) === 0.4);
+  open = 0.5;
+  layer.update(FRAME());
+  assert.equal(shown.updates.at(-1), 0.2, 'less of it where the place is half shut');
+  open = 1;
+  guest.level = 0;
+  layer.update(FRAME());
+  assert.ok(!ctx.atmo.root.visible && ctx.atmo.name === 'storm', 'gone, and it may come back');
+  assert.equal(lit.at(-1), ctx.env);
+  // no other rolls in, and where the sky is hidden it leaves the light alone: nothing writes it again each frame there
+  layer.update(FRAME({ events: [{ type: 'section', section: 'drop' }] }));
+  assert.equal(ctx.atmo.name, 'storm');
+  ctx.world.off = ['sky'];
+  layer.update(FRAME());
+  assert.equal(lit.at(-1), null);
+  // a visit with none, then the ground again, whose own is all there in a bar and drawn
+  guest.name = null;
+  layer.build(5);
+  assert.equal(ctx.atmo.name, null);
+  layer.force('noir');
+  Object.assign(ctx.world, { place: null, off: [] });
+  layer.build(6);
+  layer.update(FRAME());
+  assert.ok(ctx.atmo.root.visible !== false && ctx.atmo.name === 'noir');
+  layer.dispose();
+});
+
 ok('a_section_change_may_roll_an_atmosphere_into_a_visit_with_none_over_a_bar_and_never_in_a_still', () => {
   const sections = (offset) => {
     const ctx = fakeCtx();
@@ -578,7 +725,7 @@ ok('a_section_change_may_roll_an_atmosphere_into_a_visit_with_none_over_a_bar_an
   };
   let rolled = 0;
   let tried = 0;
-  for (let o = 0; o < 80; o++) {
+  for (let o = 0; o < 240; o++) {
     const { ctx, fk, layer, seed } = sections(o * 3);
     if (ctx.atmo.name !== null) continue;
     tried++;
@@ -637,8 +784,7 @@ await okLater('storm_made_ahead_hands_every_free_back_a_live_storm_frees_at_once
   const S = await import(new URL('../../../bins/svolderd/web/themes/voidgarden/vendor/three.tsl.js', import.meta.url).href);
   const { createLayers } = await import(`${WEBDIR}layers.js`);
   const { createStorm } = await import(`${WEBDIR}layers/atmo/storm.js`);
-  const caps = { tier: 'webgl2', compute: true, neighbours: false, timestamps: false, maxParticles: 40000 };
-  const gpu = { T, S, tier: 'webgl2', caps, renderer: { compute() {}, getDrawingBufferSize: (v) => v.set(1280, 800) }, render() {} };
+  const gpu = bareGpu(T, S, 'webgl2');
   const layers = createLayers(gpu, { seed: 1 });
   const base = layers.ctx;
   const count = { n: 0 };
@@ -713,7 +859,8 @@ ok('a_fork_is_seeded_reaches_the_ground_and_fits_its_table', () => {
 
 ok('noir_writes_the_sky_grey_and_the_modules_are_the_table_the_lanes_extend', () => {
   for (const name of ['storm', 'noir']) assert.ok(KINDS[name], `${name} has a module`);
-  assert.ok(Object.keys(KINDS).every((name) => ATMOS.includes(name)), 'every module is a name of the table');
+  assert.ok(Object.keys(KINDS).every((name) => ATMOS.includes(name) || name in CALLS), 'every module is a name of the table, or a guest of the drawn places');
+  assert.ok(Object.keys(CALLS).every((name) => KINDS[name]), 'every guest has a module');
   assert.ok(Object.isFrozen(KINDS));
   for (const f of Object.values(KINDS)) {
     const m = f();
@@ -723,17 +870,22 @@ ok('noir_writes_the_sky_grey_and_the_modules_are_the_table_the_lanes_extend', ()
   const colour = (r, g, b) => ({ r, g, b, multiplyScalar(k) { this.r *= k; this.g *= k; this.b *= k; return this; } });
   const env = Object.fromEntries(LIGHTS.map((name) => [name, { value: colour(0.8, 0.3, 0.2) }]));
   env.exposure = { value: 1 };
-  const u = { colB: { value: colour(0.2, 0.7, 0.9) }, colA: { value: colour(0.9, 0.1, 0.1) } };
+  const u = { colB: { value: colour(0.2, 0.7, 0.9) }, colA: { value: colour(0.9, 0.1, 0.1) }, colAccent: { value: colour(0.1, 0.8, 0.1) } };
+  // the visit's seed says which colour of the set stays; the seeds spread over all three
+  assert.deepEqual([...new Set(Array.from({ length: 40 }, (_, i) => keptOf(i * 1.7)))].sort(), ['colA', 'colAccent', 'colB']);
+  let seed = 1;
+  while (keptOf(seed) !== 'colA') seed++;
   const noir = KINDS.noir();
   const atmo = { wfx: false, rolled: false, hooked: () => null, hook() { throw new Error('no hook without wfx'); }, post: IDENTITY, identity: IDENTITY };
-  noir.build({ atmo });
+  noir.build({ atmo }, seed);
   noir.update({ env, u, atmo }, {}, 1);
   for (const name of LIGHTS) {
     const c = env[name].value;
     assert.ok(Math.abs(c.r - c.g) < 1e-9 && Math.abs(c.g - c.b) < 1e-9, `${name} is grey`);
   }
   assert.ok(Math.abs(u.colB.value.r - u.colB.value.g) < 1e-9, 'the second colour is grey');
-  assert.deepEqual([u.colA.value.r, u.colA.value.g, u.colA.value.b], [0.9, 0.1, 0.1], 'the accent is kept');
+  assert.ok(Math.abs(u.colAccent.value.r - u.colAccent.value.g) < 1e-9, 'and the third');
+  assert.deepEqual([u.colA.value.r, u.colA.value.g, u.colA.value.b], [0.9, 0.1, 0.1], 'the kept colour is as it was');
   assert.equal(atmo.post, IDENTITY, 'with the effects off noir is the body only');
   // half rolled in: halfway to grey
   const env2 = { ...env, sunC: { value: colour(0.8, 0.3, 0.2) } };
@@ -849,7 +1001,7 @@ function dayEnv() {
     lightC: [0.8, 0.75, 0.6], light2C: [0.3, 0.4, 0.6], albT: [1, 1.05, 0.95], grassC: [0.12, 0.3, 0.1], folC: [0.15, 0.3, 0.12], wsC: [0.2, 0.4, 0.5], wdC: [0.1, 0.2, 0.3],
   })) env[name] = { value: rgb(...c) };
   Object.assign(env, {
-    sunI: { value: 1 }, glowI: { value: 1 }, fogD: { value: 0.005 }, mist: { value: 0.3 }, cloud: { value: 0.1 }, stars: { value: 0.4 }, exposure: { value: 1 },
+    sunI: { value: 1 }, rake: { value: 0 }, alone: { value: 0 }, glowI: { value: 1 }, fogD: { value: 0.005 }, mist: { value: 0.3 }, cloud: { value: 0.1 }, stars: { value: 0.4 }, exposure: { value: 1 },
     fogT: { value: rgb(1, 1, 1) }, fogK: { value: 0 },
   });
   return env;
@@ -866,39 +1018,154 @@ function nightEnv() {
   return env;
 }
 
-ok('the_grading_lifts_a_night_to_the_looks_floors_and_the_fog_has_unit_brightness', () => {
-  const night = nightEnv();
-  assert.ok(luma(night.horC.value) < 0.07, 'the test sky is a night');
-  const snow = nightEnv();
-  gradeSnow(snow, 1);
-  assert.ok(luma(snow.horC.value) >= 0.12 && luma(snow.midC.value) >= 0.1 && luma(snow.zenC.value) >= 0.08, 'snow: a dim pale haze at night');
-  assert.ok(luma(snow.ambC.value) >= 0.09 && luma(snow.grassC.value) >= 0.065, 'snow: the land is lit and pale');
-  for (const name of ['albT', 'grassC', 'ambC']) {
-    const c = snow[name].value;
-    assert.ok(c.b / c.r < 1.12, `snow: ${name} is near neutral (blue over red ${(c.b / c.r).toFixed(2)}): the land reads white, not blue`);
+/** The weathers' colours as a visit's set gives them, for the cover `c` and the visit `v`: `{ main, second, accent, dark }`. */
+const COVER_HUES = [[[0.55, 0.2, 25, 1]], [[0.5, 0.19, 25, 0.6], [0.45, 0.2, 265, 0.4]], [[0.6, 0.12, 195, 0.6], [0.7, 0.17, 55, 0.4]], [[0.65, 0.27, 340, 0.5], [0.85, 0.15, 195, 0.5]],
+  [[0.75, 0.14, 85, 0.7], [0.4, 0.07, 60, 0.3]], [[0.5, 0.13, 145, 0.7], [0.7, 0.13, 110, 0.3]], [[0.5, 0.2, 300, 1]], [[0.8, 0.09, 10, 0.5], [0.8, 0.08, 250, 0.5]]];
+const SETS = new Map();
+function weatherSet(name, spec, c, v) {
+  const at = `${c}:${v}`;
+  if (!SETS.has(at)) SETS.set(at, sceneColours(COVER_HUES[c].map(([L, C, h, w]) => ({ L, C, h, w })), `cover ${c}`, v));
+  const hexes = SETS.get(at);
+  const t = tonesOf(hexes, `${name}:${c * 31 + v}`, 0, spec).map(([L, C, h]) => rgb(...oklchLinear(L, C, h)));
+  return { main: t[0], second: t[1], accent: t[2], dark: t[3] };
+}
+/** Each weather's light over `env`, for the set `s`. */
+const WEATHERS = Object.freeze({
+  sandstorm: { spec: SAND.tones, grade: (env, s, k, gust) => gradeSand(env, { light: s.accent, mid: s.main, shade: s.second }, k, gust) },
+  snow: { spec: SNOW.tones, grade: (env, s, k, gust) => gradeSnow(env, { light: s.accent, sky: s.main, shade: s.second }, k, gust) },
+  'ash light': { spec: ASH.tones, grade: (env, s, k, gust) => gradeAsh(env, { fire: s.main, hot: s.accent, shade: s.second, haze: s.main }, k, 'light', gust) },
+  'ash dim': { spec: ASH.tones, grade: (env, s, k, gust) => gradeAsh(env, { fire: s.main, hot: s.accent, shade: s.second, haze: s.main }, k, 'dim', gust) },
+  storm: { spec: CLOUD, grade: (env, s, k) => gradeStorm(env, s, k) },
+  neonrain: { spec: LAMPS, grade: (env, s, k) => gradeNight(env, s, k) },
+});
+const SKY = ['horC', 'midC', 'zenC', 'skyB', 'sunC'];
+const unit = (c) => { const l = luma(c); return [c.r / l, c.g / l, c.b / l]; };
+
+ok('a_weather_takes_the_scenes_light_a_third_of_the_way_at_most_and_leaves_shade_a_lit_middle_and_a_bright', () => {
+  assert.ok(GRADE <= 0.35);
+  for (const [name, { spec, grade }] of Object.entries(WEATHERS)) {
+    for (let c = 0; c < COVER_HUES.length; c++) {
+      for (let v = 0; v < 6; v++) {
+        const set = weatherSet(name, spec, c, v);
+        const before = dayEnv();
+        const env = dayEnv();
+        env.fogS = { value: rgb(1, 1, 1) }; env.midT = { value: rgb(1, 1, 1) }; env.midK = { value: 0.2 }; env.farK = { value: 0.3 }; env.mistH = { value: 2.6 };
+        grade(env, set, 1, 0.5);
+        for (const key of SKY) {
+          // the hue has gone no farther than the limit to any of the set's colours
+          const was = unit(before[key].value);
+          const now = unit(env[key].value);
+          const step = Math.hypot(...now.map((x, i) => x - was[i]));
+          const reach = Math.max(...Object.values(set).map((t) => Math.hypot(...unit(t).map((x, i) => x - was[i]))));
+          assert.ok(step <= GRADE * reach + 1e-6, `${name}: ${key} went ${(step / reach).toFixed(2)} of the way`);
+        }
+        const l = Object.fromEntries([...SKY, 'ambC'].map((key) => [key, luma(env[key].value)]));
+        const lit = l.sunC * env.sunI.value * 0.75 + l.ambC;
+        assert.ok(lit > l.ambC * 0.45 * 3, `${name}: the lit side stands off the shaded one (${lit.toFixed(2)}, ${(l.ambC * 0.45).toFixed(2)})`);
+        assert.ok(l.zenC < l.horC * 0.75, `${name}: the sky steps down from the horizon (${l.zenC.toFixed(2)}, ${l.horC.toFixed(2)})`);
+        for (const key of ['fogT', 'fogS', 'midT']) assert.ok(luma(env[key].value) < 1.35 && luma(env[key].value) > 0.6, `${name}: ${key} has about unit brightness (${luma(env[key].value).toFixed(2)})`);
+      }
+    }
   }
-  const ash = nightEnv();
-  gradeAsh(ash, 1);
-  assert.ok(luma(ash.horC.value) >= 0.095 && luma(ash.horC.value) < luma(snow.horC.value) * 0.85, 'ash: a mid grey, a real step darker than snow');
-  assert.ok(luma(ash.grassC.value) >= 0.05 && sat(ash.grassC.value) < 0.06, 'ash: the land grey');
-  assert.equal(ash.exposure.value, 1, 'ash: the light is not cut');
-  const light = nightEnv();
-  gradeAsh(light, 1, 'light');
-  assert.ok(luma(light.horC.value) >= 0.25 && luma(light.horC.value) > luma(ash.horC.value) * 2, 'ash light: the milky grey, well over the dim look');
-  assert.ok(luma(light.grassC.value) >= 0.12 && sat(light.grassC.value) < 0.08, 'ash light: the land pale and grey');
-  const sand = nightEnv();
-  gradeSand(sand, 1);
-  const h = sand.horC.value;
-  assert.ok(luma(h) >= 0.13 && h.r > h.g * 1.5 && h.g > h.b * 1.8, `sandstorm: a warm orange horizon at night (${h.r.toFixed(2)}, ${h.g.toFixed(2)}, ${h.b.toFixed(2)})`);
-  assert.ok(sand.grassC.value.r > sand.grassC.value.b * 1.8 && luma(sand.ambC.value) >= 0.07, 'sandstorm: the land is lit and sand');
-  for (const [name, env] of [['snow', snow], ['ash', ash], ['sandstorm', sand]]) {
-    assert.ok(Math.abs(luma(env.fogT.value) - 1) < 0.02, `${name}: the fog's tint has unit brightness (${luma(env.fogT.value).toFixed(3)})`);
+});
+
+ok('a_weather_never_leaves_a_night_black_nor_paints_it_one_colour', () => {
+  let two = 0;
+  let all = 0;
+  for (const [name, { spec, grade }] of Object.entries(WEATHERS)) {
+    for (let c = 0; c < COVER_HUES.length; c++) {
+      for (let v = 0; v < 6; v++) {
+        const env = nightEnv();
+        env.sunI.value = 0.5;
+        env.fogS = { value: rgb(1, 1, 1) }; env.midT = { value: rgb(1.6, 0.8, 1) }; env.midK = { value: 0.2 }; env.farK = { value: 0.3 }; env.mistH = { value: 2.6 };
+        grade(env, weatherSet(name, spec, c, v), 1, 0.5);
+        assert.ok(luma(env.ambC.value) >= 0.02 && luma(env.horC.value) >= 0.04, `${name}: the land and the horizon can be seen (${luma(env.ambC.value).toFixed(3)}, ${luma(env.horC.value).toFixed(3)})`);
+        assert.ok(env.sunI.value >= 0.44, `${name}: some light rakes over the land`);
+        all++;
+        if (!sameHue(env.fogT.value, env.fogS.value)) two++;
+      }
+    }
   }
-  // the fog tint follows the roll-in: none at k 0
-  const none = nightEnv();
-  gradeSand(none, 0);
-  assert.deepEqual([none.fogT.value.r, none.fogT.value.g, none.fogT.value.b], [1, 1, 1], 'k 0 leaves the fog tint');
-  assert.ok(sand.fogD.value > night.fogD.value * 8, 'a short sight');
+  console.log(`  the haze has two hues, toward the light and away from it, in ${(two / all).toFixed(2)} of ${all}`);
+  assert.ok(two / all > 0.75);
+});
+
+ok('a_weather_never_gives_the_shade_the_suns_hue', () => {
+  const lost = {};
+  for (const [name, { spec, grade }] of Object.entries(WEATHERS)) {
+    let had = 0;
+    lost[name] = 0;
+    for (const make of [dayEnv, nightEnv]) {
+      for (let c = 0; c < COVER_HUES.length; c++) {
+        for (let v = 0; v < 6; v++) {
+          // a scene's sun in one of its colours, its shade and its middle distance in two others, as the sky writes them
+          const [one, two, three] = [0, 1, 2].map((i) => rgb(...oklchLinear(0.7, 0.15, [40, 160, 270][(i + v) % 3])));
+          const env = make();
+          Object.assign(env, { fogS: { value: rgb(1, 1, 1) }, midT: { value: { ...three } }, midK: { value: 0.2 }, farK: { value: 0.3 }, mistH: { value: 2.6 } });
+          env.sunC.value = { ...one };
+          env.ambC.value = rgb(two.r * 0.15, two.g * 0.15, two.b * 0.15);
+          if (sameHue(env.ambC.value, env.sunC.value)) continue;
+          had++;
+          grade(env, weatherSet(name, spec, c, v), 1, 0.5);
+          if (sameHue(env.ambC.value, env.sunC.value)) lost[name]++;
+        }
+      }
+    }
+    lost[name] = +(lost[name] / had).toFixed(2);
+  }
+  console.log('  the share of scenes whose shade a weather turns to the sun\'s hue:', JSON.stringify(lost));
+  for (const [name, share] of Object.entries(lost)) assert.ok(share <= 0.05, `${name}: ${share}`);
+});
+
+// half the ash scenes are a bright day through the ash, half are dim. The colours are the scene's in both
+ok('ash_light_is_a_bright_day_and_ash_dim_a_dusk_even_under_a_dark_sky', () => {
+  for (let c = 0; c < COVER_HUES.length; c++) {
+    for (let v = 0; v < 6; v++) {
+      const [light, dim] = ['ash light', 'ash dim'].map((name) => {
+        const env = nightEnv();
+        Object.assign(env, { fogS: { value: rgb(1, 1, 1) }, midT: { value: rgb(1, 1, 1) }, midK: { value: 0.2 }, farK: { value: 0.3 }, mistH: { value: 2.6 } });
+        WEATHERS[name].grade(env, weatherSet(name, ASH.tones, c, v), 1, 0.5);
+        return Object.fromEntries(['horC', 'midC', 'zenC', 'skyB', 'ambC'].map((key) => [key, luma(env[key].value)]));
+      });
+      assert.ok(light.horC >= 0.3 && light.midC >= 0.18 && light.skyB >= 0.18 && light.ambC >= 0.13, `a bright day (${JSON.stringify(light)})`);
+      assert.ok(light.zenC < light.horC * 0.5, 'the sky still steps down from the horizon');
+      assert.ok(dim.horC < light.horC * 0.6 && dim.ambC < light.ambC * 0.6, `a dusk (${JSON.stringify(dim)})`);
+    }
+  }
+});
+
+ok('a_weather_rolls_in_from_nothing_and_a_storm_of_dust_thins_and_thickens', () => {
+  for (const [name, { spec, grade }] of Object.entries(WEATHERS)) {
+    const env = dayEnv();
+    Object.assign(env, { fogS: { value: rgb(1, 1, 1) }, midT: { value: rgb(1, 1, 1) }, midK: { value: 0.2 }, farK: { value: 0.3 }, mistH: { value: 2.6 } });
+    const base = value(env);
+    grade(env, weatherSet(name, spec, 2, 1), 0, 0.5);
+    const now = value(env);
+    for (const [key, was] of Object.entries(base)) {
+      if (typeof was === 'number') assert.ok(Math.abs(now[key] - was) < 1e-9, `${name}: ${key} at roll-in 0`);
+      else for (const ch of ['r', 'g', 'b']) assert.ok(Math.abs(now[key][ch] - was[ch]) < 1e-9, `${name}: ${key}.${ch} at roll-in 0`);
+    }
+  }
+  for (const seed of [1, 5.5, 83.3, 900]) {
+    let lo = 1;
+    let hi = 0;
+    let jump = 0;
+    for (let t = 0; t < 120; t += 0.25) {
+      const g = gustAt(t, seed);
+      lo = Math.min(lo, g);
+      hi = Math.max(hi, g);
+      jump = Math.max(jump, Math.abs(g - gustAt(t + 0.25, seed)));
+    }
+    assert.ok(lo < 0.15 && hi > 0.85, `seed ${seed}: from thin to thick in two minutes (${lo.toFixed(2)} to ${hi.toFixed(2)})`);
+    assert.ok(jump < 0.04, `slowly (${jump.toFixed(3)} in a quarter of a second)`);
+  }
+  const thin = dayEnv();
+  const thick = dayEnv();
+  for (const e of [thin, thick]) Object.assign(e, { fogS: { value: rgb(1, 1, 1) }, midT: { value: rgb(1, 1, 1) }, midK: { value: 0.2 }, farK: { value: 0.3 }, mistH: { value: 2.6 } });
+  const set = weatherSet('sandstorm', SAND.tones, 2, 1);
+  WEATHERS.sandstorm.grade(thin, set, 1, 0);
+  WEATHERS.sandstorm.grade(thick, set, 1, 1);
+  assert.ok(thick.fogD.value > thin.fogD.value * 2, 'the picture opens now and then');
 });
 
 ok('tint_to_keeps_the_brightness_and_moves_the_hue_by_the_amount', () => {
@@ -922,43 +1189,20 @@ ok('tint_to_keeps_the_brightness_and_moves_the_hue_by_the_amount', () => {
   assert.ok(luma(dim) > 0.1 && luma(dim) < 0.2, 'the floor is scaled by the amount, and so is the step toward it');
 });
 
-ok('snow_whitens_the_land_into_a_pale_haze_and_thickens_the_fog_by_the_roll_in', () => {
-  const env = dayEnv();
-  const base = value(env);
-  gradeSnow(env, 0);
-  assert.deepEqual(value(env), { ...base, cloud: 0.1, stars: 0.4 }, 'k 0: nothing changes');
-  gradeSnow(env, 1);
-  assert.ok(env.albT.value.r > base.albT.r * 1.5, `the albedo is scaled up (${env.albT.value.r.toFixed(2)})`);
-  assert.ok(sat(env.grassC.value) < sat(base.grassC) * 0.3 && luma(env.grassC.value) > luma(base.grassC), 'the grass is pale and cold');
-  assert.ok(sat(env.horC.value) < sat(base.horC), 'a pale, near-neutral haze at the horizon');
-  assert.ok(env.fogD.value > base.fogD * 3, 'thick fog');
-  assert.ok(env.stars.value < 0.01 && env.cloud.value >= 0.3 && env.sunI.value > 0.7, 'no stars, a thin overcast, the sun kept as a pale disc');
-  assert.ok(env.glowI.value > 1.4, 'with a wide glow');
-  const half = dayEnv();
-  gradeSnow(half, 0.5);
-  assert.ok(half.albT.value.r > base.albT.r * 1.2 && half.albT.value.r < env.albT.value.r, 'a roll-in is halfway');
-  assert.ok(SNOW.albedo > 0.5 && SNOW.rows.every((row) => dayEnv()[row[0]]), 'the rows name the sky\'s colours');
-});
-
-ok('ash_greys_the_land_warm_and_dims_the_sun', () => {
-  const env = dayEnv();
-  const base = value(env);
-  gradeAsh(env, 0);
-  assert.deepEqual(value(env), { ...base, cloud: 0.1, stars: 0.4 }, 'k 0: nothing changes');
-  gradeAsh(env, 1);
-  assert.ok(sat(env.grassC.value) < sat(base.grassC) * 0.2, 'the grass is grey');
-  assert.ok(sat(env.horC.value) < sat(base.horC) * 0.6 && env.horC.value.r > env.horC.value.b, 'a grey with a brown warmth');
-  assert.ok(env.sunI.value < 0.6 && env.exposure.value >= 1, 'a dull sun, the light not cut');
-  assert.ok(env.fogD.value > base.fogD * 2 && env.cloud.value >= 0.5, 'a fog and an overcast');
-  assert.ok(sat(env.wsC.value) < sat(base.wsC), 'the water greyed too');
-  assert.ok(ASH.looks.dim.rows.every((row) => dayEnv()[row[0]]));
+ok('snow_lies_white_on_the_ground_and_the_trees_keep_their_dark', () => {
+  const env = nightEnv();
+  Object.assign(env, { fogS: { value: rgb(1, 1, 1) }, midT: { value: rgb(1, 1, 1) }, midK: { value: 0.2 }, mistH: { value: 2.6 } });
+  const set = weatherSet('snow', SNOW.tones, 2, 1);
+  gradeSnow(env, { light: set.accent, sky: set.main, shade: set.second }, 1, 0.5);
+  assert.ok(luma(env.grassC.value) > 0.3 && sat(env.grassC.value) < 0.12, 'the ground is white');
+  assert.ok(luma(env.folC.value) < luma(env.grassC.value) * 0.3, 'the trees stand dark on it');
+  assert.ok(SNOW.lies.every(([key]) => dayEnv()[key]));
 });
 
 ok('ash_picks_its_look_from_the_seed_half_and_half', () => {
   assert.equal(LIGHT_SHARE, 0.5);
   assert.deepEqual(Object.keys(ASH.looks).sort(), ['dim', 'light']);
-  assert.equal(ASH.looks.light.albedo, 3);
-  assert.equal(ASH.looks.dim.albedo, 0.8);
+  assert.ok(ASH.looks.light.day > ASH.looks.dim.day && ASH.looks.dim.glow > ASH.looks.light.glow, 'a pale fall by day, a dark land and the fire');
   let light = 0;
   for (let seed = 0; seed < 200; seed++) {
     const look = pickAshLook(seed);
@@ -974,20 +1218,7 @@ ok('ash_picks_its_look_from_the_seed_half_and_half', () => {
   assert.deepEqual(debugOf('?vg-debug=ash:grey').unknown, ['ash:grey']);
 });
 
-ok('sandstorm_turns_the_light_orange_and_cuts_the_sight', () => {
-  const env = dayEnv();
-  const base = value(env);
-  gradeSand(env, 0);
-  assert.deepEqual(value(env), { ...base, cloud: 0.1, stars: 0.4 }, 'k 0: nothing changes');
-  gradeSand(env, 1);
-  const h = env.horC.value;
-  assert.ok(h.r > h.g * 1.3 && h.g > h.b * 1.5, `an orange horizon (${h.r.toFixed(2)}, ${h.g.toFixed(2)}, ${h.b.toFixed(2)})`);
-  assert.ok(env.fogD.value > base.fogD * 4, 'a short sight');
-  assert.ok(env.fogT.value.r > env.fogT.value.g && env.fogK.value >= 0.8, 'the fog is orange');
-  assert.ok(env.cloud.value < 0.01 && env.stars.value < 0.01, 'no cloud, no stars');
-  assert.ok(env.grassC.value.r >= env.grassC.value.g * 0.95 && env.grassC.value.r > env.grassC.value.b * 1.6, 'the land is dry sand: the green gone yellow');
-  assert.ok(SAND.rows.every((row) => dayEnv()[row[0]]));
-});
+const COVER = Object.freeze(['#7fe0ff', '#ff7a4d', '#ffd36b']);
 
 /** A real context (the layers' own, no GPU) and the vendored namespaces. */
 async function realContext(tier = 'webgl2') {
@@ -995,10 +1226,9 @@ async function realContext(tier = 'webgl2') {
   const T = await import(new URL('vendor/three.webgpu.js', WEB).href);
   const S = await import(new URL('vendor/three.tsl.js', WEB).href);
   const { createLayers } = await import(new URL('layers.js', WEB).href);
-  const caps = { tier, compute: true, neighbours: false, timestamps: false, maxParticles: 40000 };
-  const gpu = { T, S, tier, caps, renderer: { compute() {}, getDrawingBufferSize: (v) => v.set(1280, 800) }, render() {} };
+  const gpu = bareGpu(T, S, tier);
   const layers = createLayers(gpu, { seed: 1 });
-  return { T, base: layers.ctx };
+  return { T, base: layers.ctx, layers };
 }
 
 /** A real atmosphere layer over a real context: the table is the real one, `asked` forces a name. */
@@ -1009,7 +1239,54 @@ function realLayer(base, kind, asked) {
   return { ctx, layer };
 }
 
-const KINDS_BUILT = Object.freeze({ snow: 1, ash: 2, sandstorm: 1 });
+// several layers stand between the world runtime and the atmosphere's record, each with something of its own to make ahead
+await okLater('through_every_layer_a_drawn_place_has_none_made_ahead', async () => {
+  const { base } = await realContext();
+  let plain = 0;
+  for (let seed = 1; seed <= 30; seed++) {
+    assert.equal(base.atmo.prepare('tunnel', seed, FRAME(), 'cave'), null, `seed ${seed}`);
+    const made = base.atmo.prepare('tunnel', seed, FRAME(), null);
+    if (made) plain++;
+    made?.release().forEach((r) => r.dispose?.());
+  }
+  assert.ok(plain > 0, 'the tunnel of the same seeds has some');
+});
+
+await okLater('the_light_ahead_takes_its_colours_as_the_atmosphere_will', async () => {
+  const { base } = await realContext();
+  const seed = 17.3;
+  const named = (key, spec) => `${key} ${Object.entries(THINGS).find(([, v]) => v === spec)?.[0] ?? JSON.stringify(spec)}`;
+  const coloured = [];
+  for (const name of ATMOS) {
+    // what the module asks the set for when it is built over the world `seed` ...
+    const live = new Set();
+    const stage = Object.create(base);
+    const scratch = base.atmo.scratch();
+    scratch.held = [];
+    stage.atmo = scratch;
+    stage.lib = {
+      ...base.lib,
+      tones: (key, spec) => { live.add(named(key, spec)); return base.lib.tones(key, spec); },
+      // (a thing that stands as long as the page takes its set by the world's seed)
+      own: (thing) => { live.add(named(`${thing}:${seed}`, THINGS[thing])); return base.lib.own(thing); },
+    };
+    const module = KINDS[name]();
+    module.build(stage, seed);
+    module.dispose(stage);
+    // ... and what the light ahead of it asks for, of the same scene's colours
+    const ahead = new Set();
+    const lib = {
+      tonesFor: (hexes, key, spec) => { ahead.add(named(key, spec)); return base.lib.tonesFor(hexes, key, spec); },
+      ownFor: (hexes, thing, visit) => { ahead.add(named(`${thing}:${visit}`, THINGS[thing])); return base.lib.ownFor(hexes, thing, visit); },
+    };
+    airAhead({ T: base.T, lib }, name, { seed, hexes: COVER });
+    assert.deepEqual([...ahead].sort(), [...live].sort(), name);
+    if (ahead.size) coloured.push(name);
+  }
+  assert.deepEqual(coloured.sort(), ['ash', 'neonrain', 'sandstorm', 'snow', 'storm'], 'the others take no set');
+});
+
+const KINDS_BUILT = Object.freeze({ snow: 1, ash: 2, sandstorm: 1, lanterns: 2, birds: 1 });
 
 await okLater('each_weather_kind_is_one_instanced_draw_for_each_particle_kind_and_its_extras_come_with_the_effects', async () => {
   const { base } = await realContext();
@@ -1028,8 +1305,8 @@ await okLater('each_weather_kind_is_one_instanced_draw_for_each_particle_kind_an
       effects[wfx] = meshes.length;
       glows[wfx] = meshes.find((m) => m.userData.glow !== undefined)?.userData.glow;
       const draws = meshes.filter((m) => m.isInstancedMesh);
-      // every particle kind is one instanced mesh (ash has two: its flecks and its embers)
-      assert.equal(draws.length, name === 'ash' ? 2 : 1, `${name}: one instanced draw for each particle kind`);
+      // every particle kind is one instanced mesh (ash has two: its flecks and its embers; a lantern its bag and the light round it)
+      assert.equal(draws.length, want, `${name}: one instanced draw for each particle kind`);
       for (const m of draws) assert.ok(m.count >= 80 && m.count <= 3400, `${name}: ${m.count} instances`);
       module.dispose(stage);
     }
@@ -1037,8 +1314,29 @@ await okLater('each_weather_kind_is_one_instanced_draw_for_each_particle_kind_an
     if (name === 'ash') assert.deepEqual(glows, { true: true, false: false }, 'the embers glow only with the effects, and are there without');
     assert.equal(effects[false], want, `${name} without them`);
     const m = KINDS[name]();
-    assert.equal(m.extras, name !== 'snow', `${name}: extras`);
+    assert.equal(m.extras, name === 'ash' || name === 'sandstorm', `${name}: extras`);
   }
+});
+
+await okLater('ash_and_sand_lie_on_the_ground_while_they_fall_and_the_next_frame_has_a_bare_one', async () => {
+  const { base, layers } = await realContext();
+  const lies = {};
+  for (const name of ['ash', 'sandstorm', 'snow']) {
+    const stage = Object.create(base);
+    stage.atmo = base.atmo.scratch();
+    stage.atmo.held = [];
+    const module = KINDS[name]();
+    module.build(stage, 4.4);
+    module.update(stage, FRAME({ u: { light: 1, loud: 0.5, time: 3 } }), 0.6);
+    lies[name] = base.env.lay.value.toArray();
+    module.dispose(stage);
+    layers.list.find((l) => l.name === 'sky').update(FRAME({ u: { light: 1, loud: 0.5, time: 3 } }));
+    assert.deepEqual(base.env.lay.value.toArray(), [0, 0, 1, 0], `${name}: the sky's own frame clears the ground`);
+  }
+  assert.deepEqual(lies.ash.slice(0, 2), [0.6, 0], 'drifts of ash as far as the weather has rolled in');
+  assert.deepEqual(lies.sandstorm.slice(0, 2), [0, 0.6], 'ripples of sand as far as it has');
+  assert.ok(Math.abs(Math.hypot(lies.sandstorm[2], lies.sandstorm[3]) - 1) < 1e-6, 'along the wind');
+  assert.deepEqual(lies.snow, [0, 0, 1, 0], 'snow has a white of its own and no drifts');
 });
 
 await okLater('the_counts_follow_the_tier_and_a_build_never_shares_a_geometry_or_material_with_another', async () => {
@@ -1268,7 +1566,7 @@ await okLater('the_sandstorm_shimmers_the_picture_through_a_hook_that_exists_onl
   assert.equal(on.scratch.post, identity, 'disposed: the pass is gone');
 });
 
-ok('rain_shows_in_about_one_world_in_seven_shown_and_its_density_rises_with_loudness_and_fades_with_the_roll_in', () => {
+ok('rain_shows_in_about_one_world_in_eleven_shown_and_its_density_rises_with_loudness_and_fades_with_the_roll_in', () => {
   const rain = (name) => name === 'storm' || name === 'neonrain';
   // per world SHOWN: the kinds in worldOf's own mix; a kind that never rains counts as dry
   let seen = 0;
@@ -1286,7 +1584,7 @@ ok('rain_shows_in_about_one_world_in_seven_shown_and_its_density_rises_with_loud
   }
   const share = seen / total;
   console.log(`  rain over ${total} worlds shown (worldOf's mix, dry kinds counted): ${share.toFixed(3)}`);
-  assert.ok(share >= 0.11 && share <= 0.17, `rain shows in ${share.toFixed(3)} of the worlds shown (about 1 in 7)`);
+  assert.ok(share >= 0.06 && share <= 0.12, `rain shows in ${share.toFixed(3)} of the worlds shown (about 1 in 11)`);
   let last = -1;
   for (let loud = 0; loud <= 1.0001; loud += 0.05) {
     const a = rainAmount(1, loud);

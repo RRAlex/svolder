@@ -169,21 +169,21 @@ sine reads its amplitude in the band that holds it; below about 200 Hz a band is
 bin, and reads the power at its centre, interpolated between the two bins around it. The frame also
 carries the RMS and peak of each channel over its own 33 ms, as bytes on the same scale.
 
-The beat comes from the 20-150 Hz range alone and is found in the time domain, since a transform of
-8192 samples smears an onset over about 170 ms and would put every beat late: each channel through a
-20 Hz high-pass and a four-pole 150 Hz low-pass (the channels' energies add, so bass that is out of
-phase between them does not cancel), the RMS of what comes through per frame, and the rise of that
-RMS from one frame to the next as the onset curve. A frame is a beat when its rise is over a small
-floor and stands 1.2 deviations above the last second's mean, no sooner than 8 frames (0.27 s) after
-the last beat; the first three frames are not counted, as the filters start from rest. The tempo is
-the strongest lag from 60 to 180 BPM in the autocorrelation of the last 8 s of the curve (after 3 s,
-and only when the peak is a clear share of the curve's energy), refined by a parabola through the
-peak and held while it moves by less than 2 BPM; the double tempo wins when its peak is within 80 %
-of the strongest, so onsets on the half beat read at double; the phase is the time since the last
-beat over the beat period, 0 to 255, and 0 until a first beat has been seen. When the range stays
-silent for a second the curve, the tempo and the phase are cleared, so a front end that schedules
-beats from them stops pulsing over silence and finds a new tempo from what plays next. The reading
-thread stamps each frame with `unix_ms` as it makes it.
+The beat comes from the 20-150 Hz range alone and is found in the time domain, since a transform of 8192 samples smears an onset over about 170 ms and
+would put every beat late: each channel through a 20 Hz high-pass and a four-pole 150 Hz low-pass (the channels' energies add, so bass that is out of
+phase between them does not cancel), the RMS of what comes through per frame, and the rise of that RMS from one frame to the next as the onset curve.
+A frame is a beat when its rise is over a small floor and stands 1.2 deviations above the last second's mean, no sooner than 8 frames (0.27 s) after
+the last beat; the first three frames are not counted, as the filters start from rest.
+
+The tempo and the phase come from the beat grid (`grid.rs`), which hears more than the kick: 120 times a second, how much the bottom (20-150 Hz), the
+middle and the top (from 1.5 kHz) rose. The rises of the last 6 s are held against themselves one, two, three and four beats later for every tempo
+from 60 to 180 BPM, the likely ones a little ahead; a tempo whose double scores 64 % as well gives way to it when something repeats on the double's
+own beat. Three clear hits (5 % of the level in a slice) have to be among them, so a steady tone has none. What is found is **held**: the period
+follows the repeat eight beats later, the place of the beat the rises of all beats laid over each other. Another tempo has to be 15 % better for 0.7 s
+while the one held is young, for 2.5 s after ten seconds, for 7 s when it is a half, a double or the like; another place has to hold twice as much for
+4 s. So a kick between two beats or a break moves neither, and a drifting mix is followed. The phase is 0 where the hit is, up to a frame and a half
+before the frame that flags it as a beat; it needs no flagged beat, so a page pulses on the beat of a quiet player too. When the bottom stays silent for a second no tempo and no phase are given
+(the grid counts on), so a front end stops pulsing over silence. The reading thread stamps each frame with `unix_ms` as it makes it.
 
 `Frame::block()` turns a frame back into the TUI's `Block`: each of the sixteen bands takes the
 loudest of the 240 whose centre falls inside it, each the mean power of the two channels (a mono
@@ -230,8 +230,8 @@ length, progress, cover hash; while it does not play, maybe [another program's](
   (what the checks use) when the named file appears, `..._COVER_NEXT_FILE` moves it to a second
   track with a second cover then; `SVOLDER_FAKE_ROUTE=changed` makes the route alter the signal in
   every way (a quieter player and sink, a resample, the host EQ, two other sounds, a 16-bit sink
-  under a 32-bit stream, dither), for a long changed path line; `SVOLDER_FAKE_TITLE` names the
-  track, `SVOLDER_FAKE_SOUNDING` a stream that sounds while it is paused.
+  under a 32-bit stream, dither); `SVOLDER_FAKE_TITLE` names the track, `SVOLDER_FAKE_SOUNDING` a stream
+  that sounds while it is paused; `SVOLDER_FAKE_SONG` plays [two test songs](host-capture.md#the-test-songs) in turns.
 - **The capture** is held, not followed: one capture runs in the daemon while a page's frames
   stream or a joined TUI's frames connection lives, and nothing runs without one
   ([host-capture.md](host-capture.md)).

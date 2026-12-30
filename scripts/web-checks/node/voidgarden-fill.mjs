@@ -14,7 +14,9 @@ import {
 import { CUT_AHEAD, CUT_SPEED, LINGER_FRAMES, SLOTS, createFillKit } from '../../../bins/svolderd/web/themes/voidgarden/worlds/fill-kit.js';
 import { debugOf } from '../../../bins/svolderd/web/themes/voidgarden/debug.js';
 import { createWorldRuntime, moduleOf } from '../../../bins/svolderd/web/themes/voidgarden/worlds/index.js';
+import { Node3 } from './fixtures/stand-ins.mjs';
 import { cases, n } from './tally.mjs';
+import { blockOf } from './fixtures/alloc-scan.mjs';
 
 const only = process.argv[2];
 const { ok, okLater } = cases(only);
@@ -36,12 +38,7 @@ const sample = (world, seed, bar, section = 0) => surfaceAt(seed, world, bar * B
 
 // ---------------------------------------------------------------- a fake scene to run the kit and the runtime against
 
-class Obj {
-  constructor() { this.children = []; this.parent = null; this.name = ''; this.visible = true; }
-  add(o) { o.parent?.remove(o); o.parent = this; this.children.push(o); }
-  remove(o) { this.children = this.children.filter((c) => c !== o); if (o.parent === this) o.parent = null; }
-  traverse(f) { f(this); this.children.forEach((c) => c.traverse(f)); }
-}
+class Obj extends Node3 { visible = true; }
 const counts = { geometry: {}, material: {}, mesh: {}, life: {}, lifeGeometry: {}, lifeMaterial: {} };
 const bump = (kind, owner) => { counts[kind][owner] = (counts[kind][owner] ?? 0) + 1; };
 let builds = 0;
@@ -597,7 +594,7 @@ ok('the_debug_words_register_surfaces_and_pieces_and_an_unknown_piece_forces_not
   assert.equal(surfaceWord('tunnel:rings').surface, 'rings', 'today\'s styles are registered surfaces');
   assert.equal(pieceWord('piece:fan'), 'fan');
   assert.equal(pieceWord('piece:'), null);
-  assert.equal(surfaceNames('tunnel').length, 11, 'the tunnel\'s eleven surfaces');
+  assert.equal(surfaceNames('tunnel').length, 12, 'the tunnel\'s twelve surfaces');
   assert.deepEqual(debugOf('?vg-debug=tunnel:geode').surface, { world: 'tunnel', surface: 'geode' });
 });
 
@@ -1348,22 +1345,10 @@ ok('fill_js_and_the_kit_are_pure_and_an_update_allocates_nothing_in_its_steps', 
   const fill = read('fill.js');
   const kit = read('fill-kit.js');
   for (const text of [fill, kit]) assert.doesNotMatch(text.replace(/\/\/.*$/gm, ''), /Math\.random|Date\.now|performance\.now|new Date/);
-  const bodyOf = (text, head) => {
-    const at = text.indexOf(head);
-    assert.ok(at >= 0, head);
-    let depth = 0;
-    let i = text.indexOf('{', at);
-    const start = i;
-    for (; i < text.length; i++) {
-      if (text[i] === '{') depth++;
-      if (text[i] === '}' && --depth === 0) break;
-    }
-    return text.slice(start, i + 1).replace(/\/\/.*$/gm, '');
-  };
   const heads = [[fill, 'export function surfaceAt'], [fill, 'function pickIn'], [fill, 'function runOf'], [fill, 'export function fillCell'],
     [kit, 'function placeWindow'], [kit, 'function schedule'], [kit, 'function writeMatrices'], [kit, '    update(frame) {']];
   for (const [text, head] of heads) {
-    const body = bodyOf(text, head);
+    const body = blockOf(text, head);
     assert.doesNotMatch(body, /\bnew\b|=>|function\b|[=(,]\s*[[{]|return\s*[[{]|\.slice\(|\.map\(|\.filter\(|\.concat\(|\[\.\.\.|\.keys\(|\.entries\(|`/, `${head} allocates`);
   }
 });

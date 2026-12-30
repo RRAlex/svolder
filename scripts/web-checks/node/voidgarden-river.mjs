@@ -17,9 +17,9 @@ import { debugOf, readoutLines } from '../../../bins/svolderd/web/themes/voidgar
 import { vOf, swap, digestOf } from './fixtures/vj-parts.mjs';
 import { createV } from '../../../bins/svolderd/web/themes/voidgarden/vj/state.js';
 import { rankPatterns } from '../../../bins/svolderd/web/themes/voidgarden/layers/river-pulse.js';
+import { cases, n } from './tally.mjs';
 
-let n = 0;
-const ok = (name, fn) => { fn(); n++; console.log('ok', name); };
+const { ok } = cases(process.argv[2]);
 
 const SECTIONS = ['intro', 'build', 'drop', 'break'];
 const riverX = (z) => 3 * Math.sin(z / 90);

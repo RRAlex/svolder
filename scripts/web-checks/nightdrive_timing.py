@@ -22,7 +22,7 @@ nightdrive_theme.py; what both share is in nightdrive_base.py.
   a_phone_stays_usable, slow draws step the scale down, a_tap_opens_the_menu_with_the_cpu_slowed
                                                     Chromium, a phone at density 3 with the CPU slowed 6x and 30x: the density, the step-down on slow draws, the tap that opens the menu within a second
                                                     (real draw cost and real wall time, moved here from nightdrive_theme.py)
-Usage: python3 nightdrive_timing.py chromium|firefox   (ND_ONLY=phone_budget or ND_ONLY=overlay: only that case)"""
+Usage: python3 nightdrive_timing.py chromium|firefox   (ND_ONLY=phone_budget, overlay or rate: only that case)"""
 import os
 
 import nightdrive_base as base
@@ -262,12 +262,14 @@ def the_cruise(b, d):
 def the_rate_trigger(d):
     """A page that draws fast and seldom (here: its main thread busy 45 ms in every 50, between the draws)
     steps down on the rate, though the mean draw time stays far under the slow mark; the same page left alone
-    does not."""
+    does not. The budget is told every draw took 3 ms, so nothing but the rate can step the page down: a software
+    renderer's own draw of a phone's page is so near the slow mark that a busy moment takes it over."""
     for busy in (False, True):
         b = make(size=(412, 915), dpr=3)
         try:
             forget(b, d)
             load(b, d)
+            b.page('__core.theme.driver.forceDrawMs(3)')
             if busy:
                 b.page("""(() => { setInterval(() => { const t = performance.now(); while (performance.now() - t < 45); }, 50); return 1; })()""")
             stepped = poll(lambda: b.page(PERF)['scale'] < 2 or b.page(PERF)['capped'], 14.0) if busy else False
@@ -276,7 +278,7 @@ def the_rate_trigger(d):
             seen = b.page(PERF)
             if busy:
                 check('a_slow_page_steps_down_on_the_rate: 20 draws a second at 3 ms each steps the scale down or caps the rate '
-                      'within 14 s, the mean draw time under the slow mark', stepped and seen['drawMs'] < 12, seen)
+                      'within 14 s, the draw time the budget is told far under the slow mark', stepped, seen)
             else:
                 check('  the same page left alone keeps its density and its rate', seen['scale'] == 2 and seen['capped'] is False
                       and seen['step'] == 0, seen)
@@ -462,6 +464,11 @@ if os.environ.get('ND_ONLY') == 'overlay':
     finally:
         b.close()
         d.stop()
+    base.finish('nightdrive_timing.py')
+    raise SystemExit(0)
+if os.environ.get('ND_ONLY') == 'rate':
+    the_rate_trigger(d)
+    d.stop()
     base.finish('nightdrive_timing.py')
     raise SystemExit(0)
 # the cases that make a browser of their own run first, with no other page drawing beside them

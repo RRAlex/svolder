@@ -10,29 +10,33 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { ATMOS, FITS } from '../../../bins/svolderd/web/themes/voidgarden/layers/atmosphere-kinds.js';
 import { KINDS, atmosphereLayer } from '../../../bins/svolderd/web/themes/voidgarden/layers/atmosphere.js';
-import { createNeonRain, sharesOf, NIGHT } from '../../../bins/svolderd/web/themes/voidgarden/layers/atmo/neonrain.js';
+import { createNeonRain, sharesOf } from '../../../bins/svolderd/web/themes/voidgarden/layers/atmo/neonrain.js';
 import { composeHook, noirTint, noirTone } from '../../../bins/svolderd/web/themes/voidgarden/tsl/atmosphere.js';
 import {
   APART, GLOW, ROLES, createBlacklight, haloSizeOf, inksOf,
 } from '../../../bins/svolderd/web/themes/voidgarden/layers/atmo/blacklight.js';
 import { HEX, hexesOf, hueGap, oklchOf } from '../../../bins/svolderd/web/themes/voidgarden/palette.js';
+import { bareGpu } from './fixtures/bare-gpu.mjs';
 import { cases, n } from './tally.mjs';
 
 const WEB = new URL('../../../bins/svolderd/web/themes/voidgarden/', import.meta.url);
 const T = await import(new URL('vendor/three.webgpu.js', WEB).href);
 const S = await import(new URL('vendor/three.tsl.js', WEB).href);
+const { sceneColours } = await import(new URL('palette.js', WEB).href);
 const { createLayers } = await import(new URL('layers.js', WEB).href);
+const { createRig } = await import(new URL('motion.js', WEB).href);
 
 const { ok } = cases(process.argv[2]);
 
-const caps = { tier: 'webgl2', compute: true, neighbours: false, timestamps: false, maxParticles: 40000 };
-const gpu = { T, S, tier: 'webgl2', caps, renderer: { compute() {}, getDrawingBufferSize: (v) => v.set(1280, 800) }, render() {} };
+const gpu = bareGpu(T, S, 'webgl2');
 const layers = createLayers(gpu, { seed: 1 });
 const base = layers.ctx;
 
+/** The flight's own camera: the layers read all of it. */
+const FLIGHT = createRig({ seed: 1 }).cam;
 const FRAME = (o = {}) => ({
   t: 3, dt: 0.05, u: { light: 1, loud: 0.5 }, director: { groove: { energy: 0.6 }, sections: 1, bpm: 120 }, events: [],
-  looping: true, budget: { wfx: true }, cam: { x: 0, y: 5, z: 0, lookX: 0, lookY: 4, lookZ: -10 }, ...o,
+  looping: true, budget: { wfx: true }, cam: { ...FLIGHT, x: 0, y: 5, z: 0, lookX: 0, lookY: 4, lookZ: -10 }, ...o,
 });
 const BEAT = [{ type: 'beat', beat: 1, bpm: 120 }];
 
@@ -72,7 +76,7 @@ ok('the_two_kinds_are_modules_in_the_table_and_every_world_that_fits_them_is_in_
   assert.ok(createNeonRain().name === 'neonrain' && createBlacklight().name === 'blacklight');
 });
 
-ok('the_neon_shares_are_seeded_and_sum_to_one_and_the_night_is_dark', () => {
+ok('the_neon_shares_are_seeded_and_sum_to_one', () => {
   const a = sharesOf(3.3);
   assert.deepEqual(sharesOf(3.3), a, 'the same seed, the same shares');
   assert.notDeepEqual(sharesOf(3.4), a);
@@ -80,10 +84,6 @@ ok('the_neon_shares_are_seeded_and_sum_to_one_and_the_night_is_dark', () => {
     const w = sharesOf(s * 1.7);
     assert.ok(Math.abs(w[0] + w[1] + w[2] - 1) < 1e-9);
     for (const x of w) assert.ok(x > 0.05 && x < 0.7);
-  }
-  for (const key of Object.keys(NIGHT)) {
-    const [r, g, b] = NIGHT[key];
-    assert.ok(Math.max(r, g, b) <= 0.85, `${key} is a night colour`);
   }
 });
 
@@ -339,6 +339,17 @@ ok('two_lamps_light_the_worlds_one_surface_fills_and_only_those', () => {
   assert.deepEqual(lit.sort(), ['space', 'tunnel', 'underwater']);
 });
 
+ok('blacklight_lets_the_songs_own_loop_show_its_colours_while_it_runs', () => {
+  const on = stage(null, { wfx: true, rolled: false });
+  const m = createBlacklight();
+  m.build(on, 4);
+  const amount = (share) => { on.patternColours = { share }; m.update(on, FRAME(), 1); return on.atmo.hooked('blacklight').parts.amount.value; };
+  assert.equal(amount(0), 1);
+  assert.ok(amount(1) > 0.3 && amount(1) < 0.6, `${amount(1)}: the room stays dark, the cells are seen`);
+  assert.ok(amount(0.5) > amount(1) && amount(0.5) < 1, 'it goes and comes as the pattern does');
+  m.dispose(on);
+});
+
 ok('blacklight_pulses_on_beat_events_only_never_in_silence_or_at_still', () => {
   // the palette's first colour after `frames` steps, `last` of them only: a pulse lifts it (the body multiplies the pair)
   const peak = (frames, o = {}) => {
@@ -577,9 +588,17 @@ ok('the_body_writes_a_dark_glowing_room_and_a_night_dark_with_the_effects_off', 
   paint();
   const neon = createNeonRain();
   neon.build(ctx, 2);
+  // a dark scene's light comes from the side (`rake`) and may be stronger than a moon's: it gives the land its shape
+  base.env.rake.value = 1;
+  neon.update(ctx, FRAME(), 1);
+  const raked = base.env.sunI.value;
+  assert.ok(raked > 0.7 && raked <= 1.15, `a dark scene keeps a light from the side: ${raked}`);
+  paint();
+  base.env.rake.value = 0;
   neon.update(ctx, FRAME(), 1);
   assert.ok(lum(base.env.zenC.value) < 0.15 && lum(base.env.horC.value) < 0.3, 'a night sky');
-  assert.ok(base.env.stars.value >= 0.7 && base.env.sunI.value < 0.15, 'stars up, sun down');
+  assert.ok(base.env.stars.value >= 0.5 && base.env.sunI.value <= 0.6 && base.env.sunI.value >= 0.45, 'stars up, a moon\'s worth of light left to rake over the land');
+  assert.ok(lum(base.env.ambC.value) > 0.03 && lum(base.env.horC.value) > 0.05, 'and the land and the horizon are never black');
   assert.ok(ctx.atmo.post === ctx.atmo.identity, 'no hook with the effects off');
   paint();
   neon.update(ctx, FRAME(), 0);

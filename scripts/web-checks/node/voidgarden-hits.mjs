@@ -8,19 +8,19 @@
 // release of a freeze burst (also a draw the guard forced) gets its jolt at 30, 60, 75 and 144 a second;
 // the fog of war's seat in the stage (its reveals: voidgarden-fogwar.mjs). Run: node voidgarden-hits.mjs
 import assert from 'node:assert/strict';
+import { cases, n } from './tally.mjs';
 
 const THEME = '../../../bins/svolderd/web/themes/voidgarden';
 const load = (path) => import(`${THEME}/${path}`);
 
-let n = 0;
-const ok = async (name, fn) => { await fn(); n++; console.log('ok', name); };
+const { okLater: ok } = cases(process.argv[2]);
 
 const hits = await load('tsl/hits.js');
 const state = await load('vj/state.js');
 const { createHoldGuard } = await load('scene-wire.js');
 const {
   HIT_SPEC, HIT_STRENGTHS, FLASH_HITS, CAMERA_HITS, FRAME_KINDS, FREEZE, PATTERN_SIZE, hitEnvelope, freezePattern, holdAt, jolted, joltOf,
-  holdOf, plugBox, createHitStage,
+  holdOf, PLUG, plugBox, plugLead, createHitStage,
 } = hits;
 const fakeParts = () => ({ S: { uniform: (value) => ({ value }) } });
 const KINDS = Object.keys(HIT_SPEC);
@@ -70,15 +70,21 @@ await ok('the_flash_and_camera_hits_give_the_stage_no_strength_and_the_frame_kin
 await ok('plug_ends_on_the_downbeat', async () => {
   const dur = 2;
   const before = hitEnvelope('plug', dur - 1e-3, dur, 1);
-  assert.ok(before > 0.95, `still a dot just before the downbeat (${before})`);
+  assert.ok(before > 0.95, `still at its smallest just before the downbeat (${before})`);
   assert.equal(hitEnvelope('plug', dur, dur, 1), 0, 'gone on it');
   const out = [0, 0];
   plugBox(0, out);
   assert.deepEqual(out, [0.5, 0.5], 'the whole picture at first');
-  const line = plugBox(0.6, [0, 0]);
-  assert.ok(line[1] < 0.01 && line[0] > 0.45, `a line at 60 %: ${line}`);
-  const dot = plugBox(1, [0, 0]);
-  assert.ok(dot[0] < 0.01 && dot[1] < 0.01, `a dot at the end: ${dot}`);
+  // it falls in before it closes in from the sides, and what is left at the end is a picture that can be read
+  const half = plugBox(0.4, [0, 0]);
+  assert.ok(half[1] < 0.4 && half[0] > 0.46, `flat first: ${half}`);
+  const [w1, h1] = plugBox(1, [0, 0]).map((v) => 2 * v);
+  assert.ok(Math.abs(w1 - PLUG.least[0]) < 1e-9 && Math.abs(h1 - PLUG.least[1]) < 1e-9);
+  assert.ok(w1 >= 0.6 && h1 >= 0.4 && w1 * h1 >= 0.3, `at its smallest ${w1.toFixed(2)} by ${h1.toFixed(2)} of the screen`);
+  // a beat at most, and half a second whatever the tempo
+  for (const bpm of [40, 60, 90, 120, 128, 174, 220]) {
+    assert.ok(plugLead(60 / bpm) <= Math.min(60 / bpm, 0.5) + 1e-9 && plugLead(60 / bpm) > 0.25, `${plugLead(60 / bpm)} s at ${bpm}`);
+  }
   // it collapses monotonically
   let last = 1;
   for (let k = 0; k <= 1; k += 0.05) {
@@ -294,11 +300,11 @@ await ok('a_neutral_v_holds_and_draws_nothing', async () => {
 });
 
 await ok('a_full_frame_hit_is_the_last_word_over_a_worlds_post_hook', async () => {
-  // the stage's `full`: the strength of the kinds that set the frame's colour (white, black, plug, strobe)
+  // the stage's `full`: the strength of the kinds that set the frame's colour (white, black, strobe)
   const stage = createHitStage(fakeParts());
   const V = state.createV();
   assert.equal(stage.uniforms.full?.value, 0, 'at rest');
-  for (const kind of ['white', 'black', 'plug', 'strobe']) {
+  for (const kind of ['white', 'black', 'strobe']) {
     V.hit.kind = kind;
     V.hit.dur = 1;
     V.hit.age = kind === 'white' ? 0.06 : 0.5;
@@ -317,11 +323,20 @@ await ok('a_full_frame_hit_is_the_last_word_over_a_worlds_post_hook', async () =
   V.moment.k = 1;
   stage.update(V, {}, null);
   assert.equal(stage.uniforms.full.value, 0, 'the fog of war is a picture of the scene: the world keeps its look (the underwater look stays under it)');
-  // the chain's output under a world's hook: the hook is handed `full` and its answer is the output
+  // the negative leaves `full` alone (a world keeps its look over it) and has a strength of its own, for black and white
+  assert.equal(stage.uniforms.turned.value, 0, 'the fog of war is no negative');
+  V.moment.kind = 'inverse';
+  stage.update(V, {}, null);
+  assert.deepEqual([stage.uniforms.full.value, stage.uniforms.turned.value], [0, 1]);
+  V.moment.kind = null;
+  stage.update(V, {}, null);
+  assert.equal(stage.uniforms.turned.value, 0, 'gone with it');
+  // the chain's output under a world's hook: the hook is handed `full` and `turned`, and its answer is the output
   const { worldOutput } = await load('tsl/post.js');
   const pass = { op: 'composite' };
-  const hook = (tex, full) => ({ op: 'haze', of: tex, full });
-  assert.deepEqual(worldOutput({}, hook, pass, stage.uniforms.full), { op: 'haze', of: pass, full: stage.uniforms.full });
+  const hook = (tex, full, turned) => ({ op: 'haze', of: tex, full, turned });
+  const { full: whole, turned: over } = stage.uniforms;
+  assert.deepEqual(worldOutput({}, hook, pass, whole, over), { op: 'haze', of: pass, full: whole, turned: over });
   // the haze world scales its colouring by 1 - full (0 at full = 1); the mirror world ignores `full`
   const { hazeKeep, createHazeHook } = await load('tsl/underwater.js');
   const { createMirrorHook } = await load('tsl/mirror.js');
@@ -331,7 +346,9 @@ await ok('a_full_frame_hit_is_the_last_word_over_a_worlds_post_hook', async () =
   // a recording S: every call and method returns a node that remembers its inputs
   const recorder = () => {
     const mk = (op, args) => new Proxy({ op, args }, { get: (t, k) => (k in t ? t[k] : k === 'then' || typeof k === 'symbol' ? undefined : /^[xyzwrgb]{1,3}$/.test(k) ? mk(k, [t]) : (...a) => mk(k, [t, ...a])) });
-    const S = new Proxy({}, { get: (_, k) => (k === 'screenUV' ? mk('screenUV', []) : (...a) => mk(k, a)) });
+    // (a function of the shader and a branch run as they are written)
+    const own = { screenUV: mk('screenUV', []), Fn: (f) => (...a) => f(a), If: (when, f) => { f(); } };
+    const S = new Proxy(own, { get: (_, k) => own[k] ?? ((...a) => mk(k, a)) });
     return S;
   };
   const refs = (node, target, seen = new Set()) => {
@@ -348,7 +365,8 @@ await ok('a_full_frame_hit_is_the_last_word_over_a_worlds_post_hook', async () =
   assert.equal(refs(createMirrorHook(R, parts)(tex, full), full), false, 'the mirror ignores full');
   // and the chain wires it so
   const src = (await import('node:fs')).readFileSync(new URL('../../../bins/svolderd/web/themes/voidgarden/tsl/post.js', import.meta.url), 'utf8');
-  assert.ok(/pipeline\.outputNode = worldOutput\(S, next, worldPass, hits\.uniforms\.full\)/.test(src), 'setWorld uses worldOutput');
+  assert.ok(/pipeline\.outputNode = worldOutput\(S, next, worldPass, hits\.uniforms\.full, hits\.uniforms\.turned\)/.test(src), 'setWorld uses worldOutput');
+  assert.equal(src.match(/worldOutput\(S, [^)]*\)/g).filter((x) => !/full, hits\.uniforms\.turned\)$|hook, pass, full, turned\)$/.test(x)).length, 0, 'every pipeline hands both on');
 });
 
 await ok('the_flash_warp_covers_the_switch_then_fades_quickly', async () => {

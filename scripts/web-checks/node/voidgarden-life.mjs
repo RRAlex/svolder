@@ -8,14 +8,14 @@
 // random, no GPU. Run: node voidgarden-life.mjs
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { cases, n } from './tally.mjs';
 
 const WEB = '../../../bins/svolderd/web/themes/voidgarden/';
 const life = await import(`${WEB}layers/hero-life.js`);
 const hero = await import(`${WEB}layers/hero.js`);
 const { mulberry, hashStr } = await import(`${WEB}rng.js`);
 
-let n = 0;
-const ok = async (name, fn) => { await fn(); n++; console.log('ok', name); };
+const { okLater: ok } = cases(process.argv[2]);
 
 /**
  * A made-up song as a list of timed moments: sections every 17 to 43 s (drop, break, build in a
@@ -337,8 +337,7 @@ await ok('the_life_files_use_no_clock_no_random_and_keep_to_100_columns', () => 
 await ok('the_wires_are_capped_below_white_and_never_added_up', () => {
   assert.ok(hero.HERO.wireCap > 0.5 && hero.HERO.wireCap < 1);
   const text = readFileSync(new URL(`${WEB}layers/hero.js`, import.meta.url), 'utf8');
-  const wires = text.slice(text.indexOf('const wireMaterial'), text.indexOf('const latticeMat'));
-  assert.ok(wires.includes('T.NormalBlending') && !wires.includes('AdditiveBlending'));
+  // (the two globes' own: voidgarden-hero.mjs reads the built materials)
   const kids = text.slice(text.indexOf('const kidMaterial'), text.indexOf('const kids = new'));
   assert.ok(kids.includes('T.NormalBlending'));
 });

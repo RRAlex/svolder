@@ -33,6 +33,7 @@ SETUP = vb.page_js("""
   const W = 640, H = 400;
   __GPU__
   const layers = createLayers(gpu, { seed: 7 });
+  layers.setOff(['city']); // these are live builds: a late city rises into them (its stills: voidgarden_city.py)
   const atmo = layers.list.find((l) => l.name === 'atmosphere');
   atmo.force('none');
   const word = (w) => history.replaceState(null, '', '?theme=paper' + (w ? '&vg-debug=' + w : ''));
@@ -61,11 +62,11 @@ SETUP = vb.page_js("""
   for (let i = 0; i < 3; i++) { layers.update(frame({ dt: 0.05 })); layers.draw(); await new Promise((r) => setTimeout(r, 120)); }
 """)
 
-# the sea's billow noise is read once and held: 2 calls measured (the old program, noise in each branch: 16)
+# the sea's heaps are read from the sheet of cloud (tsl/cloud-sheet.js): one call measured (noise in each branch, once: 16)
 FLOORS_MAX = 3
-FLOORS_MIN = 2
-# the pillar's own pixels against what is behind it, measured: 42 near and 12 at the far end (the fade
-# to the rim colour: 62); the far end stays under FAR_FAR_MAX and under 1/FAR_RATIO of the near one
+FLOORS_MIN = 1
+# the pillar's own pixels against what is behind it, measured: 176 near, and it dissolves at the far end (the fade
+# to one colour alone: 50); the far end stays under FAR_FAR_MAX and under 1/FAR_RATIO of the near one
 FAR_NEAR_MIN = 30
 FAR_FAR_MAX = 24
 FAR_RATIO = 1.5
@@ -138,12 +139,13 @@ CASES = """(async (withShots) => {""" + SETUP + """
     out.far = { found: true, near: near.d, far: farv.d, left: farv.left, nearLeft: near.left };
     shots['far-pillar'] = farv.canvas;
   }
-  // the sea's fragment program: how many times the billow noise is generated (each of its `floor(` is one), and its size
+  // the sea's fragment program: how many times the billow noise is generated (each has a `floor` of its own; the song's loop
+  // on the sea has some inside other sums), and its size
   const seaMesh = layers.ctx.scene.children.find((c) => c.isMesh && c.material && c.material.positionNode && c.geometry.attributes.position.count === 145 * 145);
   out.shader = null;
   if (seaMesh) {
     const f = (await gpu.renderer.debug.getShaderAsync(layers.ctx.scene, layers.ctx.camera, seaMesh)).fragmentShader;
-    out.shader = { chars: f.length, floors: (f.match(/floor\\(/g) || []).length };
+    out.shader = { chars: f.length, floors: (f.match(/= floor\\(/g) || []).length };
   }
   // the schedule: flown over many runs the pair changes and no node builds again
   await shot('');

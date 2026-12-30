@@ -12,15 +12,17 @@ import {
   BEACON, BITS, BEAM, LEGACY_BEAM, STROBE, cellsAt, packInts, packStatic, placeBeacons,
   worldKinds, kindsFor, pillarBeam, obeliskBeam, laserDir, arcApex, spotDir, strobeOn,
   strobeLit, strobeLive, STROBE_LIVE_S, worldOf, needsPlace, CRYSTAL, GROW, GLINT, HALO, CLIMB, crystalFormOf, growthOf, glintStep,
-  chimneyLamps, chimneyTheta, climbLevel, chimneyTopOf, SPARK_VIEW, hazeOf, haloHalf, skyOpen,
+  chimneyLamps, chimneyTheta, climbLevel, chimneyTopOf, SPARK_VIEW, hazeOf, haloHalf, skyOpen, beamPlace,
 } from '../../../bins/svolderd/web/themes/voidgarden/layers/beacons.js';
+import { crystalSource } from '../../../bins/svolderd/web/themes/voidgarden/crystals.js';
 import {
   ALL_KINDS, NEW_KINDS, KIND_NAMES, kindOfName, KIND_WORDS, BEACON_KINDS, beaconKindOf, CRYSTAL_FORMS, CHIMNEY_FORMS, airReading,
 } from '../../../bins/svolderd/web/themes/voidgarden/layers/beacon-kinds.js';
 import { debugOf } from '../../../bins/svolderd/web/themes/voidgarden/debug.js';
+import { bareGpu } from './fixtures/bare-gpu.mjs';
+import { cases, n } from './tally.mjs';
 
-let n = 0;
-const ok = (name, fn) => { fn(); n++; console.log('ok', name); };
+const { ok } = cases(process.argv[2]);
 const hills = {
   height: (x, z) => 3 + 0.08 * x + 1.5 * Math.sin(z / 6) + 0.8 * Math.cos(x / 5),
   riverX: (z) => 4 * Math.sin(z / 40),
@@ -53,14 +55,14 @@ ok('instance data of the kinds the crystal and chimney work leaves alone (stones
   for (const kinds of [[3, 5, 0, 2], [1, 4, 2, 3], [0, 1, 2, 3, 4, 5]]) {
     for (const seed of [1, 7, 23, 99]) {
       // the pillars (0) and masts (1) are new; the other kinds' members are the base's, bar the crystal form field
-      const ms = placeBeacons({ seed, cells: cellsAt(-300), terrain: hills, kinds }).filter((m) => m.kind !== 0 && m.kind !== 1).map(({ cf, ...m }) => m);
+      const ms = placeBeacons({ seed, cells: cellsAt(-300), terrain: hills, kinds }).filter((m) => m.kind !== 0 && m.kind !== 1).map(({ cf, stone, ...m }) => m);
       h.update(JSON.stringify(ms));
       const p = packStatic(ms, 4);
       h.update(Buffer.from(p.a.buffer));
       h.update(Buffer.from(p.b.buffer));
     }
   }
-  assert.equal(h.digest('hex'), '82444147a04fb95f2762ec46e78b29241680c5f1a6561c58f75b96f70892be13');
+  assert.equal(h.digest('hex'), '7ba2397c21c9a2716a625a153bff5fab6621c6e999cfa1ff494e1729d7e01f10');
 });
 
 ok('a new kind packs its id in the low 3 bits plus the high bit; no old field moves; an empty slot is 7', () => {
@@ -315,7 +317,8 @@ ok('the strobe follows the beat events: paused, muted or silent (no beat events)
   assert.equal(always, true);
   // both tower shaders gate on it, and the layer feeds it from the frame's events, not from director.beat
   const code = readFileSync(new URL('../../../bins/svolderd/web/themes/voidgarden/layers/beacons.js', import.meta.url), 'utf8');
-  assert.equal((code.match(/bu\.lv\.lessThan\(0\.5\)/g) ?? []).length, 2, 'the lamp and the beam gate on the live uniform');
+  assert.match(code, /const flashAt = \(f\) => \[\s+select\(bu\.am\.lessThan\(1\)\.or\(bu\.lv\.lessThan\(0\.5\)\)/, 'the flash gates on the live uniform');
+  assert.equal((code.match(/= flashAt\(f\);/g) ?? []).length, 2, 'the lamp and the beam take it from there');
   assert.match(code, /bu\.lv\.value = strobeLive\(strobe, dt, events\)/);
 });
 
@@ -356,12 +359,7 @@ const { Features } = await import(`${VG}features.js`);
 const { WORLD_KINDS } = await import(`${VG}worlds/index.js`);
 const { createV } = await import(`${VG}vj/state.js`);
 
-const standIn = () => ({
-  T, S, tier: 'webgl2',
-  caps: { tier: 'webgl2', compute: true, neighbours: false, timestamps: false, maxParticles: 40000 },
-  renderer: { compute() {}, getDrawingBufferSize: (v) => v.set(1280, 800) },
-  render() {},
-});
+const standIn = () => bareGpu(T, S, 'webgl2');
 const beaconsOf = (layers) => layers.list.find((l) => l.name === 'beacons');
 /** One frame at `seed` and `t` s as a still makes it (scene-wire.js `frameFor`): the layers built with no kind, a
  * rig from rest stepped 30 a second over the terrain, one update. The members placed and the camera. */
@@ -386,7 +384,7 @@ function stillOf(layers, seed, t = 20) {
 const onShow = (layers, seed, cam) => {
   const kinds = beaconsOf(layers).state.kinds;
   return JSON.stringify(placeBeacons({
-    seed, cells: cellsAt(cam.z), terrain: layers.ctx.terrain, kinds, near: { z: -BEACON.near, kind: kinds[0] }, open: skyOpen(layers.ctx.world?.kind),
+    seed, cells: cellsAt(cam.z), terrain: layers.ctx.terrain, kinds, near: { z: -BEACON.near, kind: kinds[0] }, open: skyOpen(layers.ctx.world?.kind), stone: crystalSource(seed, layers.ctx.world?.kind ?? 'ground', kinds.includes(0)) !== 'beacons',
   }));
 };
 
@@ -474,6 +472,46 @@ ok('the variant not worn is compiled ahead once, as a visible parked body with n
   assert.equal(compiles.length, 1, 'the flips compile nothing more');
   assert.ok(bodies.material === glass, 'the flips keep the glass variant');
   assert.notEqual(bodies.material, plain);
+  layers.dispose();
+});
+
+// A beam whose ends are not equally wide is a trapezoid drawn as two triangles. A value is linear inside each triangle,
+// so `uv.x` bends where the two meet; the distance from the axis is one straight ramp over the whole quad.
+ok('a beam wider at one end: the light\'s place across it is the distance from the axis at every point, over both of the quad\'s triangles', () => {
+  // the quad's corners: `side` is positionGeometry.x, `t` the way along; the two triangles share the diagonal
+  const [a, b, c, d] = [[-0.5, 0], [0.5, 0], [-0.5, 1], [0.5, 1]];
+  const triangles = [[a, c, b], [c, d, b]];
+  const [start, end] = [2, 14]; // the quad's width in units at the two ends
+  const quadAt = (t) => start + (end - start) * t;
+  // a stand-in for the nodes: a node is a number as a function of the corner it is read at
+  const node = (of) => ({ of, mul: (o) => node((...k) => of(...k) * o.of(...k)), div: (o) => node((...k) => of(...k) / o.of(...k)), add: (n) => node((...k) => of(...k) + n) });
+  const side = node((x) => x);
+  const quad = node((_, t) => quadAt(t));
+  let points = 0;
+  for (const tri of triangles) {
+    for (const [p, q] of [[0.2, 0.3], [0.5, 0.25], [1 / 3, 1 / 3], [0.1, 0.8], [0.7, 0.1]]) {
+      const weights = [p, q, 1 - p - q];
+      const mixed = (of) => weights.reduce((sum, w, i) => sum + w * of(...tri[i]), 0);
+      // the point, in units from the axis, and the quad's width handed to it: both straight inside the triangle
+      const offset = mixed((x, t) => x * quadAt(t));
+      const drawn = mixed((_, t) => quadAt(t));
+      const interpolated = { varying: (n) => node(() => mixed(n.of)) };
+      const u = beamPlace(interpolated, side, quad, node(() => drawn)).of();
+      assert.ok(Math.abs((u - 0.5) * drawn - offset) < 1e-9, `${tri}: ${(u - 0.5) * drawn} against ${offset}`);
+      points++;
+    }
+  }
+  assert.equal(points, 10);
+});
+
+ok('every beam reads its place across from the distance to the axis, with no word in the address', () => {
+  const layers = createLayers(standIn(), { seed: 5 });
+  const beams = beaconsOf(layers).object.children.find((o) => o.isInstancedMesh && o.geometry.type === 'PlaneGeometry' && o.material.blending === T.AdditiveBlending && o.material.isMeshBasicNodeMaterial);
+  assert.ok(beams, 'the beams\' mesh');
+  const names = new Set();
+  beams.material.colorNode.traverse((node) => { if (node.name) names.add(node.name); });
+  assert.ok(names.has('beamShape'), 'the walk reaches the beam\'s varyings');
+  assert.ok(names.has('beamAcross'), `${[...names]}`);
   layers.dispose();
 });
 

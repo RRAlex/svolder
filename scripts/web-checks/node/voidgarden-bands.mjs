@@ -12,7 +12,10 @@ import {
 import { createAccents } from '../../../bins/svolderd/web/themes/voidgarden/layers/post.js';
 import { SHAPES, shapeSdf } from '../../../bins/svolderd/web/themes/voidgarden/layers/lens.js';
 import { TUNING as CADENCE, createCadence } from '../../../bins/svolderd/web/themes/voidgarden/vj/cadence.js';
+import { createStrips, createThreads } from '../../../bins/svolderd/web/themes/voidgarden/tsl/bands.js';
+import { read, words } from './fixtures/tsl-numbers.mjs';
 import { cases, n } from './tally.mjs';
+import { barcodeRun } from './fixtures/vj-parts.mjs';
 
 const { okLater: ok } = cases(process.argv[2]);
 
@@ -115,24 +118,7 @@ await ok('the_strips_and_barcode_shares_equal_the_cadences', async () => {
   // 1.1's numbers (the strips' own share is voidgarden-cadence.mjs's band); the barcode's seeded gap of `dur` times [1, 3] and its 0.6 s; on screen 9.2 s a
   // minute against 17.4 (voidgarden-cadence.mjs asserts the bands); eighth-note hats at 128 bpm show it 0.4515 of the time
   assert.deepEqual(CADENCE.barcodeGap, [1, 3]);
-  const thr = 0.02;
-  const run = (seed) => {
-    const a = createAccents({ cadence: createCadence({ seed }) });
-    const starts = [];
-    let shown = 0;
-    let t = 0;
-    for (let i = 0; i < 128 * 4; i++) {
-      t = i * (60 / 128 / 2);
-      const before = a.state.lastAt.barcode;
-      a.onEvents([{ type: 'hat', amp: 0.8 }], { section: 'drop', bpm: 128, t });
-      if (a.state.lastAt.barcode !== before) starts.push(t);
-      for (let k = 0; k < 7; k++) {
-        a.step((60 / 128 / 2) / 7);
-        if (a.levels().barcode > thr) shown += (60 / 128 / 2) / 7;
-      }
-    }
-    return { starts, shown: shown / t };
-  };
+  const run = (seed) => barcodeRun(createAccents({ cadence: createCadence({ seed }) }));
   const now = run(1);
   assert.ok(Math.abs(now.shown - SHOWN_AT_128) < 1e-9, `on screen ${now.shown} of the time (1.1: ${SHOWN_AT_128})`);
   const gaps = now.starts.slice(1).map((x, i) => x - now.starts[i]);
@@ -241,6 +227,52 @@ await ok('the_bands_word_holds_a_form', async () => {
     assert.ok(formOf(seedOfForm(f)) === f && !turns(seedOfForm(f)));
     assert.ok(formOf(seedOfForm(f, true)) === f && turns(seedOfForm(f, true)));
   }
+});
+
+await ok('the_strips_are_threads_of_light_that_let_the_picture_through_and_stand_as_tall_as_the_music_is_loud', async () => {
+  const S = words;
+  const RES = [1280, 720];
+  const h11 = (x) => S.fract(S.sin(x.mul(127.1)).mul(43758.5453));
+  const PICTURE = [0.2, 0.16, 0.24];
+  // the accent's column over the picture at the loudness `loud`: what each pixel became
+  const drawn = (seed, loud, ink = 0) => {
+    const u = { time: S.float(3.7), bass: S.float(loud), mid: S.float(loud), high: S.float(loud), colA: S.vec3(0.9, 0.2, 0.3), colB: S.vec3(0.1, 0.5, 0.8) };
+    const res = S.vec2(...RES);
+    const threads = createThreads({ S, lib: { h11 }, u, px: S.float(1), res });
+    const rect = S.uniform({ x: 0, y: 0.5, z: 0.12, w: 0.3 });
+    const strips = createStrips({ S, res, threads, barSeed: S.float(seed), U: { accent: [rect, rect], ink: S.float(ink) } });
+    const rows = [];
+    for (let y = 150; y <= 570; y += 7) {
+      const row = [];
+      for (let x = 2; x < 170; x += 1.5) {
+        const toned = S.vec3(...PICTURE).toVar();
+        strips(toned, S.float(1), S.vec2(x / RES[0], y / RES[1]));
+        row.push(read(toned));
+      }
+      rows.push(row);
+    }
+    return rows;
+  };
+  const same = (c) => Math.max(...c.map((v, i) => Math.abs(v - PICTURE[i]))) < 0.02;
+  for (const seed of [0.13, 0.47, 0.82]) {
+    const loud = drawn(seed, 0.9);
+    const inside = loud.slice(12, -12).flatMap((row) => row.slice(0, 104));
+    const whole = inside.filter(same).length / inside.length;
+    assert.ok(whole > 0.4 && whole < 0.97, `the picture is whole in ${whole.toFixed(2)} of the strip (seed ${seed})`);
+    // nothing dark in it: the brightest channel never falls under the picture's
+    for (const c of inside) assert.ok(Math.max(...c) > Math.max(...PICTURE) - 0.02, `a dark place: ${c}`);
+    // two colours of light
+    const red = inside.filter((c) => c[0] - PICTURE[0] > c[2] - PICTURE[2] + 0.08).length;
+    const blue = inside.filter((c) => c[2] - PICTURE[2] > c[0] - PICTURE[0] + 0.08).length;
+    assert.ok(red > 5 && blue > 5, `${red} of the one colour, ${blue} of the other`);
+    // no straight end: the outermost rows hold less light than the middle, and quiet music stands lower
+    const light = (rows) => rows.flat().filter((c) => !same(c)).length;
+    assert.ok(light(loud.slice(0, 4)) < light(loud.slice(28, 32)) * 0.6, 'the end is a straight edge');
+    const quiet = drawn(seed, 0.05);
+    assert.ok(light(quiet.slice(0, 12)) < light(loud.slice(0, 12)) * 0.75, 'the threads do not follow the loudness');
+  }
+  // a passage's cue stands whole
+  assert.ok(drawn(0.3, 0, 1).flat().filter((c) => !same(c)).length > drawn(0.3, 0).flat().filter((c) => !same(c)).length * 1.3, 'the cue is as thin as the accent');
 });
 
 console.log(`voidgarden-bands.mjs: ${n} ok`);

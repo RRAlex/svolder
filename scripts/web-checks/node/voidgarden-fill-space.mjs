@@ -7,7 +7,7 @@
 // Run: node voidgarden-fill-space.mjs [part of a case's name]
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { allocations } from './fixtures/alloc-scan.mjs';
+import { allocations, blockOf, helperBody } from './fixtures/alloc-scan.mjs';
 import { evaluate } from './fixtures/node-eval.mjs';
 import { cases, n } from './tally.mjs';
 
@@ -715,32 +715,20 @@ await okLater('hyperspace_stretches_on_a_drop_eases_back_and_never_shows_in_stil
 
 // ---------------------------------------------------------------- purity, cost, the source
 
-const bodyOf = (text, head, from = 0) => {
-  const at = text.indexOf(head, from);
-  assert.ok(at >= 0, head);
-  let depth = 0;
-  let i = text.indexOf('{', at);
-  const start = i;
-  for (; i < text.length; i++) {
-    if (text[i] === '{') depth++;
-    if (text[i] === '}' && --depth === 0) break;
-  }
-  return text.slice(start, i + 1).replace(/\/\/.*$/gm, '');
-};
-
 ok('the_fill_is_pure_and_the_lives_and_the_mood_ease_allocate_nothing_in_a_step', () => {
   const fill = src('worlds/fill/space.js');
   const tsl = src('tsl/space.js');
   const world = src('worlds/space.js');
   for (const text of [fill, tsl, world]) assert.doesNotMatch(text.replace(/\/\/.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, ''), /Math\.random|Date\.now|performance\.now|new Date/);
   const bodies = [
-    ['comets update', bodyOf(fill, '    update(ctx, frame) {')],
-    ['hyperspace update', bodyOf(fill, '    update(ctx, frame) {', fill.indexOf('const hyperspace'))],
-    ['comets write', bodyOf(fill, '  const write = (cam) => {')],
-    ['comets launch', bodyOf(fill, '  const launch = () => {')],
-    ['comets place', bodyOf(fill, '  const place = (i, side, a, b, c, d) => {')],
-    ['mood ease', bodyOf(world, '  const easeMoods = (ctx, f) => {')],
-    ['draw', bodyOf(fill, 'const draw = (base, i) =>')],
+    ['comets update', blockOf(fill, '    update(ctx, frame) {')],
+    ['hyperspace update', blockOf(fill, '    update(ctx, frame) {', fill.indexOf('const hyperspace'))],
+    ['comets write', blockOf(fill, '  const write = (cam) => {')],
+    ['comets launch', blockOf(fill, '  const launch = () => {')],
+    ['comets place', blockOf(fill, '  const place = (i, side, a, b, c, d) => {')],
+    ['mood ease', blockOf(world, '  const easeMoods = (ctx, f) => {')],
+    ['drawAt', helperBody(src('rng.js'), 'drawAt')],
+    ['stir', helperBody(src('rng.js'), 'stir')],
   ];
   for (const [name, body] of bodies) {
     assert.ok(body.length > 20, `${name}: found`);

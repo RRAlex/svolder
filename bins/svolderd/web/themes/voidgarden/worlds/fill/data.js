@@ -18,8 +18,8 @@ import { frameLevel } from '../../layers/marks.js';
 import {
   ascii, bridgeMaterial, burstOf, circuits, hexdump, roomMaterial, streamsOf, towerMaterial, windowMaterial,
 } from '../../tsl/data.js';
-
-const clamp = (v, a = 0, b = 1) => (v < a ? a : v > b ? b : v);
+import { clamp, mod } from '../../num.js';
+import { geometryOf } from '../../shapes.js';
 
 /** The quads `[[corner x4 (flat x, y, z each)], [normal]]` of an axis box. */
 export function boxQuads(x0, x1, y0, y1, z0, z1, out = []) {
@@ -46,13 +46,9 @@ export function panelsOf(quads) {
 }
 
 /** The geometry of a quad list. */
-const geometryOf = (T, quads) => {
-  const { position, normal, index } = panelsOf(quads);
-  const g = new T.BufferGeometry();
-  g.setAttribute('position', new T.BufferAttribute(position, 3));
-  g.setAttribute('normal', new T.BufferAttribute(normal, 3));
-  g.setIndex(new T.BufferAttribute(index, 1));
-  return g;
+const quadsOf = (T, quads) => {
+  const { index, ...lists } = panelsOf(quads);
+  return geometryOf(T, lists, index);
 };
 
 /** The hall: unit coordinates, 2 wide (x -1 to 1), 1.2 tall, 2.4 long (z -1.2 to 1.2), open at both ends; floor, two walls and a ceiling. */
@@ -79,7 +75,7 @@ export const towerQuads = () => [
 
 const pieces = {
   terminalroom: {
-    geometry: (T) => geometryOf(T, roomQuads()),
+    geometry: (T) => quadsOf(T, roomQuads()),
     material: roomMaterial,
     weight: 1,
     radius: 1,
@@ -90,7 +86,7 @@ const pieces = {
     extras: true,
   },
   termwindow: {
-    geometry: (T) => geometryOf(T, windowQuads()),
+    geometry: (T) => quadsOf(T, windowQuads()),
     material: windowMaterial,
     weight: 1.8,
     radius: 1.2,
@@ -101,7 +97,7 @@ const pieces = {
     extras: true,
   },
   textbridge: {
-    geometry: (T) => geometryOf(T, bridgeQuads()),
+    geometry: (T) => quadsOf(T, bridgeQuads()),
     material: bridgeMaterial,
     weight: 1,
     radius: 1.1,
@@ -112,7 +108,7 @@ const pieces = {
     extras: true,
   },
   servertower: {
-    geometry: (T) => geometryOf(T, towerQuads()),
+    geometry: (T) => quadsOf(T, towerQuads()),
     material: towerMaterial,
     weight: 1.2,
     radius: 0.6,
@@ -163,9 +159,10 @@ const makePackets = () => {
   };
   return {
     name: 'packets',
-    extras: true, // 0.44.0 4.1c hook (draws only with the world effects on: not built without them)
+    extras: true, // draws only with the world effects on: not built without them
     build(ctx, seed, kit) {
-      const { T, S, u, lib } = ctx;
+      const { T, S, lib } = ctx;
+      const u = ctx.u.to?.world ?? ctx.u; // its cable's levels (layers.js)
       const {
         vec3, vec4, mix, pow, positionGeometry, smoothstep, length, cameraPosition, positionWorld,
       } = S;
@@ -245,7 +242,7 @@ const makeCursors = () => {
   };
   return {
     name: 'cursors',
-    extras: true, // 0.44.0 4.1c hook (draws only with the world effects on: not built without them)
+    extras: true, // draws only with the world effects on: not built without them
     build(ctx, seed, kit) {
       const { T, S, u, lib } = ctx;
       const {
@@ -296,7 +293,7 @@ const makeCursors = () => {
         const base = hashOf(i, 11) * range;
         const lap = Math.floor((cam.z - base) / range);
         const z = base + range * lap;
-        const side = (((lap % 2) + 2) % 2 < 1 ? 1 : -1) * (hashOf(i, 12) < 0.5 ? 1 : -1);
+        const side = (mod(lap, 2) < 1 ? 1 : -1) * (hashOf(i, 12) < 0.5 ? 1 : -1);
         const x = (seam?.flightX ? seam.flightX(z) : 0) + side * (CURSORS.lane[0] + (CURSORS.lane[1] - CURSORS.lane[0]) * hashOf(i, 13));
         const ground = seam?.height ? Math.max(0, seam.height(x, z)) : 0;
         const size = CURSORS.size[0] + (CURSORS.size[1] - CURSORS.size[0]) * hashOf(i, 14);

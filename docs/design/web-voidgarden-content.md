@@ -6,8 +6,8 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 The content the music brings into the scene: the lenses in the post chain and the objects in the world. The
 theme's page is [web-voidgarden.md](web-voidgarden.md); the scope and the marks are in
-[web-voidgarden-music.md](web-voidgarden-music.md). One heading per part; each lane of 0.43.0's content wave
-adds to its own heading and the seams below are what the lanes build on.
+[web-voidgarden-music.md](web-voidgarden-music.md). One heading per part; each part has
+its own heading and builds on the seams below.
 
 ## The seams
 
@@ -58,11 +58,11 @@ style, in a loop over the slots) draws the lens until it is ready; with a moment
 effect in force the full composite draws, as ever, and the lean composite draws the moment no lens is. Only on
 WebGPU: on WebGL2 a lens keeps the full composite and nothing is built (measured on SwiftShader, settled: -36 to -79 % frames against lean rest).
 `layers/lens.js` is the
-pure half and `tsl/lens.js` the shader. The first fifteen styles are the Ikeda, thermal, 1-bit dither, type,
+pure half and `tsl/lens.js` the shader. The first fifteen styles are the Ikeda, thermal, dither, type,
 kaleidoscope, mirror, chromatic split, CRT, pixel sort, slit-scan, posterize, toon outlines, halftone,
 fisheye and shattered glass (the next fifteen below, then four looks, colour split, datamosh, VHS and prism, in
-web-voidgarden-effects.md); the first nine shapes are the ring (the main Ikeda form, round the sphere, which
-follows it), circle, triangle, hexagon, band, irregular blob, the sphere's own outline, the side strips
+web-voidgarden-lenses.md); the first nine shapes are the ring (the main Ikeda form, round the sphere, which
+follows it), circle, triangle, hexagon, band (a bar of five forms: [web-voidgarden-lens-forms.md](web-voidgarden-lens-forms.md)), irregular blob, the sphere's own outline, the side strips
 and the full frame (for a bar). The director picks a lens per section from the seed and the music: a
 section's entry starts a run of picks, each lens runs a few bars and rests a few (a drop's are the
 shortest; a full-frame lens one bar), each starting and stopping on a bar's start, and the next pick
@@ -232,8 +232,8 @@ second at half time), it shows the burst a firework starts with.
 ### Art and the light show
 
 Nine kinds, all additive lights, drawn by `layers/objects/art.js` and `lightshow.js` and all `READY`. Each group
-runs on its own clock that goes at the motion level (`frame.u.light`: Full 1, Calm half, Still stopped, so a Still object is a held pose). The beat pump is a module-local kick: a beat EVENT in
-`frame.events` sets it to 1 and it decays by itself (`KICK_RATE`), mixed with the live bass and scaled by the
+runs on its own clock that goes at the motion level (`frame.u.light`: Full 1, Calm half, Still stopped, so a Still object is a held pose). The beat pump is `layers/objects/pump.js`: a beat EVENT in
+`frame.events` sets the kick to 1 and it decays by itself (`KICK_RATE`), mixed with the live bass and scaled by the
 motion level, so nothing pumps or flashes in silence, pause or mute (the plan's `react.pulse` is not read). Nothing in a step makes an object, array or closure (the node case reads every helper's source for it), a
 count follows the particles' rung (`out.cnt`), and the peaks at full bins and a beat are the LED wall 176 lights,
 polyhedra 146, speakers 102, gyroscope 79, lasers 151, searchlights 93 (up to about 180 of the table's 768; the
@@ -260,9 +260,11 @@ worst three of every kind with the cue fan reach 669, held to 0.9 of the table).
 
 ### Land objects: crystals, chimneys and beams (0.46.0)
 
+- **How often** (`themes/voidgarden/crystals.js`): about one visit in three has crystals, from one source; the cave's banks always.
 - **Crystals** (`layers/beacons.js` pillars, shading in `tsl/crystal.js`). A pillar cluster takes one of three forms from its
-  seed, weights .45 / .30 / .25: a cluster of 3 to 7 crystals, one tall spire, or 5 to 9 floating shards (the shards only where
-  the sky is open: ground, mirror and sky worlds; elsewhere the other two share their weight). `crystalShade(ctx, opts)` shades
+  seed, weights .35 / .40 / .25: a cluster of 2 or 3 large crystals, one tall spire, or 3 or 4 floating shards (the shards only
+  where the sky is open: ground, mirror and sky worlds; else the other two share it). Where the visit's crystals are not the
+  pillars', and on crystal land and in crystal groves, the pillars are stone, whole from the start. `crystalShade(ctx, opts)` shades
   a facet: the view ray bent through the glass (a different index per colour channel) reads the sky and fog, a fresnel sky
   reflection and the sun's glint sit on top, and a hash of the facet's normal decides which facets glint. A crystal grows as the
   camera closes in, inside the view (`growthOf`: nothing past 110 units, whole inside 40), so it needs no clock; only its size
@@ -292,10 +294,12 @@ worst three of every kind with the cue fan reach 669, held to 0.9 of the table).
 - **Bike.** A light silhouette (two wheels, frame, rider, headlight; scale 3.4) and a **light wall**: a strip of 40
   vertical quads (`wallStrip`, `wallIndex`) 4.5 units high laid along the path it rode, 3.4 s long. Foot and top of a
   station share x and z and neighbouring quads share their edge vertices, so the wall is continuous, thin and solid,
-  near opaque, its top edge and foot brighter, fading by age to nothing at the far end. The path weaves across the
+  fading by age to nothing at the far end. It is made of panes (`WALL.pane`), each in one of the scene's three colours, with a height and a band of
+  the spectrum of its own, whose level the light in it stands at; three strands of light (bass, mid, high) run through all of them, a flash runs
+  back from the bike on every beat (`WALL.flash`), the top edge is bright, and the wall lights the ground beside it (`WALL.spill`). The path weaves across the
   view (7 units each side of a line beside the bank, a wave 64 long) so the camera sees the sheet's face, not its
   edge. The wall stands: its shape does not follow the beat, the loudness or the Motion level, only its first
-  15 % behind the bike rises with the beat and the level. One mesh whose vertices are rewritten each step.
+  15 % behind the bike rises with the beat and the level. Two meshes (the wall, its light on the ground) whose vertices are rewritten each step.
 - **Tower.** A four-faced glass tower: each face 3 or 4 columns of terminal screens by 5 to 9 lines (`towerLayout`,
   per seed), under a flat clear glass top (one pane, a faint tint and a thin lit edge: the sky shows through it). Each screen is a glass panel (faint fill, bright frame, scan lines) with 5 characters by 3 lines of text from the marks
   layer's atlas (`CHARS`, shared texture); a screen goes up a line at a time at its own speed (`streamSpeed`) and a

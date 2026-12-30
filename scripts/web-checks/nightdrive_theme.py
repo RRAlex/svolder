@@ -1534,6 +1534,9 @@ def the_tuning_drag(b, d):
     w, h, H = t['w'], t['h'], t['H']
     check('a_flat_device_switches_to_eq_on_the_first_drag: the device starts in Flat',
           d.model(DEVICE)['tone']['mode'] == 'flat')
+    # (a toast stays 2.2 s, less than the drag and its writes may take: each is noted as it comes)
+    b.page('''(() => { window.__said = []; new MutationObserver((all) => all.forEach((m) => m.addedNodes.forEach((n) => {
+      if (n.classList?.contains('toast')) window.__said.push(n.dataset.text); }))).observe(document.body, { childList: true, subtree: true }); })()''')
     first = bubble(t, 2)
     mouse_to(b, left + first['x'], top + first['y'])
     poll(lambda: b.page(TUNE)['m'] >= 0.6, 3.0)
@@ -1553,7 +1556,8 @@ def the_tuning_drag(b, d):
           last.get('frequency') == f_raw and last.get('gain') == g_raw
           and all(p[0].endswith('/eq/bands/2') for p in posts) and last.get('q') is None, [last, posts[-3:]])
     check('  Flat becomes EQ (one toast says so)', poll(lambda: d.model(DEVICE)['tone']['mode'] == 'eq')
-          and b.page('document.body.innerText').count('Mode set to EQ') == 1, d.model(DEVICE)['tone']['mode'])
+          and poll(lambda: b.page('window.__said').count('Mode set to EQ') > 0) and b.page('window.__said').count('Mode set to EQ') == 1,
+          [d.model(DEVICE)['tone']['mode'], b.page('window.__said')])
     check('  no page error', errors(b) == [], errors(b)[:3])
 
 

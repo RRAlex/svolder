@@ -14,6 +14,7 @@
 //                                    `texture` (the cover), `image` (the cover's uniform-array image, tsl/cover-blend.js, for
 //                                    the tint) and `tintOnly` (the material of the tint alone: it multiplies the picture
 //                                    and draws no shape; the others draw the shape's alpha blend). `uniforms` carries `amt`, `shape`, `c`, `r`, `rot`, `ph`,
+//                                    `lensSeed` (the lens's own seed: the band's form is drawn from it),
 //                                    `effect` (the place of COVER_EFFECTS), `seed` (the tiles' shuffle number),
 //                                    `wedges`, `wedgesPrev`, `wmix` (the kaleidoscope's pieces, the count it leaves and the mix
 //                                    to the count it reaches), `turn` (its angle), `tint` (the tint's mix), `vary` (0 to 1,
@@ -25,6 +26,7 @@
 //                                    (`at(k)` the `k`-th vec4: the first end from 0, the second from FORM_VEC4)
 
 import { FORM_VEC4, createFormUniforms, outlineNode } from './lens-forms.js';
+import { barNode } from './lens-print.js';
 import { readImageAt } from './cover-blend.js';
 
 /** The shapes the pass draws as they are (the others, spiral, diagonal and concentric, take a circle; the frame-wide ones
@@ -67,6 +69,7 @@ export function createCoverLensMaterial({
   const rot = uniform(0);
   const ph = uniform(0);
   const effect = uniform(0);
+  const lensSeed = uniform(0);
   const seed = uniform(0);
   const wedges = uniform(3);
   const wedgesPrev = uniform(3);
@@ -99,7 +102,7 @@ export function createCoverLensMaterial({
       sd.assign(abs(len.sub(r)).sub(r.mul(0.3)));
     });
     If(shape.equal(4), () => {
-      sd.assign(abs(qy).sub(r.mul(0.45)));
+      sd.assign(barNode(S, vec2(qx, qy), r, lensSeed, ph));
     });
     // the lens forms (blob, star, ink, leaf, shards, smoke, arms): the lens's own outline, its morph included
     If(shape.equal(5).or(shape.equal(10)).or(shape.greaterThan(13.5)), () => {
@@ -113,7 +116,7 @@ export function createCoverLensMaterial({
       const px = abs(qx).sub(r).toVar();
       const py = qy.add(r.div(k)).toVar();
       If(px.add(py.mul(k)).greaterThan(0), () => {
-        const nx = px.sub(py.mul(k)).div(2);
+        const nx = px.sub(py.mul(k)).div(2).toVar();
         py.assign(px.mul(-k).sub(py).div(2));
         px.assign(nx);
       });
@@ -244,7 +247,7 @@ export function createCoverLensMaterial({
   return {
     material,
     uniforms: {
-      amt, shape, c, r, rot, ph, effect, seed, wedges, wedgesPrev, wmix, turn, tint, vary, clk, glass, forms, res, cover,
+      amt, shape, c, r, rot, ph, lensSeed, effect, seed, wedges, wedgesPrev, wmix, turn, tint, vary, clk, glass, forms, res, cover,
     },
   };
 }

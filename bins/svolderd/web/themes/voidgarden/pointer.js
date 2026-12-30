@@ -17,6 +17,8 @@
 //                                `{ mouse, swing, flood }`, `state()` for the checks
 //   listen(canvas, pointer, signal)   the canvas's pointer events into the controller
 
+import { near as ease, smooth } from './num.js';
+
 /** The swing: the range round the sphere in degrees, and the spring back's length in seconds. A
  * drag of half the canvas reaches the range; the offset follows the pointer at `ease` a second. */
 export const SWING = Object.freeze({ yaw: 40, pitch: 15, back: 1.2, ease: 9 });
@@ -33,11 +35,6 @@ const SCALE = { full: 1, calm: 0.5, still: 0 };
 export const swingScale = (motion) => SCALE[motion] ?? 0;
 
 const clamp = (v, a = -1, b = 1) => (v < a ? a : v > b ? b : v);
-const ease = (dt, rate) => 1 - Math.exp(-dt * rate);
-const smooth = (x) => {
-  const t = clamp(x, 0, 1);
-  return t * t * (3 - 2 * t);
-};
 
 /**
  * The swing's offset, each axis -1 to 1 of the range (x: the drag to the right, y: the drag

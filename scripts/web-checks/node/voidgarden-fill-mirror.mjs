@@ -12,12 +12,15 @@ import {
   fillOf, pieceNames, registerFill, surfaceNames, surfaceWord,
 } from '../../../bins/svolderd/web/themes/voidgarden/worlds/fill.js';
 import {
-  FOLDS, FORMS, SLICES, createMirrorHook, foldPoint, mirrorSide,
+  FOLDS, FORMS, SLICES, createMirrorHook, foldIn, foldPoint, mirrorSide,
 } from '../../../bins/svolderd/web/themes/voidgarden/tsl/mirror.js';
 import { TURN_RATE, createMirror } from '../../../bins/svolderd/web/themes/voidgarden/worlds/mirror.js';
 import { debugOf } from '../../../bins/svolderd/web/themes/voidgarden/debug.js';
 import { IDENTITY, createWorldRuntime, moduleOf } from '../../../bins/svolderd/web/themes/voidgarden/worlds/index.js';
+import { coverOf } from '../../../bins/svolderd/web/themes/voidgarden/vj/journey.js';
 import { cases, n } from './tally.mjs';
+import { Node3 } from './fixtures/stand-ins.mjs';
+import { blockOf } from './fixtures/alloc-scan.mjs';
 
 const { ok, okLater } = cases(process.argv[2]);
 const settle = () => new Promise((resolve) => { setImmediate(resolve); });
@@ -111,8 +114,10 @@ ok('the_kaleido_has_six_mirrored_slices_that_turn_and_stays_inside_the_picture',
   for (const aspect of [0.46, 1, 1.6, 2.4]) {
     for (let x = 0; x <= 1; x += 0.05) {
       for (let y = 0; y <= 1; y += 0.05) {
-        const f = foldPoint('kaleido', x, y, 0.5, 0, aspect, 0);
-        assert.ok(f.x >= -1e-9 && f.x <= 1 + 1e-9 && f.y >= -1e-9 && f.y <= 1 + 1e-9, `reads inside the picture: ${f.x}, ${f.y}`);
+        for (const roll of [0, 0.4, 0.9, Math.PI / 2, 2, Math.PI, -1.2]) {
+          const f = foldPoint('kaleido', x, y, 0.5, roll, aspect, 0);
+          assert.ok(f.x >= -1e-9 && f.x <= 1 + 1e-9 && f.y >= -1e-9 && f.y <= 1 + 1e-9, `reads inside the picture: ${f.x}, ${f.y} (roll ${roll})`);
+        }
       }
     }
   }
@@ -137,9 +142,15 @@ ok('the_kaleido_has_six_mirrored_slices_that_turn_and_stays_inside_the_picture',
     const u = at(r, a - 0.3);
     close(t.x, u.x, 'the turn is a turn of the slices: x');
     close(t.y, u.y, 'y');
+    // the roll takes the slice that is read along: a camera that turned over still shows the ground's side of the picture
     const ro = at(r, a, 0, 0.3);
-    close(ro.x, t.x, 'the roll turns the slices like the turn: x');
-    close(ro.y, t.y, 'y');
+    const back = (p) => {
+      const x = p.x - 0.5;
+      const y = p.y - 0.5;
+      return { x: x * Math.cos(0.3) + y * Math.sin(0.3) + 0.5, y: y * Math.cos(0.3) - x * Math.sin(0.3) + 0.5 };
+    };
+    close(back(ro).x, t.x, 'the roll turns the slices like the turn, and the slice that is read: x');
+    close(back(ro).y, t.y, 'y');
   }
   for (const f of ['horizon', 'side', 'four']) {
     const a = foldPoint(f, 0.3, 0.2, 0.5, 0.2, 1.6, 0);
@@ -263,20 +274,15 @@ const uniformOf = (value) => {
   });
 };
 
-class Obj {
-  constructor() { this.children = []; this.parent = null; this.name = ''; }
-  add(o) { o.parent?.remove(o); o.parent = this; this.children.push(o); }
-  remove(o) { this.children = this.children.filter((c) => c !== o); if (o.parent === this) o.parent = null; }
-  traverse(f) { f(this); this.children.forEach((c) => c.traverse(f)); }
-}
 
 /** A runtime with the real mirror module (and a fake host world with a fill of its own, for the world on show). */
 function rig({ host = true } = {}) {
   const made = { groups: 0, uniforms: [], compiles: 0, removed: [] };
   const T = {
-    Scene: class extends Obj {},
-    Group: class extends Obj { constructor() { super(); made.groups++; this.id = made.groups; } },
-    InstancedMesh: class extends Obj {},
+    Scene: class extends Node3 {},
+    Color: class { copy() { return this; } }, Vector2: class {}, Vector4: class {},
+    Group: class extends Node3 { constructor() { super(); made.groups++; this.id = made.groups; } },
+    InstancedMesh: class extends Node3 {},
   };
   const S = new Proxy({}, {
     get: (_, key) => {
@@ -292,7 +298,7 @@ function rig({ host = true } = {}) {
     land: { applyWorld() {}, warmWorld() { return []; }, releaseWorld() {} },
     chain: { applyWorld() {}, warmWorld() { return Promise.resolve(); }, releaseWorld() {} },
     gpu: { compile: () => { made.compiles++; return pending; } },
-    lib: fake(),
+    lib: { ...fake(), tones: () => ({ main: { value: {} }, drop() {} }) },
   };
   const mirror = createMirror();
   const hostCounts = { dispose: 0 };
@@ -325,7 +331,7 @@ const frameAt = (z, extra = {}) => ({
 });
 // the uniforms the module makes, in the order its build creates them
 const UN = {
-  h: 0, roll: 1, aspect: 2, rich: 3, formA: 4, formB: 5, blend: 6, turn: 7,
+  h: 0, roll: 1, aspect: 2, tint: 3, rich: 4, formA: 5, formB: 6, blend: 7, turn: 8,
 };
 
 ok('a_visit_starts_on_its_first_form_and_the_flight_changes_form_with_a_blend', () => {
@@ -453,7 +459,7 @@ ok('the_turn_starts_from_the_seed_and_a_visit_twice_is_the_same', () => {
     g.rt.build(seed);
     let t = 1;
     for (let z = -20; z > -1500; z -= 10) { t += 0.05; g.rt.update(frameAt(z, { u: { time: t, loud: 0.4 } })); }
-    return g.made.uniforms.slice(UN.formA).map((x) => x.value);
+    return g.made.uniforms.slice(UN.formA, UN.turn + 1).map((x) => x.value);
   };
   assert.deepEqual(run(9), run(9));
 });
@@ -461,20 +467,8 @@ ok('the_turn_starts_from_the_seed_and_a_visit_twice_is_the_same', () => {
 ok('mirror_js_updates_allocate_nothing_and_stay_pure', () => {
   const text = readFileSync(new URL('../../../bins/svolderd/web/themes/voidgarden/worlds/mirror.js', import.meta.url), 'utf8');
   assert.doesNotMatch(text.replace(/\/\/.*$/gm, ''), /Math\.random|Date\.now|performance\.now|new Date/);
-  const bodyOf = (head) => {
-    const at = text.indexOf(head);
-    assert.ok(at >= 0, head);
-    let depth = 0;
-    let i = text.indexOf('{', at);
-    const start = i;
-    for (; i < text.length; i++) {
-      if (text[i] === '{') depth++;
-      if (text[i] === '}' && --depth === 0) break;
-    }
-    return text.slice(start, i + 1).replace(/\/\/.*$/gm, '');
-  };
   for (const head of ['const forms = (ctx, frame) =>', '    update(ctx, frame) {']) {
-    assert.doesNotMatch(bodyOf(head), /\bnew\b|=>|function\b|[=(,]\s*[[{]|return\s*[[{]|\.slice\(|\.map\(|\.filter\(|\[\.\.\.|`/, `${head} allocates`);
+    assert.doesNotMatch(blockOf(text, head), /\bnew\b|=>|function\b|[=(,]\s*[[{]|return\s*[[{]|\.slice\(|\.map\(|\.filter\(|\[\.\.\.|`/, `${head} allocates`);
   }
 });
 
@@ -489,6 +483,32 @@ ok('the_hook_without_forms_is_the_horizon_alone_and_with_them_one_texture_read',
     ...base, formA: fake(), formB: fake(), blend: fake(), turn: fake(),
   })(tex);
   assert.equal(reads, 2, 'the four forms in the graph and still one read');
+});
+
+ok('the_fold_opens_as_the_flights_cloud_tears_and_closes_before_it_is_whole', () => {
+  const cover = { strength: 0 };
+  assert.deepEqual([foldIn(null), foldIn({ kind: null, k: 0 }), foldIn({ kind: 'dive', k: 0.6 })], [1, 1, 1], 'there in every frame of the scene itself');
+  for (const reverse of [false, true]) {
+    let was = null;
+    for (let k = 0; k <= 1; k += 0.01) {
+      const J = { kind: 'flip', k, reverse };
+      const there = foldIn(J);
+      const { strength } = coverOf(J, cover, 'post');
+      // (over the change of scenes the cloud is whole, and the fold's line is never drawn on it)
+      if (strength > 0.95) assert.ok(there < 0.12, `${there} at ${k}`);
+      if (strength === 0 && (reverse ? k < 0.5 : k > 0.5)) assert.ok(there > 0.999, `${there} at ${k}`);
+      if (was !== null) assert.ok(reverse ? there <= was : there >= was, 'one way');
+      was = there;
+    }
+  }
+  const g = rig();
+  g.rt.select('mirror');
+  g.rt.build(5);
+  const { there } = g.ctx.world.folds;
+  g.rt.update(frameAt(-40, { vj: { journey: { kind: 'flip', k: 0.52, reverse: false } } }));
+  assert.equal(there.value, 0);
+  g.rt.update(frameAt(-41));
+  assert.equal(there.value, 1);
 });
 
 // ---------------------------------------------------------------- made ahead, taken, dropped, jumped into and out of
@@ -559,7 +579,7 @@ await okLater('a_dropped_prepare_frees_only_its_own_build_and_never_the_live_wor
   assert.notEqual(g.ctx.world.post, IDENTITY);
   assert.equal(g.ctx.fill.live.module, g.mirror);
   g.rt.update(frameAt(-20));
-  assert.equal(g.made.uniforms[UN.formA].value, g.ctx.fill.surface.a);
+  assert.equal(g.ctx.world.post.parts.formA.value, g.ctx.fill.surface.a);
 });
 
 await okLater('a_world_jump_into_and_out_of_the_mirror_wires_and_unwires_its_forms_and_hook', async () => {
@@ -583,10 +603,10 @@ await okLater('a_world_jump_into_and_out_of_the_mirror_wires_and_unwires_its_for
     assert.equal(g.ctx.world.post, hook, 'the same hook each visit');
     assert.equal(g.ctx.fill.live.module, g.mirror, 'the mirror\'s fill is the live one');
     const start = g.ctx.fill.initialPair('mirror', 10 + round);
-    assert.equal(g.made.uniforms[UN.formA].value, start.a);
+    assert.equal(g.ctx.world.post.parts.formA.value, start.a);
     let t = 1;
     for (let z = -20; z > -900; z -= 30) { t += 0.1; g.rt.update(frameAt(z, { u: { time: t, loud: 0.5 } })); }
-    assert.equal(g.made.uniforms[UN.formA].value, g.ctx.fill.surface.a);
+    assert.equal(g.ctx.world.post.parts.formA.value, g.ctx.fill.surface.a);
     // out of it
     g.rt.select('hostworld');
     g.rt.build(20 + round);

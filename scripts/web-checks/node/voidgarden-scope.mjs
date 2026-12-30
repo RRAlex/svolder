@@ -4,7 +4,8 @@
 // the frame's sample window decoded (`w`: base64 of 1024 signed bytes, left then right), the trigger
 // on a rising zero crossing (steady tones from 60 Hz up stand still), the live wave reaching the
 // scope through the feed, the afterglow, the five placements' geometry in bounds, the stereo
-// figure no smaller than the ring, the director's pick pure from its inputs, the flat-line fallback,
+// figure no smaller than the ring, the trace's size and place the sphere's, the director's pick pure from
+// its inputs, no line without a sound,
 // and the other themes' streams staying the plain one. Run: node voidgarden-scope.mjs
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -15,15 +16,14 @@ import { createFeed } from '../../../bins/svolderd/web/themes/voidgarden/scene-w
 import { createDirector } from '../../../bins/svolderd/web/themes/voidgarden/director.js';
 import { debugOf, readoutLines } from '../../../bins/svolderd/web/themes/voidgarden/debug.js';
 import {
-  PLACEMENTS, SCOPE, Scope, createRibbon, fadePlacement, layout, placementFor, placementOf, traceOf,
+  PLACEMENTS, SCOPE, Scope, createRibbon, fadePlacement, layout, placementOf, traceOf,
   triggerOf,
 } from '../../../bins/svolderd/web/themes/voidgarden/scope.js';
 import { fixtureView } from '../../../bins/svolderd/web/themes/voidgarden/scope-fixture.js';
 import { recorded } from './voidgarden-rig.mjs';
+import { cases, n } from './tally.mjs';
 
-let n = 0;
-const ok = (name, fn) => { fn(); n++; console.log('ok', name); };
-const okAsync = async (name, fn) => { await fn(); n++; console.log('ok', name); };
+const { ok, okLater: okAsync } = cases(process.argv[2]);
 const near = (got, want, eps, what) =>
   assert.ok(Math.abs(got - want) <= eps, `${what}: ${got} is not within ${eps} of ${want}`);
 
@@ -212,34 +212,50 @@ ok('the_same_window_is_held_not_pushed_again_and_the_head_eases_toward_a_new_one
   assert.equal(sc.ghosts.length, 1);
 });
 
-ok('with_no_window_the_scope_is_a_flat_line_that_breathes_with_the_level', () => {
+/** How bright the ribbon's brightest point is. */
+const brightest = (ribbon) => { let top = 0; for (let i = 1; i < ribbon.aC.length; i += 3) top = Math.max(top, ribbon.aC[i]); return top; };
+
+ok('with_no_window_no_line_is_drawn', () => {
   const sc = new Scope();
+  const ribbon = createRibbon();
   for (let k = 0; k < 30; k++) sc.step(1 / 60, null, k / 60);
   assert.equal(sc.live, false);
-  assert.ok(sc.traces().every((t) => t.l.every((v) => v === 0) && t.r.every((v) => v === 0)));
-  const ribbon = createRibbon();
-  const view = { cx: 0, cy: 0.1, r: 0.3, aspect: 1.6, height: 800, px: 1, gain: sc.gain };
-  const draw = (level) => {
-    layout('above', sc.traces(), { ...view, level, live: false }, ribbon);
-    const ys = [];
-    const as = [];
-    for (let i = 0; i < SCOPE.N; i++) {
-      ys.push((ribbon.aP[(i * 2) * 2 + 1] + ribbon.aP[(i * 2 + 1) * 2 + 1]) / 2);
-      as.push(ribbon.aC[(i * 2) * 3 + 1]);
-    }
-    const width = Math.abs(ribbon.aP[1] - ribbon.aP[3]);
-    return { ys, as, width };
-  };
-  const quiet = draw(0);
-  const loud = draw(1);
-  assert.ok(quiet.ys.every((y) => Math.abs(y - quiet.ys[0]) < 1e-6), 'flat: no shape');
-  assert.ok(loud.as[SCOPE.N / 2] > quiet.as[SCOPE.N / 2] && loud.width > quiet.width, 'it breathes with the level');
-  assert.ok(quiet.as[SCOPE.N / 2] > 0.3, 'but is there');
-  // a stream of frames without w (an older daemon): the model holds none, the scope stays flat
-  const m = new VizModel();
-  m.push(wire(null, { t: 5 }), 0);
-  m.step(0);
-  assert.equal(m.wave, null);
+  assert.equal(sc.shown, 0, 'nothing to show');
+  for (const placement of PLACEMENTS) {
+    layout(placement, sc.traces(), { cx: 0, cy: 0.1, r: 0.3, aspect: 1.6, height: 800, px: 1, level: 1, shown: sc.shown }, ribbon);
+    assert.equal(brightest(ribbon), 0, `${placement}: no mark stands in the picture`);
+  }
+});
+
+ok('a_window_brings_the_trace_in_and_when_none_comes_it_fades_in_its_last_shape', () => {
+  const sc = new Scope();
+  let now = 0;
+  const run = (win, seconds) => { const out = []; for (let k = 0; k < seconds * 60; k++) { now += 1 / 60; sc.step(1 / 60, typeof win === 'function' ? win(k) : win, now); out.push(sc.shown); } return out; };
+  const inward = run((k) => sine(52 + (k % 5), k), 0.8);
+  assert.ok(inward[0] < 0.2 && inward.at(-1) > 0.95, 'it comes in, not at once');
+  assert.ok(inward.every((v, i) => i === 0 || v >= inward[i - 1]), 'and only grows');
+  const shape = () => Math.max(...sc.head.l.map(Math.abs));
+  const was = shape();
+  const half = run(null, 0.15);
+  assert.ok(half.at(-1) > 0.1 && half.at(-1) < 0.9, `on its way out (${half.at(-1)})`);
+  assert.ok(shape() > was * 0.5, 'it goes as the wave it was, never as a level line');
+  const out = run(null, 1.2);
+  assert.equal(out.at(-1), 0, 'and is gone');
+  assert.ok(out.every((v, i) => i === 0 || v <= out[i - 1]));
+  assert.equal(shape(), 0, 'then it holds nothing');
+});
+
+ok('a_silent_passage_draws_no_level_line_either', () => {
+  const sc = new Scope();
+  let now = 0;
+  const run = (win, seconds) => { for (let k = 0; k < seconds * 60; k++) { now += 1 / 60; sc.step(1 / 60, win(k), now); } };
+  run((k) => sine(52, k), 1);
+  assert.ok(sc.shown > 0.95);
+  run(() => new Int8Array(1024), 3.5);
+  assert.equal(sc.live, true, 'windows still come');
+  assert.equal(sc.shown, 0, 'and say nothing');
+  run((k) => sine(52, k, 0.1), 1);
+  assert.ok(sc.shown > 0.9, 'quiet music is not silence');
 });
 
 // --- the placements ------------------------------------------------------------------------------
@@ -314,6 +330,34 @@ ok('layout_boxes_no_number_in_its_loops_a_builtin_call_or_a_destructured_array_w
   assert.ok(/Math\.sqrt\(dx \* dx \+ dy \* dy\)/.test(body), 'the stroke\'s length is a square root');
 });
 
+ok('above_the_sphere_the_trace_is_a_crown_of_its_size_that_goes_where_it_goes', () => {
+  const ribbon = createRibbon();
+  const still = new Scope().traces();
+  const at = (cx, cy, r) => ({ ...layout('above', still, { cx, cy, r, aspect: 1.6, height: 800, px: 1, level: 0.5 }, ribbon) });
+  const one = at(0, 0, 0.3);
+  assert.ok(one.maxY - one.minY > 0.3 * 0.3, `even with no wave in it it is no level line (${one.maxY - one.minY})`);
+  assert.ok(one.maxY > 0.3, 'over the sphere');
+  assert.ok(Math.abs(one.minX + one.maxX) < 1e-3, 'round its middle');
+  assert.ok((one.maxX - one.minX) * 1.6 < 0.3 * 3.2, 'no wider than the sphere needs');
+  const small = at(0, 0, 0.15);
+  near(small.maxX - small.minX, (one.maxX - one.minX) / 2, 1e-3, 'half the sphere, half the trace');
+  const moved = at(-0.4, -0.2, 0.3);
+  near(moved.minX - one.minX, -0.4, 1e-3, 'beside it');
+  near(moved.maxY - one.maxY, -0.2, 1e-3, 'and below');
+});
+
+ok('a_sphere_far_away_has_a_trace_of_its_size_or_none', () => {
+  const sc = traceSet();
+  const ribbon = createRibbon();
+  const view = { cx: 0, cy: 0, aspect: 1.6, height: 800, px: 1, level: 0.5 };
+  for (const placement of ['above', 'ring', 'stereo', 'under']) {
+    const far = layout(placement, sc.traces(), { ...view, r: 0.07 }, ribbon);
+    assert.ok(far.maxX - far.minX < 0.07 * 4.5, `${placement}: no bigger than it (${far.maxX - far.minX})`);
+    layout(placement, sc.traces(), { ...view, r: 0.02 }, ribbon);
+    assert.equal(brightest(ribbon), 0, `${placement}: a dot in the distance wears none`);
+  }
+});
+
 ok('the_placements_draw_apart_and_the_head_is_the_brightest', () => {
   const sc = traceSet();
   const ribbon = createRibbon();
@@ -357,6 +401,53 @@ ok('the_stereo_figure_is_drawn_at_least_as_big_as_the_ring', () => {
   const loud = new Scope();
   loud.step(1 / 60, sine(52, 0, 1, 0), 0);
   assert.equal(loud.gain, 1);
+});
+
+ok('the_stereo_figure_of_a_nearly_mono_mix_is_an_open_figure_and_no_burnt_bar', () => {
+  // music with a middle: three tones on both sides, a little of another only on the left
+  const mix = (side) => (k) => {
+    const w = new Int8Array(1024);
+    for (let i = 0; i < 512; i++) {
+      const mid = 0.5 * Math.sin(i / 19 + k) + 0.22 * Math.sin(i / 5.3 + k * 2) + 0.1 * Math.sin(i / 2.1 + k * 3);
+      const own = side * Math.sin(i / 8.7 + k * 1.7);
+      w[i] = Math.round(127 * (mid + own));
+      w[512 + i] = Math.round(127 * (mid - own));
+    }
+    return w;
+  };
+  const ribbon = createRibbon();
+  /** The figure's width over its height, and the light on its bright spots of 8 by 8 pixels, as a share of the spot. */
+  const figure = (win, placement = 'stereo', r = 0.3) => {
+    const sc = new Scope();
+    for (let k = 0; k < 8; k++) sc.step(1 / 30, win(k), k / 30);
+    const s = layout(placement, sc.traces(), { cx: 0, cy: 0, r, aspect: 1.6, height: 800, px: 1, level: 0.6, gain: sc.gain }, ribbon);
+    const spots = new Map();
+    const { aP, aC } = ribbon;
+    for (let l = 0; l < SCOPE.TRACES * SCOPE.LINES; l++) {
+      for (let i = 0; i < SCOPE.N - 1; i++) {
+        const o = (l * SCOPE.N + i) * 2;
+        const [x0, y0] = [(aP[o * 2] + aP[o * 2 + 2]) * 320, (aP[o * 2 + 1] + aP[o * 2 + 3]) * 200];
+        const [x1, y1] = [(aP[o * 2 + 4] + aP[o * 2 + 6]) * 320, (aP[o * 2 + 5] + aP[o * 2 + 7]) * 200];
+        const wide = Math.hypot((aP[o * 2] - aP[o * 2 + 2]) * 640, (aP[o * 2 + 1] - aP[o * 2 + 3]) * 400);
+        for (let q = 0; q < 8; q++) {
+          const at = `${Math.floor((x0 + (x1 - x0) * (q / 8)) / 8)},${Math.floor((y0 + (y1 - y0) * (q / 8)) / 8)}`;
+          spots.set(at, (spots.get(at) ?? 0) + (aC[o * 3 + 1] * wide * Math.hypot(x1 - x0, y1 - y0)) / 8 / 64);
+        }
+      }
+    }
+    // the light of the brightest spots that make up a tenth of the figure
+    const sorted = [...spots.values()].sort((p, q) => q - p);
+    return { open: ((s.maxX - s.minX) * 1.6) / (s.maxY - s.minY), most: sorted[Math.floor(sorted.length / 10)] };
+  };
+  const ring = figure(mix(0.03), 'ring').most;
+  for (const side of [0.01, 0.03, 0.1, 0.3]) {
+    const one = figure(mix(side));
+    if (side > 0.02) assert.ok(one.open > 0.3, `a side of ${side}: it is open (${one.open.toFixed(2)})`);
+    assert.ok(one.most < ring * 1.6, `a side of ${side}: no spot burns (${one.most.toFixed(2)}, the ring's ${ring.toFixed(2)})`);
+  }
+  assert.ok(figure(mix(0.03), 'stereo', 0.13).most < ring * 1.6, `nor on a small sphere (${figure(mix(0.03), 'stereo', 0.13).most.toFixed(2)})`);
+  assert.ok(figure(mix(0)).most < ring * 1.6, 'one wave on both sides is a line, and a dim one');
+  assert.ok(figure(mix(0.3)).most > ring * 0.25, 'an open one is there to be seen');
 });
 
 ok('a_change_of_placement_fades_out_switches_and_fades_in', () => {
@@ -473,6 +564,7 @@ ok('stills_draw_the_scope_from_a_fixed_recorded_window', () => {
   assert.equal(a.traces.length, SCOPE.TRACES);
   assert.deepEqual(a.traces.map((t) => [...t.l]), b.traces.map((t) => [...t.l]), 'the same every call');
   assert.equal(a.live, true);
+  assert.equal(a.shown, 1, 'wholly there');
   assert.ok(a.traces[0].l.some((v) => Math.abs(v) > 0.05), 'a real picture, not a flat line');
 });
 
@@ -512,49 +604,24 @@ await okAsync('the_wave_stream_opens_only_while_held_and_the_other_themes_stay_o
   assert.equal(core.analysisWave.holders, 0);
 });
 
-ok('with_no_window_at_all_every_placement_draws_a_line_that_has_a_length', () => {
-  const scope = new Scope();
-  for (let i = 0; i < 60; i++) scope.step(1 / 60, null, i / 60);
-  assert.equal(scope.seen, false);
-  const out = createRibbon();
-  for (const want of PLACEMENTS) {
-    const shown = placementFor(want, !scope.seen);
-    const s = layout(shown, scope.traces(), { cx: 0, cy: 0, r: 0.3, live: false, level: 0.5 }, out);
-    assert.ok((s.maxX - s.minX) + (s.maxY - s.minY) > 0.1, `${want} drawn as ${shown} is a point`);
-  }
-  assert.equal(placementFor('stereo', false), 'stereo', 'a window keeps the stereo figure');
-});
-
-ok('through_the_feed_frames_without_w_are_never_drawn_as_the_stereo_figure', () => {
+ok('through_the_feed_frames_without_w_never_show_a_trace', () => {
   const page = JSON.parse(readFileSync(new URL('./fixtures/voidgarden-pages.json', import.meta.url))).pages.base;
-  /** The placements drawn and picked over 60 tracks, the frames carrying the window `w` or none. */
-  const drawn = (w) => {
+  /** The most that is shown of the trace over 3 s, the frames carrying the window `w` or none. */
+  const shown = (w) => {
     const feed = createFeed();
     feed.hello(1000, 0);
     feed.capture({ capture: 'running', sink: 'null', why: null });
-    let at = 0;
-    const out = [];
-    for (let i = 0; i < 60; i++) {
-      const track = { ...page.host?.track, headline: `song ${i}`, artist: 'who' };
-      const now = { ...page, host: { ...page.host, track } };
-      // before the first frame nothing says that no window will come
-      if (i === 0) {
-        const s = feed.step(0.033, at, { page: now });
-        assert.equal(s.placement, s.director.scope, 'before the first frame: the director’s pick');
-      }
-      at += 33;
-      feed.push(wire(w, { t: 1000 + at }), at);
-      const s = feed.step(0.033, at, { page: now });
-      out.push({ drawn: s.placement, picked: s.director.scope });
+    let top = 0;
+    for (let i = 1; i <= 90; i++) {
+      feed.push(wire(w, { t: 1000 + i * 33 }), i * 33);
+      const s = feed.step(0.033, i * 33, { page });
+      assert.equal(s.placement, s.director.scope, 'the director’s pick stands');
+      top = Math.max(top, s.scope.shown);
     }
-    return out;
+    return top;
   };
-  const guest = drawn(null);
-  assert.ok(guest.some((p) => p.picked === 'stereo'), 'the director picks stereo for some track');
-  assert.deepEqual(guest.filter((p) => p.drawn === 'stereo'), []);
-  assert.ok(guest.every((p) => p.drawn === (p.picked === 'stereo' ? 'ring' : p.picked)));
-  const signed = drawn(sine(110, 0.4, 0.7));
-  assert.ok(signed.every((p) => p.drawn === p.picked), 'with a window the pick stays');
+  assert.equal(shown(null), 0, 'a guest’s page has no line in its picture');
+  assert.ok(shown(sine(110, 0.4, 0.7)) > 0.95);
 });
 
 console.log(`voidgarden-scope: ${n} passed`);

@@ -7,14 +7,14 @@ engine's WebGPU switches); every cell is the software renderer.
   the_sky_world_draws_a_cloud_sea    `?vg-debug=world:sky`: the driver says the sky world hiding the land, the river and
                                      the flora; its frame is bright and wide (the sea fills the lower half), another
                                      seed or another time gives another frame (the billows are seeded and drift);
-                                     one still in /tmp/svolder/2.5/stills (for looking)
+                                     one still in target/web-checks/stills/worlds_sky (for looking)
   the_space_world_draws_stars        `?vg-debug=world:space`: the sky world's layers hidden with the sky too; the frame is
                                      dark with lit pixels (the stars and the nebula), another seed another sky; a
                                      camera further on in the flight shows other stars (the parallax)
   the_effects_rung_sheds_the_extras  with the rung `wfx` shed the scene has fewer objects than with it (the sky's puffs,
                                      the space's second nebula and dust) and the body is still drawn
   the_climbs_are_continuous          `?vg-debug=journey:climb` and `journey:climb-further` on the page's own camera:
-                                     the camera and its look-at point step less than 2 units between two steps, the
+                                     the camera and its look-at point never jump (along the flight its own top speed), the
                                      world changes in the middle, no console error
 Usage: python3 voidgarden_worlds_sky.py chromium|firefox [webgl2,webgpu] [--only=<check function>]"""
 import json
@@ -29,7 +29,7 @@ from voidgarden_base import DRIVER, check, load, poll
 CELLS = ([a for a in sys.argv[2:] if not a.startswith('--')] or ['webgl2,webgpu'])[0].split(',')
 ONLY = next((a.split('=', 1)[1] for a in sys.argv if a.startswith('--only=')), None)
 WORD = next((a.split('=', 1)[1] for a in sys.argv if a.startswith('--word=')), None)
-OUT = '/tmp/svolder/2.5/stills'
+OUT = common.stills('worlds_sky')
 # the longest a journey session waits for the journey to show and end (s); a step's dt is capped, so a loaded page
 # plays a journey slower than the wall clock
 WAIT = 200.0
@@ -40,8 +40,8 @@ FRAME = f"""(async () => {{ const d = {DRIVER}; d.freeze(); d.hold(0, 60);
 COUNT = f"""(() => {DRIVER}.layerCtx().scene.children.length)()"""
 def start(b, d, words, cell):
     load(b, d, f'?theme=voidgarden&vg-debug={words},atmo:none')
-    tier = poll(lambda: b.page(f'{DRIVER}.tier()'), 40.0, 0.3)
-    return tier == cell and poll(lambda: b.page(f'{DRIVER}.perf().draws') > 2, 30.0)
+    tier = poll(lambda: b.page(f'{DRIVER}.tier()'), vb.START_S, 0.3)
+    return tier == cell and poll(lambda: b.page(f'{DRIVER}.perf().draws') > 2, vb.START_S)
 
 
 def frames(b, pairs):
@@ -140,10 +140,9 @@ def the_climbs_are_continuous(b, d, cell):
                 worst = max(worst, moved / spent / 30)
                 spent, prev = 0.0, c
             return worst
-        worst = rate(('x', 'y', 'z'))
-        look = rate(('lx', 'ly', 'lz'))
-        check(f'[{cell}] {words}: the page\'s camera and gaze step at most 2 u in a 30th of a second (worst {worst:.2f}, look {look:.2f})',
-              worst <= 2 and look <= 2.5, [worst, look])
+        ahead, across, gaze = rate(('z',)), rate(('x', 'y')), rate(('lx', 'ly'))
+        check(f'[{cell}] {words}: the page\'s camera never jumps: in a 30th of a second at most {vb.AHEAD} u along the flight ({ahead:.2f}), {vb.ACROSS} across it '
+              f'({across:.2f}), its gaze 2.5 ({gaze:.2f})', ahead <= vb.AHEAD and across <= vb.ACROSS and gaze <= 2.5, [ahead, across, gaze])
         # the camera over the land it stands in the ground world (the page reseeds at the swap: the new land is
         # not under the old flight line)
         low = min((r['over'] for r in run if r['wk'] == 'ground'), default=9)

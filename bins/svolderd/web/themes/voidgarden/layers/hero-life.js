@@ -22,6 +22,7 @@
 // wants when the hero is a particle form, else -1), each cleared by the caller after it reads them.
 
 import { hashStr, mulberry } from '../rng.js';
+import { clamp, near as ease, smooth } from '../num.js';
 
 export const STAGES = Object.freeze([
   'seed', 'grow', 'whole', 'split', 'fuse', 'dissolve', 'motes', 'gather', 'shrink',
@@ -48,12 +49,6 @@ export const LIFE = Object.freeze({
   splitBody: 0.5,
 });
 
-const clamp = (v, a = 0, b = 1) => (v < a ? a : v > b ? b : v);
-const ease = (dt, rate) => 1 - Math.exp(-dt * rate);
-const smooth = (x) => {
-  const t = clamp(x);
-  return t * t * (3 - 2 * t);
-};
 const lerp = (r, t) => r[0] + (r[1] - r[0]) * t;
 
 /**

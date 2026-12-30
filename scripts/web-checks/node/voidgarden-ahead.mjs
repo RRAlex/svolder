@@ -6,13 +6,13 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { scanModule } from './fixtures/alloc-scan.mjs';
+import { cases, n } from './tally.mjs';
 
 const WEB = '../../../bins/svolderd/web/themes/voidgarden/';
 const { createAhead, computeAhead } = await import(`${WEB}layers/ahead.js`);
 const { inLine } = await import(`${WEB}gpu.js`);
 
-let count = 0;
-const ok = async (name, fn) => { await fn(); count++; console.log(`ok ${name}`); };
+const { okLater: ok } = cases(process.argv[2]);
 const settle = () => new Promise((r) => { setTimeout(r, 0); });
 
 function stage() {
@@ -116,4 +116,4 @@ await ok('nothing_of_it_allocates_on_a_frame', () => {
   assert.deepEqual(scanModule(src, []).filter((l) => !/step functions found/.test(l)), []);
 });
 
-console.log(`voidgarden-ahead: ${count} passed`);
+console.log(`voidgarden-ahead: ${n} passed`);

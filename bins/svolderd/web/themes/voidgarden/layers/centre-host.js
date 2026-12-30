@@ -14,13 +14,13 @@
 //
 // `centre` (the layer's handle): `{ shown, want, active, warm: { name, ready } | null, swap(name), prepare(name),
 // prepareWorld(kind, seed, sections) }`. The pick is the director's: section number `frame.director.sections` in
-// `ctx.world.kind` (centre.js `centreAt`); a frame that resets (the first after a build, `dt` 0: a still, a probe)
-// shows it at once. A live pick waits for the VJ's `vj-centre` event, which the conductor sends on the first downbeat
-// after the section changed, under its flash (`swap(name)`); with no VJ answering, the host takes it on the second bar
-// change after the pick moved (the VJ's own swap comes on the first). While the twin still compiles, a live frame keeps
-// the kind on show (`takeReady`), up to `HUNG_BARS` for a compile that never ends. `vj-centre-warm` (`name`, or null
-// to let go) and `layers.prepare` (`prepareWorld`: the pick the next world will show) build the next kind ahead, each
-// in a slot of its own.
+// the place or the world on show (centre.js `centreAt`); a frame that resets (the first after a build, `dt` 0: a still,
+// a probe) shows it at once. A live pick waits for the VJ's `vj-centre` event, which the conductor sends on the first
+// downbeat after the section changed, under its flash (`swap(name)`); with no VJ answering, the host takes it on the
+// second bar change after the pick moved (the VJ's own swap comes on the first). While the twin still compiles, a live
+// frame keeps the kind on show (`takeReady`), up to `HUNG_BARS` for a compile that never ends. `vj-centre-warm`
+// (`name`, or null to let go) and `layers.prepare` (`prepareWorld`: the pick the next world will show) build the next
+// kind ahead, each in a slot of its own.
 //
 // Warm-up is a scratch twin (as worlds/index.js `prepare`): the kind is built on a stage context (its own scene,
 // `world`, `terrain` and `land` objects layered over the live ones, so a hook it sets on `ctx.land` or `ctx.world`
@@ -45,10 +45,12 @@
 // it again.
 
 import { sphereKind } from './hero.js';
-import { landbarsKind } from './centre/landbars.js'; // 0.44.0 3.2 hook
-import { ribbonKind } from './centre/ribbon.js'; // 0.44.0 3.3 hook
-import { monolithKind } from './centre/monolith.js'; // 0.44.0 3.3 hook
+import { landbarsKind } from './centre/landbars.js';
+import { ribbonKind } from './centre/ribbon.js';
+import { monolithKind } from './centre/monolith.js';
 import { LINGER_FRAMES } from '../worlds/fill-kit.js';
+import { heardOf } from '../by-ear.js';
+import { stageOver } from './ahead.js';
 import {
   CENTRES, centreAt, createHeroRecord, resetHeroRecord,
 } from './centre.js';
@@ -67,9 +69,9 @@ export const landsIn = (d, vj) => {
 
 /** The kinds that have a module: `name -> (ctx) => kind`; null draws the sphere. */
 export const FACTORIES = {
-  ribbon: ribbonKind, // 0.44.0 3.3 hook
-  monolith: monolithKind, // 0.44.0 3.3 hook
-  landbars: landbarsKind, // 0.44.0 3.2 hook
+  ribbon: ribbonKind,
+  monolith: monolithKind,
+  landbars: landbarsKind,
 };
 
 /** The resources some twin holds: `r -> { count, own, asked }`, so a resource two twins share is held once and
@@ -121,27 +123,12 @@ function keepAlive(scene, extra = []) {
   };
 }
 
-/** A context for a twin to build on: its scene, world hooks, terrain and land mirror are scratch ones (the reads that
- * matter fall through to the live context), so nothing of the scene on show is touched. `live` false hands every
- * property back to the live context. */
-function stageFor(ctx, fx) {
-  const { T } = ctx;
-  const scene = new T.Scene();
-  if (ctx.scene.background?.clone) scene.background = ctx.scene.background.clone();
-  const world = ctx.world ? Object.create(ctx.world) : { kind: 'prepared' };
-  const terrain = ctx.terrain ? Object.create(ctx.terrain) : null;
-  const land = ctx.land ? Object.create(ctx.land, { mirror: { value: null } }) : null;
-  const atmo = ctx.atmo ? Object.create(ctx.atmo, { wfx: { value: fx } }) : ctx.atmo;
-  const stage = Object.create(ctx);
-  stage.live = true;
-  const own = {
-    scene, world, terrain, land, atmo,
-  };
-  for (const key of Object.keys(own)) {
-    Object.defineProperty(stage, key, { get: () => (stage.live ? own[key] : ctx[key]), enumerable: true });
-  }
-  return stage;
-}
+/** What a twin is built on (./ahead.js): the world hooks are its own too, and the atmosphere's word for the effects
+ * is `fx`. */
+const stageFor = (ctx, fx) => stageOver(ctx, {
+  world: ctx.world ? Object.create(ctx.world) : { kind: 'prepared' },
+  atmo: ctx.atmo ? Object.create(ctx.atmo, { wfx: { value: fx } }) : ctx.atmo,
+});
 
 export function createCentre(ctx, {
   factories = FACTORIES,
@@ -150,6 +137,7 @@ export function createCentre(ctx, {
 } = {}) {
   const { T } = ctx;
   const object = new T.Group();
+  (ctx.standing ??= []).push({ group: object }); // the folding ground carries it
   const sphere = sphereKind(ctx);
   object.add(sphere.object);
   const record = createHeroRecord();
@@ -308,7 +296,7 @@ export function createCentre(ctx, {
   function warm(slot, name, make, world) {
     const fx = effectsOf(world);
     const stage = stageFor(ctx, fx);
-    stage.nextWorld = world; // 0.44.0 3.2 hook (a kind wires what it warms for the next world's land hooks)
+    stage.nextWorld = world; // a kind wires what it warms for the next world's land hooks
     const kind = make(stage);
     try {
       kind.build(stage, seed);
@@ -329,12 +317,16 @@ export function createCentre(ctx, {
     }
   }
 
+  let asIs = false;
+  /** What the music is like now, for a pick not made yet (a still, `asIs`, has the seed's). */
+  const hear = () => heardOf(ctx.score, seed);
+
   /** The twin of the pick the world `kind` of `nextSeed` shows in section number `sections`. A twin is for the seed it
    * was built for: the build that follows takes it when the pick is the one. */
   function prepareFor(kind, nextSeed, sections) {
     const was = seed;
     seed = nextSeed;
-    prepare(forced ?? centreAt(nextSeed, sections, kind), true);
+    prepare(forced ?? centreAt(nextSeed, sections, kind, hear), true);
     seed = was;
   }
 
@@ -474,7 +466,9 @@ export function createCentre(ctx, {
     state: () => ({
       ...sphere.state(), centre: shown, centreActive: active.name, centreWant: want,
     }),
-    build(next) {
+    ahead: (next) => sphere.ahead(next),
+    build(next, still = false) {
+      asIs = still;
       for (const slot of ['vj', 'world']) if (slots[slot] && slots[slot].seed !== next) dropWarm(slot);
       unmount();
       sphere.object.visible = true;
@@ -497,11 +491,11 @@ export function createCentre(ctx, {
       }
       const d = frame.director;
       const sections = d?.sections ?? 0;
-      const world = ctx.world?.kind ?? 'ground';
+      const world = ctx.world?.place ?? ctx.world?.kind ?? 'ground';
       if (first || sections !== atSections || world !== atWorld) {
         atSections = sections;
         atWorld = world;
-        want = forced ?? centreAt(seed, sections, world);
+        want = forced ?? centreAt(seed, sections, world, asIs ? null : hear);
         pendingBar = null;
         pendingBars = 0;
       }
@@ -527,10 +521,14 @@ export function createCentre(ctx, {
         }
         if (e.type === 'vj-centre-warm' && forced === null) prepare(e.name);
       }
-      if (asked !== null && takeReady(asked)) asked = null;
-      if (want !== shown) {
+      // the land as bars takes the rings: it waits for a molten ground to set
+      const live = !first && (frame.dt !== 0 || frame.looping === true);
+      const bars = want === 'landbars' || asked === 'landbars';
+      ctx.barsWaiting = live && shown !== 'landbars' && bars && ctx.land?.melting === true;
+      if (asked !== null && !ctx.barsWaiting && takeReady(asked)) asked = null;
+      if (want !== shown && !ctx.barsWaiting) {
         // a still shows its pick at once; a live frame of no time (a bullet, a stutter) waits as any live frame does
-        if (first || (frame.dt === 0 && frame.looping !== true)) {
+        if (!live) {
           show(want);
         } else {
           const bar = d ? Math.floor((d.beat ?? 0) / 4) : 0;

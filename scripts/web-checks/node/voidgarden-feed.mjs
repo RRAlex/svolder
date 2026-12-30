@@ -11,9 +11,9 @@ import { BUCKETS, History, SECONDS } from '../../../bins/svolderd/web/themes/voi
 import { hashStr, mulberry } from '../../../bins/svolderd/web/themes/voidgarden/rng.js';
 import { frame, recorded, recordedFrames, rmsByte, within } from './voidgarden-rig.mjs';
 import { decode } from '../../../bins/svolderd/web/core/viz-model.js';
+import { cases, n } from './tally.mjs';
 
-let n = 0;
-const ok = (name, fn) => { fn(); n++; console.log('ok', name); };
+const { ok } = cases(process.argv[2]);
 const near = (got, want, eps, what) =>
   assert.ok(Math.abs(got - want) <= eps, `${what}: ${got} is not within ${eps} of ${want}`);
 

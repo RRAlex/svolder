@@ -8,78 +8,13 @@
 // A jsdom page (apt `node-jsdom`). Run: node voidgarden-vj-seams.mjs
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { page as domPage } from './dom.mjs';
+import { PAGES, fakes, rig } from './fixtures/wired-scene.mjs';
+import { cases, n } from './tally.mjs';
 
 const THEME = '../../../bins/svolderd/web/themes/voidgarden';
 const load = (path) => import(`${THEME}/${path}`);
 
-let n = 0;
-const ok = async (name, fn) => { await fn(); n++; console.log('ok', name); };
-
-const doc = JSON.parse(readFileSync(new URL('./fixtures/voidgarden-pages.json', import.meta.url)));
-const PAGES = doc.pages;
-
-/** A fake core and a loop that stores what the wire gave it (as voidgarden-scene.mjs has them). */
-function rig(model, { prefs = {} } = {}) {
-  const p = domPage('<div id="voidgarden"><canvas id="vg-scene"></canvas><div id="vg-hud"></div></div>');
-  const seen = { loop: null, watch: null };
-  const control = new p.window.AbortController();
-  const core = {
-    prefs: { get: (key, fallback) => (key in prefs ? prefs[key] : fallback), set: () => {} },
-    model: { page: model },
-    computer: { side: () => 'device' },
-    lifecycle: {
-      canvasLoop: (options) => {
-        seen.loop = options;
-        return { start() { options.watchVisible({ element: options.canvas, onVisible() {} }); }, stop() {} };
-      },
-      watchVisible: (options) => { seen.watch = options; return { stop() {} }; },
-    },
-    analysis: { open: () => ({ close() {} }) },
-  };
-  const events = [];
-  const steps = new EventTarget();
-  steps.addEventListener('step', (event) => events.push(event.detail));
-  const vg = {
-    page: p.document.getElementById('voidgarden'), core, signal: control.signal, prefs: core.prefs, steps,
-  };
-  return {
-    ...p, seen, events, control, steps,
-    async wire(seams) {
-      const { wireScene } = await load('scene-wire.js');
-      p.window.WebGL2RenderingContext = function WebGL2RenderingContext() {};
-      return wireScene(vg, seams);
-    },
-    draw: (dt, seconds) => seen.loop.draw(dt, seconds),
-  };
-}
-
-/** A renderer and layers that note what they were asked. */
-function fakes() {
-  const log = { updates: [], draws: 0 };
-  const gpu = {
-    tier: 'webgl2', caps: { tier: 'webgl2', timestamps: false }, size() {}, target: () => ({ width: 160, height: 100 }), dispose() {},
-  };
-  return {
-    log,
-    seams: {
-      createGpu: async () => gpu,
-      makeLayers: (_, options = {}) => {
-        const layers = {
-          seed: options.seed ?? 0,
-          ctx: { audio: { set() {} }, u: { baseA: { set() {} }, baseB: { set() {} } } },
-          update: (frame) => log.updates.push(frame),
-          draw: () => { log.draws++; },
-          refit() {},
-          build: (seed) => { layers.seed = seed; },
-          readStats: async () => ({ lit: 1 }),
-          dispose() {},
-        };
-        return layers;
-      },
-    },
-  };
-}
+const { okLater: ok } = cases(process.argv[2]);
 
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 /** The stage makers' `parts` without a GPU: only the uniform maker is read at rest. */
@@ -220,7 +155,7 @@ await ok('ladder_sheds_vj_first', async () => {
   assert.equal(groupOf('drift'), 'vj');
   assert.equal(groupOf('vjfx'), 'vj');
   assert.equal(groupOf('wfx'), 'vj');
-  assert.equal(BUDGET.version, 9);
+  assert.equal(BUDGET.version, 10);
   const phone = createBudget({ coarse: true });
   phone.size(390, 844, 3);
   assert.deepEqual([phone.drift, phone.vjfx, phone.wfx, phone.levels.drift], [0, false, false, 0], 'a phone starts with every vj rung shed');
@@ -301,7 +236,7 @@ await ok('names_are_frozen_and_disjoint', async () => {
   assert.deepEqual(PARTS, ['build', 'drop', 'groove', 'break', 'newtrack']);
   assert.deepEqual(MOMENTS, ['bullet', 'stutter', 'rewind', 'planet', 'shatter', 'screens', 'inverse', 'blackout', 'wire', 'drift', 'rise']);
   assert.deepEqual(HITS, ['white', 'black', 'plug', 'negative', 'strobe', 'tear', 'freeze', 'blinders', 'strobe-run', 'ring-burst', 'sweep', 'camflash', 'crash', 'roll']);
-  assert.deepEqual(WARPS, ['streaks', 'portal', 'fold', 'flash', 'drift', 'dip']);
+  assert.deepEqual(WARPS, ['streaks', 'portal', 'fold', 'flash', 'drift', 'dip', 'windows', 'zoom', 'ink']);
   assert.deepEqual(JERKY, ['stutter', 'strobe', 'freeze', 'tear', 'shatter', 'strobe-run', 'roll']);
   assert.deepEqual(HEAVY, ['shatter', 'screens', 'planet', 'wire']);
   assert.deepEqual(RARE, { moment: ['planet', 'screens'], warp: ['portal'], hit: ['plug'], object: ['eclipsehole'] });
@@ -326,7 +261,7 @@ await ok('names_are_frozen_and_disjoint', async () => {
   for (const w of JERKY) assert.ok(MOMENTS.includes(w) || HITS.includes(w), `${w} jerky`);
   for (const w of HEAVY) assert.ok(MOMENTS.includes(w), `${w} heavy`);
   assert.ok(RARE.moment.every((w) => MOMENTS.includes(w)) && RARE.hit.every((w) => HITS.includes(w)) && RARE.warp.every((w) => WARPS.includes(w)));
-  assert.deepEqual(EVENTS, ['vj-part', 'vj-swap', 'vj-moment', 'vj-hit', 'vj-warp', 'vj-journey', 'vj-accent', 'vj-title']);
+  assert.deepEqual(EVENTS, ['vj-part', 'vj-swap', 'vj-moment', 'vj-hit', 'vj-warp', 'vj-journey', 'vj-accent', 'vj-title', 'vj-cut']);
 });
 
 await ok('the_memory_is_loaded_at_the_mount_and_saved_every_minute_on_pagehide_and_on_unmount', async () => {
@@ -345,26 +280,28 @@ await ok('the_memory_is_loaded_at_the_mount_and_saved_every_minute_on_pagehide_a
   assert.deepEqual([memory.calls.load, memory.calls.save], [1, 0], 'loaded at the mount');
   r.draw(1, 100);
   assert.equal(memory.calls.save, 0, 'the first tick does not save, whatever the page\'s clock reads');
+  r.draw(1, 104);
+  assert.equal(memory.calls.save, 1, 'the scene the page opened on, soon after');
   r.draw(1, 130);
-  assert.equal(memory.calls.save, 0, 'not before a minute after the first tick');
-  r.draw(1, 161);
-  assert.equal(memory.calls.save, 1, 'every 60 s of the page\'s clock');
+  assert.equal(memory.calls.save, 1, 'then not before a minute more');
+  r.draw(1, 165);
+  assert.equal(memory.calls.save, 2, 'every 60 s of the page\'s clock');
   r.draw(1, 200);
-  assert.equal(memory.calls.save, 1);
-  r.draw(1, 225);
   assert.equal(memory.calls.save, 2);
+  r.draw(1, 229);
+  assert.equal(memory.calls.save, 3);
   const state = (value) => {
     Object.defineProperty(r.document, 'visibilityState', { value, configurable: true });
     r.document.dispatchEvent(new r.window.Event('visibilitychange'));
   };
   state('visible');
-  assert.equal(memory.calls.save, 2, 'not when the page turns visible');
+  assert.equal(memory.calls.save, 3, 'not when the page turns visible');
   state('hidden');
-  assert.equal(memory.calls.save, 3, 'when the page turns hidden');
+  assert.equal(memory.calls.save, 4, 'when the page turns hidden');
   r.window.dispatchEvent(new r.window.Event('pagehide'));
-  assert.equal(memory.calls.save, 4, 'on pagehide');
+  assert.equal(memory.calls.save, 5, 'on pagehide');
   r.control.abort();
-  assert.equal(memory.calls.save, 5, 'on unmount');
+  assert.equal(memory.calls.save, 6, 'on unmount');
   // memory:off neither loads nor saves
   const off = spy();
   const r2 = rig(() => PAGES.base);
@@ -405,6 +342,72 @@ await ok('the_layers_are_handed_the_timewarps_camera_and_the_budgets_vj_levels',
   r3.draw(0.1, 2);
   assert.equal(w3.driver.perf().vj.moment, null);
   assert.equal(w3.driver.perf().vj.level, 1);
+});
+
+/** The wire with layers that show targets and note a new scene's colours: `{ r, looks, asks, go }`; `go(n)` draws `n` times. */
+async function cabled(model, options) {
+  const f = fakes();
+  const looks = [];
+  const asks = { targets: 0 };
+  const makeLayers = (gpu, made) => {
+    const layers = f.seams.makeLayers(gpu, made);
+    layers.asked = made.kind;
+    layers.build = (seed, kind) => { layers.seed = seed; layers.asked = kind; };
+    layers.recolour = (palette, look) => looks.push(look);
+    Object.defineProperty(layers, 'targets', { get() { asks.targets++; return ['ground', 'trees', 'sky', 'lights', 'camera', 'colours']; } });
+    return layers;
+  };
+  const r = rig(model, options);
+  await r.wire({ ...f.seams, makeLayers });
+  await tick();
+  r.seen.loop.pace(); // (the loop reads the Motion level there)
+  let seconds = 1;
+  return {
+    r, looks, asks, go: (n) => { for (let i = 0; i < n; i++) r.draw(0.05, seconds += 0.05); },
+  };
+}
+
+await ok('a_scene_that_starts_in_still_keeps_the_places_of_the_colours', async () => {
+  const { LOOKS } = await load('vj/patch.js');
+  const { r, looks, go } = await cabled(() => PAGES.base, { prefs: { motion: 'still' } });
+  go(3);
+  r.events.at(-1).patch.colour.turn = 2;
+  r.vg.steps.dispatchEvent(new CustomEvent('explore', { detail: { kind: 'scene' } }));
+  go(20);
+  assert.equal(r.events.at(-1).patch.live, false, 'no cables in Still');
+  assert.deepEqual(looks, [LOOKS[2]]);
+});
+
+await ok('a_new_tracks_fade_draws_no_cables_for_the_world_it_leaves', async () => {
+  const page = structuredClone(PAGES.base);
+  const { r, asks, go } = await cabled(() => page);
+  go(3);
+  const { patch } = r.events.at(-1);
+  r.vg.steps.dispatchEvent(new CustomEvent('explore', { detail: { kind: 'scene' } }));
+  go(40);
+  const [plugs, cables] = [patch.plugs, patch.signature];
+  page.host.track.headline = 'Another';
+  go(4);
+  assert.equal(r.events.at(-1).director.trackFade, true);
+  assert.deepEqual([patch.plugs, patch.signature], [plugs, cables], 'the world that fades keeps its cables');
+  go(20);
+  assert.equal(r.events.at(-1).director.trackFade, false);
+  assert.equal(patch.plugs, plugs + 1, 'the new one draws its own, once');
+  assert.ok(asks.targets <= patch.plugs, `the targets are listed for a new scene alone (${asks.targets})`);
+});
+
+await ok('with_no_analysis_the_cables_are_not_live', async () => {
+  const { createFeed } = await load('scene-wire.js');
+  const feed = createFeed();
+  let ms = 0;
+  const step = () => feed.step(1 / 30, ms += 33, { page: PAGES.base }).patch;
+  for (let i = 0; i < 5; i++) step();
+  assert.ok(step().loud !== null, 'the scene has its cables');
+  assert.equal(step().live, false, 'and every layer reads what it did without them');
+  feed.capture({ capture: 'running', sink: 'x', why: null });
+  assert.equal(step().live, true);
+  feed.capture({ capture: 'unavailable', sink: null, why: 'x' });
+  assert.equal(step().live, false);
 });
 
 await ok('the_song_fixture_runs_through_the_director_and_the_vj', async () => {
@@ -496,7 +499,7 @@ await ok('events_of_a_skipped_draw_reach_the_next_painted_frame', async () => {
   const wired = await r.wire(f.seams);
   await tick();
   const plan = { held: false, mark: null };
-  r.steps.addEventListener('step', (e) => {
+  r.vg.steps.addEventListener('step', (e) => {
     const { detail } = e;
     detail.vj.hold = plan.held;
     if (plan.mark) detail.events.push({ type: 'vj-swap', cat: 'lens', item: plan.mark });
@@ -527,7 +530,7 @@ await ok('a_page_gap_ends_every_effect_and_performs_the_owed_switch', async () =
   await r.wire({ ...f.seams, vjAsked: { warp: 'streaks', memoryOff: true } });
   await tick();
   const seen = { warp: null, jumps: 0, step: null };
-  r.steps.addEventListener('step', (e) => {
+  r.vg.steps.addEventListener('step', (e) => {
     seen.step = e.detail;
     seen.warp = e.detail.vj.warp.kind;
     seen.jumps += e.detail.events.filter((ev) => ev.type === 'reseed' && ev.jump).length;
@@ -553,7 +556,7 @@ async function warpRig(every) {
   await r.wire({ ...f.seams, vjAsked: { warp: 'streaks', memoryOff: true } });
   await tick();
   const seen = { warp: null, jumps: 0, started: 0, ended: 0, seconds: 1 };
-  r.steps.addEventListener('step', (e) => {
+  r.vg.steps.addEventListener('step', (e) => {
     const was = seen.warp;
     seen.warp = e.detail.vj.warp.kind;
     if (!was && seen.warp) seen.started++;

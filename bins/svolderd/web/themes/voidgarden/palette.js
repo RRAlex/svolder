@@ -14,17 +14,27 @@
 //   clustersOf(pixels)                 [{ L, C, h, w }] by weight (shares of 1), or null for a grey or empty cover
 //   paletteOf(clusters, seed, harmony) { base, secondary, accent }: OKLCH triples [L, C, h]
 //   harmonyFor(section)                'split' on a drop, else 'analogous'
-//   hexesOf(clusters, seed)            the five hex colours the scene reads (see HEX)
+//   hexesOf(clusters, seed)            the six hex colours the scene reads (see HEX)
+//   sceneColours(clusters, seed, n, context)
+//                                      the colours of the track's n-th scene: a set drafted for it alone, turned to the cover and far from
+//                                      the scenes before; `context(i)` what scene i began in, `{ loud, land }` (0 to 1, a kind of world), or null
+//   scenesOf(clusters, seed, n, context)
+//                                      the same for scenes 0 to n, each `{ hexes, from, way }`: the idea and the way of using colour behind it
+//   leadHue(hexes), leadsApart(a, b)   a set's lead hue, and whether two scenes' leads are clearly apart
 //   palette(pixels, { title, artist }) hexesOf for a cover and a track
 //   fromCover(pixels) / seeded(title, artist)   the cover's colours or null / the track's seeded colours
 //   spanOf(hexes)                      `[lit, accent]`: the two colours of widest hue a panel spreads three traces over
 //   PALETTES                           sixteen seeded sets, the scene's first before any track
 //   oklchHex(L, C, h)                  a gamut-fitted `#rrggbb`; oklchLinear(L, C, h, out) the same as linear sRGB
-//   oklchOf(hex)                       the `[L, C, h]` of `#rrggbb`; hueGap(a, b) degrees between two hues, 0 to 180
+//   oklchOf(hex)                       the `[L, C, h]` of `#rrggbb`; hueGap(a, b) degrees between two hues, 0 to 180, hueTurn(a, b) the way from one
+//                                      to the other with its sign, wrap(h) a hue as 0 to 360
+//   linear(v), luma(c), linearToLab(r, g, b, out)   a channel of sRGB as linear, a linear colour's brightness, a linear colour in OKLab
 //   clean(L, C, h)                     `[L, C, h]` with no khaki: a dim yellow leaves for the reds or the greens
 //   PAL_WORDS, forcedPalette(kind)     the debug word `pal:<kind>`: the colours of a made-up cover (dark, mono, colour, none)
 
+import { KINDS, WAYS } from './colour-sets.js';
 import { hashStr, mulberry } from './rng.js';
+import { clamp, mod } from './num.js';
 
 /** The role lightness: the base is very dark (the spec's range), the others are the scene's light. */
 export const BASE_L = Object.freeze([0.12, 0.25]);
@@ -41,7 +51,9 @@ export const SECONDARY_OFFSET = Object.freeze([20, 40]);
 export const SPLIT_OFFSET = 150;
 
 /** The indexes of the hex colours the scene reads. */
-export const HEX = Object.freeze({ lit: 0, secondary: 1, accent: 2, base: 3, split: 4 });
+export const HEX = Object.freeze({
+  lit: 0, secondary: 1, accent: 2, base: 3, split: 4, spark: 5,
+});
 
 /** A cover whose mean chroma is under this is grey (no colour to take). */
 const GREY_BELOW = 0.02;
@@ -62,15 +74,18 @@ const L_SCALE = 0.6;
 
 const TAU = Math.PI * 2;
 const DEG = 180 / Math.PI;
-const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const finite = (v, d) => (Number.isFinite(v) ? v : d);
-const wrap = (h) => ((h % 360) + 360) % 360;
+/** A hue as an angle from 0 to 360. */
+export const wrap = (h) => mod(h, 360);
+/** The way from the hue `a` to `b` round the wheel, degrees: the shorter one, less than nothing the other way round. */
+export const hueTurn = (a, b) => ((b - a + 540) % 360) - 180;
+/** The brightness of a linear colour `{ r, g, b }`. */
+export const luma = (c) => 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+/** A channel of sRGB, 0 to 1, as linear. */
+export const linear = (v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
 
 // scratch made once (the k-means and the sampling read and write these in place)
-const LIN = new Float32Array(256).map((_, i) => {
-  const c = i / 255;
-  return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
-});
+const LIN = new Float32Array(256).map((_, i) => linear(i / 255));
 const pL = new Float32Array(MAX_POINTS);
 const pA = new Float32Array(MAX_POINTS);
 const pB = new Float32Array(MAX_POINTS);
@@ -85,13 +100,14 @@ const sB = new Float64Array(K);
 const sW = new Float64Array(K);
 
 /** Linear sRGB (0-1) to OKLab, written into `out` (3 numbers). */
-function linearToLab(r, g, b, out) {
+export function linearToLab(r, g, b, out) {
   const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
   const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
   const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
   out[0] = 0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s;
   out[1] = 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s;
   out[2] = 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s;
+  return out;
 }
 const lab = new Float64Array(3);
 
@@ -138,30 +154,6 @@ export function oklchLinear(L, C, h, out = [0, 0, 0]) {
   labToLinear(l, c * Math.cos(hue / DEG), c * Math.sin(hue / DEG), lin);
   for (let i = 0; i < 3; i++) out[i] = clamp(lin[i], 0, 1);
   return out;
-}
-
-/** The OKLCH `[L, C, h]` of `#rrggbb`. */
-export function oklchOf(hex) {
-  const v = [1, 3, 5].map((i) => LIN[parseInt(hex.slice(i, i + 2), 16)]);
-  linearToLab(v[0], v[1], v[2], lab);
-  return [lab[0], Math.hypot(lab[1], lab[2]), wrap(Math.atan2(lab[2], lab[1]) * DEG)];
-}
-
-/** The degrees between two hues, 0 to 180. */
-export const hueGap = (a, b) => Math.abs(((a - b + 540) % 360) - 180);
-
-/** Yellow to olive hues are khaki when dim: they keep this lightness. */
-const MUD = Object.freeze({ from: 70, to: 130, L: 0.83 });
-/** Under this lightness no yellow is clean: these hues are folded out of the span. */
-const DIM = Object.freeze({ L: 0.6, from: 45, half: 88, to: 130 });
-
-/** `[L, C, h]` without mud: a light yellow keeps the lightness it is clean at, a dim one leaves the hues that go khaki, the
- * warm half into the reds and the other into the greens. */
-export function clean(L, C, h) {
-  if (C < 0.045) return [L, C, h];
-  if (L < DIM.L && h > DIM.from && h < DIM.to) return [L, C, h < DIM.half ? DIM.from - (h - DIM.from) / 2 : DIM.to + (DIM.to - h) / 2];
-  if (L < MUD.L && h > MUD.from && h < MUD.to) return [MUD.L, C, h];
-  return [L, C, h];
 }
 
 /** `#rrggbb` of an OKLCH colour, its chroma fitted into the sRGB gamut. */
@@ -322,7 +314,7 @@ export function paletteOf(clusters, seed, harmony = 'analogous') {
   // the side the offsets lean to: toward the cover's second colour, else the seed's pick
   let side = r() < 0.5 ? -1 : 1;
   const spread = SECONDARY_OFFSET[0] + (SECONDARY_OFFSET[1] - SECONDARY_OFFSET[0]) * r();
-  const signed = (h) => ((h - domH + 540) % 360) - 180;
+  const signed = (h) => hueTurn(domH, h);
   let accentC = null;
   for (let i = 1; i < list.length; i++) {
     const gap = Math.abs(signed(wrap(finite(list[i].h, 0))));
@@ -343,10 +335,10 @@ export function paletteOf(clusters, seed, harmony = 'analogous') {
 const hexOf = ([L, C, h]) => oklchHex(L, C, h);
 
 /**
- * The five hex colours the scene reads, for a cover's `clusters` and a `seed`: `[lit, secondary, accent, base,
- * secondarySplit]` (HEX). `lit` is the base's hue at the scene's light (`u.colA`), `secondary` the analogous
+ * The six hex colours the scene reads, for a cover's `clusters` and a `seed`: `[lit, secondary, accent, base,
+ * secondarySplit, spark]` (HEX). `lit` is the base's hue at the scene's light (`u.colA`), `secondary` the analogous
  * neighbour (`u.colB`), `accent` the accent role, `base` the very dark base, `secondarySplit` the secondary the
- * drops' split harmony uses instead of `secondary`.
+ * drops' split harmony uses instead of `secondary`, `spark` the small lights: a pale of the hue between the accent and the light.
  */
 export function hexesOf(clusters, seed) {
   const a = paletteOf(clusters, seed, 'analogous');
@@ -354,8 +346,244 @@ export function hexesOf(clusters, seed) {
   const list = Array.isArray(clusters) && clusters.length > 0 ? clusters : seededClusters(seed);
   // the lit colour keeps the cover's own chroma (inside the lit range), as the secondary does, not the dull dark base's
   const lit = fitted(LIT_L, clamp(clamp(finite(list[0].C, 0.12), 0, 0.4), LIT_C[0], LIT_C[1]), a.base[2]);
-  return [hexOf(lit), hexOf(a.secondary), hexOf(a.accent), hexOf(a.base), hexOf(s.secondary)];
+  const spark = fitted(0.92, 0.07, a.accent[2] + hueTurn(a.accent[2], lit[2]) * 0.35);
+  return [hexOf(lit), hexOf(a.secondary), hexOf(a.accent), hexOf(a.base), hexOf(s.secondary), hexOf(spark)];
 }
+
+/** A cluster under this chroma lends no hue (its hue is noise). */
+const LEAD_C = 0.04;
+/** Two scenes in a row have lead hues at least this far apart, degrees. */
+export const LEAD_APART = 45;
+/** Yellow to olive hues are khaki when dim: in every set but the cover as it is, they keep this lightness. */
+export const MUD = Object.freeze({ from: 70, to: 130, L: 0.83 });
+/** Under this lightness no yellow is clean: these hues are folded out of the span. */
+const DIM = Object.freeze({ L: 0.6, from: 45, half: 88, to: 130 });
+/** A set's two widest colours stand at least this far apart in lightness, so areas that touch differ in light too. */
+const STEP_L = 0.08;
+/** The share of scenes with a daring set no kind gives, with the cover's own colours, and the share that goes against its context. */
+const DARING = 1 / 8;
+const COVERS_OWN = 1 / 6;
+const AGAINST = 1 / 7;
+/** The drafts a scene picks from: the one farthest from the scenes before, with a little chance. */
+const DRAFTS = 10;
+/** The scenes a set is held against, and the scenes one family of hues stays away for after it was worn. */
+const PAST = 10;
+const NEAR_AWAY = 5;
+/** Under this spread, degrees, a set is one family of hues. */
+const NARROW = 75;
+/** How much each of a set's four colours counts for how far two sets stand apart. */
+const WEIGH = Object.freeze([0.4, 0.28, 0.18, 0.14]);
+
+export const hueGap = (a, b) => Math.abs(hueTurn(b, a));
+
+/** The OKLab `[L, a, b]` of `#rrggbb`. */
+function labOfHex(hex) {
+  const v = [1, 3, 5].map((i) => LIN[parseInt(hex.slice(i, i + 2), 16)]);
+  linearToLab(v[0], v[1], v[2], lab);
+  return [lab[0], lab[1], lab[2]];
+}
+
+/** The OKLCH `[L, C, h]` of `#rrggbb`. */
+export function oklchOf(hex) {
+  const [L, a, b] = labOfHex(hex);
+  return [L, Math.hypot(a, b), wrap(Math.atan2(b, a) * DEG)];
+}
+
+/** The hue of a set's lead (lit) colour, degrees. */
+export function leadHue(hexes) {
+  const [, a, b] = labOfHex(hexes[HEX.lit]);
+  return wrap(Math.atan2(b, a) * DEG);
+}
+
+/** Whether two sets lead with clearly different hues. */
+export const leadsApart = (a, b) => hueGap(leadHue(a), leadHue(b)) >= LEAD_APART - 2;
+
+let cusps = null;
+/** The lightness at which the hue `h` is at its strongest in the sRGB gamut (a yellow is light there, a blue dark). */
+function cuspOf(h) {
+  if (!cusps) {
+    cusps = Array.from({ length: 36 }, (_, i) => {
+      let best = 0.5;
+      let most = 0;
+      for (let L = 0.4; L < 0.98; L += 0.02) {
+        const C = fitChroma(L, 0.4, i * 10);
+        if (C > most) {
+          most = C;
+          best = L;
+        }
+      }
+      return best;
+    });
+  }
+  const at = wrap(h) / 10;
+  const i = Math.floor(at);
+  return cusps[i % 36] + (cusps[(i + 1) % 36] - cusps[i % 36]) * (at - i);
+}
+
+/** `[L, C, h]` without mud: a light yellow keeps the lightness it is clean at, a dim one leaves the hues that go khaki, the warm half
+ * into the reds and the other into the greens. */
+export function clean(L, C, h) {
+  if (C < 0.045) return [L, C, h];
+  if (L < DIM.L && h > DIM.from && h < DIM.to) return [L, C, h < DIM.half ? DIM.from - (h - DIM.from) / 2 : DIM.to + (DIM.to - h) / 2];
+  if (L < MUD.L && h > MUD.from && h < MUD.to) return [MUD.L, C, h];
+  return [L, C, h];
+}
+
+/** A colour turned by `by` degrees: it keeps its place against the strongest its hue can be, so a neon stays neon at any hue. */
+function turnedTo([L, C, h], by) {
+  const hue = wrap(h + by);
+  return [clamp(L + (cuspOf(hue) - cuspOf(h)) * 0.75 * clamp(C / 0.1), 0.45, 0.97), C, hue];
+}
+
+/** The hues a cover gives, the strongest colour first: its clusters with a hue of their own, or the seed's one colour. */
+function huesOf(clusters, seed) {
+  const list = Array.isArray(clusters) && clusters.length > 0 ? clusters : seededClusters(seed);
+  const own = [wrap(finite(list[0].h, 0))];
+  for (const c of list.slice(1)) if (c.C >= LEAD_C && own.every((h) => hueGap(c.h, h) >= 25)) own.push(wrap(c.h));
+  return own;
+}
+
+const pickBy = (list, weight, u) => {
+  let at = u * list.reduce((sum, x) => sum + weight(x), 0);
+  return list.find((x) => (at -= weight(x)) < 0) ?? list[list.length - 1];
+};
+
+/** How far apart the coloured ones of a set's first three stand, degrees. */
+export function spreadOf(set) {
+  let most = 0;
+  for (let i = 0; i < 3; i++) for (let j = 0; j < i; j++) if (set[i][1] > 0.045 && set[j][1] > 0.045) most = Math.max(most, hueGap(set[i][2], set[j][2]));
+  return most;
+}
+
+/** How far two sets stand apart: their colours, role by role, in OKLab with the hue counting most. */
+export function setGap(p, q) {
+  let sum = 0;
+  for (let i = 0; i < 4; i++) {
+    const turn = ((p[i][2] - q[i][2]) * Math.PI) / 180;
+    const chroma = p[i][1] ** 2 + q[i][1] ** 2 - 2 * p[i][1] * q[i][1] * Math.cos(turn);
+    sum += WEIGH[i] * Math.sqrt((p[i][0] - q[i][0]) ** 2 + 5 * Math.max(0, chroma));
+  }
+  return sum;
+}
+
+/** The four colours and the dark an idea gives: a kind of set turned to one of the cover's hues, the cover's own hues with others
+ * across from them, or (`daring`) hues at any distance. Everything is moved a little, so no two are the same. */
+function ideaOf(from, list, own, kind, r) {
+  const about = (x) => (r() - 0.5) * 2 * x;
+  if (from === 'kind') {
+    const { colours, dark, turn } = KINDS[kind];
+    const free = turn === 180;
+    const members = colours.filter((c) => c[1] >= 0.07);
+    const met = members[Math.floor(r() * members.length)];
+    const hue = own[r() < 0.7 ? 0 : Math.floor(r() * own.length)];
+    // now and then a free set does not meet the cover at all
+    const by = free && r() < 0.2 ? r() * 360 : clamp(hueTurn(met[2], hue), -turn, turn);
+    const set = colours.map(([L, C, h]) => turnedTo([L + about(0.05), C * (1 + about(0.18)), h], by + about(free ? 14 : 8)));
+    return { set, dark: [dark[0] + about(0.02), dark[1], dark[2] + by] };
+  }
+  const first = own[0];
+  const hues = from === 'cover' ? own.slice(0, 3) : [r() < 0.5 ? first : r() * 360];
+  while (hues.length < 4) {
+    const last = hues[hues.length - 1];
+    hues.push(wrap(last + (r() < 0.5 ? 1 : -1) * (from === 'cover' ? 100 + r() * 80 : 45 + r() * 135)));
+  }
+  const strong = from === 'cover' ? clamp(finite(list[0].C, 0.12) * 1.3, 0.1, 0.22) : 0.14 + r() * 0.12;
+  const set = hues.map((h, i) => {
+    const L = cuspOf(h) * 0.6 + (0.52 + r() * 0.42) * 0.4;
+    return [i === 3 ? Math.max(L, 0.8) : L, strong * (0.8 + r() * 0.4), h + about(6)];
+  });
+  return { set, dark: [0.1 + r() * 0.07, 0.04 + r() * 0.03, wrap(hues[Math.floor(r() * 3)] + 180 * r())] };
+}
+
+/** One draft for a scene: an idea, which of its colours leads, and a way of using colour. */
+function draftOf(from, list, own, context, r) {
+  const loud = clamp(finite(context?.loud, 0.5)) * 2 - 1;
+  const kind = pickBy(KINDS.map((_, k) => k), (k) => Math.exp(0.9 * KINDS[k].feel * loud), r());
+  const { set, dark } = ideaOf(from, list, own, kind, r);
+  const way = pickBy(WAYS, (w) => Math.exp(1.1 * w.feel * loud) * (w.lands.includes(context?.land) ? 1.9 : 1), r());
+  const lead = Math.floor(r() * 3);
+  let four = [set[lead], set[(lead + 1) % 3], set[(lead + 2) % 3], set[3]];
+  if (way.run) {
+    const step = (r() < 0.5 ? 1 : -1) * (42 + r() * 38);
+    four = four.map(([L, C], i) => turnedTo([L, Math.max(C, 0.1), four[0][2]], step * i));
+  }
+  four = four.map(([L, C, h], i) => {
+    const [l, c] = way.use[i];
+    return clean(clamp(L + l, 0.36, 0.97), Math.max(C * c, i === 3 ? way.lights : 0.012), wrap(h));
+  });
+  const [a, b] = four;
+  if (Math.abs(a[0] - b[0]) < STEP_L) {
+    // the darker of the two goes darker, a yellow only as far as it is not khaki, and the other lighter for the rest
+    const [low, high] = a[0] < b[0] ? [a, b] : [b, a];
+    const [L, C, h] = clean(high[0] - STEP_L, low[1], low[2]);
+    [low[0], low[1], low[2]] = [Math.max(L, 0.36), C, h];
+    high[0] = Math.max(high[0], low[0] + STEP_L);
+  }
+  return {
+    set: four, dark: [clamp(dark[0] + way.dark, 0.06, 0.25), dark[1], wrap(dark[2])], from: from === 'kind' ? KINDS[kind].name : from, way: way.name,
+  };
+}
+
+/** The six hexes of a draft. The drop's other light is whichever of the two others stands farther from the lead, or across the wheel. */
+function hexesOfDraft({ set: [a, b, c, spark], dark }) {
+  const far = hueGap(b[2], a[2]) >= hueGap(c[2], a[2]) ? b : c;
+  const split = hueGap(far[2], a[2]) > 60 ? [clamp(far[0], 0.6, 0.86), Math.max(far[1], 0.1), far[2]] : [SECONDARY_L, 0.16, a[2] + SPLIT_OFFSET];
+  return [a, b, c, dark, split, spark].map((t) => oklchHex(...t));
+}
+
+/** Scene `i`'s draft after the scenes `run`: of several, the one that stands farthest from the last ones, a little chance added. */
+function nextOf(run, clusters, seed, i, context) {
+  const r = mulberry(hashStr(`colouring:${seed}:${i}`));
+  const list = Array.isArray(clusters) && clusters.length > 0 ? clusters : seededClusters(seed);
+  const own = huesOf(clusters, seed);
+  const u = r();
+  const from = u < DARING ? 'daring' : u < DARING + COVERS_OWN ? 'cover' : 'kind';
+  const about = r() < AGAINST ? { ...context, loud: 1 - clamp(finite(context?.loud, 0.5)) } : context;
+  const past = run.slice(-PAST).reverse();
+  let best = null;
+  for (let d = 0; d < DRAFTS * 4 && (d < DRAFTS || best === null || best.score < 0); d++) {
+    const draft = draftOf(from, list, own, about, r);
+    const { set } = draft;
+    draft.near = spreadOf(set) < NARROW;
+    draft.score = r() * 0.08 + Math.min(0.5, ...past.map((p, j) => setGap(set, p.set) + 0.015 * j));
+    past.forEach((p, j) => {
+      const gap = hueGap(set[0][2], p.set[0][2]);
+      if (j === 0 && gap < LEAD_APART + 5) draft.score -= 1; // two in a row never lead alike
+      else if (gap < 35 && j < 7) draft.score -= 0.05;
+      if (p.way === draft.way && j < 3) draft.score -= 0.06;
+      if (p.from === draft.from && from === 'kind' && j < 6) draft.score -= 0.05;
+      if (p.near && draft.near && j < NEAR_AWAY) draft.score -= 1; // one family of hues is one look among many
+    });
+    // the first scene leads with the cover's colour, and shows another beside it
+    if (i === 0) draft.score -= (hueGap(set[0][2], own[0]) < 14 ? 0 : 1) + (draft.near ? 1 : 0);
+    if (best === null || draft.score > best.score) best = draft;
+  }
+  best.hexes = hexesOfDraft(best);
+  return best;
+}
+
+/** The last track's scenes, kept because each one is drafted against those before it. */
+const kept = { key: '', run: [], asked: [] };
+
+export function scenesOf(clusters, seed, n = 0, context = null) {
+  const key = `${seed}|${JSON.stringify(clusters ?? null)}`;
+  if (kept.key !== key) Object.assign(kept, { key, run: [], asked: [] });
+  for (let i = 0; i <= n; i++) {
+    const c = context?.(i) ?? null;
+    const asked = c ? `${c.loud}|${c.land}` : '';
+    if (kept.asked[i] !== asked) {
+      kept.run.length = Math.min(kept.run.length, i);
+      kept.asked.length = Math.min(kept.asked.length, i);
+    }
+    if (kept.run.length > i) continue;
+    kept.run.push(nextOf(kept.run, clusters, seed, i, c));
+    kept.asked.push(asked);
+  }
+  return kept.run.slice(0, n + 1);
+}
+
+/** The colours of the n-th scene. Pure: the same track, scene and contexts give the same. */
+export const sceneColours = (clusters, seed, n = 0, context = null) => scenesOf(clusters, seed, Math.max(0, n), context)[Math.max(0, n)].hexes;
 
 /** The seed a track's text makes. */
 const trackSeed = (title, artist) => `${title ?? ''}\u0000${artist ?? ''}`;
@@ -371,10 +599,12 @@ export function fromCover(pixels) {
   return clusters ? hexesOf(clusters, 'cover') : null;
 }
 
-/** The colours for a track: its cover's when it has colour, else the ones its title and artist pick. */
-export function palette(pixels, { title = '', artist = '' } = {}) {
+/** The colours for a track's `scene`-th scene (`context` as in `sceneColours`); with none named, a still's: the cover's own as it is
+ * when it has colour, else the ones its title and artist pick. */
+export function palette(pixels, { title = '', artist = '' } = {}, scene = null, context = null) {
+  const seed = trackSeed(title, artist);
   const clusters = clustersOf(pixels);
-  return hexesOf(clusters, trackSeed(title, artist));
+  return scene === null ? hexesOf(clusters, seed) : sceneColours(clusters, seed, scene, context);
 }
 
 /** Sixteen sets, one base hue every 22.5 degrees: the scene's first colours, before a track. */
@@ -417,7 +647,8 @@ function debugCover(kind) {
 
 /** The colours of the made-up cover `kind`, or null for a word that is none of PAL_WORDS (nothing forced);
  * `none` is the seeded palette of `seed`. */
-export function forcedPalette(kind, seed = '') {
+export function forcedPalette(kind, seed = '', scene = null, context = null) {
   if (!PAL_WORDS.includes(kind)) return null;
-  return hexesOf(clustersOf(debugCover(kind)), seed);
+  const clusters = clustersOf(debugCover(kind));
+  return scene === null ? hexesOf(clusters, seed) : sceneColours(clusters, seed, scene, context);
 }

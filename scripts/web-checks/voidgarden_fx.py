@@ -54,6 +54,8 @@ CASES = vb.page_js("""(async (shotNames) => {
   const frame = (o = {}) => ({ t: 3, dt: 0.05, cam: cam(), u: { ...baseU, ...(o.u || {}) }, budget, palette: ['#7fe0ff', '#ff7a4d'], seed: 7, director: director(0.5), section: 'build', ...o, u: { ...baseU, ...(o.u || {}) } });
   __GRAB__
   const lit = (px, x0 = 0, x1 = W) => { let n = 0; for (let y = 0; y < H; y++) for (let x = x0; x < x1; x++) { const i = (y * W + x) * 4; if (px[i] + px[i + 1] + px[i + 2] > 120) n++; } return n; };
+  // the light a layer adds and the light it takes away, mean of a channel over the picture
+  const added = (a, b) => { let up = 0, down = 0; for (let i = 0; i < a.length; i++) { if (i % 4 === 3) continue; const d = a[i] - b[i]; if (d > 0) up += d; else down -= d; } return [up / (W * H * 3), down / (W * H * 3)]; };
   const diff = (a, b) => { let s = 0; for (let i = 0; i < a.length; i += 4) s += Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]); return s / (W * H * 3); };
   // a render of one frame with `set` applied to the chain's strengths after the frame's update
   const shot = async (f, set = null, name = null) => {
@@ -96,7 +98,7 @@ CASES = vb.page_js("""(async (shotNames) => {
     const onK = await shot(still());
     const bs = await beamsOf();
     layers.setOff(['beacons']); const offK = await shot(still()); layers.setOff([]);
-    out.kinds[name] = { members: bl.state.members.length, on: lit(onK), off: lit(offK), diff: diff(onK, offK), beams: bs.length, maxLen: Math.max(0, ...bs.map((b) => b.len)) };
+    out.kinds[name] = { members: bl.state.members.length, light: added(onK, offK), beams: bs.length, maxLen: Math.max(0, ...bs.map((b) => b.len)) };
   }
   // pillars: quiet against loud
   const quiet = (kick, energy) => frame({ director: { groove: { kick, snare: 0.2, hat: 0.1, energy, bar: 0.2, down: 0.1 }, beat: 9, bpm: 120, hits: [3, 1, 0], section: 'build' } });
@@ -141,9 +143,10 @@ CASES = vb.page_js("""(async (shotNames) => {
     const lum = (px, i) => 0.2126 * px[i] + 0.7152 * px[i + 1] + 0.0722 * px[i + 2];
     const mean2 = (px) => { let t = 0; for (let i = 0; i < px.length; i += 4) t += lum(px, i); return t / (W * H); };
     const grabAt = (w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; const x = c.getContext('2d'); x.drawImage(canvas, 0, 0); return x.getImageData(0, 0, w, h).data; };
-    // the centre (the VU slab's hairline light bars and its glass) is off: thin one-pixel lines are where the edge pass is
-    // farther from the supersampled still than none is, and the slab has its own checks
-    layers.setOff(['hero']);
+    // the centre (the VU slab's hairline light bars and its glass) and the beacons (their beams, a tower's lit frame) are off: lines
+    // one or two pixels thin are where the edge pass is farther from the supersampled still than none is, and both have their own
+    // checks
+    layers.setOff(['hero', 'beacons']);
     const bBase = { grit: true, bloom2: true, q: 1 };
     const bNone = { ...bBase, fxaa: false, smaa: false };
     const bFx = { ...bBase, fxaa: true, smaa: false };
@@ -449,8 +452,9 @@ def cases(b, cell):
           ob['visible'] is False and ob['shedLights'] == 0 and ob['shedHole'] is False and ob['shed'] < ob['diff'] / 4, ob)
     check(f'[{cell}] the beacons move with the groove', got['groove']['diff'] > 0.02, got['groove'])
     for name, k in got['kinds'].items():
-        check(f'[{cell}] beacon kind {name}: placed, its beams are written, and it draws against the beacons off',
-              k['members'] > 0 and k['beams'] > 0 and k['maxLen'] > 5 and k['on'] >= k['off'] and k['diff'] > 0.01, k)
+        # (its light, not the count of lit pixels: a tower's body stands before the bright sky and darkens more of them than its lamps light)
+        check(f'[{cell}] beacon kind {name}: placed, its beams are written, and it adds light against the beacons off',
+              k['members'] > 0 and k['beams'] > 0 and k['maxLen'] > 5 and k['light'][0] > 0.01, k)
     pr = got['pillarRange']
     check(f'[{cell}] the pillars\' whole beam moves: loud music at least 3x the quiet length, the base lifted by 10+',
           pr['loudLen'] >= 3 * pr['quietLen'] and pr['lift'] >= 10, pr)

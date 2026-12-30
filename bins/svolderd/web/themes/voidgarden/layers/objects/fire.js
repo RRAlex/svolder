@@ -20,6 +20,8 @@
 //                         `{ pulse, loud }`, `out.t`, `out.cam`, `out.qs` the budget's share of the count)
 
 import { hx } from '../marks-plan.js';
+import { frac as fract, sst as smooth } from '../../num.js';
+import { drawAged } from './pump.js';
 
 export const KINDS = Object.freeze(['fireworks', 'fountains', 'geysers', 'torches']);
 export const READY = Object.freeze(['fireworks', 'fountains', 'geysers', 'torches']);
@@ -32,12 +34,6 @@ export const TRAITS = Object.freeze({
 });
 
 const TAU = Math.PI * 2;
-const clamp = (v, a = 0, b = 1) => (v < a ? a : v > b ? b : v);
-const smooth = (a, b, x) => {
-  const t = clamp((x - a) / (b - a));
-  return t * t * (3 - 2 * t);
-};
-const fract = (x) => x - Math.floor(x);
 
 /** The fireworks: bursts at most this many at once, how long a burst lives, its rocket's climb, the fall of a spark. */
 export const SLOTS = 5;
@@ -231,23 +227,13 @@ export const createFire = () => {
     }
   }
 
+  const DRAWS = { fireworks, fountains, geysers, torches };
   return {
     kinds: KINDS,
     build() { return null; },
     update(frame, out) {
       const calm = (frame.u?.calm ?? 0) > 0.5;
-      for (const kind of KINDS) {
-        const vis = out.vis(kind);
-        if (vis <= 0.001) continue;
-        const m = out.moment(kind);
-        const a = out.t - m.born;
-        out.size(kind);
-        if (kind === 'fireworks') fireworks(m, a, vis, out, calm, frame);
-        else if (kind === 'fountains') fountains(m, a, vis, out, calm);
-        else if (kind === 'geysers') geysers(m, a, vis, out, calm);
-        else torches(m, a, vis, out, calm);
-        out.size(null);
-      }
+      drawAged(KINDS, DRAWS, out, calm, frame);
     },
   };
 };

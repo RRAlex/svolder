@@ -9,8 +9,9 @@ grows with the music, dark only. It is the one theme that draws a 3D scene, so i
 frame budget, a choice of renderer and a library of its own (three.js). This page says how it is
 built; [its checks](web-voidgarden-checks.md) say how it is held. What a listener sees and does is
 in [the web UI guide](../usage/web-ui.md#web-ui); the contract every theme keeps is in
-[web-themes.md](web-themes.md). Words such as the layers, the rig, the director, the dash, the HUD
-and the panel are this page's.
+[web-themes.md](web-themes.md). Words such as the layers, the rig and the director are this page's;
+the dash, the HUD, the panel, the menu's rows and the readout are in
+[web-voidgarden-page.md](web-voidgarden-page.md).
 
 The code is `bins/svolderd/web/themes/voidgarden/`. The files that matter, by what they own:
 
@@ -26,8 +27,10 @@ The code is `bins/svolderd/web/themes/voidgarden/`. The files that matter, by wh
 | `layers/veil*.js`, `tsl/veil.js` | the veils (a soft film over the picture, about one section in three) and the effects' registered names: flash patterns, camera moves ([web-voidgarden-effects.md](web-voidgarden-effects.md)) |
 | `hero-life.js` | the hero's life: the stages, the song's appetite for each, the children's orbits |
 | `layers/centre.js`, `layers/centre-host.js` | the centre piece's seam: which kind a section shows (the hero is the kind `sphere`), the swap and the warm-up, the `ctx.hero` record ([web-voidgarden-centre.md](web-voidgarden-centre.md)) |
-| `scope.js`, `scope-fixture.js` | the hero's oscilloscope: the sample window triggered, held and eased, the afterglow, the five placements, the director's pick; the recorded window stills draw |
+| `scope.js`, `scope-fixture.js` | the hero's oscilloscope: the sample window triggered, held and eased, shown only while there is a sound to draw, the afterglow, the five placements, the director's pick; the recorded window stills draw |
 | `motion.js`, `layers.js`, `layers/*.js`, `tsl/*.js` | the camera's flight and the rig, the layers in order, the shader nodes |
+| `num.js`, `rng.js`, `shapes.js`, `tsl/lib.js`, `tsl/quads.js`, `proto/noise.js` | what the others share, each thing once: the sums on numbers, the seeded draws, the geometries, the shading functions, the instanced quads, the noise |
+| `address.js`, `backdrop.js`, `hud-canvas.js`, `tsl/held.js`, `worlds/stance.js`, `layers/riders.js` | the same for the page's address, the backdrop's camera layer, the HUD's canvases, the picture held before the world changes, the ground's height as a world shows it, what stands on the ground |
 | `dash-wire.js`, `hud-wire.js`, `panel-wire.js`, `hud.js`, `draw/*.js` | the controls, the HUD and the audio panel: rules (pure) and drawing (DOM and 2D canvas) |
 | `driver.js`, `debug.js`, `debug-wire.js` | the test driver and the readout with its switches |
 | `vendor/` | three.js, unmodified, and three's SMAA node (its two imports pointed at the vendored files) |
@@ -101,6 +104,19 @@ pass none of it, so a seed's frame is the same. The style sheet gives the scene 
 over the scene, its still, the faded HUD and the unpinned panel, never over an open menu, list or sheet.
 `node/voidgarden-pointer.mjs` proves each rule.
 
+**A still is whole, and the same each time.** `frame(seed, t)` builds the layers once, updates them once with `whole: true` and draws when its
+compiles have ended. Three things keep it from depending on what the page did before: the first update of a build runs twice, so every
+layer lights the land from where the centre stands (`layers.js`); a visit's first frame settles the sun before the sky and the haze pick the
+colour toward it (`layers/sky.js`); and an effect of the sky that is asked for while the page's first compile shows them all stays shown when
+that compile hides the rest (`skyWarm`). What a world change disposes while a compile of the same scene still runs is freed again when it ends
+(`gpu.js` `watchFreed`): the compile would register it anew. `node/voidgarden-still-repeat.mjs` and `node/voidgarden-worlds.mjs` prove them.
+
+**A visit leaves nothing behind.** The page may run for days. Three frees a geometry's buffers with the geometry, but a storage buffer only when
+its attribute is disposed of: what a visit makes with `lib.cpuBuffer` goes with the material that reads it (`lib.freeWith`), and a `lib.table`
+with its `dispose`. A drawn place lets go of its meshes and its light when it is left, and so does what draws them again
+in black and white (`tsl/mix-noir.js`): its programs are made anew for each visit. `node/voidgarden-kept.mjs` proves both, with and without what meets a place, and that no colour
+set stays among those each frame moves.
+
 **The camera's shots.** Six shots per section, picked per song, with a wild cut on some drops:
 [web-voidgarden-flight.md](web-voidgarden-flight.md).
 
@@ -115,14 +131,14 @@ through `lib.neighbours`, and sprites are drawn by `tsl/sprite.js`, never as a P
 
 **Sky.** Twelve moods (dusk, golden hour, night, storm, dawn, overcast, aurora, eclipse, nebula, neon
 haze, double sun, blood moon) with a sun that follows the river's heading, clouds and stars, coloured
-from the track's two cover colours through one of eleven palette programs. The cover is the same-origin
+from the track's two cover colours through one of eleven palette programs (a relation of the scene's three hues, [web-voidgarden-atmospheres.md](web-voidgarden-atmospheres.md#the-skys-hues)). The cover is the same-origin
 `api/v1/host/cover?v=<hash>` drawn at 32 by 32; a missing, grey or failed cover gives the seeded palette. It is decoded only while a GPU scene runs.
 
 **The palette** (`palette.js`, OKLab / OKLCH). A cover's pixels run through one k-means of up to five clusters in OKLab, each pixel weighted by its chroma
 (area times chroma), once per cover. Three roles, 60-30-10: the *base* is the dominant hue very dark (L 0.12-0.25), the *secondary* a neighbour 20-40 degrees
 away (150 on a drop, the split harmony: `harmonyFor`), the *accent* the strongest other colour of the cover, or a split-complement of the base for a one-colour
 cover. No cover, a grey one or a failed load runs the same rules on one colour the seed picks. Chroma is fitted into the sRGB gamut. `setUniforms` (`tsl/lib.js`)
-writes `u.colA` (the base's hue at the scene's light), `u.colB` (the secondary), `u.colAccent` and `u.colBase` (the very dark base), eased by `colRate`; `?vg-debug=pal:<dark|mono|colour|none>` forces a made-up cover.
+writes `u.colA` (the base's hue at the scene's light), `u.colB` (the secondary), `u.colAccent` and `u.colBase` (the very dark base), eased by `colRate`; `?vg-debug=pal:<dark|mono|colour|none>` forces a made-up cover. **A palette per scene and the drop's wave.** Each world switch of a track starts a scene. Each scene's colours are drafted for it alone (`sceneColours`; the ideas are data, `colour-sets.js`): a kind of set turned to the cover and moved a little everywhere, or the cover's own hues, or one time in eight a daring set, and a way of using colour (two fields and a spark, small colours on near black, almost white, colour only in the lights, a walk round the wheel...), leaning to how loud the music is and which world it is. Of ten drafts it wears the one farthest from the last ten scenes; no scene leads with a hue within 45 degrees of the one before, one family of hues comes at most one time in six, and the song's first scene leads with the cover's colour. A still keeps the cover's own (`hexesOf`). A thing with colours of its own takes roles of the scene's set through `lib.tones` (`tones.js`): another choice each visit, changing places at a new part of the song, never through grey; what stands as long as the page (lava and fire, the great moon, a black hole's disc, a planet's rings, rock, ice, the heat camera) has its own set there too (`THINGS`, `lib.own`), and what is known by a colour wears it one visit in three. On a drop, at Full, the split harmony arrives as a front from the horizon to the camera in a bar (`wave.js`, `tsl/lib.js` `waveColour`), and a seam runs along it through which the old colours break into the new ([effects](web-voidgarden-effects.md#the-seams-tslseamjs)); a stage with no screen position eases as the front passes.
 
 **The light rig** (`layers/light-rig.js`, read by `sky.js`). On a downbeat the whole world's light
 changes, like a club's rig: the sky jumps to another hue, the sun swings to a new side and height, the fog
@@ -154,10 +170,13 @@ waterfalls fall off steep banks. A mute frosts the land and a changed path thick
 
 **The terrain cache** (`layers/land-cache.js`). The land is shaded per pixel from textures, not from noise:
 five nested levels of tiles ahead of the camera are drawn into render targets, a few tiles a frame, holding
-the height, the normal and the rock's noise (RGBA16F, or a packed RGBA8 where float targets are absent). A
-pixel reads a texture, so the land costs about a fifth of what direct shading did, at the same look; far
-past about 150 units the cache's texels filter noise that would alias. A new track or a seek draws what is
-in view before the first frame shows; a still draws its whole windows, never a tile of the last still. The
+the height, the normal and the rock's noise (RGBA16F, or a packed RGBA8 where float targets are absent). The
+five levels are the layers of three array textures, drawn a level at a time: a shader stage is sure of 16
+textures (WebGPU's limit, WebGL2's floor), and one more is an invalid pipeline whose drawing never appears, so
+the land takes three and leaves the rest to what a world lays over it (`node/voidgarden-textures.mjs` counts
+what every surface and every two of them read). A pixel reads a texture, so the land costs about a fifth of
+what direct shading did, at the same look; far past about 150 units the cache's texels filter noise that would
+alias. A new track or a seek draws what is in view before the first frame shows; a still draws its whole windows, never a tile of the last still. The
 cache's layout and texel mirror are pure; `ctx.land.direct` shades from the terrain per fragment and is the
 checks' reference; whoever adds a context-lost restore calls `ctx.land.cache.reset()`. The river reads its
 bed's depth from the cache and the land's vertices take their height from it. The land takes its octave
@@ -169,10 +188,13 @@ on the new ground line, the coarsest level first and the shown squares only; at 
 under the coarser level that is shown. A world that hides the land makes no set.
 
 **Flora.** Seven kinds of tree (pine, cypress, broadleaf, bare, palm, crystal, willow), rock spires
-and far trees as sprites, placed on the CPU through the mirror in three grids (near 72 by 72 cells of 2
+and far trees as sprites (a bare one a fan of branches), placed on the CPU through the mirror in three grids (near 72 by 72 cells of 2
 units to 84, far sprites 96 by 96 of 3.6 from 70 to 250, spires 26 by 26 of 24 to 330) in a fixed
 shuffled cell order, so a share of them thins evenly; they are rebuilt when the camera's cell, heading
-sector or the share changes. A trunk is sunk 0.25 into the mirror's height at 4 octaves.
+sector or the share changes. A trunk is sunk 0.25 into the mirror's height at 4 octaves; a bare tree's and a palm's is round, with roots that go on under the ground on the steepest slope a tree is kept on (`TRUNK`).
+The leafy kinds (`LEAFY`: pine, cypress, broadleaf, willow) are grown (`crown`): a trunk, a dark heart and cards whose leaves the shader cuts out, lit
+as one round crown with light through the outer leaves; the crown breathes with the bass. Such a tree is grown within some 17 units of the camera
+and a sprite with leaves of its own beyond (`NEARBY`); each list is drawn the nearest first, so what a crown hides costs nothing.
 
 **Beacons.** Four of ten kinds in each world (pillars, masts, a lighthouse, obelisks, a runway, a ring
 of stones, crowd lasers, strobing towers, arcs, spotlights; the first world has the sculpted four), as faceted bodies lit by the sun and sky with beams
@@ -197,6 +219,17 @@ wire is white only in that flash) and is blended over the body, not added, so wh
 rim they stay a grid. The body is darker, not brighter: the halo is a dim tint that hides 0.55 of what
 is behind the sphere. Nothing is blurred or glowing. The check holds the rim's wire-to-body contrast
 at or above the old white wires' (0.73 on a still of the lattice; the new ones read about 0.8).
+The ring's bars, the band curves and the disc wear the same two hues by the same rule as the scope's trace: the lows
+the first, the highs the second, never a mix of both, and none is brighter than its own hue. The strokes cover what is behind
+them as far as they are bright, so they keep their hue on a bright sky.
+
+*Shell.* The wires are the edges of glass plates, and the plates are a shell that dances: it opens, peels, turns inside out, flies
+off in the drop and is a whole globe again within the bar. Its page is
+[the centre piece](web-voidgarden-centre.md), "The kind `sphere`". Where the lens goes wider than the
+flight's own (68 degrees) the sphere grows against it, up to 1.7 times, so it is not smallest in the drop.
+A drop brings it near and to its size of a drop within half a second, and a drop's composition is never a far one; it goes
+back slowly. The frame's edge counts how far the plates reach (`reachOf`), so an open shell is kept whole in the frame too.
+Wherever the composition sets it, it stays above the ground there.
 
 *Life.* The sphere has a life that is neither a bar clock nor the same for every song
 (`hero-life.js`, pure, from the seed and the numbers it is handed). Stages: the seed (a tiny
@@ -258,8 +291,11 @@ beacons' lights draw after the water, so the hero never sinks behind the river.
 draws a second where the screen and the GPU allow it (a desktop) and an even 30 otherwise (a phone, or a
 screen that cannot show 60). At 30 the frames are paced evenly (`capped`).
 
-**The ladder** (`ladderOf(base, coarse)`) is a hierarchy of small steps in the order a viewer notices
-least (`GROUPS`):
+**The ladder** (`ladderOf(base, coarse, megapixels)`) is a hierarchy of small steps in the order a viewer notices
+least (`GROUPS`). A large frame's size goes before them, by 0.82 a step down to `cutLeast` (1.6) megapixels at the least, right
+after the live VJ's steps (whose way back up waits for their features, so the size is back before them): at 2560x1440 every
+detail together takes a card from 12 to 33 draws a second, these two steps with them to 55. A 1080p frame and a phone have
+no such step. Then:
 
 1. the backdrop, in two rounds: the sky's detail (cloud octaves 4, 3, 2), the water's (the two finest
    ripples), the land's detail normals, its rings (.75, .55, .4), the trees (.7, .5), then the backdrop's
@@ -268,7 +304,7 @@ least (`GROUPS`):
 3. the post chain's cost (its bloom drawn at half its size);
 4. the effects (the bloom's second octave and the depth of field, then the grit, then the edge smoothing);
 5. the hero's particles (.6, .35);
-6. the frame's whole resolution (0.82 down to 0.3; a phone 0.75), as the last resort.
+6. the rest of the frame's resolution (by 0.82 a step down to 0.3; a phone 0.75), as the last resort.
 
 The land's rings are not dropped by default beyond those rounds: at half the vertices a mesa's terraces
 turn jagged. A density above one pixel per CSS pixel on a hi-DPI screen goes with the backdrop's first
@@ -277,7 +313,7 @@ round, long before the effects or the hero; the backdrop is never drawn under 0.
 **Reading the cost.** The GPU's own time is read where there is a timer: the WebGL2 tier through
 `createQueryTimer(gl)` (the renderer's own tracking is off there and only one query may be open; Chromium
 gives it, Firefox does not) and the WebGPU tier through the timestamps, which sum the compute passes too
-and are divided by the renders since the last read (one frame's time, not an eighth). Without a timer the
+and answer for the last frame drawn, whole: a pass cut for a copy of the picture (glass) has slots for each part (`timeWholePasses`). Without a timer the
 draws a second are the evidence. One reading alone over the limit decides nothing, the next one does. The limits follow the display's own refresh rate, read from the offered
 frames (24, 25, 48, 50 where steady, else 60 or more), at 0.92 of it, so a 50 Hz screen is not walked down
 for pacing the 30 cap at 25. A step down is quick (a second a step, two when far over); a step up waits for
@@ -297,11 +333,13 @@ by up to a quarter (`retry60Jitter`, seeded), so a load that ends gives 60 back 
 a reload, and a slow GPU that fails every trial spends about a second at 60 every 3 to 5 minutes (60 held for
 30 s starts the wait at 60 s again); at the end of the backdrop's steps, or at the step it stands on
 where the GPU's own time there is under 0.6 of 60's limit; it goes back to 30 at once when the GPU cannot hold it, and is not tried while the
-bottom step read over twice the 60 limit lately. At 30, beside a GPU that is not what is slow, the steps end with the backdrop's.
+bottom step read over twice the 60 limit lately. At 30, beside a GPU that is not what is slow, the steps end with the backdrop's,
+and a visit that stands past them (a kept tier learned under a load) is back at their end within seconds: an integrated card with
+little to do clocks down and draws every third refresh, 20 a second where it holds 30 with more to do.
 
-**Kept.** The budget keeps where it settled per browser as `{ v: 4, key, step, fps }` (`key` is the
+**Kept.** The budget keeps where it settled per browser as `{ v, key, step, fps }` (`key` is the
 tier, the GPU and a class of the screen's size), so another GPU or a window of another size starts at the
-top and reads again; a version that is not 4 is read again from the top. A resize maps the current levels
+top and reads again; a version that is not `BUDGET.version` is read again from the top. A resize maps the current levels
 (scale, particles, rings, look) onto the new ladder by meaning. A phone starts one step down with a render
 scale never under 1.0 (the last resort 0.75). The Detail row: Auto is all of this and is the only mode
 that writes the kept tier, High pins the top (it also lifts a phone's cap), Low pins the lowest step; an
@@ -311,90 +349,5 @@ a check, and `driver.hold(step, fps)` holds a step.
 Known edges are in [the known issues](../known-issues.md#void-garden). `make voidgarden-measure` prints
 the cost of a step, what the budget settles on and a still on the machine's GPU
 ([the checks](web-voidgarden-checks.md#measuring-on-a-real-gpu)).
-
-## The dash, the HUD and the panel
-
-**The dash** (`dash-wire.js`, `draw/dash.js`). On a desktop two dark-glass capsules in the bottom corners: left, the
-device and `This computer`, then the volume (`−`, the figure, `+`, mute) and the input as one chip that opens a
-list; right, the cover and the track (the theme draws the track, because the theme fact `Cover` is the theme's to
-show), previous, play or pause, next and the explore keys. On a phone the features chip and one capsule (volume,
-play, `⋯`), the sheet behind `⋯` holding the rest, every target 44 px (desktop keys are 34 px with a 44 px hit area
-through `::after`). `Device controls…` is the first row of the theme's menu and opens the core's popup; every target
-the dash does not draw (power, modes, bands, presets, slots, controls by kind, the computer's points and bypass) is
-reached through `core.driver.controls`. A held key repeats by the core's rule (380 ms, then 70 ms, ending at 10 s);
-`↑` `↓` step the volume the same way; a hold ends when the side shown changes. No wheel over the volume figure.
-
-**The fade.** The class `vg-dim` on the page fades the chrome by opacity alone, after `fade-after`
-seconds (3 by default, 4 on a phone; a hand-set preference). Trouble, a held key, an open list, the
-keyboard focus in the corners and a mouse over them hold it up; the input that wakes it only wakes it
-(on a touch screen; a mouse's move wakes it before the click). The HUD dims with it.
-
-**States** (the core's `page-mood.js`). `data-mood` on the page is `ok`, `unreachable`, `lost`, `wait` or `nocap`;
-the scene dulls and is redrawn 500 ms apart while reading again or resting, the dash is inert while out
-of reach or lost, and a quiet line or a card (with `Try now`) says so in words. The press that wakes a
-faded card only wakes it.
-
-**The HUD** (`hud.js`, `hud-wire.js`) has three modules of real readings. *Host*: output, format, the
-computer's EQ with its curve as a 64-value sparkline over -12 to +12 dB, crossfeed, virtual speakers,
-loudness, VU L and R in dBFS (the RMS from the levels' bytes with a held peak and the over lamp; the
-levels stream is held only while Host shows and the page is visible) and the signal path (amber when it
-changes the sound, with the PipeWire config chip, drawn whenever the daemon sent a check and opening
-`setup`). *DAC*: volume with its bar, input and rate, the profile's own controls by kind and the link
-with the signal bars, the model's own words (`−58 dBm live`, `advert`) and 8 s of history. *Amp*: power,
-tone, loudness and one bar per meter; none for a declared, unlinked hop, which has no model to read. A
-row the model does not carry is left out. Words are DOM text; bars, sparklines and the history are one
-aria-hidden 2D canvas over the rows' empty slots. The **director's moments** bring a module in: at the
-start every module shows 5 s; a section change shows Host 4 s (a drop the Amp too); a new track the DAC
-4 s; the path starting or ceasing to change the sound 5 s and a new rate 4 s, both Host. One module per
-slot; one at a time on a narrow window; while the panel is Spread every module is in. A module's strength
-is its opacity alone (0.25 s in, 0.4 s out). A top line (device, link words, the verdict or the trouble)
-shows on a desktop, fading with the chrome; a phone has none.
-
-**The audio features panel** (`panel-wire.js`, `draw/panel.js`). Panel, Spread or Off (the `A` key and
-the Audio panel row cycle it; the driver's `operate('Audio panel', { mode })` writes the preference like
-a menu change). The ten features each have a 24-segment bar with a peak hold and ticks and a three-digit
-figure; the traces are 18 s with marks at -15, -10 and -5 s, then the lamps, the rate, the seed and Q, in
-the scene's own palette. The lit segments carry 12 % less light than the plain accents and each peak hold
-is its bar's own hue, a touch brighter (never white); the three accents drift on the scene's time
-(periods of 23, 31 and 41 s) a third of the way towards the next accent's hue and back, pure from palette
-and time (still on Still). It fades with the chrome (3 s, 4 s on a phone; `vg-dim`) and only input wakes
-it; `Pin features panel` keeps it from fading (the preference `panel-fades` is its reverse).
-Spread lays the features around the screen (bass, mids and highs as upright meters with a trail at the
-bottom left, loud and novelty strips above, centroid and flatness dials, left, right and width rows). On
-a phone the chip opens a compact box at the top with two columns and 9 s of traces; a phone turned
-sideways takes the phone layout. The traces are the 2D canvas's on both tiers.
-
-All these run on the scene's time (the sum of the steps' `dt`), except the dash's hands (held keys, the
-idle fade, the card's seconds), which read the real clock. The HUD's and the panel's classes all start
-`vg-h-` and are under `#vg-hud` and `#vg-panel`; the bottom of the screen is the dash's (`--vg-dash-h`).
-
-## Menu rows and preferences
-
-The preferences are under `svolder.theme.voidgarden.<name>`, kept per browser; where the browser keeps
-nothing a choice stands for the session (the mount puts them behind a memory layer for the scene's use
-and gives the core's back at unmount).
-
-| Row | Preference | Values |
-| --- | --- | --- |
-| Motion | `motion` | `full`, `calm`, `still` (starts on Full; the system's reduced motion is not read) |
-| Audio panel | `panel` | `panel`, `spread`, `off` |
-| Pin features panel | `panel-fades` | on by default |
-| Detail | `detail` | `auto`, `high`, `low` |
-| Renderer | `renderer` | `auto`, `webgpu`, `webgl2` (a change restarts the scene) |
-| Slow start | `slow-start` | off by default; a calmer first 20 minutes of music ([slow start](web-voidgarden-slowstart.md)) |
-| (hand-set) | `fade-after` | seconds |
-
-## The readout and its switches
-
-`?vg-debug` shows a readout whose first line names the tier; `?vg-debug=nosky,noland,noriver,noflora,
-nobeacons,nohero,noparticles,nomarks,noobjects,nopost,nodash,nohud,nopanel` also turns the named layer or part off from
-the first frame, to find on a phone what costs the most. The query rides through the core's routing; a
-fragment does not. A style word forces nothing without its world or lens (`world:tunnel,tubeform:hex`). `lens:<style>` and `shape:<shape>` keep one lens on in any section, in Full motion; `shot:<name>` keeps one camera shot on
-(`shot:plain` is the old flight with none), `cut:1` cuts on every shot change and peak and `cut:<kind>` cuts of that kind only (the flight note);
-`river:<pattern>` keeps one river pulse; `obj:<name>` one object (the content note); `land:<type>` and `morph:1` one land type and its drift,
-`arch:<name>` one archetype, `ripple:<seconds>` holds the kick's light band at that age; `light:<cue|off>` one light cue; `dof:<0 to 1>`, `aa:<none|fxaa|smaa>`,
-`ash:light|dim`, `shafts:on|off`, `haze:off` (the atmospheres note); `sky:<mood>` and `program:<name>` one sky mood and one palette program; `part:<intro|build|drop|break>` holds the camera in that song part ([flight](web-voidgarden-flight.md)).
-Each lane's note holds its words: `formmorph:1` ([lens forms](web-voidgarden-lens-forms.md)); `bands:<thin|pair|sweep|beat>[-turn]` the barcode accent's form ([content](web-voidgarden-content.md)); `slab:<form>` and `slabbody:<body>` the centre's slab ([centre](web-voidgarden-centre.md)); `tube:sponge|land` the tube's kind, `spongeform:<round|square|hex|flower>` and `spongecell:<small|large>` the sponge's form and cell size ([sponge](web-voidgarden-sponge.md));
-`tubeform:<round|square|hex|flower>` the land tube's section, `tubewin:on|off` its windows, `tubefork:on|off` a side bore about 150 units ahead ([flight](web-voidgarden-flight.md)); `spire:<needles|slabs|columns>` the rock spires' form and `spire:<bare|moss|frost>` their cover (both may be asked), `flora:<word>` plants that row everywhere (`flora:crystal` the crystal grove) ([content](web-voidgarden-content.md)); `crystalform:<cluster|spire|shards>` the pillars' crystals and `chimney:<slim|stacked|twisted>` the masts' silhouette (content); `shoal:on|off` forces the sea's glints or draws none ([worlds](web-voidgarden-fill-worlds.md)). `cover-lens:<duotone|halftone|tiles|tint|kaleido|reflect>` keeps that cover effect on, `cover-card:<effect>` draws it on a still from a fixture cover ([cover](web-voidgarden-cover.md)); `slowstart:warm|full|off` pins the slow start's pace ([slow start](web-voidgarden-slowstart.md)). `?vg-gpu=webgpu|webgl2` is above.
 
 [Back to the web themes](web-themes.md).

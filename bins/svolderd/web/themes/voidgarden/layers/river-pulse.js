@@ -34,6 +34,8 @@
 //   createRiverPulses()         `{ pulses, pattern, forced, reset(seed), force(name), step(input) }`
 
 import { hashStr, mulberry } from '../rng.js';
+import { leadOf } from '../flight-drive.js';
+import { clamp, mod } from '../num.js';
 
 export const PATTERNS = Object.freeze([
   'chase', 'strobe', 'spread', 'ripples', 'wave', 'converge', 'scatter', 'heartbeat',
@@ -45,8 +47,6 @@ export const MAX_PULSES = 8;
 
 /** How many beats a step with no events looks back (a still starts from nothing). */
 const REPLAY_BEATS = 12;
-
-const clamp = (v, a = 0, b = 1) => (v < a ? a : v > b ? b : v);
 
 /**
  * The pattern for a section of a seed's track: weighted by the section and by how the music reads
@@ -125,7 +125,7 @@ function bandIndex(kick, snare, hat, beat, seed) {
   const s = snare;
   const h = hat * 0.9;
   if (Math.max(k, s, h) > 0.15) return k >= s && k >= h ? 0 : s >= h ? 1 : 2;
-  const n = ((Math.floor(beat) % 4) + 4) % 4;
+  const n = mod(Math.floor(beat), 4);
   if (n === 0 || n === 2) return mulberry(hashStr(`rb:${seed}:${Math.floor(beat)}`))() < 0.2 ? 2 : 0;
   return 1;
 }
@@ -191,7 +191,8 @@ export function createRiverPulses() {
 
   function place(p, input, name, k) {
     const { cam, hero = null, riverX = null } = input;
-    const z = cam.z;
+    // (a fast flight's lights are born further ahead, so a ring opens in view and not under the camera)
+    const z = cam.z - (name === 'ripples' && hero ? 0 : leadOf(cam.v ?? 0) * (name === 'laser' || name === 'chase' || name === 'wave' ? 0.3 : 0.7));
     switch (name) {
       case 'strobe':
         p.oz = z - 22 - k * 38;
@@ -261,7 +262,8 @@ export function createRiverPulses() {
       p.band = (band + k) % 3;
       const bass = p.band === 0 ? 1.15 : 1;
       p.amp = clamp(amp * bass * (calm ? 0.5 : 1), 0, 1.4);
-      p.speed = shape.speed * (calm ? 0.5 : 1);
+      // (a front that runs off down the river keeps its lead on a fast flight)
+      p.speed = shape.speed * (calm ? 0.5 : 1) + (p.kind === 0 && shape.speed > 0 ? leadOf(input.cam.v ?? 0) * 0.8 : 0);
       p.width = shape.width * (p.band === 0 ? 1.3 : p.band === 2 ? 0.8 : 1);
       // a ripple's slot is reused after cap beats: a smaller pool's rings live shorter, so they fade, not cut
       p.life = shape.life * (calm ? 1.3 : 1) * (name === 'ripples' ? clamp(cap / MAX_PULSES, 0.1, 1) : 1);

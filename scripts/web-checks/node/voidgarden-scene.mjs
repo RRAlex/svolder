@@ -12,7 +12,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { page as domPage } from './dom.mjs';
 import { computerOf } from '../../../bins/svolderd/web/core/path-words.js';
 import { daemonNow } from '../../../bins/svolderd/web/core/clock.js';
 import {
@@ -22,115 +21,38 @@ import {
   PROBE, decide, fastest, keepPick, keptPick, pickKey, pickTier, rendererOf, sizeClass,
 } from '../../../bins/svolderd/web/themes/voidgarden/tier-probe.js';
 import { BUDGET, createBudget } from '../../../bins/svolderd/web/themes/voidgarden/budget.js';
-import { debugOf, forcedRungs } from '../../../bins/svolderd/web/themes/voidgarden/debug.js';
+import { debugOf, forcedRungs, readoutLines } from '../../../bins/svolderd/web/themes/voidgarden/debug.js';
 import { palette as paletteOf } from '../../../bins/svolderd/web/themes/voidgarden/palette.js';
 import { frameStats } from '../../../bins/svolderd/web/themes/voidgarden/layers.js';
 import { createRig, keepFrame, motionOf, paceOf } from '../../../bins/svolderd/web/themes/voidgarden/motion.js';
 import {
-  NO_GPU_WORDS, RESET_WORDS, RETURN_MS, RETURN_WORDS, budgetView, coverSize, createFeed, spectrumOf, wireScene,
+  NO_GPU_WORDS, RESET_WORDS, RETURN_MS, RETURN_WORDS, budgetView, coverSize, createFeed, spectrumOf, visitOf,
 } from '../../../bins/svolderd/web/themes/voidgarden/scene-wire.js';
 import { BANDS } from '../../../bins/svolderd/web/core/viz-model.js';
 import { songOf } from './fixtures/vj-songs.mjs';
+import { PAGES, fakes, rig } from './fixtures/wired-scene.mjs';
+import { cases, n } from './tally.mjs';
 
-let n = 0;
-const ok = async (name, fn) => { await fn(); n++; console.log('ok', name); };
+const { okLater: ok } = cases(process.argv[2]);
 const near = (got, want, eps, what) =>
   assert.ok(Math.abs(got - want) <= eps, `${what}: ${got} is not within ${eps} of ${want}`);
 
-const doc = JSON.parse(readFileSync(new URL('./fixtures/voidgarden-pages.json', import.meta.url)));
-const PAGES = doc.pages;
 const clone = (value) => JSON.parse(JSON.stringify(value));
 
-/** A fake core over `model` (a function giving the page), a loop that stores what the wire gave
- * it, an analysis that counts its holders, and prefs held in a map. */
-function rig(model, { prefs = {} } = {}) {
-  const p = domPage('<div id="voidgarden"><canvas id="vg-scene"></canvas><div id="vg-hud"></div></div>');
-  const seen = { holders: 0, opened: 0, loop: null, watch: null, set: [] };
-  const control = new p.window.AbortController();
-  const core = {
-    prefs: {
-      get: (key, fallback) => (key in prefs ? prefs[key] : fallback),
-      set: (key, value) => { prefs[key] = value; seen.set.push([key, value]); },
-    },
-    model: { page: model },
-    computer: { side: () => 'device' },
-    lifecycle: {
-      canvasLoop: (options) => {
-        seen.loop = options;
-        return { start() { options.watchVisible({ element: options.canvas, onVisible() {} }); }, stop() {}, running: false, reduced: false };
-      },
-      watchVisible: (options) => { seen.watch = options; return { stop() {} }; },
-    },
-    analysis: {
-      open: (listeners) => {
-        seen.holders++;
-        seen.opened++;
-        seen.listeners = listeners;
-        return { close() { seen.holders--; } };
-      },
-    },
-  };
-  const events = [];
-  const steps = new EventTarget();
-  steps.addEventListener('step', (event) => events.push(event.detail));
-  const vg = {
-    page: p.document.getElementById('voidgarden'), core, signal: control.signal, prefs: core.prefs, steps,
-  };
-  return {
-    ...p, core, seen, events, vg, control, prefs,
-    /** Run the wire; the GPU is offered (a WebGL2 context) when `gpu` is given. */
-    wire(seams) {
-      if (seams?.createGpu) p.window.WebGL2RenderingContext = function WebGL2RenderingContext() {};
-      return wireScene(vg, seams);
-    },
-    /** One draw at `seconds`, `dt` after the last. */
-    draw: (dt, seconds) => seen.loop.draw(dt, seconds),
-  };
-}
-
-/** A renderer and layers that note what they were asked, in place of the vendored three. `clock`
- * (`{ now }`, ms) is moved by `cost.ms` at each draw; `gate` holds the renderer back until it opens. */
-function fakes({ tier = 'webgl2', fail = false, clock = null, gate = null } = {}) {
-  const log = { sizes: [], updates: [], draws: 0, builds: [], disposed: 0, reads: 0, audio: [], made: [], options: [] };
-  const cost = { ms: 0 };
-  const gpu = {
-    tier,
-    caps: { tier, timestamps: false },
-    size: (w, h) => log.sizes.push([w, h]),
-    target: () => ({ width: 160, height: 100 }),
-    dispose: () => { log.disposed++; },
-  };
-  const sum = (list) => (list ? Array.from(list).reduce((a, c) => a + c, 0) : 0);
-  return {
-    log,
-    cost,
-    gpu,
-    seams: {
-      createGpu: async () => {
-        if (gate) await gate;
-        if (fail) throw new Error('no context');
-        return gpu;
-      },
-      makeLayers: (_, options = {}) => {
-        const layers = {
-          seed: options.seed ?? 0,
-          ctx: { audio: { set: (audio) => log.audio.push(audio) }, u: { baseA: { set() {} }, baseB: { set() {} } } },
-          update: (frame) => log.updates.push(frame),
-          draw: () => { log.draws++; if (clock) clock.now += cost.ms; },
-          refit: () => { log.refits = (log.refits ?? 0) + 1; },
-          build: (seed) => { layers.seed = seed; log.builds.push(seed); },
-          readStats: async () => { log.reads++; return { lit: 1, sum: sum(log.audio.at(-1)?.left) }; },
-          dispose: () => { log.disposed++; },
-        };
-        log.made.push(options.seed ?? 0);
-        log.options.push(options);
-        return layers;
-      },
-    },
-  };
-}
-
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+/** The page with the scene of `f` on it and its canvas `size` (CSS pixels, density): `{ r, wired, frames }`, `frames(count)` draws at 60 a second. With a clock `clk` the
+ * scene reads that, and `runs` says whether the draws move it on. */
+async function shown(f, size, { clk = null, runs = true, ...options } = {}) {
+  const r = rig(() => PAGES.base, options);
+  const wired = r.wire(clk ? { ...f.seams, clock: () => clk.now } : f.seams);
+  await tick();
+  r.seen.loop.resize(...size);
+  let seconds = 0;
+  const frames = (count) => {
+    for (let i = 0; i < count; i++) { seconds += 1 / 60; if (clk && runs) clk.now += 1000 / 60; r.draw(1 / 60, seconds); r.seen.loop.pace(); }
+  };
+  return { r, wired, frames };
+}
 
 await ok('the_analysis_is_held_while_the_scene_shows_and_let_go_when_it_does_not_and_on_unmount', async () => {
   const r = rig(() => PAGES.base);
@@ -243,9 +165,27 @@ await ok('no_face_takes_its_slope_from_the_place_in_the_world', () => {
   const root = new URL('../../../bins/svolderd/web/themes/voidgarden/', import.meta.url);
   const files = readdirSync(root, { recursive: true }).filter((f) => f.endsWith('.js'));
   assert.ok(files.length > 50);
+  let asked = 0;
   for (const file of files) {
-    assert.doesNotMatch(readFileSync(new URL(file, root), 'utf8'), /dFd[xy]\((vW|world)\)/, file);
+    const text = readFileSync(new URL(file, root), 'utf8');
+    assert.doesNotMatch(text, /dFd[xy]\((S\.)?(vW|vP|p|at|world|positionWorld)\)/, file);
+    // one function takes the slope (tsl/lib.js `faceNormal`), and what it is handed is a place seen from the camera
+    if (file !== 'tsl/lib.js' && !file.startsWith('vendor')) assert.doesNotMatch(text, /cross\((S\.)?dFdx\(/, file);
+    for (const [, from] of text.matchAll(/faceNormal\(S, ([\w.]+)\)(?! =>)/g)) {
+      assert.match(from, /^(vE|v\.vE|carry\.E|from)$/, `${file}: ${from}`);
+      asked++;
+    }
   }
+  assert.ok(asked >= 9, `${asked} faces take it there`);
+});
+
+await ok('no_shader_squares_with_a_power', () => {
+  // the power of a number under zero is left open in both shading languages, whatever the exponent: `pow2()` is the product
+  // (written as a function it is looked for in a bell, `exp(pow(x, 2)…)`: that has a middle, and `x` is under zero on one side of it)
+  const root = new URL('../../../bins/svolderd/web/themes/voidgarden/', import.meta.url);
+  const left = readdirSync(root, { recursive: true }).filter((f) => f.endsWith('.js') && !f.startsWith('vendor')).flatMap((file) => (
+    readFileSync(new URL(file, root), 'utf8').split('\n').flatMap((line, i) => (/\.pow\((S\.)?(float\()?2(\.0)?\)|exp\((S\.)?pow\(.*, 2\)/.test(line) ? [`${file}:${i + 1}`] : []))));
+  assert.deepEqual(left, []);
 });
 
 await ok('after_a_graphics_reset_the_scene_comes_back_by_itself_three_times_and_then_asks_for_a_reload', async () => {
@@ -409,25 +349,18 @@ await ok('the_layers_get_the_feeds_step_and_the_tracks_page_model_for_the_marks'
 
 await ok('each_draw_samples_the_budget_and_a_forced_draw_time_steps_it_down_then_back_up', async () => {
   const f = fakes();
-  const r = rig(() => PAGES.base);
-  const wired = r.wire(f.seams);
-  await tick();
-  r.seen.loop.resize(1280, 800, 2);
+  const { r, wired, frames } = await shown(f, [1280, 800, 2]);
   wired.driver.forceDrawMs(28);
-  let seconds = 0;
-  const frames = () => {
-    for (let i = 0; i < 60 * 9; i++) { seconds += 1 / 60; r.draw(1 / 60, seconds); r.seen.loop.pace(); }
-  };
-  for (let i = 0; i < 6; i++) frames();
+  for (let i = 0; i < 6; i++) frames(60 * 9);
   const down = wired.driver.perf();
   assert.ok(down.step >= 14, `stepped down to ${down.step}`);
   assert.equal(down.grit, false);
   assert.equal(f.log.updates.at(-1).budget.grit, false, 'the layers are told');
   assert.ok(f.log.updates.at(-1).budget.q < 1);
   assert.ok(f.log.updates.at(-1).budget.rings < 1, 'the land is told its ring share');
-  assert.deepEqual(r.prefs.tier, { v: BUDGET.version, key: 'webgl2||35', step: down.step, fps: 30 }, 'the tier that held is kept, keyed by the tier, the GPU and the size class');
+  assert.deepEqual(r.prefs.tier, { v: BUDGET.version, key: 'webgl2||35+1', step: down.step, fps: 30 }, 'the tier that held is kept, keyed by the tier, the GPU and the size class');
   wired.driver.forceDrawMs(2);
-  for (let i = 0; i < 60; i++) frames();
+  for (let i = 0; i < 60; i++) frames(60 * 9);
   // the VJ's rungs come back on draws in which their features drew (budget.js): none ran here, so the last of
   // them (the second lens) waits on its trial (the SMAA rung ahead of them is shed for good on this tier)
   assert.equal(wired.driver.perf().step, 6, 'and back up to the VJ\'s rungs, whose trial waits for their features');
@@ -462,15 +395,8 @@ await ok('the_cues_get_the_daemons_clock_from_the_hello_so_a_weak_reading_turns_
 await ok('the_budget_times_the_render_alone_not_the_feed_step_nor_the_step_listeners', async () => {
   const clk = { now: 0 };
   const f = fakes({ clock: clk });
-  const r = rig(() => PAGES.base);
-  const wired = r.wire({ ...f.seams, clock: () => clk.now });
-  await tick();
-  r.seen.loop.resize(1280, 800, 2);
+  const { r, wired, frames } = await shown(f, [1280, 800, 2], { clk, runs: false });
   r.vg.steps.addEventListener('step', () => { clk.now += 20; });
-  let seconds = 0;
-  const frames = (count) => {
-    for (let i = 0; i < count; i++) { seconds += 1 / 60; r.draw(1 / 60, seconds); r.seen.loop.pace(); }
-  };
   frames(60 * 12);
   assert.equal(wired.driver.perf().ms, 0, 'a listener that takes 20 ms a step is not the draw');
   assert.equal(wired.driver.perf().step, 1, 'the budget did not move (it starts under the SMAA rung: this tier has none)');
@@ -489,14 +415,7 @@ await ok('the_gpu_timers_reading_is_the_budgets_and_a_scale_change_refits_the_la
     end: () => calls.push('end'),
     read: () => reading,
   };
-  const r = rig(() => PAGES.base);
-  const wired = r.wire(f.seams);
-  await tick();
-  r.seen.loop.resize(1920, 1080, 1);
-  let seconds = 0;
-  const frames = (count) => {
-    for (let i = 0; i < count; i++) { seconds += 1 / 60; r.draw(1 / 60, seconds); r.seen.loop.pace(); }
-  };
+  const { wired, frames } = await shown(f, [1920, 1080, 1]);
   frames(2);
   assert.deepEqual(calls.slice(0, 2), ['begin', 'end'], 'each draw is timed, update to draw');
   assert.equal(wired.driver.perf().gpuMs, 40, 'the reading is the driver\'s');
@@ -520,14 +439,7 @@ await ok('one_gpu_reading_that_stands_for_many_draws_is_one_reading_for_the_budg
   const f = fakes({ clock: clk });
   let reading = 4;
   f.gpu.timer = { begin() {}, end() {}, read: () => reading };
-  const r = rig(() => PAGES.base);
-  const wired = r.wire({ ...f.seams, clock: () => clk.now });
-  await tick();
-  r.seen.loop.resize(1920, 1080, 1);
-  let seconds = 0;
-  const frames = (count) => {
-    for (let i = 0; i < count; i++) { seconds += 1 / 60; clk.now += 1000 / 60; r.draw(1 / 60, seconds); r.seen.loop.pace(); }
-  };
+  const { wired, frames } = await shown(f, [1920, 1080, 1], { clk });
   frames(180);
   const { step } = wired.driver.perf();
   const once = (ms) => { reading = ms; frames(1); reading = null; frames(80); };
@@ -545,10 +457,7 @@ await ok('a_webgpu_timestamp_reading_is_one_frames_time_not_a_share_of_the_draws
   f.gpu.caps = { tier: 'webgpu', timestamps: true };
   let asked = 0;
   f.gpu.gpuMs = async () => { asked++; return 20; };
-  const r = rig(() => PAGES.base);
-  const wired = r.wire(f.seams);
-  await tick();
-  r.seen.loop.resize(1920, 1080, 1);
+  const { r, wired } = await shown(f, [1920, 1080, 1]);
   let seconds = 0;
   for (let i = 0; i < 16; i++) { seconds += 1 / 60; r.draw(1 / 60, seconds); r.seen.loop.pace(); await tick(); }
   assert.ok(asked >= 1, 'the timestamps were read');
@@ -561,12 +470,7 @@ await ok('the_first_frame_compiles_before_it_draws_and_a_failed_compile_still_dr
     let settle = null;
     let compiled = 0;
     f.gpu.compile = () => { compiled++; return new Promise((ok2, no) => { settle = outcome === 'resolve' ? ok2 : no; }); };
-    const r = rig(() => PAGES.base);
-    const wired = r.wire(f.seams);
-    await tick();
-    r.seen.loop.resize(1280, 800, 1);
-    let seconds = 0;
-    const frames = (n) => { for (let i = 0; i < n; i++) { seconds += 1 / 60; r.draw(1 / 60, seconds); r.seen.loop.pace(); } };
+    const { wired, frames } = await shown(f, [1280, 800, 1]);
     frames(5);
     assert.equal(compiled, 1, `${outcome}: one compile`);
     assert.equal(f.log.draws, 0, `${outcome}: no draw while it runs`);
@@ -585,14 +489,7 @@ await ok('a_gpu_reading_that_stopped_coming_expires_and_a_held_step_is_not_kept'
   const f = fakes({ clock: clk });
   let reading = 40;
   f.gpu.timer = { begin() {}, end() {}, read: () => reading };
-  const r = rig(() => PAGES.base);
-  const wired = r.wire({ ...f.seams, clock: () => clk.now });
-  await tick();
-  r.seen.loop.resize(1920, 1080, 1);
-  let seconds = 0;
-  const frames = (count) => {
-    for (let i = 0; i < count; i++) { seconds += 1 / 60; clk.now += 1000 / 60; r.draw(1 / 60, seconds); r.seen.loop.pace(); }
-  };
+  const { r, wired, frames } = await shown(f, [1920, 1080, 1], { clk });
   frames(2);
   assert.equal(wired.driver.perf().gpuMs, 40);
   reading = null;
@@ -608,14 +505,11 @@ await ok('a_gpu_reading_that_stopped_coming_expires_and_a_held_step_is_not_kept'
 });
 
 await ok('the_kept_tier_applies_for_the_same_gpu_and_size_class_and_not_for_another', async () => {
-  const tierFor = (device) => ({ v: BUDGET.version, key: `webgl2|${device}|35`, step: 6, fps: 30 });
+  const tierFor = (device) => ({ v: BUDGET.version, key: `webgl2|${device}|35+1`, step: 6, fps: 30 });
   for (const [device, want] of [['amd', 6], ['nvidia', 1]]) {
     const f = fakes();
     f.gpu.caps = { tier: 'webgl2', timestamps: false, device: 'amd' };
-    const r = rig(() => PAGES.base, { prefs: { tier: tierFor(device) } });
-    const wired = r.wire(f.seams);
-    await tick();
-    r.seen.loop.resize(1280, 800, 2);
+    const { wired } = await shown(f, [1280, 800, 2], { prefs: { tier: tierFor(device) } });
     assert.equal(wired.driver.perf().step, want, `${device}: ${want}`);
   }
 });
@@ -727,10 +621,7 @@ await ok('the_step_after_a_rebuild_leaves_the_rebuilds_own_time_out_of_its_dt_so
     layers.build = (seed, kind) => { clk.now += 1500; layers.asked = kind; inner(seed); };
     return layers;
   };
-  const r = rig(() => PAGES.base);
-  r.wire({ ...f.seams, clock: () => clk.now });
-  await tick();
-  r.seen.loop.resize(1280, 800, 2);
+  const { r } = await shown(f, [1280, 800, 2], { clk, runs: false });
   r.draw(0.1, 1);
   r.draw(1.6, 2.6);
   r.draw(0.1, 2.7);
@@ -752,6 +643,9 @@ const coverOf = (colourAt) => {
 const TWO = coverOf((x) => (x < 20 ? [210, 40, 50] : [40, 70, 220]));
 const GREY = coverOf(() => [120, 120, 120]);
 
+/** The colours of a track's first scene as the feed drafts them: over the ground, at the energy a director starts with. */
+const firstOf = (px, text) => paletteOf(px, text, 0, () => ({ loud: 0.4, land: 'ground' }));
+
 await ok('the_palette_comes_from_the_cover_and_falls_back_to_the_seeded_pair', async () => {
   const page = clone(PAGES.base);
   const asked = [];
@@ -760,8 +654,8 @@ await ok('the_palette_comes_from_the_cover_and_falls_back_to_the_seeded_pair', a
   const r = rig(() => page);
   r.wire({ ...f.seams, decodeCover: async (url) => { asked.push(url); return covers[url.split('=')[1]] ?? null; } });
   await tick();
-  const seeded = paletteOf(null, { title: 'Song', artist: 'Artist' });
-  const cover = paletteOf(TWO, { title: 'Song', artist: 'Artist' });
+  const seeded = firstOf(null, { title: 'Song', artist: 'Artist' });
+  const cover = firstOf(TWO, { title: 'Song', artist: 'Artist' });
   assert.notDeepEqual(cover, seeded, 'the fixture is not the seeded pair');
   r.draw(0.1, 1);
   assert.deepEqual(r.events.at(-1).palette, seeded, 'the seeded pair until the cover is drawn');
@@ -806,7 +700,7 @@ await ok('a_cover_that_arrives_after_the_track_changed_is_not_used', async () =>
   release();
   await tick();
   r.draw(0.1, 3);
-  assert.deepEqual(r.events.at(-1).palette, paletteOf(null, { title: 'Other', artist: 'Artist' }));
+  assert.deepEqual(r.events.at(-1).palette, firstOf(null, { title: 'Other', artist: 'Artist' }));
 });
 
 await ok('cover_copy_for_the_cover_lens: a texture for a cover with colour, null for none, grey, failed and a gone track', async () => {
@@ -890,10 +784,7 @@ await ok('the_tier_is_told_in_words_with_its_reason_and_the_vendor', async () =>
 
 await ok('the_detail_pref_reaches_the_budget_at_the_start_and_at_run_time', async () => {
   const f = fakes();
-  const r = rig(() => PAGES.base, { prefs: { detail: 'low' } });
-  const wired = r.wire(f.seams);
-  await tick();
-  r.seen.loop.resize(1280, 800, 2);
+  const { r, wired } = await shown(f, [1280, 800, 2], { prefs: { detail: 'low' } });
   assert.equal(wired.driver.perf().detail, 'low');
   assert.equal(wired.driver.perf().step, wired.driver.perf().rungs, 'Low is the whole ladder');
   r.prefs.detail = 'high';
@@ -908,10 +799,7 @@ await ok('the_detail_pref_reaches_the_budget_at_the_start_and_at_run_time', asyn
 await ok('the_layers_are_made_with_the_budgets_wfx_word_so_a_phones_first_visit_builds_without_the_effects', async () => {
   for (const [detail, want] of [['low', false], ['high', true]]) {
     const f = fakes();
-    const r = rig(() => PAGES.base, { prefs: { detail } });
-    r.wire(f.seams);
-    await tick();
-    r.seen.loop.resize(1280, 800, 2);
+    await shown(f, [1280, 800, 2], { prefs: { detail } });
     const last = f.log.options.at(-1);
     assert.ok(last, `${detail}: the layers were made`);
     assert.equal(last.wfx, want, `${detail}: the options carry the budget's wfx`);
@@ -953,6 +841,43 @@ await ok('a_new_track_reseeds_through_the_fade_and_the_first_track_starts_at_onc
   assert.ok(reseed, 'the new seed is taken at black');
   assert.notEqual(reseed.seed, first.seed);
   assert.notDeepEqual(r.events.at(-1).palette, first.palette === undefined ? null : first.palette, 'a palette is chosen');
+});
+
+await ok('a_page_load_opens_on_another_scene_its_number_brings_it_back_and_a_check_page_on_the_tracks_own', async () => {
+  const { seedOf } = await import('../../../bins/svolderd/web/themes/voidgarden/director.js');
+  const kept = new Map();
+  const storage = { getItem: (key) => kept.get(key) ?? null, setItem: (key, value) => kept.set(key, value) };
+  let minutes = 0;
+  /** One load of the page: what its first step shows, and its memory kept as it is left. */
+  const opens = (seams) => {
+    const r = rig(() => PAGES.base);
+    const wired = r.wire({ wall: () => 1.7e12 + (++minutes) * 60000.3, storage, ...seams });
+    r.draw(0.1, 1);
+    const state = r.events.at(-1);
+    r.control.abort();
+    return { seed: state.seed, kind: state.director.worldKind, palette: state.palette, visit: wired.driver.perf().visit };
+  };
+  const { headline, artist } = PAGES.base.host.track;
+  const own = opens({});
+  assert.equal(own.seed, seedOf(headline, artist), 'the page of a harness is told to open on the track’s own scene');
+  assert.deepEqual(own.visit, { at: 0, set: 0 });
+  const loads = Array.from({ length: 12 }, () => opens({ visit: visitOf(null, undefined) }));
+  assert.equal(new Set(loads.map((l) => l.seed)).size, 12, 'twelve loads, twelve scenes');
+  assert.ok(new Set(loads.map((l) => l.palette.join())).size > 3, 'and not all in one colouring');
+  for (const l of loads) assert.deepEqual(opens({ visit: visitOf(l.visit, undefined) }), l);
+  // the address and what a page is told
+  const asked = (word) => debugOf(`?vg-debug=${word}`);
+  assert.deepEqual(asked('visit:48213,world:sky').visit, { at: 48213, set: 0 });
+  assert.deepEqual(asked('visit:312.2').visit, { at: 312, set: 2 });
+  assert.equal(asked('visit:new').visit, 'new');
+  assert.deepEqual(asked('visit:48213,visit:new,visit:3.1,visit:x').unknown, ['visit:x']);
+  assert.equal(asked('world:sky').visit, null);
+  assert.equal(visitOf('new', false), null, 'a check asks for a picked scene');
+  assert.deepEqual(visitOf(null, false), { at: 0, set: 0 });
+  assert.equal(visitOf(null, undefined), null, 'a page told nothing picks');
+  const line = (visit) => readoutLines({ perf: { visit }, fps: 60, canvas: [1, 1], dpr: '1', switches: [] }).find((l) => l.startsWith('visit'));
+  assert.equal(line({ at: 48213, set: 0 }), 'visit 48213');
+  assert.equal(line({ at: 312, set: 2 }), 'visit 312.2');
 });
 
 await ok('a_hidden_page_empties_the_feed_and_a_capture_that_is_not_running_is_silent', async () => {

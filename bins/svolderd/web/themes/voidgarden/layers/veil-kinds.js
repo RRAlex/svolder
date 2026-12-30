@@ -14,7 +14,7 @@
 //                                  -> a name | null: the veil of the section numbered `section` of the track `seed`;
 //                                  `avail` the names that have a body (the pick is made among them)
 
-import { hashStr, mulberry } from '../rng.js';
+import { drawOf } from '../rng.js';
 
 export const VEILS = Object.freeze(['grain', 'leaks', 'scanlines', 'dirt', 'corners']);
 
@@ -24,14 +24,12 @@ export const SHARE = 1 / 3;
 /** A veil's weight in the pick, 1 where none is listed. The scanlines are the glitch family's CRT look: half as often. */
 export const WEIGHTS = Object.freeze({ scanlines: 0.5 });
 
-const unit = (text) => mulberry(hashStr(text))();
-
 export function pickVeil(seed, section, avail = VEILS) {
   if (avail.length === 0) return null;
-  if (unit(`veil:show:${seed}:${section}`) >= SHARE) return null;
+  if (drawOf(`veil:show:${seed}:${section}`) >= SHARE) return null;
   let total = 0;
   for (const name of avail) total += WEIGHTS[name] ?? 1;
-  let at = unit(`veil:pick:${seed}:${section}`) * total;
+  let at = drawOf(`veil:pick:${seed}:${section}`) * total;
   for (const name of avail) {
     at -= WEIGHTS[name] ?? 1;
     if (at < 0) return name;
@@ -40,4 +38,4 @@ export function pickVeil(seed, section, avail = VEILS) {
 }
 
 /** A number in [0, 1) for the section numbered `section` of the track `seed`: the veil's own seed (where its marks sit). */
-export const veilSeed = (seed, section) => unit(`veil:seed:${seed}:${section}`);
+export const veilSeed = (seed, section) => drawOf(`veil:seed:${seed}:${section}`);

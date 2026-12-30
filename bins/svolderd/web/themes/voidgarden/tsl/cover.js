@@ -36,6 +36,8 @@
 // the strings of a column read downward. The dissolve's pass reads `screenUV` (y down), as its twin does.
 
 import { hashStr } from '../rng.js';
+import { clamp, frac as fract, lerp as mix, sst } from '../num.js';
+import { createHeld } from './held.js';
 
 export const COVER = Object.freeze({
   dissolve: Object.freeze({
@@ -58,14 +60,7 @@ export function coverVariant(seed, n, out = {}) {
   return out;
 }
 
-const fract = (x) => x - Math.floor(x);
-const clamp = (x, a = 0, b = 1) => (x < a ? a : x > b ? b : x);
-const sst = (a, b, x) => {
-  const t = clamp((x - a) / (b - a));
-  return t * t * (3 - 2 * t);
-};
 const hash = (a, b) => fract(Math.sin(a * 127.1 + b * 311.7) * 43758.5453);
-const mix = (a, b, w) => a + (b - a) * w;
 
 export function dissolveState(k, out = {}) {
   const { rise, take, thin } = COVER.dissolve;
@@ -174,8 +169,7 @@ export function createDissolve(T, S) {
   let keep = null;
   let lines = null;
   // whether `live` holds the picture of the last draw, and whether `old` holds the one of the last draw before the switch
-  let fresh = false;
-  let held = false;
+  const kept = createHeld(live, old, (renderer) => draw(renderer, keep, old));
 
   const build = (picture) => {
     if (lines) return;
@@ -222,26 +216,18 @@ export function createDissolve(T, S) {
     },
     /** Before the chain draws over the last picture: at the switch, hold it. */
     before(renderer) {
-      if (!state.on || state.take >= 1) {
-        held = false;
-        return;
-      }
-      if (held || !fresh) return;
-      if (old.width !== live.width || old.height !== live.height) old.setSize(live.width, live.height);
-      draw(renderer, keep, old);
-      renderer.setRenderTarget(null);
-      held = true;
+      kept.before(renderer, state.on && state.take < 1);
     },
     /** After the chain drew its picture into `picture`: the lines over it. */
     draw(renderer, picture) {
-      fresh = state.on && state.s > 0;
-      if (!fresh) return;
+      kept.fresh = state.on && state.s > 0;
+      if (!kept.fresh) return;
       build(picture);
       if (live.width !== picture.width || live.height !== picture.height) live.setSize(picture.width, picture.height);
       draw(renderer, copy, live);
       U.s.value = state.s;
       // with no picture held (a still, a gap over the switch) the lines read the live one alone
-      U.take.value = held ? state.take : 1;
+      U.take.value = kept.on ? state.take : 1;
       U.t.value = state.t;
       U.angle.value = state.angle;
       U.phase.value = state.phase;

@@ -16,7 +16,7 @@ stock browser; `webgpu`: the engine's WebGPU switches); every cell is the softwa
   the_windows_show_the_outside_through_the_wall
                                `tubewin:on` differs from `tubewin:off` (the wall opens onto the sky and land outside), and a hex and
                                a flower section differ from the round one, each without a console error
-Stills for looking: /tmp/svolder/2.7/stills.
+Stills for looking: $WEB_CHECK_SHOTS or target/web-checks/stills/worlds_tunnel.
 Usage: python3 voidgarden_worlds_tunnel.py chromium|firefox [webgl2,webgpu] [--only=<check function>]"""
 import io
 import json
@@ -32,7 +32,7 @@ from voidgarden_base import DRIVER, check, load, poll
 
 CELLS = ([a for a in sys.argv[2:] if not a.startswith('--')] or ['webgl2,webgpu'])[0].split(',')
 ONLY = next((a.split('=', 1)[1] for a in sys.argv if a.startswith('--only=')), None)
-OUT = '/tmp/svolder/2.7/stills'
+OUT = common.stills('worlds_tunnel')
 
 ONE_FRAME = f"""(async () => {{ const d = {DRIVER}; d.freeze(); d.hold(0, 60); const f = await d.frame(7, 20);
   return {{ mean: f.mean, luma: f.luma, lit: f.lit }}; }})()"""
@@ -149,8 +149,8 @@ def settled_look(b, cap=10.0):
 def start(b, d, words, cell):
     # the land tube: half the seeds are the sponge corridor otherwise (voidgarden_sponge.py has its own checks)
     load(b, d, f'?theme=voidgarden&vg-debug={words},tube:land')
-    tier = poll(lambda: b.page(f'{DRIVER}.tier()'), 40.0, 0.3)
-    return tier == cell and poll(lambda: b.page(f'{DRIVER}.perf().draws') > 2, 30.0)
+    tier = poll(lambda: b.page(f'{DRIVER}.tier()'), vb.START_S, 0.3)
+    return tier == cell and poll(lambda: b.page(f'{DRIVER}.perf().draws') > 2, vb.START_S)
 
 
 def the_vertex_function_is_the_mirror(b, d, cell):
@@ -191,8 +191,8 @@ def the_tunnel_draws_and_the_hooks_are_stable(b, d, cell):
 
 
 def the_tunnel_is_dark_with_its_own_lights(b, d, cell):
-    # the atmosphere pinned off: the blacklight, one of the two the tunnel takes, lights the tube on
-    # about two visits in three and is the blacklight's look, not the tube's own dark
+    # the atmosphere pinned off: the blacklight, one of the two the tunnel takes, glows in the tube on
+    # some visits and is the blacklight's look, not the tube's own dark
     check(f'[{cell}] world:tunnel,fill:off,atmo:none: the scene is on the {cell} tier and drew',
           start(b, d, 'world:tunnel,fill:off,atmo:none', cell))
     r, _png, reads, settled = settled_look(b)

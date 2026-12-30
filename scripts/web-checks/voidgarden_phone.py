@@ -31,7 +31,10 @@ the_hud_shows_one_module_at_a_time, a_narrow_mouse_window_shows_a_scrollbar, a_w
 the_phone_media_query_is_the_javascripts (style.css vs hud.js PHONE_QUERY), the_host_scroller_is_reached_by_tab
 (and node/voidgarden-hud.mjs a_phones_panel_wire_passes_compact). A key past the window's edge passes inside a sideways scroller
 that brings it in (the bar scrolled to its end and measured again).
+The chrome's fade is measured in the page, by the time the page drew in: with a scene on a graphics card its thread or its frames can stand for
+seconds (a shader made), and a transition starts with a frame, so a look by this script's clock can fall before a fade that comes as it should.
 Usage: python3 voidgarden_phone.py chromium|firefox [none,webgl2]"""
+import json
 import os
 import re
 import sys
@@ -277,7 +280,7 @@ def the_desktop_has_two_capsules_and_tooltips(b):
     t = b.page(tip)
     check('  on hover: two lines (the name and its key, then what it does)',
           got and len(t['lines']) == 2 and t['lines'][1] > t['lines'][0] and 'Next scene' in t['text'] and 'N' in t['text']
-          and 'Another world on the same track' in t['text'], t)
+          and 'Another kind of scene' in t['text'], t)
     if vb.engine == 'chromium':
         b.send('Input.dispatchMouseEvent', {'type': 'mouseMoved', 'x': 300, 'y': 300})
     b.press('Tab')
@@ -293,6 +296,47 @@ def the_desktop_has_two_capsules_and_tooltips(b):
     check('  its outline is in the scene palette\'s second colour (not the theme teal)', p['outline'] != 'rgb(79, 209, 197)', p['outline'])
 
 
+WAKE = "document.dispatchEvent(new PointerEvent('pointermove', { bubbles: true }))"
+DIMMED = "document.getElementById('voidgarden').classList.contains('vg-dim')"
+# One input, then a look at every frame: when the chrome was told to go and when each part was gone, as [ms since the input, ms of them the page drew
+# in] (a frame counts for 100 ms at most), and the least opacity of the first two parts from 0.7 s until 1.2 s before the idle time.
+FADE = """(() => {
+  const parts = %s, idle = %d;
+  const root = document.getElementById('voidgarden');
+  const seen = (sel) => { let o = 1; for (let n = document.querySelector(sel); n; n = n.parentElement) o *= +getComputedStyle(n).opacity; return o; };
+  const f = window.__fade = { dim: null, up: 1, looks: 0, gone: {}, last: {}, over: false };
+  document.dispatchEvent(new PointerEvent('pointermove', { bubbles: true }));
+  const from = performance.now();
+  let before = from, drawn = 0;
+  const look = () => {
+    if (window.__fade !== f) return;
+    const t = performance.now(), at = [Math.round(t - from), 0];
+    drawn += Math.min(t - before, 100); before = t; at[1] = Math.round(drawn);
+    for (const sel of parts) f.last[sel] = seen(sel);
+    if (at[1] > 700 && at[0] < idle - 1200) { f.looks++; f.up = Math.min(f.up, ...parts.slice(0, 2).map((sel) => f.last[sel])); }
+    if (!f.dim && root.classList.contains('vg-dim')) f.dim = at;
+    for (const sel of parts) if (f.last[sel] === 0) f.gone[sel] ??= at;
+    f.over = parts.every((sel) => f.gone[sel]);
+    if (!f.over) requestAnimationFrame(look);
+  };
+  requestAnimationFrame(look);
+  return 1;
+})()"""
+
+
+def fade_of(b, parts, idle):
+    """The fade of `parts` (selectors) after one input: `FADE`'s record, once all are gone or 30 s are over."""
+    b.page(FADE % (json.dumps(parts), idle * 1000))
+    poll(lambda: b.page('window.__fade.over'), 30.0)
+    return b.page('window.__fade')
+
+
+def went(f, idle):
+    """Whether the parts of `fade_of` stood until the idle time and were gone just after: told to go within 0.3 s, at nothing within 1.2 s."""
+    return (f['over'] and f['dim'] is not None and f['dim'][0] >= idle * 1000 - 20 and f['dim'][1] <= idle * 1000 + 300
+            and all(at[0] >= idle * 1000 - 20 and at[1] <= idle * 1000 + 1200 for at in f['gone'].values()))
+
+
 def the_chrome_fades_to_nothing_and_a_tap_only_wakes(d, phone):
     """On the page's default idle time (4 s on a phone, 3 s on a desktop): up before it, gone after, back on input."""
     size = (390, 844) if phone else (1280, 800)
@@ -301,32 +345,28 @@ def the_chrome_fades_to_nothing_and_a_tap_only_wakes(d, phone):
         vb.forget(b, d)
         load(b, d)
         b.page(vb.REC)
-        wake = "document.dispatchEvent(new PointerEvent('pointermove', { bubbles: true }))"
         faded = ("(() => { const q = (s) => +getComputedStyle(document.querySelector(s)).opacity;"
                  " return [q('#vg-dash .vg-cap'), q('#fx-button'), q('#vg-hud')]; })()")
         idle = 4.0 if phone else 3.0
-        b.page(wake)
-        time.sleep(idle - 1.2)
-        up = b.page(faded)
-        time.sleep(1.2 + 0.2 + 0.8)
-        gone = b.page(faded)
+        f = fade_of(b, ['#vg-dash .vg-cap', '#fx-button', '#vg-hud', *(['#vg-fchip'] if phone else [])], idle)
+        chip = f['gone'].pop('#vg-fchip', None)
         tag = 'a phone (4 s)' if phone else 'a desktop (3 s)'
         check(f'the_chrome_fades_to_nothing_and_a_tap_only_wakes: {tag}: up just before the idle time, gone (opacity 0) just after: the capsule, the menu button, the HUD',
-              min(up[:2]) > 0.9 and set(gone) == {0}, [up, gone])
+              f['up'] > 0.9 and went(f, idle), f)
         if phone:
-            gone_chip = b.page("+getComputedStyle(document.getElementById('vg-fchip')).opacity")
-            check('  the features chip goes with them', gone_chip == 0, gone_chip)
+            check('  the features chip goes with them', chip is not None and chip[1] <= idle * 1000 + 1200, [chip, f])
             before = len(vb.volume_hand(b))
             x, y = common.center(b, '#vg-vup')
             touch_at(b, x, y)
             check('  a tap on the faded chrome brings it back and steps nothing',
-                  b.page(faded)[0] > 0.5 and len(vb.volume_hand(b)) == before, [b.page(faded), vb.posts(b)])
+                  poll(lambda: b.page(faded)[0] > 0.5, 3.0) and len(vb.volume_hand(b)) == before, [b.page(faded), vb.posts(b)])
             touch_at(b, x, y)
             check('  the next tap steps', poll(lambda: len(vb.volume_hand(b)) == before + 1, 3.0), vb.posts(b))
             # the first tap on the bare scene wakes the chrome and does nothing else: no flood, no swing, no click
-            time.sleep(idle + 1.5)
+            poll(lambda: set(b.page(faded)) == {0}, 30.0)
             poked = b.page(faded)
             touch_at(b, 195, 300)
+            poll(lambda: b.page(faded)[0] > 0.5, 3.0)
             ptr = b.page(f'{vb.DRIVER}.perf().pointer')
             check('  a first tap on the faded scene only wakes the chrome (no flood, no swing, no click)',
                   set(poked) == {0} and b.page(faded)[0] > 0.5 and ptr['clicks'] == 0 and ptr['floodPeak'] == 0
@@ -351,7 +391,7 @@ def the_first_tap_on_a_live_scene_only_wakes(d):
         vb.forget(b, d)
         b.page("localStorage.setItem('svolder.theme.voidgarden.fade-after', '3')")
         load(b, d)
-        poll(lambda: b.page(f'{vb.DRIVER}.perf().draws') >= 3, 90.0)
+        poll(lambda: b.page(f'{vb.DRIVER}.perf().draws') >= 3, vb.START_S)
         dimmed = "document.getElementById('voidgarden').classList.contains('vg-dim')"
         check('the_first_tap_on_a_live_scene_only_wakes: the canvas is live and the chrome fades',
               b.page(f'{vb.DRIVER}.tier()') == 'webgl2' and poll(lambda: b.page(dimmed), 30.0), b.page(f'{vb.DRIVER}.tier()'))
@@ -379,9 +419,9 @@ def the_panel_stays_while_pinned(d):
         b.page("document.querySelector('[data-switch=panel-pin]').scrollIntoView({ block: 'center' })")
         vb.click_el(b, '[data-switch=panel-pin]')
         vb.close_menu(b)
-        time.sleep(4.5)
         panel = "+getComputedStyle(document.querySelector('#vg-panel .vg-h-pbox')).opacity"
         dash = "+getComputedStyle(document.querySelector('#vg-dash .vg-cap')).opacity"
+        poll(lambda: b.page(dash) == 0, 30.0)
         check('the_panel_stays_while_pinned: with Pin features panel on, the chrome fades and the panel stays',
               b.page(dash) == 0 and b.page(panel) == 1, [b.page(dash), b.page(panel)])
     finally:
@@ -604,10 +644,10 @@ def the_phones_sheet_labels_are_one_line_and_not_cut(d, size):
         touch_at(b, x, y)
         m = b.page(EXPLORE_NOW)
         tag = f'{size[0]}x{size[1]}'
-        want = {'seed': '\u23e9\ufe0e Seed', 'scene': '\u23e9\ufe0e Scene', 'effect': 'Effect'}
-        names = {'seed': 'New seed (S)', 'scene': 'Next scene (N)', 'effect': 'Effect (E)'}
+        want = {'seed': '\u23e9\ufe0e Look', 'scene': '\u23e9\ufe0e Scene', 'effect': 'Effect'}
+        names = {'seed': 'New look (S)', 'scene': 'Next scene (N)', 'effect': 'Effect (E)'}
         ks = [m[k] for k in want]
-        check(f'the_explore_labels_are_one_line_with_a_fast_forward_glyph: [{tag}] the sheet reads "\u23e9\ufe0e Seed", "\u23e9\ufe0e Scene", "Effect"; the accessible names stay whole',
+        check(f'the_explore_labels_are_one_line_with_a_fast_forward_glyph: [{tag}] the sheet reads "\u23e9\ufe0e Look", "\u23e9\ufe0e Scene", "Effect"; the accessible names stay whole',
               all(k and k['text'] == want[n] and k['label'] == names[n] for n, k in zip(want, ks)), m)
         check(f'  [{tag}] nothing is cut (the label inside its button, the row not scrolling), each label on one line, the three on one row',
               all(k and not k['cut'] and k['lines'] <= 1 for k in ks) and len({k['top'] for k in ks}) == 1 and m['rowScroll'] <= m['row'] + 0.5, m)
@@ -626,17 +666,23 @@ def a_tap_leaves_no_look_and_the_chrome_fades_together(d):
         vb.forget(b, d)
         load(b, d)
         b.page(vb.REC)
+        # a tap on the faded chrome only wakes it: awake first, and the sheet seen open before its buttons are tapped
+        b.page(WAKE)
+        poll(lambda: not b.page(DIMMED), 3.0)
         x, y = common.center(b, '#vg-more')
         touch_at(b, x, y)
+        sheet = poll(lambda: b.page("document.getElementById('voidgarden').dataset.sheet") == 'open', 3.0)
         before = b.page(EXPLORE_NOW)
         for k in ('seed', 'scene', 'effect'):
             x, y = common.center(b, f'#vg-ex-{k}-s')
             touch_at(b, x, y)
+        # the pressed look goes with the finger, a frame or two later
+        poll(lambda: not any(b.page(EXPLORE_NOW)[k]['active'] for k in ('seed', 'scene', 'effect')), 3.0)
         after = b.page(EXPLORE_NOW)
         left = {k: [after[k]['bg'], after[k]['outline'], after[k]['focus'], after[k]['active']] for k in ('seed', 'scene', 'effect')}
         check('a_tap_leaves_no_selected_look: after a finger\'s tap the three explore buttons have the background, outline and focus of an untapped one',
-              all(after[k]['bg'] == before[k]['bg'] and after[k]['outline'] == 'none' and not after[k]['focus'] and not after[k]['active'] and not after[k]['on']
-                  for k in ('seed', 'scene', 'effect')), [left, {k: before[k]['bg'] for k in ('seed', 'scene', 'effect')}])
+              sheet and all(after[k]['bg'] == before[k]['bg'] and after[k]['outline'] == 'none' and not after[k]['focus'] and not after[k]['active'] and not after[k]['on']
+                  for k in ('seed', 'scene', 'effect')), [sheet, left, {k: before[k]['bg'] for k in ('seed', 'scene', 'effect')}])
         others = b.page("(() => [...document.querySelectorAll('#vg-sheet button')].filter((e) => !e.id.startsWith('vg-ex-')).map((e) => [e.dataset.act, getComputedStyle(e).outlineStyle, e.matches(':focus-visible')]))()")
         check('  the sheet\'s other buttons carry no focus ring after a tap either', all(o[1] == 'none' and not o[2] for o in others), others)
         touch_at(b, 195, 40)
@@ -645,14 +691,11 @@ def a_tap_leaves_no_look_and_the_chrome_fades_together(d):
         touch_at(b, x, y)
         faded = ("(() => { const q = (s) => +getComputedStyle(document.querySelector(s)).opacity;"
                  " return { chip: q('#vg-fchip'), menu: q('#fx-button'), cap: q('#vg-dash .vg-cap'), hud: q('#vg-hud') }; })()")
-        wake = "document.dispatchEvent(new PointerEvent('pointermove', { bubbles: true }))"
-        b.page(wake)
-        time.sleep(4.0 + 0.2 + 1.2)
-        gone = b.page(faded)
+        f = fade_of(b, ['#vg-fchip', '#fx-button', '#vg-dash .vg-cap', '#vg-hud'], 4.0)
         check('the_features_chip_fades_with_the_menu_button_and_the_capsule: after the idle time (4 s) the chip, the menu button, the capsule and the HUD are gone together',
-              set(gone.values()) == {0}, gone)
-        b.page(wake)
-        time.sleep(0.8)
+              went(f, 4.0), f)
+        b.page(WAKE)
+        poll(lambda: min(b.page(faded)[k] for k in ('chip', 'menu', 'cap')) > 0.9, 3.0)
         up = b.page(faded)
         check('  one input brings them all back', min(up['chip'], up['menu'], up['cap']) > 0.9, up)
     finally:
@@ -668,13 +711,12 @@ def the_top_line_fades_with_the_chrome_on_a_desktop(d):
         q = "(() => { const e = document.querySelector('#vg-hud .vg-h-top'); const s = e && getComputedStyle(e);" \
             " let o = 1; for (let n = e; n; n = n.parentElement) o *= +getComputedStyle(n).opacity;" \
             " return e ? { shown: s.display !== 'none', o } : null; })()"
-        b.page("document.dispatchEvent(new PointerEvent('pointermove', { bubbles: true }))")
-        time.sleep(0.8)
+        b.page(WAKE)
+        poll(lambda: (b.page(q) or {'o': 0})['o'] > 0.9, 3.0)
         up = b.page(q)
-        time.sleep(3.0 + 0.2 + 1.2)
-        gone = b.page(q)
+        f = fade_of(b, ['#vg-hud .vg-h-top'], 3.0)
         check('the_top_line_fades_with_the_chrome_on_a_desktop: shown while awake (the device\'s line), gone with the rest after the idle time',
-              up and up['shown'] and up['o'] > 0.9 and gone and gone['o'] == 0, [up, gone])
+              up and up['shown'] and up['o'] > 0.9 and f['up'] > 0.9 and went(f, 3.0), [up, f])
     finally:
         b.close()
 

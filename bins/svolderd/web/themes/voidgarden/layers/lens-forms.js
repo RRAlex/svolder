@@ -29,6 +29,8 @@
 //   INK_KICK, INK_DECAY        the ink's growth on a kick and its fall a second
 //   MORPH_BEATS                a morph's length in beats, `[least, most]` (one bar to two)
 
+import { clamp, ease, frac as fract, near } from '../num.js';
+
 export const FORM_SHAPES = Object.freeze(['star', 'blob', 'ink', 'leaf', 'shards', 'smoke', 'arms']);
 export const FORM_FLOATS = 20;
 export const MORPH_BEATS = Object.freeze([4, 8]);
@@ -39,8 +41,6 @@ export const INK_KICK = 0.1;
 export const INK_DECAY = 0.3;
 
 const TAU = 6.28318530718;
-const fract = (v) => v - Math.floor(v);
-const clamp = (v, a = 0, b = 1) => (v < a ? a : v > b ? b : v);
 
 const mix32 = (x0) => {
   let x = Math.imul(x0 ^ (x0 >>> 16), 2246822507);
@@ -71,7 +71,7 @@ export function outlineR(a, f, o = 0) {
   const t = ((as + (sym ? 0 : 3.14159265359)) * f[o + 11]) / TAU;
   const ti = Math.floor(t);
   const fr = t - ti;
-  const w = fr + f[o + 18] * (fr * fr * (3 - 2 * fr) - fr);
+  const w = fr + f[o + 18] * (ease(fr) - fr);
   const h0 = hash1(wrap(ti, f[o + 11]) + f[o + 17]);
   const h1 = hash1(wrap(ti + 1, f[o + 11]) + f[o + 17]);
   const cone = Math.max(1 - Math.abs(a) / Math.max(f[o + 14], 1e-3), 0);
@@ -263,7 +263,7 @@ export function stepForm(f, dt, d, events, k, rnd, bar1 = null, bar2 = null) {
       }
     }
   }
-  f.m += (f.goal - f.m) * (1 - Math.exp(-dt * 8));
+  f.m += (f.goal - f.m) * near(dt, 8);
   if (f.morphing && f.goal >= 1 && f.m > 0.995) {
     f.shapeA = f.shapeB;
     f.sdA = f.sdB;
@@ -304,7 +304,7 @@ export function holdForm(f, t, d) {
   f.sdA = sd;
   f.shapeB = nextForm(shape, rv(f.sd0, 20 + k));
   f.sdB = rv(f.sd0, 60 + k);
-  f.m = x * x * (3 - 2 * x);
+  f.m = ease(x);
   f.morphing = f.m > 0 && f.m < 1;
   f.goal = f.m;
   const dr = f.d;

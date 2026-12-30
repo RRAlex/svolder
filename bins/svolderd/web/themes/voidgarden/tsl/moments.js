@@ -57,6 +57,8 @@
 
 import { HEAVY } from '../vj/state.js';
 import { streakPeak } from '../vj/timewarp.js';
+import { clamp as clamp01, ease as easeAt, sst as smooth } from '../num.js';
+import { acesOf } from './lib.js';
 
 /** The stage's strengths, by name. */
 export const MOMENT_STRENGTHS = Object.freeze([
@@ -116,12 +118,6 @@ export const TILES = Object.freeze({
 });
 /** Tiles a side for a moment's seed (4, 9 or 16 tiles). */
 export const gridOf = (seed) => TILES.grids[Math.min(TILES.grids.length - 1, Math.floor(hashOf(seed, 41, 7) * TILES.grids.length))];
-
-const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
-const smooth = (a, b, x) => {
-  const t = clamp01((x - a) / (b - a));
-  return t * t * (3 - 2 * t);
-};
 
 // the hash of tsl/lib.js (h13), in float32 steps
 const f32 = Math.fround;
@@ -282,7 +278,7 @@ export function planetUv(x, y, k, out, aspect = 1.6, spin = 0) {
   const w = fract32(Math.atan2(dy, dx) / TAU + 0.25 + spin);
   const sx = 1 - Math.abs(w * 2 - 1);
   const sy = 1 - Math.min(rho / PLANET.reach, 1);
-  const e = k * k * (3 - 2 * k);
+  const e = easeAt(k);
   out[0] = x * (1 - e) + sx * e;
   out[1] = y * (1 - e) + sy * e;
   return out;
@@ -520,9 +516,7 @@ export function createMomentStage(parts) {
       heldNodes.push(node);
       return node;
     };
-    const aces = (x) => SS.clamp(
-      x.mul(x.mul(2.51).add(0.03)).div(x.mul(x.mul(2.43).add(0.59)).add(0.14)), 0, 1,
-    );
+    const aces = acesOf(SS);
     const heldColour = (p) => {
       if (parts.display) return parts.display(heldAt(SS.clamp(p, 0, 1)).rgb, params.heldExp);
       const c = SS.pow(aces(heldAt(SS.clamp(p, 0, 1)).rgb.mul(params.heldExp)), vec3(0.4545));

@@ -48,8 +48,9 @@ CASES = vb.page_js("""(async (wantShots) => {
   const diff = (a, b) => { let s = 0; for (let i = 0; i < a.length; i += 4) s += Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]); return s / (W * H * 3); };
   const bright = (px) => { let s = 0; for (let i = 0; i < px.length; i += 4) s += px[i] + px[i + 1] + px[i + 2]; return s / (W * H * 3); };
   const litCount = (px, k = 40) => { let n = 0; for (let i = 0; i < px.length; i += 4) if (px[i] + px[i + 1] + px[i + 2] > k * 3) n++; return n; };
-  const shot = async (f, name = null) => {
-    layers.update(f); layers.draw(); const g = grab(); await new Promise((r) => setTimeout(r, 0));
+  // (`set`: applied to the chain's strengths between the frame's update and its draw)
+  const shot = async (f, name = null, set = null) => {
+    layers.update(f); if (set) set(); layers.draw(); const g = grab(); await new Promise((r) => setTimeout(r, 0));
     if (wantShots && name) out.shots[name] = g[0].toDataURL('image/png');
     return g[1];
   };
@@ -133,9 +134,16 @@ CASES = vb.page_js("""(async (wantShots) => {
       return { on, again, off, light: bright(on) - bright(off), vsOff: diff(on, off), repeat: diff(on, again) };
     };
     const thin = await own(0.0005, {}, 'beam-clear');
-    const cue = await own(0.0005, { u: { haze: 1 } });
+    // the status cue: it thickens the sky's fog and warps the whole picture (the chain's `haze`), and with the picture under them
+    // the light the beams add moves too, so the beams are asked alone, the warp at rest
+    const rest = layers.list.map((l) => l.name).filter((x) => !['beacons', 'shafts', 'post'].includes(x));
+    const strengths = layers.list.find((l) => l.name === 'post').post.strengths;
+    const alone = async (off, haze) => { layers.setOff(off); const o = f({ u: { haze } }); const still = () => { strengths.haze.value = 0; }; await shot(o, null, still); const px = await shot(o, null, still); layers.setOff([]); return px; };
+    dens.value = 0.0005;
+    const calm = await alone(rest, 0);
+    const cue = { moved: diff(calm, await alone(rest, 1)), light: bright(calm) - bright(await alone([...rest, 'beacons'], 0)) };
     const thick = await own(0.02, {}, 'beam-haze');
-    out.haze = { thin: thin.light, thick: thick.light, cue: cue.light, repeat: thin.repeat, vsOff: thick.vsOff, level: layers.ctx.air.uniforms.level.value };
+    out.haze = { thin: thin.light, thick: thick.light, cue: cue.moved, alone: cue.light, repeat: thin.repeat, vsOff: thick.vsOff, level: layers.ctx.air.uniforms.level.value };
     // a still is a function of the frame alone: the air's level left stale by the update before (the beacons update ahead of the
     // air's layer) must not reach the picture, so the first draw after it equals the repeat
     {
@@ -205,8 +213,8 @@ def cases(b, cell):
     cd = got['cold']
     check(f'[{cell}] a still with the beams on is pure: a first draw after a stale air level equals its repeat (diff {cd["diff"]}, level {cd["level"]})',
           cd['diff'] == 0 and cd['level'] > 0.5 and cd['lit'] > 0, cd)
-    check(f'[{cell}] a beam shows in the world\'s air: the beacons\' own light (on minus off) is greater at the thick air than the thin, the frame\'s u.haze cue moves nothing, a still is pure',
-          hz['level'] > 0.5 and hz['thick'] > hz['thin'] + 0.02 and abs(hz['cue'] - hz['thin']) < 0.01 and hz['vsOff'] > 0.05 and hz['repeat'] == 0, hz)
+    check(f'[{cell}] a beam shows in the world\'s air: the beacons\' own light (on minus off) is greater at the thick air than the thin, the frame\'s u.haze cue moves nothing of the beams drawn alone, a still is pure',
+          hz['level'] > 0.5 and hz['thick'] > hz['thin'] + 0.02 and hz['cue'] == 0 and hz['alone'] > 1 and hz['vsOff'] > 0.05 and hz['repeat'] == 0, hz)
 
 
 def stills(got, cell):

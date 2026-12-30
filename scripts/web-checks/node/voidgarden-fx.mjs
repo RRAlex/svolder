@@ -11,8 +11,7 @@
 // lands on, and the particle counts under the budget and the caps. Run: node voidgarden-fx.mjs
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
-import { page as domPage } from './dom.mjs';
-import { wireScene } from '../../../bins/svolderd/web/themes/voidgarden/scene-wire.js';
+import { PAGES, fakes, rig } from './fixtures/wired-scene.mjs';
 import { createBudget } from '../../../bins/svolderd/web/themes/voidgarden/budget.js';
 import { createLightRig } from '../../../bins/svolderd/web/themes/voidgarden/layers/light-rig.js';
 import { debugOf, shedOf } from '../../../bins/svolderd/web/themes/voidgarden/debug.js';
@@ -20,16 +19,16 @@ import {
   ACCENT_GAP_S, FAMILIES, createAccents,
 } from '../../../bins/svolderd/web/themes/voidgarden/layers/post.js';
 import {
-  BEACON, BITS, POOLS, cellsAt, countsOf, erupts, eruptSlice, heightsOf, packInts, packStatic,
+  BEACON, BITS, POOLS, cellsAt, countsOf, erupts, eruptSlice, TABLE, heightTable, heightsOf, packInts, packStatic,
   SHAPE_LISTS, UNFOLD, calmness, placeBeacons, unfold, widthClass, worldKinds,
 } from '../../../bins/svolderd/web/themes/voidgarden/layers/beacons.js';
 import {
   EFFECTS, GRIT, BLOOM2, createMix, createSurge, cueOf, eventsOf, grooveOf, levelsOf, mixOf,
 } from '../../../bins/svolderd/web/themes/voidgarden/tsl/post.js';
 import * as POST from '../../../bins/svolderd/web/themes/voidgarden/tsl/post.js';
+import { cases, n } from './tally.mjs';
 
-let n = 0;
-const ok = (name, fn) => { fn(); n++; console.log('ok', name); };
+const { ok } = cases(process.argv[2]);
 const near = (got, want, eps, what) =>
   assert.ok(Math.abs(got - want) <= eps, `${what}: ${got} is not within ${eps} of ${want}`);
 
@@ -234,44 +233,21 @@ ok('a seed\'s start leaves nothing of the frames before it: the mix, the accents
 
 // ------------------------------------------------------------------ the live path
 await (async () => {
-  const doc = JSON.parse(readFileSync(new URL('./fixtures/voidgarden-pages.json', import.meta.url)));
-  const p = domPage('<div id="voidgarden"><canvas id="vg-scene"></canvas></div>');
-  const control = new p.window.AbortController();
-  let loop = null;
-  const core = {
-    prefs: { get: (k, d) => d, set() {} },
-    model: { page: () => doc.pages.base },
-    computer: { side: () => 'device' },
-    lifecycle: {
-      canvasLoop: (o) => { loop = o; return { start() {}, stop() {}, running: false, reduced: false }; },
-      watchVisible: () => ({ stop() {} }),
-    },
-    analysis: { open: () => ({ close() {} }) },
-  };
-  const vg = {
-    page: p.document.getElementById('voidgarden'), core, signal: control.signal, prefs: core.prefs,
-    steps: new EventTarget(),
-  };
-  p.window.WebGL2RenderingContext = function WebGL2RenderingContext() {};
-  const updates = [];
-  const layers = {
-    seed: 0, ctx: { audio: { set() {} } }, update: (f) => updates.push(f), draw() {}, build() {},
-    readStats: async () => ({}), dispose() {},
-  };
-  const gpu = { tier: 'webgl2', caps: { tier: 'webgl2' }, size() {}, target: () => ({}), dispose() {} };
-  wireScene(vg, { createGpu: async () => gpu, makeLayers: () => layers });
+  const made = fakes();
+  const r = rig(() => PAGES.base);
+  r.wire(made.seams);
   await new Promise((resolve) => setTimeout(resolve, 0));
   ok('the wire hands the layers the director\'s events, state, section and cues, and no limiter', () => {
-    loop.draw(0.1, 1);
-    loop.draw(0.1, 2);
-    const f = updates.at(-1);
+    r.draw(0.1, 1);
+    r.draw(0.1, 2);
+    const f = made.log.updates.at(-1);
     assert.ok(Array.isArray(f.events), 'events');
     assert.equal(typeof f.director.groove.kick, 'number', 'the director\'s state');
     assert.equal(f.section, f.director.section);
     assert.equal(typeof f.cues, 'object');
     assert.equal(f.flash, undefined, 'no flash limiter on the frame');
   });
-  control.abort();
+  r.control.abort();
 })();
 
 // ------------------------------------------------------------------ the strengths of the effects
@@ -466,9 +442,9 @@ ok('the packed integers read back: kind, light mode, wet, width, index, size, sh
   assert.equal(widthClass(1), 20);
 });
 
-ok('the bodies cycle the sculpted shapes of their kind: crystal, monolith, ring, lantern, obelisk, octahedron', () => {
+ok('the bodies cycle the sculpted shapes of their kind, and only the pillars are ever a crystal or an octahedron', () => {
   assert.deepEqual(JSON.parse(JSON.stringify(SHAPE_LISTS)),
-    { 0: [0, 5], 1: [6, 7, 8], 2: [3], 3: [0, 1, 4, 2, 3, 5], 4: [0], 5: [1, 4, 0, 2] });
+    { 0: [0, 5], 1: [6, 7, 8], 2: [3], 3: [1, 4, 2, 3], 4: [0], 5: [1, 4, 2] });
   const seen = new Set();
   for (const seed of [1, 2, 3, 4, 5, 6]) {
     for (const m of placeBeacons({ seed, cells: cellsAt(-600), terrain: hills })) {
@@ -598,6 +574,27 @@ ok('the heights table is the terrain\'s on its grid, row by row, around the erup
   for (const [ix, iz] of [[0, 0], [10, 3], [48, 48], [95, 95], [7, 90]]) {
     near(table[iz * cells + ix], hills.height(x0 + ix, z0 + iz), 1e-5, `cell ${ix},${iz}`);
   }
+});
+
+ok('the table an eruption starts with holds all the ground its own particles can reach, and the next updates make the rest', () => {
+  // the furthest a particle gets sideways: the most speed at the flattest rise (0.35), held back by the drag for the longest life
+  const { speed, life, aside, drag } = POOLS;
+  const reach = (Math.cos(0.35) * speed[1] * aside * (1 - Math.exp(-drag * life[1]))) / drag;
+  const cells = BEACON.tableCells;
+  const half = Math.ceil(reach / BEACON.tableStep) + 1; // (a read takes the four cells round it)
+  assert.ok(half < cells / 2, `${half} of ${cells / 2}`);
+  const at = { x: 12, z: -40 };
+  const whole = heightsOf(hills, at);
+  const table = heightTable(hills, at);
+  assert.equal(table.more(TABLE.first), true);
+  for (let iz = cells / 2 - half; iz <= cells / 2 + half; iz++) {
+    for (let ix = cells / 2 - half; ix <= cells / 2 + half; ix++) assert.equal(table.values[iz * cells + ix], whole[iz * cells + ix], `cell ${ix},${iz}`);
+  }
+  assert.ok(table.values.some((h) => h < -1000), 'nothing lands on a cell that is not made yet');
+  let updates = 0;
+  while (table.more(TABLE.more)) updates++;
+  assert.deepEqual(table.values, whole);
+  assert.ok(updates <= 10, `${updates} updates`);
 });
 
 ok('the eruption\'s bilinear read of that table is within 0.05 of the terrain between cells', () => {
@@ -856,15 +853,19 @@ ok('a colour of the scene is 0 to the limit in each channel and 0 where it is no
   assert.ok(SCENE_MAX > 26 && SCENE_MAX < 1000, `the limit ${SCENE_MAX} is over the brightest look and far under a half float's`);
 });
 
-ok('nothing in the chain reads the scene past that: one sampler, no other read of its texture', () => {
+ok('nothing in the chain reads the scene past that: one sampler, no other read of its texture, and the shafts\' light goes through it too', () => {
   const dir = new URL('../../../bins/svolderd/web/themes/voidgarden/', import.meta.url);
   const code = (f) => readFileSync(new URL(f, dir), 'utf8').replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, '');
   const post = code('tsl/post.js');
   assert.match(post, /return tex === sceneTex \? vec4\(sound\(read\.rgb\), 1\) : read;/);
   assert.match(post, /const sound = S\.Fn\(\(\[c\]\) => soundColour\(S, c\)\)\.setLayout\(/, 'one function of the shader, not a copy at each read');
+  assert.match(post, /createAir\(\{[^}]*\bsound\b/);
+  assert.match(code('tsl/shafts.js'), /out\.addAssign\(sound\(read\(/);
   for (const f of readdirSync(new URL('tsl/', dir)).filter((x) => x.endsWith('.js'))) {
     const src = code(`tsl/${f}`);
     assert.ok(!/sceneTex\s*\.\s*(sample|level)|texture\(\s*sceneTex/.test(src), `${f} reads the scene's texture itself`);
+    // a pass of its own that is handed the scene's colour takes it through the same guard
+    if (/texture\(\s*scene\b/.test(src)) assert.ok(/soundColour\(S, /.test(src) && (src.match(/texture\(\s*scene\b/g).length === 1), `${f} reads the scene once, through the guard`);
     // a file that names the texture reads it with the sampler it was handed, not one of its own
     if (f !== 'post.js' && /\bsceneTex\b/.test(src)) assert.ok(!/const at = \(tex/.test(src), `${f} has a sampler of its own`);
   }

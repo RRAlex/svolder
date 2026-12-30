@@ -44,6 +44,8 @@
 // With a neutral `V` the strength is 0 and nothing is drawn; `color` does its work under an `If`
 // on a `toVar`, so a stage at rest costs what the base chain did.
 
+import { sst as smooth } from '../num.js';
+
 /** The block of the vector field, pixels of the held target. */
 export const BLOCK = 16;
 /** The depth at and over which a point is a direction (the far plane; the buffer's clear value). */
@@ -71,11 +73,6 @@ export function cameraJumped(metres, radians) {
 export function blockOf(px, block = BLOCK) {
   return Math.floor(px / block) * block + block / 2;
 }
-
-const smooth = (a, b, x) => {
-  const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
-  return t * t * (3 - 2 * t);
-};
 
 /**
  * The vector of the pixel `uv` ([0..1], y down) whose depth is `depth` (the buffer's, 0 to 1; with

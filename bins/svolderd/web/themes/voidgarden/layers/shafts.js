@@ -43,10 +43,12 @@
 // The layer carries `state` (`{ built, shafts, k, shaftK, warmed, made, ahead, kind, lightX, lightY, haze, phase }`; `atSun` whether
 // the light is the sun; `ahead` whether the visit made ahead wants the shafts: true, false, or null for none known).
 
-import { ASKED } from '../debug.js'; // 0.46.0 2.5 hook
+import { ASKED } from '../debug.js';
 import { hashStr, mulberry } from '../rng.js';
 import { AIR, DRIFT, OPEN, RAY, createShaftsMaterial } from '../tsl/shafts.js';
 import { frameLevel } from './marks.js';
+import { clamp as clamp01, ease } from '../num.js';
+import { luma } from '../palette.js';
 
 export const IN_S = 1.4;
 export const SHAFT_SHARE = 0.6;
@@ -70,8 +72,6 @@ export const KINDS = Object.freeze({
   tunnel: { density: 0.012, cap: 0.4, sky: 0.04, light: 'far' },
 });
 
-const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
-
 /** The air of the world `kind` of `seed`: pure. */
 export function pickAir(seed, kind) {
   const r = mulberry(hashStr(`air:${seed}\u0000${kind}`));
@@ -89,8 +89,6 @@ export function pickAir(seed, kind) {
   out.tint = TINT[0] + r() * (TINT[1] - TINT[0]);
   return out;
 }
-
-const luma = (c) => 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
 
 /** The palette's roles as linear colours: `out.haze` the dark base (`u.colBase`) with `tint` of the lit pair (grey 45 %, the
  * accent at most `ACCENT_TOUCH` of it), `out.shaft` the lit pair (the accent a touch, grey 30 %) lifted toward white, both at
@@ -124,7 +122,7 @@ export function roleColours(u, pick, out) {
   return out;
 }
 
-export const shaftsLayer = (ctx, { asked: askedWord = ASKED?.shafts ?? null, hazeAsked = ASKED?.haze ?? null } = {}) => { // 0.46.0 2.5 hook
+export const shaftsLayer = (ctx, { asked: askedWord = ASKED?.shafts ?? null, hazeAsked = ASKED?.haze ?? null } = {}) => {
   const { T, S, gpu } = ctx;
   let asked = askedWord;
   let hazeWord = hazeAsked;
@@ -163,7 +161,7 @@ export const shaftsLayer = (ctx, { asked: askedWord = ASKED?.shafts ?? null, haz
     if (a) {
       a.uniforms.shaftOn.value = 0;
       a.draw = null;
-      a.target.setSize(1, 1);
+      a.size(1, 1);
     }
   }
 
@@ -205,8 +203,8 @@ export const shaftsLayer = (ctx, { asked: askedWord = ASKED?.shafts ?? null, haz
     renderer.getDrawingBufferSize(size);
     const w = Math.max(2, Math.ceil(size.x / 2));
     const h = Math.max(2, Math.ceil(size.y / 2));
-    if (a.target.width !== w || a.target.height !== h) a.target.setSize(w, h);
-    a.uniforms.shaftPx.value.set(1 / w, 1 / h);
+    a.size(w, h);
+    a.uniforms.shaftPx.value.set(1 / a.target.width, 1 / a.target.height);
     renderer.setRenderTarget(a.target);
     rec.quad.render(renderer);
   }
@@ -237,12 +235,20 @@ export const shaftsLayer = (ctx, { asked: askedWord = ASKED?.shafts ?? null, haz
     let ly = -0.14;
     let atSun = false;
     const p = camera.position;
+    // (places in the level picture, y down: turned as the camera is at the end)
+    const turned = ctx.u?.turned?.value ?? null;
+    const c = turned === null ? 1 : turned.x;
+    const s = turned === null ? 0 : turned.y;
+    const a = camera.aspect;
     if (spec.light === 'sun' && ctx.env?.sunDir && (ctx.env.sunI?.value ?? 1) > 0.05) {
       sun.copy(ctx.env.sunDir.value).multiplyScalar(200).add(p);
       spot.copy(sun).project(camera);
-      if (spot.z < 1 && Math.abs(spot.x) < 1.6 && spot.y > -1.2) {
-        lx = spot.x * 0.5 + 0.5;
-        ly = 0.5 - spot.y * 0.5;
+      const px = spot.x * a;
+      const sx = (px * c - spot.y * s) / a;
+      const sy = spot.y * c + px * s;
+      if (spot.z < 1 && Math.abs(sx) < 1.6 && sy > -1.2) {
+        lx = sx * 0.5 + 0.5;
+        ly = 0.5 - sy * 0.5;
         atSun = true;
       }
     } else if (spec.light === 'far') {
@@ -250,6 +256,16 @@ export const shaftsLayer = (ctx, { asked: askedWord = ASKED?.shafts ?? null, haz
       spot.copy(fwd).multiplyScalar(300).add(p).project(camera);
       lx = spot.x * 0.5 + 0.5;
       ly = 0.5 - spot.y * 0.5;
+    }
+    if (s !== 0 || c !== 1) {
+      const px = (lx - 0.5) * a;
+      const py = ly - 0.5;
+      lx = (px * c - py * s) / a + 0.5;
+      ly = px * s + py * c + 0.5;
+    }
+    if (turned !== null) {
+      hazeU.turned.value.copy(turned);
+      if (un) un.turned.value.copy(turned);
     }
     if (un) {
       un.light.value.set(lx, ly);
@@ -260,17 +276,10 @@ export const shaftsLayer = (ctx, { asked: askedWord = ASKED?.shafts ?? null, haz
     state.atSun = atSun;
     state.lightX = lx;
     state.lightY = ly;
-    // the horizon: where the camera's level line crosses the screen
+    // the horizon: where the camera's level line crosses the level picture
     camera.getWorldDirection(fwd);
-    fwd.y = 0;
-    if (fwd.lengthSq() > 1e-4) {
-      fwd.normalize().multiplyScalar(1000).add(p);
-      fwd.y = p.y;
-      spot.copy(fwd).project(camera);
-      hazeU.horizon.value = 0.5 - spot.y * 0.5;
-    } else {
-      hazeU.horizon.value = camera.getWorldDirection(sun).y > 0 ? 1.5 : -0.5;
-    }
+    const flat = Math.sqrt(fwd.x * fwd.x + fwd.z * fwd.z);
+    hazeU.horizon.value = flat > 1e-2 ? 0.5 + (0.5 * camera.projectionMatrix.elements[5] * fwd.y) / flat : fwd.y > 0 ? 1.5 : -0.5;
   }
 
   /** The air off: the haze at nothing, the shafts' target not read. */
@@ -335,7 +344,7 @@ export const shaftsLayer = (ctx, { asked: askedWord = ASKED?.shafts ?? null, haz
       if (camera) aim(made?.pass.uniforms, un, camera, spec);
       // the haze: its rise (kept across a budget swap), its colour (per frame, from the palette's roles) and a land world's own fog
       if (k < 1) k = Math.min(1, k + (frame.dt ?? 0) / IN_S);
-      const face = k * k * (3 - 2 * k);
+      const face = ease(k);
       un.level.value = hazeWord === 'off' ? 0 : clamp01(face);
       un.ownFog.value = spec.fog ? (ctx.env?.fogD?.value ?? 0) : 0;
       roleColours(ctx.u, pick, colours);
@@ -363,8 +372,8 @@ export const shaftsLayer = (ctx, { asked: askedWord = ASKED?.shafts ?? null, haz
       state.phase = phase;
       const shown = showing && (made.warmed || still);
       if (shown && shaftK < 1) shaftK = Math.min(1, shaftK + (frame.dt ?? 0) / IN_S);
-      const sface = shaftK * shaftK * (3 - 2 * shaftK);
-      sp.level.value = shown ? clamp01(sface) : 0;
+      const sface = ease(shaftK);
+      sp.level.value = shown ? clamp01(sface) * (1 - (ctx.fold?.shade ?? 0)) : 0; // the land stands before the sun
       // the target is read only while the pass is on show; a pass made ahead is drawn at no strength only when it is
       un.shaftOn.value = shown ? 1 : 0;
       state.shaftK = shaftK;
@@ -380,9 +389,9 @@ export const shaftsLayer = (ctx, { asked: askedWord = ASKED?.shafts ?? null, haz
   const atmo = ctx.atmo;
   const prepareAtmo = atmo?.prepare;
   if (atmo && prepareAtmo) {
-    atmo.prepare = (nextKind, nextSeed, frame) => {
+    atmo.prepare = (nextKind, nextSeed, ...rest) => {
       layer.prepare(nextKind, nextSeed);
-      return prepareAtmo(nextKind, nextSeed, frame);
+      return prepareAtmo(nextKind, nextSeed, ...rest);
     };
   }
   return layer;

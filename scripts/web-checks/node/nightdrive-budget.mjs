@@ -5,7 +5,7 @@
 // slow draws, the 30 a second cap at the floor and the way back after 10 s under budget.
 // Run: node nightdrive-budget.mjs
 import assert from 'node:assert/strict';
-import { BUDGET, baseScale, createBudget, paceUnder } from '../../../bins/svolderd/web/themes/nightdrive/budget.js';
+import { BUDGET, baseScale, createBudget as freshBudget, paceUnder } from '../../../bins/svolderd/web/themes/nightdrive/budget.js';
 import { keepFrame } from '../../../bins/svolderd/web/themes/nightdrive/motion.js';
 
 let n = 0;
@@ -21,6 +21,13 @@ function feed(budget, count, ms, from, gap = 1 / 60, full = false) {
     if (budget.sample(ms, at, full)) changes++;
   }
   return { changes, at };
+}
+
+/** A budget whose visit began long before the case does, so every draw the case feeds counts. */
+function createBudget(options) {
+  const b = freshBudget(options);
+  b.sample(1, -5000);
+  return b;
 }
 
 /** A budget whose wet road has been dropped already (by 60 slow draws long before the case starts), so the
@@ -46,6 +53,34 @@ ok('the_budget_caps_the_density_at_2_and_the_canvas_at_2_5_megapixels', () => {
   b.size(390, 844, 3);
   near(b.scale, 2);
   assert.equal(b.capped, false);
+});
+
+// the first draws of a cold page on the graphics card under a 4x slower processor, as measured (ms); then what a draw costs there
+const COLD = [107.4, 54.8, 35.4, 22.3, 18.9, 30.9, 19.7, 24.1, 22.1, 12.4, 6, 6.2];
+
+ok('the_start_of_a_visit_does_not_count: a cold page whose draws are under budget once it runs keeps all it has', () => {
+  for (const [name, options] of [['a computer', {}], ['a phone', { coarse: true }], ['a kept tier', { start: { capped: false, step: 0 } }],
+    ['a phone with a kept tier', { coarse: true, start: { capped: false, step: 0 } }]]) {
+    const b = freshBudget(options);
+    b.size(390, 844, 3);
+    const had = [b.wet, b.step, b.capped];
+    let at = 50;
+    for (const ms of COLD) { at += Math.max(ms, 16) / 1000; b.sample(ms, at, true); }
+    at = feed(b, 60 * 8, 9, at, 1 / 60, true).at;
+    assert.deepEqual([b.wet, b.step, b.capped], had, name);
+    // the same page turned slow later steps down after one window
+    feed(b, 60, 30, at, 1 / 30, true);
+    assert.notDeepEqual([b.wet, b.step, b.capped], had, `${name}, slow later`);
+  }
+});
+
+ok('a_page_slow_from_its_first_draw_steps_down_one_window_after_the_start', () => {
+  const b = freshBudget();
+  b.size(390, 844, 3);
+  let at = 50;
+  for (let i = 0; i < 400 && b.wet; i++) { at += 1 / 30; b.sample(30, at, true); }
+  assert.equal(b.wet, false);
+  assert.ok(at - 50 > BUDGET.startS && at - 50 < BUDGET.startS + 2.2, `${(at - 50).toFixed(2)} s`);
 });
 
 ok('a_slow_mean_steps_the_scale_down_by_0_75_to_one_backing_px_and_then_caps_the_rate', () => {
@@ -432,7 +467,7 @@ ok('a_probe_steps_down_on_slow_draws_alone_and_on_few_draws_alone', () => {
 });
 
 ok('a_start_from_a_kept_tier_begins_there_and_is_corrected_by_the_measuring', () => {
-  const b = createBudget({ coarse: true, start: { capped: false, step: 1 } });
+  const b = freshBudget({ coarse: true, start: { capped: false, step: 1 } });
   b.size(390, 844, 3);
   assert.equal(b.capped, false);
   assert.equal(b.step, 1);

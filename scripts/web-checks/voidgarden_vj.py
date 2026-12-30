@@ -37,34 +37,28 @@ from voidgarden_base import DRIVER, check, load, longer, poll
 CELLS = ([a for a in sys.argv[2:] if not a.startswith('--')] or ['webgl2,webgpu'])[0].split(',')
 RECORD = '--record' in sys.argv
 
-# the mean colour (0-255 per channel) of the three stills of GRAB on the chain before the VJ's stages,
-# per engine and tier (recorded with `--record`: SwiftShader, 1280x800, the top step; seeds 7 and 3 show a centre kind
-# other than the sphere, seed 8 shows the section's pick; recorded on the palette engine's picks, with the depth
-# haze in the composite (a still draws it whole: seed 7's dark blue sky lifts by 2.8/255; `haze:off,shafts:off` gives the
-# earlier numbers back): a still's colour pair comes from the seed's title through the OKLab clusters)
-# the land objects (beacons, crystals, spires) are in the stills
-# recorded again with the shorter shots (motion.js SHOT_BARS): seeds 7 and 3 are in another shot by then, 8 (at 2 s) is exact
-# seed 8 looks at a sun behind a hill: its land no longer glows through the hill, so it is darker
+# the mean colour (0-255 per channel) of the three stills of GRAB, per engine and tier (recorded with `--record`: the software renderers, 1280x800, the
+# top step): the same three scenes as in voidgarden_worlds.py, with the depth haze in the composite (a still draws it whole)
 BASE = {
     ('chromium', 'webgl2'): [
-        [26.173, 23.398, 95.673],
-        [102.916, 47.226, 26.317],
-        [27.154, 120.180, 126.445],
+        [50.291, 46.676, 42.012],
+        [101.067, 44.971, 50.608],
+        [43.514, 28.393, 35.361],
     ],
     ('chromium', 'webgpu'): [
-        [26.565, 23.786, 96.038],
-        [103.270, 47.634, 26.607],
-        [27.558, 120.556, 126.820],
+        [50.697, 47.080, 42.384],
+        [101.422, 45.365, 50.925],
+        [43.878, 28.795, 35.736],
     ],
     ('firefox', 'webgl2'): [
-        [26.165, 23.393, 95.657],
-        [102.901, 47.206, 26.290],
-        [27.139, 120.160, 126.429],
+        [50.282, 46.663, 42.008],
+        [101.048, 44.946, 50.585],
+        [43.487, 28.378, 35.343],
     ],
     ('firefox', 'webgpu'): [
-        [26.169, 23.391, 95.611],
-        [102.849, 47.210, 26.180],
-        [27.138, 120.125, 126.390],
+        [50.281, 46.661, 41.968],
+        [100.997, 44.943, 50.493],
+        [43.460, 28.383, 35.324],
     ],
 }
 TOLERANCE = 0.5
@@ -116,10 +110,10 @@ def cell_of(cell):
 
 def stages_compile_and_neutral_equals_base(b, d, cell):
     load(b, d, VJ_OFF)
-    tier = poll(lambda: b.page(f'{DRIVER}.tier()'), 40.0, 0.3)
+    tier = poll(lambda: b.page(f'{DRIVER}.tier()'), vb.START_S, 0.3)
     check(f'[{cell}] the scene is on the {cell} tier', tier == cell, tier)
     check(f'[{cell}] the scene has drawn with the stages wired',
-          poll(lambda: b.page(f'{DRIVER}.perf().draws') > 2, 30.0), b.page(f'{DRIVER}.perf()'))
+          poll(lambda: b.page(f'{DRIVER}.perf().draws') > 2, vb.START_S), b.page(f'{DRIVER}.perf()'))
     state = b.page(VJ)
     check(f'[{cell}] and its VJ is off (`vj:off` leaves no state to read: nothing ran, so no drain)', state is None, state)
     got = longer(b, GRAB)
@@ -140,8 +134,8 @@ def stages_compile_and_neutral_equals_base(b, d, cell):
 def switch_theme_mid_drift_and_mid_hold(b, d, cell):
     for what, ready in (('drift', f'{VJ} && {VJ}.drift'), ('hold', f'{VJ} && {VJ}.hold')):
         load(b, d, WORDS)
-        poll(lambda: b.page(f'{DRIVER}.tier()'), 40.0, 0.3)
-        poll(lambda: b.page(f'{DRIVER}.perf().draws') > 2, 30.0)
+        poll(lambda: b.page(f'{DRIVER}.tier()'), vb.START_S, 0.3)
+        poll(lambda: b.page(f'{DRIVER}.perf().draws') > 2, vb.START_S)
         # in the middle of it when the VJ has one on within 8 s (the seam's stub has none)
         mid = bool(poll(lambda: b.page(ready), 8.0, 0.1))
         held = b.page(HELD)
@@ -172,8 +166,8 @@ def remount_is_neutral(b, d, cell):
     # a URL without the forced words: the VJ's words fire on the next downbeat, so with them a
     # remount could already have a drift on when its state is first read
     load(b, d)
-    poll(lambda: b.page(f'{DRIVER}.tier()'), 40.0, 0.3)
-    poll(lambda: b.page(f'{DRIVER}.perf().draws') > 2, 30.0)
+    poll(lambda: b.page(f'{DRIVER}.tier()'), vb.START_S, 0.3)
+    poll(lambda: b.page(f'{DRIVER}.perf().draws') > 2, vb.START_S)
     b.page(PICK.replace('THEME', 'nightdrive'))
     poll(lambda: b.page('__core.theme.id') == 'nightdrive', 20.0, 0.1)
     b.page(WATCH_FIRST)
@@ -201,8 +195,8 @@ HELD_SIZE = """(async () => { const d = __core.theme.driver; d.freeze(); const o
 
 def held_targets_never_grow_when_the_drift_is_shed(b, d, cell):
     load(b, d)
-    poll(lambda: b.page(f'{DRIVER}.tier()'), 40.0, 0.3)
-    poll(lambda: b.page(f'{DRIVER}.perf().draws') > 2, 30.0)
+    poll(lambda: b.page(f'{DRIVER}.tier()'), vb.START_S, 0.3)
+    poll(lambda: b.page(f'{DRIVER}.perf().draws') > 2, vb.START_S)
     full, half, shed = b.page(HELD_SIZE)
     check(f'[{cell}] the held targets are half the size at the drift\'s half rung', half[0] <= full[0] * 0.55 + 1, [full, half])
     check(f'[{cell}] and a shed drift keeps that size, never the full one', shed == half, [full, half, shed])

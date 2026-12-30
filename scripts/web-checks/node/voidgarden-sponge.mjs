@@ -20,12 +20,14 @@ import {
 } from '../../../bins/svolderd/web/themes/voidgarden/worlds/tunnel-sponge.js';
 import { BUDGET, createBudget } from '../../../bins/svolderd/web/themes/voidgarden/budget.js';
 import { budgetView } from '../../../bins/svolderd/web/themes/voidgarden/scene-wire.js';
-import { latticeZ } from '../../../bins/svolderd/web/themes/voidgarden/tsl/sponge.js';
+import * as SPONGE from '../../../bins/svolderd/web/themes/voidgarden/tsl/sponge.js';
 import { TUBE, createTunnel, tubePath, tubePhases } from '../../../bins/svolderd/web/themes/voidgarden/worlds/tunnel.js';
 import { GRID_BARS } from '../../../bins/svolderd/web/themes/voidgarden/layers/lens.js';
 import { rimAt, shapeOf } from '../../../bins/svolderd/web/themes/voidgarden/worlds/cave-mouth.js';
+import { read, words } from './fixtures/tsl-numbers.mjs';
 import { cases, n } from './tally.mjs';
 
+const { latticeZ } = SPONGE;
 const { ok } = cases(process.argv[2]);
 const asked = (words) => { globalThis.location = { search: words ? `?vg-debug=${words}` : '' }; };
 const reset = () => {
@@ -47,7 +49,7 @@ const live = (words = 'world:tunnel,tube:sponge', seed = 7) => {
   const freed = { n: 0 };
   const seam = seamOf();
   const ctx = { S: {}, gpu: { renderer: {} }, terrain: seam, scene: { add() {}, remove() {} }, fill: { free: () => { freed.n++; } } };
-  const s = createSponge({ TUBE, tubePath, tubePhases, MOUTH: { planted: false, entered: false }, BACK_LAYER: 1 });
+  const s = createSponge({ TUBE, tubePath, tubePhases, MOUTH: { planted: false, entered: false } });
   assert.equal(s.build(ctx, seed), true);
   return { s, ctx, seam, freed };
 };
@@ -801,6 +803,42 @@ ok('step: an update allocates nothing', () => {
     grown = Math.min(grown, process.memoryUsage().heapUsed - before);
   }
   assert.ok(grown < 1.5e6, `heap grew ${grown}`);
+});
+
+ok('lamps_in_the_scenes_three_colours_light_the_corridor_each_played_by_a_band_and_struck_by_the_kick_rings', () => {
+  const S = words;
+  const { LAMP, createLamps } = SPONGE;
+  const colours = { colA: S.vec3(0.4, 0.1, 0.1), colAccent: S.vec3(0.1, 0.3, 0.1), colB: S.vec3(0.05, 0.1, 0.5) };
+  const lampsOf = (bands, rings = [0, 0, 0], flow = 0) => createLamps({
+    S, lineX: () => S.float(0),
+    u: { ...colours, bass: S.float(bands[0]), mid: S.float(bands[1]), high: S.float(bands[2]) },
+    U: { shape: S.vec4(0, 0, 0, flow), centre: S.vec3(0, 2, 0), ringZ: S.vec3(-48, 900, 900), ringK: S.vec3(...rings) },
+  });
+  const light = (at, id) => read(at(S.float(id)).light);
+  const quiet = lampsOf([0, 0, 0]);
+  // in turn the three colours, each full in its own, and none out in silence
+  for (const [id, channel] of [[0, 0], [1, 1], [2, 2], [-1, 2], [-3, 0]]) {
+    const c = light(quiet, id);
+    assert.equal(c.indexOf(Math.max(...c)), channel, `lamp ${id}: ${c}`);
+    assert.ok(Math.abs(c[channel] - LAMP.rest) < 1e-6 && LAMP.rest >= 0.3);
+  }
+  // each band plays its own lamp and no other
+  for (let band = 0; band < 3; band++) {
+    const played = lampsOf([0, 1, 2].map((i) => +(i === band)));
+    for (let id = 0; id < 3; id++) {
+      const gain = Math.max(...light(played, id)) / Math.max(...light(quiet, id));
+      assert.ok(id === band ? gain > 2 : Math.abs(gain - 1) < 1e-6, `band ${band}, lamp ${id}: ${gain}`);
+    }
+  }
+  // a ring lights the lamp it passes (the one at -48) more than its neighbours
+  const struck = lampsOf([0, 0, 0], [1, 0, 0]);
+  assert.ok(Math.max(...light(struck, -2)) > LAMP.rest * 2 && Math.max(...light(struck, -1)) < LAMP.rest * 1.05);
+  // they hang in the corridor, clear of its wall, and come toward the camera with the lattice
+  for (let id = -6; id < 6; id++) {
+    const [x, y, z] = read(quiet(S.float(id)).at);
+    assert.ok(Math.hypot(x, y - 2) < RADIUS * 0.6, `lamp ${id} is ${Math.hypot(x, y - 2)} off the axis`);
+    assert.equal(read(lampsOf([0, 0, 0], undefined, 5)(S.float(id)).at)[2], z + 5);
+  }
 });
 
 console.log(`${n} cases`);

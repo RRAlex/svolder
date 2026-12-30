@@ -13,13 +13,13 @@ import {
 import { createTerrain, noise2, terrainNodes } from '../../../bins/svolderd/web/themes/voidgarden/layers/land.js';
 import { gridOf } from '../../../bins/svolderd/web/themes/voidgarden/worlds/grid.js';
 import { hashStr, mulberry } from '../../../bins/svolderd/web/themes/voidgarden/rng.js';
+import { cases, n } from './tally.mjs';
 
 const WEB = '../../../bins/svolderd/web/themes/voidgarden/';
 const T0 = await import(`${WEB}vendor/three.webgpu.js`);
 const S = await import(`${WEB}vendor/three.tsl.js`);
 
-let n = 0;
-const ok = (name, fn) => { fn(); n++; console.log('ok', name); };
+const { ok } = cases(process.argv[2]);
 const out = [0, 0, 0];
 const noise = (x, y) => noise2(x, y, out);
 const SEEDS = 200;

@@ -3,13 +3,13 @@
 // Node harness for Void Garden's flash patterns (themes/voidgarden/tsl/flash.js LEVELS and BODIES, layers/flash.js,
 // tsl/hits.js holdOf and the camera flash's held frame, vj/conductor.js startHit): each pattern's strength over its length is
 // pure and has its own shape (blinders: a pulse a beat; strobe run: 4, then 8, then 16 flashes; ring burst: one lit ring;
-// camera flash: white, then a slow fade; sweep), every body builds its nodes, the pass is made on the first flash hit and warmed
+// camera flash: white, then a slow fade; sweep, whose seam is voidgarden-seam.mjs's), every body builds its nodes, the pass is made on the first flash hit and warmed
 // before it shows, the camera flash holds its frame only at Full where the budget affords the heavy VJ items, every forced word
 // fires and Still fires none, and nothing in a step allocates. Run: node voidgarden-flash.mjs [part of a case's name].
 // `VG_THEME` points the harness at another copy of the theme (the base, to see a case red).
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { songOf } from './fixtures/vj-songs.mjs';
+import { createEvening, songOf } from './fixtures/vj-songs.mjs';
 import { helperBody, allocations, scanModule } from './fixtures/alloc-scan.mjs';
 import { cases, n } from './tally.mjs';
 
@@ -104,8 +104,10 @@ await ok('every_body_builds_its_nodes_with_the_real_tsl_and_the_material_holds_t
   const u = { time: S.uniform(0), colA: S.uniform(new T.Vector3(1, 0.4, 0.2)), colB: S.uniform(new T.Vector3(0.2, 0.4, 1)) };
   const { material, uniforms } = flashTsl.createFlashMaterial({ T, S, u });
   assert.ok(material.fragmentNode, 'a fragment node');
-  assert.deepEqual(Object.keys(flashTsl.BODIES).sort(), [...NAMES].sort());
-  for (const name of NAMES) {
+  // (the sweep is a seam, drawn from a copy of the picture: voidgarden-seam.mjs)
+  const bodies = NAMES.filter((name) => name !== 'sweep');
+  assert.deepEqual(Object.keys(flashTsl.BODIES).sort(), [...bodies].sort());
+  for (const name of bodies) {
     const body = flashTsl.BODIES[name]({ T, S, u, uniforms });
     assert.ok(body.rgb && body.alpha, `${name}: colour and cover`);
   }
@@ -131,7 +133,7 @@ await ok('the_strobe_run_dims_the_picture_between_its_flashes_and_no_other_patte
   assert.ok(material.blending === T.CustomBlending && material.blendSrc === T.OneFactor && material.blendDst === T.OneMinusSrcAlphaFactor && !material.premultipliedAlpha);
   assert.equal(uniforms.dark.value, 0);
   let got = null;
-  flashTsl.createFlashMaterial({ T, S, u, bodies: { sweep: (parts) => { got = parts; return { rgb: S.vec3(1), alpha: S.float(1) }; } } });
+  flashTsl.createFlashMaterial({ T, S, u, bodies: { blinders: (parts) => { got = parts; return { rgb: S.vec3(1), alpha: S.float(1) }; } } });
   assert.ok(got.uniforms.dark && !('held' in got), 'a body gets the pass\'s uniforms and no held pair');
 });
 
@@ -309,22 +311,9 @@ await ok('a_strobe_run_stops_when_motion_drops_to_calm_in_its_length_and_the_oth
 
 /** One session with a forced hit word through the real conductor: the hits that started and whether each held. */
 function session(motionName, force, afford, seconds = 400) {
-  const store = new Map();
-  const memory = createMemory({ store: { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v) } });
-  const feed = createFeed({ memory, force });
-  const level = motionLevel(motionName);
-  feed.director.state.seed = 12.34;
+  const { feed, steps } = createEvening({ seed: 0, force, songs: [songOf('edm', { seed: 3, bars: null })], from: { createFeed, createMemory } });
   const out = [];
-  const song = songOf('edm', { seed: 3, bars: null });
-  for (const step of song.steps(20)) {
-    if (step.t > seconds) break;
-    const events = feed.director.step(step.dt, {
-      frame: step.frame, raw: step.raw, values: step.values, now: step.t * 1000, offsetMs: 0, mute: false, pause: false,
-    });
-    feed.vj.step(step.dt, {
-      director: feed.director.state, values: step.values, events, level, afford, wallMs: step.t * 1000,
-      jump: (i, c, k) => feed.director.jump(i, c, events, k),
-    });
+  for (const { events } of steps(seconds, { level: motionLevel(motionName), afford })) {
     for (const e of events) if (e.type === 'vj-hit') out.push({ kind: e.kind, hold: feed.vj.V.hit.hold });
   }
   return out;

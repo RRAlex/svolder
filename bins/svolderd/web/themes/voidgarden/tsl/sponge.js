@@ -30,7 +30,10 @@
 // y convention: the ray is built from the quad's own clip position (the vertex stage's xy, y up on both backends), so no
 // screen-space y is read; the world's y is up.
 
-import { reflectRgb } from './cover-blend.js'; // 0.46.0 5.1 hook
+import { reflectRgb } from './cover-blend.js';
+import { wholeMod } from './lib.js';
+import { placeRings, plays } from './pattern.js';
+import { wallTint } from './tunnel.js';
 
 export const SPONGE_STEPS = 64;
 export const LEVELS = 4;
@@ -38,14 +41,39 @@ export const FAR = 140;
 /** A miss's depth: nearer than the sky dome's far plane (0.9999999), so the dome never draws over the fog. */
 export const MISS_DEPTH = 0.999999;
 
+/** Lamps hang in the corridor, one every `step` units of the lattice, `side` units off its axis, each in another of the scene's three lights: they
+ * light the carved faces round them (`wall`, within `reach` units of the eye) and the air before them (`air`; `seen` lamps ahead). `rest` is what each
+ * keeps when nothing is played; the bass, the mids and the highs each play every third one, and a kick's ring lights them one after another as it runs in. */
+export const LAMP = Object.freeze({ step: 24, seen: 3, side: 3.6, wall: 1.5, air: 0.05, rest: 0.6, reach: 62 });
+
+/** `(id) => { at, light }`: the lamp `id`, its place and its light now; `lineX(z)` the corridor's axis at `z`, `U` the corridor's uniforms. */
+export function createLamps({ S, u, U, lineX }) {
+  const { vec3, abs, cos, exp, max, select, sin } = S;
+  const vivid = (c) => c.div(max(max(c.x, max(c.y, c.z)), 0.1));
+  return (id) => {
+    const z = id.mul(LAMP.step).add(U.shape.w).toVar();
+    const turn = id.mul(2.399);
+    const kind = wholeMod(S, id, S.float(3)).toVar();
+    const pick = (a, b, c) => select(kind.lessThan(0.5), a, select(kind.lessThan(1.5), b, c));
+    const met = (zc, k) => exp(abs(z.sub(zc)).mul(-0.22)).mul(k);
+    const struck = met(U.ringZ.x, U.ringK.x).add(met(U.ringZ.y, U.ringK.y)).add(met(U.ringZ.z, U.ringK.z));
+    return {
+      at: vec3(lineX(z).add(cos(turn).mul(LAMP.side)), U.centre.y.add(sin(turn).mul(LAMP.side * 0.8)), z).toVar(),
+      light: pick(vivid(u.colA), vivid(u.colAccent), vivid(u.colB))
+        .mul(pick(u.bass, u.mid, u.high).mul(0.9).add(LAMP.rest).add(struck.mul(1.3))).toVar(),
+    };
+  };
+}
+
 const TAU = Math.PI * 2;
 
 export const latticeZ = (z, flow) => (typeof z === 'number' ? z - flow : z.sub(flow));
 
 export function createSpongeMaterial(ctx, path) {
-  const { T, S, u } = ctx;
+  const { T, S } = ctx;
+  const u = ctx.u.to?.world ?? ctx.u; // its cable's levels (layers.js)
   const {
-    float, vec2, vec3, vec4, mix, sin, cos, abs, max, min, length, normalize, dot, exp, pow, mod, clamp, smoothstep, select,
+    float, vec2, vec3, vec4, mix, sin, cos, abs, max, min, length, normalize, dot, exp, pow, inverseSqrt, mod, clamp, smoothstep, select,
     Fn, If, Loop, Break, uniform, varying, positionGeometry, cameraPosition, cameraProjectionMatrixInverse, cameraWorldMatrix,
     cameraViewMatrix, cameraNear, cameraFar, viewZToPerspectiveDepth,
   } = S;
@@ -102,6 +130,16 @@ export function createSpongeMaterial(ctx, path) {
     return vec2(max(d.mul(tile), hole), lvl);
   });
 
+  const lampAt = createLamps({ S, u, U, lineX });
+  // the lamps ahead of the eye, the same for the whole picture: worked out at its corners. A lamp comes up out of the dark and is gone from the
+  // air before the eye passes it
+  const ahead = Array.from({ length: LAMP.seen }, (_, i) => {
+    const lamp = lampAt(latticeZ(cameraPosition.z, U.shape.w).div(LAMP.step).floor().sub(i));
+    const near = cameraPosition.z.sub(lamp.at.z).div(LAMP.step);
+    const shown = smoothstep(0.15, 0.75, near).mul(smoothstep(LAMP.seen, LAMP.seen - 1.2, near));
+    return { at: varying(lamp.at, `spLampAt${i}`), light: varying(lamp.light.mul(shown), `spLampLight${i}`) };
+  });
+
   const vNdc = varying(positionGeometry.xy, 'spNdc');
   const march = Fn(() => {
     const vp = cameraProjectionMatrixInverse.mul(vec4(vNdc, 1, 1));
@@ -136,20 +174,53 @@ export function createSpongeMaterial(ctx, path) {
     const hemi = n.y.mul(0.5).add(0.5);
     const rim = pow(clamp(float(1).add(dot(rd, n)), 0, 1), 3);
     const depthTint = clamp(lvl.div(LEVELS), 0, 1);
-    const base = mix(u.colA, u.colB, smoothstep(0.1, 0.9, depthTint)).mul(0.5);
-    const lit = base.mul(hemi.mul(0.16).add(dif)).add(u.colAccent.mul(rim).mul(0.3)).mul(ao);
+    const wall = wallTint(ctx, depthTint, p.z, true);
+    const base = wall.mul(0.8);
+    const light = ctx.lib.own('wall').accent;
+    // the rims brighten each face's own colour; the accent stays in the cuts, for on a face across the wheel it is brown
+    const lit = base.mul(hemi.mul(0.16).add(dif)).add(mix(wall.mul(1.5), light, 0.2).mul(rim).mul(0.34)).mul(ao);
     const accentCuts = pow(float(1).sub(depthTint), 6).mul(0.4).mul(u.high.mul(0.6).add(0.4));
-    const surf = lit.add(u.colAccent.mul(accentCuts).mul(ao));
+    const surf = lit.add(light.mul(accentCuts).mul(ao)).toVar();
+    // the lamps on both sides of the point; each one's light has ended where the next but one hangs, and far off the mist has it
+    If(hit.greaterThan(0.5).and(t.lessThan(LAMP.reach)), () => {
+      const lamps = vec3(0).toVar();
+      const slot = latticeZ(p.z, U.shape.w).div(LAMP.step).floor().toVar();
+      const stuff = mix(wall, vec3(max(wall.x, max(wall.y, wall.z))), 0.25).mul(0.85).add(0.07);
+      for (let i = 0; i < 2; i++) {
+        const lamp = lampAt(slot.add(i));
+        const to = lamp.at.sub(p).toVar();
+        const far = dot(to, to).toVar();
+        const ends = max(float(1).sub(to.z.mul(to.z).div(LAMP.step * LAMP.step)), 0).toVar();
+        lamps.addAssign(lamp.light.mul(max(dot(n, to).mul(inverseSqrt(far)), 0).mul(0.85).add(0.15)).mul(ends).mul(ends).div(far.mul(0.12).add(1)));
+      }
+      // (a strong light is held back, and the wall right before the eye stays in the half-light: lit, it would be one flat face across the picture)
+      lamps.divAssign(max(lamps.x, max(lamps.y, lamps.z)).mul(0.7).add(1));
+      surf.addAssign(stuff.mul(lamps).mul(ao).mul(smoothstep(1, 18, t).mul(0.75).add(0.25)).mul(smoothstep(LAMP.reach, LAMP.reach * 0.7, t)).mul(LAMP.wall));
+    });
     // the kick rings: a bright band along the corridor at each ring's depth
     const ringAt = (zc, kk) => exp(abs(p.z.sub(zc)).mul(-9).div(U.dyn.z)).mul(kk);
     const rings = ringAt(U.ringZ.x, U.ringK.x).add(ringAt(U.ringZ.y, U.ringK.y)).add(ringAt(U.ringZ.z, U.ringK.z));
     const withRings = surf.add(u.colAccent.mul(rings).mul(float(0.4).add(ao).mul(2.2)));
-    const fogC = mix(u.colBase.mul(0.9), u.colA.mul(0.05), 0.5);
+    const fogC = mix(u.colBase.mul(0.9), ctx.lib.own('wall').second.mul(0.06), 0.5);
     const mist = float(1).sub(exp(t.mul(-0.045)));
-    const mirrored = reflectRgb(ctx, withRings, p, n, rd); // 0.46.0 5.1 hook (the cover's reflection in the walls)
-    const body = mix(mirrored, fogC, mist); // 0.46.0 5.1 hook
-    const hazeGlow = mix(u.colB, u.colA, 0.35).mul(glow).mul(float(0.3).add(u.bass.mul(0.5)));
-    const colour = select(hit.greaterThan(0.5), body, fogC).add(hazeGlow);
+    const played = plays('rows') ? placeRings(ctx)(withRings, p, 2) : withRings; // (the song's own loop, in rings and sectors on the carved faces)
+    const mirrored = reflectRgb(ctx, played, p, n, rd); // the cover's reflection in the walls
+    const body = mix(mirrored, fogC, mist);
+    const hazeGlow = wall.mul(0.75).mul(glow).mul(float(0.3).add(u.bass.mul(0.5)));
+    // what the air before the wall holds of the lamps ahead: along the ray, from the eye to where it ends (the two turns
+    // `x / sqrt(x * x + 2.47 h * h)` from the lamp's nearest point, over its distance `h`)
+    const haze = vec3(0).toVar();
+    for (const lamp of ahead) {
+      const q = lamp.at.sub(ro).toVar();
+      const b = dot(rd, q).toVar();
+      const h2 = max(dot(q, q).add(0.6).sub(b.mul(b)), 0.05).toVar();
+      const wide = h2.mul(2.47).toVar();
+      const on = t.sub(b).toVar();
+      haze.addAssign(lamp.light.mul(on.mul(inverseSqrt(on.mul(on).add(wide))).add(b.mul(inverseSqrt(b.mul(b).add(wide)))).mul(inverseSqrt(h2))));
+    }
+    // (on a hard beat it is held back: a glow round the lamp, not a fog before the walls)
+    haze.mulAssign(LAMP.air * 1.5708);
+    const colour = select(hit.greaterThan(0.5), body, fogC).add(hazeGlow).add(haze.div(max(haze.x, max(haze.y, haze.z)).mul(2.2).add(1)));
     const view = cameraViewMatrix.mul(vec4(p, 1));
     const depth = select(hit.greaterThan(0.5), viewZToPerspectiveDepth(view.z, cameraNear, cameraFar), float(MISS_DEPTH));
     return vec4(colour, depth);

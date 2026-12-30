@@ -20,8 +20,9 @@ engine's WebGPU switches); every cell is the software renderer.
                                a still of a sponge seed is the same picture whatever step the live budget is held at before it
   a_visit_leaves_no_render_objects
                                seven sponge visits (the world made ahead and taken, then left) never leave the renderer more render objects than the first left
+                               (without the VJ's effects: the melting ground's materials are made ahead once, after 90 draws, and stay)
                                (the hero's LineSegments, shown with its forms, are one object that rightly comes and goes: the webgpu count dips by one on a visit)
-Stills for looking: $WEB_CHECK_SHOTS or /tmp/svolder/w460-4.1/stills (sponge-<engine>-<cell>-<name>.png).
+Stills for looking: $WEB_CHECK_SHOTS or target/web-checks/stills/sponge (sponge-<engine>-<cell>-<name>.png).
 Usage: python3 voidgarden_sponge.py chromium|firefox [webgl2,webgpu] [--only=<check function>]"""
 import io
 import os
@@ -36,7 +37,7 @@ from voidgarden_base import DRIVER, check, load, poll
 
 CELLS = ([a for a in sys.argv[2:] if not a.startswith('--')] or ['webgl2,webgpu'])[0].split(',')
 ONLY = next((a.split('=', 1)[1] for a in sys.argv if a.startswith('--only=')), None)
-OUT = os.environ.get('WEB_CHECK_SHOTS', '/tmp/svolder/w460-4.1/stills')
+OUT = common.stills('sponge')
 
 ONE_FRAME = f"""(async () => {{ const d = {DRIVER}; d.freeze(); d.hold(0, 60); const f = await d.frame(7, 20);
   return {{ mean: f.mean, luma: f.luma, lit: f.lit, places: f.places }}; }})()"""
@@ -80,8 +81,8 @@ SHOT = f"""(async () => {{ const d = {DRIVER}; d.freeze(); d.hold(0, 60); await 
 def start(b, d, words, cell):
     # no mood over the walls: the seed's own changes how bright they are
     load(b, d, f'?theme=voidgarden&vg-debug={words},atmo:none')
-    tier = poll(lambda: b.page(f'{DRIVER}.tier()'), 40.0, 0.3)
-    return tier == cell and poll(lambda: b.page(f'{DRIVER}.perf().draws') > 2, 30.0)
+    tier = poll(lambda: b.page(f'{DRIVER}.tier()'), vb.START_S, 0.3)
+    return tier == cell and poll(lambda: b.page(f'{DRIVER}.perf().draws') > 2, vb.START_S)
 
 
 def red_share(png):
@@ -97,9 +98,15 @@ def red_share(png):
     return n / ((w // 4) * (h // 4))
 
 
+def bare_shot(b):
+    """The picture without the debug panel, which lies over a third of it."""
+    b.page("document.getElementById('vg-debug')?.style.setProperty('display', 'none')")
+    return b.shot()
+
+
 def settle_shot(b):
     b.page(SHOT)
-    return b.shot()
+    return bare_shot(b)
 
 
 def the_sponge_draws_and_differs_from_the_land_tube(b, d, cell):
@@ -210,7 +217,7 @@ def the_steps_follow_the_ladders_backdrop_share(b, d, cell):
         png = None
         b.page(STEP_SHOT + f'({step})')
         info = b.page(INFO)
-        png = b.shot()
+        png = bare_shot(b)
         with open(f'{OUT}/sponge-{vb.engine}-{cell}-share{int(back * 100)}.png', 'wb') as f:
             f.write(png)
         shares[back] = lit_share(png)
@@ -269,7 +276,7 @@ VISITS = f"""(async (rounds) => {{
   const cam = {{ x: 0, y: 7, z: -20, lookX: 14, lookY: 4, lookZ: -54, fov: 55, roll: 0, aspect: W / H, dist: 1 }};
   const director = {{ groove: {{ kick: 0.5, snare: 0.2, hat: 0.1, energy: 0.7, bar: 0.2, down: 0.1 }}, beat: 9, bpm: 120, hits: [3, 1, 0], section: 'build', sections: 1 }};
   const VJ = createV(); VJ.level = 1;
-  const frame = (o = {{}}) => ({{ t: 3, dt: 0.1, cam, budget: {{ grit: true, bloom2: true, q: 1, wfx: true, back: 1, rings: 1 }}, palette: ['#7fe0ff', '#ff7a4d'], seed: 7, director, section: 'build', events: [], vj: VJ, looping: true, ...o, u: {{ ...baseU, ...(o.u || {{}}) }} }});
+  const frame = (o = {{}}) => ({{ t: 3, dt: 0.1, cam, budget: {{ grit: true, bloom2: true, q: 1, wfx: true, vjfx: false, back: 1, rings: 1 }}, palette: ['#7fe0ff', '#ff7a4d'], seed: 7, director, section: 'build', events: [], vj: VJ, looping: true, ...o, u: {{ ...baseU, ...(o.u || {{}}) }} }});
   const tick = () => new Promise((r) => setTimeout(r, 0));
   const count = () => gpu.renderer._objects._renderObjects.size;
   layers.update(frame({{ dt: 0.05 }}));

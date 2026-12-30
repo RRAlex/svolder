@@ -41,13 +41,24 @@
 //   heroScreen(d, view)           the hero's place on screen, as the scope reads it
 //   heroInstrument(env)           the spectrum ring and the scope: `{ ring, scope }`
 
-import { hashStr, mulberry } from '../rng.js';
+import { hashStr, mulberry, shuffle } from '../rng.js';
 import {
   Scope, createRibbon, fadePlacement, layout,
 } from '../scope.js';
 import { particleCounts } from './particles.js';
 import { KID_MAX, createLife } from './hero-life.js';
 import { computeAhead } from './ahead.js';
+import { turnedOf } from '../tsl/upright.js';
+import { ASKED } from '../debug.js';
+import { shading } from './sky.js';
+import {
+  createShellDance, reachOf, shellBar, shellDrop, shellRest, shellStep,
+} from './centre/shell-dance.js';
+import {
+  POLES, coreMaterial, shellData, shellMaterial, shellUniforms, wearShell,
+} from './centre/shell.js';
+import { clamp, frac as fr, near as ease, sst as smooth } from '../num.js';
+import { geometryOf } from '../shapes.js';
 
 export const FORMS = Object.freeze([
   'lattice planet', 'noise icosphere', 'EQ sphere', 'EQ torus', 'EQ cube', 'EQ helix',
@@ -89,16 +100,35 @@ export const HERO = Object.freeze({
   absent: 0.5,
   fadeRate: 0.5,
   discK: 1.5,
+  // a wide lens makes what is ahead small: wider than the flight's own (degrees) the sphere grows
+  // against it, this much at most and this fast (per second: slower than a zoom, which stays one)
+  lensFrom: 68,
+  lensMost: 1.7,
+  lensRate: 1.5,
+  // a drop brings the sphere near and to its size of a drop at once: how fast (per second) and the
+  // time constant (s) after which it goes back to the section's own, slowly
+  rushRate: 5,
+  rushS: 2.4,
+  // between drops too it is the centre piece, seen at arm's length: how much of the picture's
+  // height the shut globe fills at the least, by the part of the song, at a middling loudness
+  // (`seenLoud`: how much of it follows the loudness; `beside`: the share of it in a scene
+  // with the liquid's risings, which find their room beside it). It comes nearer for that,
+  // down to `near` units, and grows for the rest, `grow` times at most; `seenRate` and
+  // `goneRate` how fast it comes and goes back (per second). An open shell is measured with
+  // all its plates: it fills `open` of the height at the most
+  seen: Object.freeze({ intro: 0.3, break: 0.33, build: 0.42, drop: 0.62 }),
+  seenLoud: 0.5,
+  open: 0.86,
+  beside: 0.6,
+  near: 14,
+  grow: 1.7,
+  seenRate: 1.1,
+  goneRate: 0.4,
 });
 
 const TAU = Math.PI * 2;
-const clamp = (v, a = 0, b = 1) => (v < a ? a : v > b ? b : v);
-const ease = (dt, rate) => 1 - Math.exp(-dt * rate);
-const smooth = (a, b, x) => {
-  const t = clamp((x - a) / (b - a));
-  return t * t * (3 - 2 * t);
-};
-const fr = (x) => x - Math.floor(x);
+/** The share of the shell's dance that Calm keeps. */
+const CALM = 0.33;
 
 /** The draws of a section's presence and composition, once when `own.sec` or `own.cnt` changes. */
 function drawComposition(own, seed, section, sections) {
@@ -108,7 +138,7 @@ function drawComposition(own, seed, section, sections) {
   own.pu = sections > 1 ? q() : 1;
   own.tx = q() < 0.45 ? 0 : (0.12 + 0.18 * q()) * (q() < 0.5 ? -1 : 1);
   own.ty = q() < 0.55 ? 0 : (q() - 0.45) * 0.4;
-  own.tf = q() < 0.3 ? 1.45 + 0.6 * q() : 1;
+  own.tf = q() < 0.3 && section !== 'drop' ? 1.45 + 0.6 * q() : 1; // (a drop is never far off)
 }
 
 /** The particle counts under the budget's factor `q` and the cap: the EQ forms and the sculpture
@@ -172,12 +202,7 @@ const isEqForm = (f) => (f >= 2 && f <= 6) || f >= 9;
  * entry that `list` repeats is never picked twice in a row. */
 export function bagNext(bag, list, rng, avoid) {
   if (!bag.some((v) => v !== avoid)) {
-    const a = list.slice();
-    for (let i = a.length - 1; i > 0; i--) {
-      const j = Math.floor(rng() * (i + 1));
-      [a[i], a[j]] = [a[j], a[i]];
-    }
-    bag.push(...a);
+    bag.push(...shuffle(list.slice(), rng));
   }
   return bag.splice(bag.findIndex((v) => v !== avoid), 1)[0];
 }
@@ -405,6 +430,7 @@ export function createHeroState(seed) {
     // the section's presence and composition: its name and count, the draws (a share for
     // the presence, an offset across and up in half frames, the distance factor), eased
     sec: '', cnt: -1, pu: 0, tx: 0, ty: 0, tf: 1, pres: 1, ox: 0, oy: 0, of: 1,
+    lens: 1, rush: 0, reach: 0, lift: 0, near: 1, grown: 1,
   };
   const dv = [0, 0, 0];
   const basis = { right: null, up: null, forward: null, fov: 55, aspect: 1.6, size: 0 };
@@ -440,9 +466,10 @@ export function createHeroState(seed) {
       let beat;
       let section;
       if (director) {
-        g = { ...director.groove };
+        // (a part the caller left out is still, never nothing)
+        g = { kick: 0, snare: 0, hat: 0, energy: 0.3, bar: 0, down: 0, ...director.groove };
         g.hits = director.hits ?? [0, 0, 0];
-        beat = director.beat;
+        beat = director.beat ?? 0;
         section = director.section;
       } else {
         const w = groove.step(dt, u);
@@ -549,14 +576,20 @@ export function createHeroState(seed) {
       }
       const away = live && own.pu < HERO.absent * (calm ? 0.5 : 1);
       const cmp = live ? (calm ? 0.5 : 1) : 0;
+      if (input.drop && live && !calm) {
+        own.rush = 1;
+        own.tf = 1;
+      }
+      const haste = HERO.rushRate * own.rush;
       const fadeK = live ? ease(dt, HERO.fadeRate) : 1;
       own.pres += ((away ? 0 : 1) - own.pres) * fadeK;
       own.ox += (own.tx * cmp - own.ox) * fadeK;
       own.oy += (own.ty * cmp - own.oy) * fadeK;
-      own.of += (1 + (own.tf - 1) * cmp - own.of) * fadeK;
-      const sizeBase = HERO.size[section] ?? HERO.size.build;
+      own.of += (1 + (own.tf - 1) * cmp - own.of) * (live ? ease(dt, HERO.fadeRate + haste) : 1);
+      const sizeBase = HERO.size[own.rush > 0.35 ? 'drop' : section] ?? HERO.size.build;
       const sizeT = calm ? clamp(sizeBase, 1.2, 2.4) : sizeBase;
-      own.hs = snap || own.hy === null ? sizeT : own.hs + (sizeT - own.hs) * ease(sdt, 0.5);
+      own.hs = snap || own.hy === null ? sizeT : own.hs + (sizeT - own.hs) * ease(sdt, 0.5 + haste);
+      own.rush *= Math.exp(-sdt / HERO.rushS);
       const hs = own.hs * (0.85 + 0.35 * loud) * (1 + 0.05 * bass);
       const wal = ((u.r ?? 0) - (u.l ?? 0)) / ((u.l ?? 0) + (u.r ?? 0) + 0.05);
       own.bal += (wal - own.bal) * (snap ? 1 : ease(dt, 2));
@@ -564,7 +597,7 @@ export function createHeroState(seed) {
       const cz = cam.anchorZ ?? cam.z;
       const cy = cam.anchorY ?? cam.y;
       const az = cz - (15 + 4 * own.hs);
-      // 0.43.0 2.1 hook: the hero keeps to the flight line
+      // the hero keeps to the flight line
       const hx = (terrain.flightX ?? terrain.riverX)(az);
       const gy = Math.max(terrain.height(hx, az), 0);
       // in a tube the anchor is the axis' height: the sphere floats on it, not on the tube's floor
@@ -573,8 +606,12 @@ export function createHeroState(seed) {
         + ((u.cent ?? 0.4) - 0.45) * hs * 1.8 + hs * 0.3;
       own.hy = own.hy === null || snap ? hyT : own.hy + (hyT - own.hy) * ease(dt, 1.2);
       const lean = own.bal * hs * 0.6;
+      // what sets it aside or lifts it is the level view's right and up, so a
+      // camera that turns over leaves it where it floats
+      const lr = cam.levelRight ?? cam.right;
+      const lu = cam.levelUp ?? cam.up;
       const pos = [
-        hx + cam.right[0] * lean, own.hy + cam.right[1] * lean, az + cam.right[2] * lean,
+        hx + lr[0] * lean, own.hy + lr[1] * lean, az + lr[2] * lean,
       ];
 
       // the dance: a wander in the centre third, a push toward the camera on each kick, a turn
@@ -584,8 +621,12 @@ export function createHeroState(seed) {
       const dz = pos[2] - cam.z;
       const dist = Math.max(8, Math.hypot(dx, dy, dz));
       const th = Math.tan((cam.fov * Math.PI) / 360);
-      const hw = dist * th * cam.aspect;
-      const hv = dist * th;
+      // (on edge the picture is as wide as it was tall: what is set aside keeps inside the
+      // shorter of the two)
+      const edge = (cam.turned ?? 0) * (cam.turned ?? 0);
+      const short = dist * th * Math.min(cam.aspect, 1);
+      const hw = dist * th * cam.aspect + (short - dist * th * cam.aspect) * edge;
+      const hv = dist * th + (short - dist * th) * edge;
       const E = g.energy;
       const side = clamp(
         hw * 0.2 * (0.75 * Math.sin((TAU * beat) / 16 + wander)
@@ -600,19 +641,55 @@ export function createHeroState(seed) {
       ex *= clamp(3.2 / hs, 0.5, 1);
       const fwd = cam.forward;
       const pull = push * (1 - 0.85 * ex);
-      pos[0] += cam.right[0] * side + cam.up[0] * rise - fwd[0] * pull;
-      pos[1] += cam.right[1] * side + cam.up[1] * rise - fwd[1] * pull;
-      pos[2] += cam.right[2] * side + cam.up[2] * rise - fwd[2] * pull;
+      pos[0] += lr[0] * side + lu[0] * rise - fwd[0] * pull;
+      pos[1] += lr[1] * side + lu[1] * rise - fwd[1] * pull;
+      pos[2] += lr[2] * side + lu[2] * rise - fwd[2] * pull;
 
       // the composition: off to a side, up or down, further along the view
       if (own.ox !== 0 || own.oy !== 0 || own.of !== 1) {
         const lx = own.ox * hw;
         const ly = own.oy * hv;
         const lf = dist * (own.of - 1);
-        pos[0] += cam.right[0] * lx + cam.up[0] * ly + fwd[0] * lf;
-        pos[1] += cam.right[1] * lx + cam.up[1] * ly + fwd[1] * lf;
-        pos[2] += cam.right[2] * lx + cam.up[2] * ly + fwd[2] * lf;
+        pos[0] += lr[0] * lx + lu[0] * ly + fwd[0] * lf;
+        pos[1] += lr[1] * lx + lu[1] * ly + fwd[1] * lf;
+        pos[2] += lr[2] * lx + lu[2] * ly + fwd[2] * lf;
       }
+      // the lens (the edge below still holds what grows)
+      const lens = clamp(th / Math.tan((HERO.lensFrom * Math.PI) / 360), 1, HERO.lensMost);
+      own.lens = snap ? lens : own.lens + (lens - own.lens) * ease(sdt, HERO.lensRate);
+      // arm's length: nearer along the flight (never along the look, which a drag turns), and
+      // grown for what is left
+      const off = Math.max(cz - pos[2] - fwd[2] * pull, 1);
+      const part = own.rush > 0.35 ? 'drop' : section;
+      const share = input.close ? 0 : input.beside ? HERO.beside : 1;
+      // (an open shell counts a while longer than it lasts, so the body does not pump)
+      const reach = calm || snap ? 0 : input.reach ?? 0;
+      own.reach = Math.max(reach, own.reach + (reach - own.reach) * ease(sdt, 0.7));
+      const whole = (1.25 * HERO.open) / Math.max(own.reach, 1);
+      const seen = live ? Math.min((HERO.seen[part] ?? HERO.seen.build) * (calm ? 0.8 : 1)
+        * (1 + HERO.seenLoud * (loud - 0.5)), whole) * share : 0;
+      const lacks = (seen * off * th) / (1.25 * hs * own.lens);
+      const near = clamp(1 / Math.max(lacks, 1), Math.min(HERO.near / off, 1), 1);
+      const grown = clamp(lacks * near, 1, HERO.grow);
+      const come = live ? ease(sdt, HERO.seenRate + haste) : 1;
+      // (it comes at once and goes slowly)
+      const go = live ? ease(sdt, HERO.goneRate * (input.close ? 3 : 1)) : 1;
+      own.near += (near - own.near) * (near < own.near ? come : go);
+      own.grown += (grown - own.grown) * (grown > own.grown ? come : go);
+      if (own.near < 1) {
+        const line = terrain.flightX ?? terrain.riverX;
+        const z = cz + (pos[2] - cz) * own.near;
+        pos[0] = line(z) + (pos[0] - line(pos[2])) * own.near;
+        pos[1] = cy + (pos[1] - cy) * own.near;
+        pos[2] = z;
+      }
+      const large = own.lens * own.grown;
+      // wherever that is, it stays above the ground there (a view that looks down sets what is
+      // further along it lower)
+      const foot = Math.max(terrain.height(pos[0], pos[2]), 0) + 0.2 + hs * large * 1.05;
+      const lift = terrain.tube ? 0 : Math.max(0, foot - pos[1]);
+      own.lift = snap ? lift : own.lift + (lift - own.lift) * ease(sdt, 5);
+      pos[1] += own.lift;
       // the frame's edge: the disc is kept whole inside the frame (the body shrinks as it
       // nears an edge and is gone by the time its centre leaves it), so it is never cut;
       // clip y is up, as `heroScreen` reads it
@@ -624,13 +701,22 @@ export function createHeroState(seed) {
       basis.forward = cam.forward;
       basis.fov = cam.fov;
       basis.aspect = cam.aspect;
-      basis.size = hs * HERO.discK;
+      const ball = hs * large * own.reach;
+      basis.size = 1;
       heroScreen(dv, basis, view);
       let fit = 0;
       if (view.on) {
-        const fx = view.r > 1e-6 ? ((1 - Math.abs(view.x)) * cam.aspect) / view.r : 1;
-        const fy = view.r > 1e-6 ? (1 - Math.abs(view.y)) / view.r : 1;
-        fit = clamp(Math.min(fx, fy), 0, 1);
+        // the room to the nearest edge, in world units there
+        const up = Math.max(1 - Math.abs(view.y), 0) / Math.max(view.r, 1e-6);
+        const side = (Math.max(1 - Math.abs(view.x), 0) * cam.aspect) / Math.max(view.r, 1e-6);
+        // an open shell reaches further than the disc, and it is a ball: whole while its centre is
+        // a radius away from the planes the picture's edges lie in (a wide lens draws a ball
+        // beside its middle longer toward the edge)
+        const clear = Math.min(up / Math.hypot(1, th), side / Math.hypot(1, th * cam.aspect));
+        fit = clamp(Math.min(
+          Math.min(up, side) / Math.max(hs * large * HERO.discK, 1e-6),
+          clear / Math.max(ball, 1e-6),
+        ), 0, 1);
       }
 
       const bar = Math.floor(beat / 4);
@@ -650,7 +736,7 @@ export function createHeroState(seed) {
       out.fit = fit;
       out.pres = own.pres;
       out.show = own.pres * fit;
-      out.hs = Math.max(hs * out.show, 1e-4);
+      out.hs = Math.max(hs * large * out.show, 1e-4);
       out.rotY = own.rotY + own.rOff;
       out.rotX = 0.25 * Math.sin((u.time ?? 0) * 0.1);
       out.tw = (1.15 * E * Math.sin((TAU * beat) / 8)) * (calm ? 0.25 : 1);
@@ -679,17 +765,24 @@ export function createHeroState(seed) {
  */
 export function eqTables(n, seed) {
   const rng = mulberry(hashStr(`eq:${seed}`));
-  const keys = new Float32Array(n * 4);
-  for (let i = 0; i < n; i++) {
-    keys.set([(i + 0.5) / n, rng(), i % 2, (i * 2.399963) % TAU], i * 4);
-  }
-  const order = Array.from({ length: n }, (_, i) => i);
+  const random = new Float32Array(n);
+  for (let i = 0; i < n; i++) random[i] = rng();
+  const order = new Uint32Array(n);
+  for (let i = 0; i < n; i++) order[i] = i;
   for (let i = n - 1; i > 0; i--) {
     const j = Math.floor(rng() * (i + 1));
-    [order[i], order[j]] = [order[j], order[i]];
+    const kept = order[i];
+    order[i] = order[j];
+    order[j] = kept;
   }
   const q = new Float32Array(n * 4);
-  order.forEach((from, to) => q.set(keys.subarray(from * 4, from * 4 + 4), to * 4));
+  for (let to = 0; to < n; to++) {
+    const i = order[to];
+    q[to * 4] = (i + 0.5) / n;
+    q[to * 4 + 1] = random[i];
+    q[to * 4 + 2] = i % 2;
+    q[to * 4 + 3] = (i * 2.399963) % TAU;
+  }
   return { q };
 }
 
@@ -787,7 +880,7 @@ function heroUniforms(T, S) {
     camR: S.uniform(new T.Vector3(1, 0, 0)), hero: S.uniform(new T.Vector3()),
     rot: S.uniform(new T.Matrix3()),
     px: f(1), foc: f(600), focusD: f(20),
-    rw: f(1), rcw: f(1), sw: f(1), res: S.uniform(new T.Vector2(1280, 800)),
+    rw: f(1), rcw: f(1), disc: f(0.8), sw: f(1), res: S.uniform(new T.Vector2(1280, 800)),
     scope: S.uniform(new T.Vector3()),
     fogD: f(HERO.fogD), peak: f(0), burst: f(0), dt: f(0), snap: f(1), active: [f(0), f(0)],
   };
@@ -838,6 +931,15 @@ export function heroScreen(d, {
   return out;
 }
 
+/** A colour's hue: its strongest channel at 1, and most of its white part (the least channel) taken
+ * out. Two hues mixed pass through grey, and a palette's lights are pale. */
+function clearHue(S, colour) {
+  const top = S.max(S.max(colour.x, colour.y), S.max(colour.z, 0.001));
+  const unit = colour.div(top);
+  const white = S.min(S.min(unit.x, unit.y), unit.z).mul(0.8);
+  return unit.sub(white).div(S.float(1).sub(white));
+}
+
 /**
  * The hero's instrument, two meshes: a ring of 128 spectrum bars, three band curves and a faint
  * disc in the plane facing the camera round the hero (type 0, 1, 2 of the ring's `aR`), and an
@@ -876,13 +978,16 @@ export function heroInstrument({ T, S, lib, u, h, bandC, spec, fog }) {
     const sd = r.z;
     const e = r.w;
     const mirror = float(1).sub(abs(along.mul(2).sub(1)));
+    // the lows wear the sphere's first hue, the highs the second, as the sound's trace does: half
+    // of each would be grey, and more light than a stroke of 1.3 burns white
+    const hue = (x) => clearHue(S, bandC(select(x.lessThan(0.5), float(0), float(1))));
     // the bars
     const sBar = spec(mirror);
     const aBar = along.mul(TAU).sub(Math.PI / 2);
     const dr = vec2(cos(aBar), sin(aBar));
     const pBar = dr.mul(e.mul(sBar.mul(1.25).add(0.05)).add(1.62))
       .add(vec2(dr.y.negate(), dr.x).mul(sd.mul(0.022)));
-    const cBar = bandC(mirror).mul(h.rw).mul(sBar.mul(1.5).add(0.25));
+    const cBar = hue(mirror).mul(h.rw).mul(sBar.mul(1.1).add(0.2));
     // the band curves
     const b = floor(e.add(0.5));
     const f = b.add(mirror).div(3);
@@ -895,10 +1000,10 @@ export function heroInstrument({ T, S, lib, u, h, bandC, spec, fog }) {
     const q2 = vec2(cos(a2), sin(a2)).mul(r0.add(spec(f2).mul(k)));
     const t = normalize(q2.sub(q1));
     const pCur = q1.add(vec2(t.y.negate(), t.x).mul(sd.mul(0.016)));
-    const cCur = bandC(b.add(0.5).div(3)).mul(h.rcw).mul(spec(f).mul(1.3).add(0.45));
+    const cCur = hue(b.mul(0.35).add(mirror.mul(0.3))).mul(h.rcw).mul(spec(f).add(0.25));
     // the disc
     const pDisc = vec2(along.mul(2).sub(1), sd).mul(2.75);
-    const cDisc = bandC(u.cent).mul(h.rcw);
+    const cDisc = hue(u.cent).mul(h.rcw).mul(h.disc);
     const p = select(ty.lessThan(0.5), pBar, select(ty.lessThan(1.5), pCur, pDisc));
     const c = select(ty.lessThan(0.5), cBar, select(ty.lessThan(1.5), cCur, cDisc));
     const mv = S.modelViewMatrix.mul(vec4(p, 0, 1));
@@ -908,7 +1013,13 @@ export function heroInstrument({ T, S, lib, u, h, bandC, spec, fog }) {
     const vT = S.varying(ty);
     const rr = S.length(vP);
     const disc = smoothstep(1, 0.93, rr).mul(smoothstep(0.55, 0.95, rr).mul(0.09).add(0.035));
-    ringMaterial.colorNode = vec4(lib.finish(select(vT.greaterThan(1.5), vC.mul(disc), vC), u), 1);
+    // a stroke covers what is behind it as far as it is bright, so it keeps its hue on a bright sky
+    const stroke = select(vT.greaterThan(1.5), vC.mul(disc), vC).toVar();
+    const bright = S.max(stroke.x, S.max(stroke.y, stroke.z)).toVar();
+    ringMaterial.blending = T.NormalBlending;
+    ringMaterial.colorNode = vec4(
+      lib.finish(stroke.div(S.clamp(bright, 1e-3, 1)), u), S.min(bright, 1).mul(u.fade),
+    );
   }
   const ring = new T.Mesh(
     geometry(data.aR, 'aR', 4, data.index, data.aR.length / 4), ringMaterial,
@@ -925,11 +1036,14 @@ export function heroInstrument({ T, S, lib, u, h, bandC, spec, fog }) {
     const c = S.attribute('aC', 'vec3');
     scopeMaterial.vertexNode = vec4(p, 0, 1);
     const level = u.loud.mul(0.8).add(0.45);
-    const col = bandC(S.clamp(c.x, 0, 1)).mul(h.sw).mul(c.y).mul(level).mul(h.scope.z);
+    // at rest (0.5) it has the first hue and its crests the second: half of each would be grey
+    const col = clearHue(S, bandC(smoothstep(0.5, 0.75, c.x))).mul(1.2)
+      .mul(h.sw).mul(c.y).mul(level).mul(h.scope.z);
     const vC = S.varying(col);
     const vX = S.varying(c.z);
     const ax = vX.mul(vX);
-    const m = exp(ax.mul(-30)).mul(1.5).add(exp(ax.mul(-4)).mul(0.18));
+    // the stroke keeps its colour: the traces lie over each other, and more light would be white
+    const m = exp(ax.mul(-26)).mul(0.62).add(exp(ax.mul(-4)).mul(0.17));
     scopeMaterial.colorNode = vec4(lib.finish(vC.mul(m), u), 1);
   }
   const scopeGeometry = new T.BufferGeometry();
@@ -947,7 +1061,8 @@ export function heroInstrument({ T, S, lib, u, h, bandC, spec, fog }) {
   return { ring, scope, ribbon };
 }
 export const sphereKind = (ctx) => {
-  const { T, S, lib, sprites, caps, u } = ctx;
+  const { T, S, lib, sprites, caps } = ctx;
+  const u = ctx.u.to?.hero ?? ctx.u; // its cable's levels (layers.js)
   const { float, vec2, vec3, vec4, sin, cos, mix, clamp: sclamp, select, length, normalize } = S;
   const object = new T.Group();
   const h = heroUniforms(T, S);
@@ -961,6 +1076,7 @@ export const sphereKind = (ctx) => {
     const s = sin(a);
     return vec2(c.mul(x).add(s.mul(y)), s.negate().mul(x).add(c.mul(y)));
   };
+  const U = shellUniforms(T, S);
   /** The body deform: the kick squashes and pumps, a twist about the vertical, a bend. */
   const deform = (p) => {
     const q = vec3(
@@ -1488,24 +1604,21 @@ export const sphereKind = (ctx) => {
   const coolC = select(warmer, u.colB, u.colA);
   /** The hue (the strongest channel at 1) of a wire vertex with local direction `n`: a gradient
    * across the sphere on the screen's diagonal, the bass leaning it warm and the highs cool, the
-   * rim toward the cool hue. */
-  const wireHue = (n) => {
+   * rim toward the cool hue. `inner` is the other hue there: the inside of the shell. */
+  const wireHue = (n, inner = false) => {
     const nv = normalize(S.modelViewMatrix.mul(vec4(n, 0)).xyz);
     const across = nv.x.mul(0.3).sub(nv.y.mul(0.4)).add(0.5);
     const lean = across.sub(u.bass.mul(0.45)).add(u.high.mul(0.4));
     const t = S.smoothstep(0.2, 0.8, sclamp(lean, 0, 1));
     const edge = S.smoothstep(0.62, 0.98, length(nv.xy)).mul(HERO.rimCool);
+    if (inner) return clearHue(S, select(t.lessThan(0.5), coolC, warmC));
     const g0 = mix(mix(warmC, coolC, t), coolC, edge);
-    // two hues mixed pass through grey: the white part (the least channel) is mostly taken out
-    const top = S.max(S.max(g0.x, g0.y), S.max(g0.z, 0.001));
-    const unit = g0.div(top);
-    const white = S.min(S.min(unit.x, unit.y), unit.z).mul(0.8);
-    return unit.sub(white).div(float(1).sub(white));
+    return clearHue(S, g0);
   };
-  /** The wire vertex's deformed place and colour: `fr2` is 1 for the lattice, 0 for the
-   * icosphere, `weight` its drawing weight. */
-  const wire = (fr2, weight) => {
-    const n = S.positionGeometry;
+  /** A point of the shut shell, by its direction `n`: its deformed place, its two hues, its wire's
+   * colour and its band's level. `fr2` is 1 for the lattice, 0 for the icosphere, `weight` its
+   * drawing weight. */
+  const skin = (fr2, weight) => (n) => {
     const la = n.y.mul(0.5).add(0.5);
     const bd = mix(mix(u.bass, u.mid, S.smoothstep(0.28, 0.45, la)), u.high,
       S.smoothstep(0.55, 0.72, la));
@@ -1523,15 +1636,18 @@ export const sphereKind = (ctx) => {
     r = r.add(nzv.mul(bd.mul(0.36).add(0.07)).mul(float(1).sub(fr2.mul(0.3))))
       .add(S.pow(S.max(fo, 0), 1.3).mul(h.sn).mul(0.85)).add(S.pow(sp, 2).mul(0.4))
       .add(shimmer.mul(h.ht).mul(0.03));
-    const sc = S.floor(n.mul(2.4).add(0.5));
-    const sh = lib.h13(sc.add(7.3));
-    const place = deform(n.mul(r)).add(normalize(sc.add(vec3(0.013, 0.021, 0.017))).mul(h.ex)
-      .mul(sh.mul(1.2).add(0.7))).add(vec3(0, h.ex.mul(h.ex).mul(sh.sub(0.3)).mul(0.8), 0));
+    // (open, the plates are nearer to a true globe's: what bulges and spikes is the shut shell's)
+    r = r.sub(1).mul(float(1).sub(U.loose.mul(0.6))).add(1);
+    const place = deform(n.mul(r));
     const mv = S.modelViewMatrix.mul(vec4(place, 1));
     const rim = rimOf(n, mv, fr2);
     const lit = bd.mul(1.2).add(0.35).add(sp.mul(0.6)).mul(rim).mul(fr2.mul(0.8).add(1))
       .mul(h.sn.mul(0.3).add(h.ht.mul(0.2)).add(1)).mul(h.sn.mul(0.3).add(h.ex.mul(0.5)).add(1));
-    return { place, colour: wireColour(n, lit, weight, fog(mv.z.negate())) };
+    const fogF = fog(mv.z.negate());
+    return {
+      place, hue: wireHue(n), other: wireHue(n, true), tone: sp,
+      wire: wireColour(n, lit, weight, fogF), show: S.varying(weight.mul(fogF)),
+    };
   };
   /** A wire's colour (rgb) and its opacity (a), over the dark body, never added up: the palette's
    * hue by the view direction `n` of the wire's vertex, the strength from `lit` (the light the
@@ -1544,25 +1660,25 @@ export const sphereKind = (ctx) => {
     const alpha = S.smoothstep(0.04, 0.3, b).mul(weight).mul(fogF);
     return vec4(hue.mul(strength), sclamp(alpha, 0, 1));
   }
-  const wireMaterial = (fr2, weight) => {
-    const m = new T.LineBasicNodeMaterial();
-    const w = wire(float(fr2), weight);
-    m.positionNode = w.place;
-    const c = S.varying(w.colour);
-    m.colorNode = vec4(lib.finish(c.rgb, u), c.a.mul(u.fade));
-    m.transparent = true;
-    m.depthWrite = false;
-    m.blending = T.NormalBlending;
-    return m;
-  };
+  const dance = createShellDance(0);
+  const light = shading(ctx);
+  // the plates' glass, their edges the wires, blended over the dark body
+  const wireMaterial = (fr2, weight) => shellMaterial({
+    T, S, lib, u, U, light, px: h.px, skin: skin(float(fr2), weight), thick: fr2 ? 0.075 : 0.03,
+  });
   const latticeMat = wireMaterial(1, h.w[0]);
   const icoMat = wireMaterial(0, h.w[1]);
-  const lattice = new T.LineSegments(
-    new T.WireframeGeometry(new T.IcosahedronGeometry(1, 4)), latticeMat,
-  );
-  const ico = new T.LineSegments(
-    new T.WireframeGeometry(new T.IcosahedronGeometry(1, 16)), icoMat,
-  );
+  /** The shell as a mesh: an icosphere cut into plates, with rims where they are large. */
+  const shellMesh = (detail, rims, material) => {
+    const data = shellData(T, detail, rims);
+    const g = geometryOf(T, { position: data.position, aC: [data.aC, 4], aB: [data.aB, 4] });
+    return new T.Mesh(g, material);
+  };
+  const lattice = shellMesh(4, true, latticeMat);
+  const ico = shellMesh(11, false, icoMat);
+  const core = new T.Mesh(new T.IcosahedronGeometry(1, 5), coreMaterial({
+    T, S, lib, u, U, hue: clearHue(S, coolC), show: S.min(h.w[0].add(h.w[1]), 1),
+  }));
   const haloMat = new T.MeshBasicNodeMaterial();
   {
     const n = S.positionGeometry;
@@ -1573,7 +1689,8 @@ export const sphereKind = (ctx) => {
       normalize(mv.xyz.negate())));
     const glow = S.pow(float(1).sub(face), 2.2).mul(0.7)
       .add(S.pow(face, 3).mul(h.lev.mul(0.14).add(0.05)));
-    const weight = S.min(h.w[0].add(h.w[1]), 1);
+    // (it is the body of the shut shell only)
+    const weight = S.min(h.w[0].add(h.w[1]), 1).mul(float(1).sub(U.loose));
     const base = bandC(u.cent).mul(0.45).mul(fog(mv.z.negate()))
       .mul(float(1).sub(h.ex.mul(0.75)));
     // the dark body: it hides part of what is behind the sphere (the wires are drawn over it),
@@ -1603,9 +1720,7 @@ export const sphereKind = (ctx) => {
       pos.set(src.array, k * per * 3);
       ids.fill(k, k * per, (k + 1) * per);
     }
-    const g = new T.BufferGeometry();
-    g.setAttribute('position', new T.BufferAttribute(pos, 3));
-    g.setAttribute('aK', new T.BufferAttribute(ids, 1));
+    const g = geometryOf(T, { position: pos, aK: ids });
     g.userData.per = per;
     return g;
   })();
@@ -1630,7 +1745,7 @@ export const sphereKind = (ctx) => {
     kidMaterial.blending = T.NormalBlending;
   }
   const kids = new T.LineSegments(kidGeometry, kidMaterial);
-  for (const o of [lattice, ico, halo, kids]) {
+  for (const o of [lattice, ico, halo, kids, core]) {
     o.frustumCulled = false;
     object.add(o);
   }
@@ -1644,6 +1759,7 @@ export const sphereKind = (ctx) => {
   for (const o of object.children) o.renderOrder = 2;
   // the wires over the dark body (and the children with them), the scope's trace on top of all
   for (const o of [lattice, ico, kids]) o.renderOrder = 3;
+  core.renderOrder = 3.5;
   instrument.scope.renderOrder = 4;
 
   const euler = new T.Euler();
@@ -1651,6 +1767,13 @@ export const sphereKind = (ctx) => {
   const right = new T.Vector3();
   const up = new T.Vector3();
   const forward = new T.Vector3();
+  const turned = new T.Vector3(1, 0, 1.6);
+  const level = new T.Vector3();
+  // the pose's frame in the sphere's own: where it opens to, and the two axes across
+  const pole = new T.Vector3();
+  const across = new T.Vector3();
+  const along = new T.Vector3();
+  const turnBack = new T.Matrix3();
   const sizeOf = new T.Vector2();
   // the scope's inputs, reused each frame
   const offset = [0, 0, 0];
@@ -1658,17 +1781,58 @@ export const sphereKind = (ctx) => {
     right: [0, 0, 0], up: [0, 0, 0], forward: [0, 0, 0], fov: 55, aspect: 1, size: 1,
   };
   const screen = { x: 0, y: 0, on: 0, r: 0 };
-  // the scope's placement as shown (it fades out and the next fades in), and a flat line for a
+  // the scope's placement as shown (it fades out and the next fades in), and nothing to draw for a
   // frame that carries no scope
   const placed = { shown: null, mix: 1 };
-  const flat = { traces: new Scope().traces(), gain: 1, live: false, level: 0 };
+  const none = { traces: new Scope().traces(), gain: 1, shown: 0, level: 0 };
   const lay = {
-    cx: 0, cy: 0, r: 0, aspect: 1, height: 1, px: 1, t: 0, level: 0, gain: 1, live: false, mix: 1,
+    cx: 0, cy: 0, r: 0, aspect: 1, height: 1, px: 1, t: 0, level: 0, gain: 1, shown: 0, mix: 1,
   };
   const ribbonP = instrument.scope.geometry.getAttribute('aP');
   const ribbonC = instrument.scope.geometry.getAttribute('aC');
+  /** Turns the shell's opening toward the camera, as the pose wants it. */
+  const aimShell = (cam, pos) => {
+    const [near, lift, side] = POLES[dance.pose];
+    level.set(cam.x - pos[0], cam.y - pos[1], cam.z - pos[2]).normalize();
+    pole.copy(level).multiplyScalar(near).addScaledVector(right, side);
+    pole.y += lift;
+    pole.normalize().applyMatrix3(turnBack.setFromMatrix4(matrix).transpose());
+    across.set(0.31, 0.17, 0.93).cross(pole).normalize();
+    along.copy(across).cross(pole);
+    U.aim.value.set(
+      across.x, across.y, across.z, pole.x, pole.y, pole.z, along.x, along.y, along.z,
+    );
+    U.back.value.copy(U.aim.value).transpose();
+  };
+  let dropNo = -1;
+  /** Whether a drop falls in this frame: the score's, and with no score a section that is one. */
+  const dropFalls = ({ events }, snap) => {
+    const score = ctx.score ?? null;
+    const falls = score !== null ? score.drop.no !== dropNo
+      : (events ?? []).some((e) => e.type === 'section' && e.section === 'drop');
+    dropNo = score?.drop.no ?? 0;
+    return falls && !snap;
+  };
+  /** The shell's dance by a step of `sdt`: the bars, the drop, then what it is drawn with. */
+  const danceShell = (frame, live, sdt, snap, hit) => {
+    const score = ctx.score ?? null;
+    const calm = frame.u.calm > 0.5 || (frame.u.light ?? 1) < 1;
+    const { events } = frame;
+    if (snap && !frame.looping) shellRest(dance);
+    else {
+      for (let i = 0; events && i < events.length; i++) {
+        const { type, beat } = events[i];
+        if (type === 'beat' && beat % 4 === 0) shellBar(dance, score);
+      }
+      if (hit && !calm) shellDrop(dance, score);
+      shellStep(dance, sdt, score, calm ? CALM : 1, !calm);
+    }
+    // a new section shakes the shell loose too
+    wearShell(U, dance, live.ex * 0.35);
+  };
   let state = null;
   let seeded = null;
+  let made = null; // what `ahead` made
   let counts0 = null;
   let first = true;
   let lastTime = null;
@@ -1688,14 +1852,27 @@ export const sphereKind = (ctx) => {
     object,
     /** What a test reads: the live state and the buffers. */
     probe: () => ({
-      h, eqBufs, scBufs, eqPass, scPass, NEQ, NSC, get state() { return state; },
+      h, eqBufs, scBufs, eqPass, scPass, NEQ, NSC, dance, U, lattice, ico, core,
+      get state() { return state; },
     }),
+    /** What `build(seed)` will need of the processor, one piece a call, so it can be spread over
+     * the frames before. */
+    ahead(seed) {
+      made = { seed, q: null, keys: null };
+      const own = made;
+      return [
+        () => { own.q = eqTables(NEQ, seed).q; },
+        () => { own.keys = sculptKeys(NSC, seed); },
+      ];
+    },
     build(_ctx, seed) {
       seeded = seed;
       state = createHeroState(seed);
-      const eq = eqTables(NEQ, seed);
-      lib.upload(eqBufs.q, eq.q);
-      lib.upload(scBufs.keys, sculptKeys(NSC, seed));
+      Object.assign(dance, createShellDance(seed), { ask: ctx.sphereAsk ?? ASKED?.sphere ?? null });
+      const early = made?.seed === seed ? made : null;
+      made = null;
+      lib.upload(eqBufs.q, early?.q ?? eqTables(NEQ, seed).q);
+      lib.upload(scBufs.keys, early?.keys ?? sculptKeys(NSC, seed));
       first = true;
       lastTime = null;
       counts0 = null;
@@ -1714,13 +1891,23 @@ export const sphereKind = (ctx) => {
       first = false;
       camera.matrixWorld.extractBasis(right, up, forward);
       forward.negate();
+      const { x: tc, y: ts } = turnedOf(camera, turned);
+      const drop = dropFalls(frame, snap);
+      // (the shell's reach counts while the shell is the form on show)
+      const shell = Math.max(state.plan.state.w[0], state.plan.state.w[1]);
+      const reach = shell > 0.02 ? reachOf(dance, state.out.ex * 0.35) * smooth(0, 0.3, shell) : 0;
       const live = state.step({
-        dt: Math.min(dt, HERO.stepMax * 5), sdt, u: uu,
+        dt: Math.min(dt, HERO.stepMax * 5), sdt, u: uu, drop, reach,
+        beside: ctx.liquid?.shown === true,
+        close: ctx.liquid?.age >= 0 && ctx.liquid.close === true,
         cam: {
-          x: cam.x, y: cam.y, z: cam.z, fov: cam.fov, aspect: cam.aspect,
+          x: cam.x, y: cam.y, z: cam.z, fov: cam.fov, aspect: cam.aspect ?? camera.aspect ?? 1.6,
           anchorY: cam.anchorY, anchorZ: cam.anchorZ,
           right: [right.x, right.y, right.z], up: [up.x, up.y, up.z],
           forward: [forward.x, forward.y, forward.z],
+          turned: ts,
+          levelRight: level.copy(right).multiplyScalar(tc).addScaledVector(up, -ts).toArray(),
+          levelUp: level.copy(right).multiplyScalar(ts).addScaledVector(up, tc).toArray(),
         },
         terrain: ctx.terrain ?? undefined,
         director: frame.director ?? null,
@@ -1748,7 +1935,8 @@ export const sphereKind = (ctx) => {
       const shown = q >= 0.99 ? KID_MAX : q >= 0.5 ? 3 : 2;
       kids.geometry.setDrawRange(0, kids.geometry.userData.per * Math.min(lf.n, shown));
       // the presence and the frame's edge: a sphere that is away (or out of frame) draws nothing
-      const seen = live.show > 0.02;
+      // (the page's first compile sees it all the same: it may have come by the first draw)
+      const seen = live.show > 0.02 || ctx.drawn === false;
       kids.visible = seen && lf.kidMix > 0.01 && lf.n > 0;
       h.lev.value = clamp((uu.loud ?? 0) * 0.8 + (uu.bass ?? 0) * 0.5);
       h.gly.value = plan.gly;
@@ -1772,6 +1960,8 @@ export const sphereKind = (ctx) => {
       euler.set(live.rotX, live.rotY, 0);
       matrix.makeRotationFromEuler(euler);
       h.rot.value.setFromMatrix4(matrix);
+      danceShell(frame, live, sdt, snap, drop);
+      if (dance.shut) aimShell(cam, live.pos);
       ctx.gpu?.renderer?.getDrawingBufferSize?.(sizeOf);
       // the size the sprites are drawn for: the frame's, else the canvas's
       const height = Number.isFinite(frame.viewH) && frame.viewH > 1 ? frame.viewH
@@ -1792,9 +1982,9 @@ export const sphereKind = (ctx) => {
       h.active[1].value = drawn.sculpt;
 
       // the objects
-      for (const o of [lattice, ico, halo, kids]) {
+      for (const o of [lattice, ico, halo, kids, core]) {
         o.position.set(live.pos[0], live.pos[1], live.pos[2]);
-        o.scale.setScalar(o === kids ? live.hs : live.hs * lf.body);
+        o.scale.setScalar(o === kids ? live.hs : live.hs * lf.body * (o === halo ? 1 : dance.size));
         o.rotation.set(live.rotX, live.rotY, 0);
       }
       const { ring, scope } = instrument;
@@ -1814,9 +2004,12 @@ export const sphereKind = (ctx) => {
       h.scope.value.set(view.x, view.y, view.on);
       h.rw.value = plan.rw;
       h.rcw.value = plan.rcw;
+      // the seed is the disc alone, so it is brighter there than behind a whole body
+      h.disc.value = 0.8 + 0.6 * (1 - clamp(Math.max(lf.body, lf.kidMix), 0, 1));
       h.sw.value = plan.sw;
       ring.visible = seen && plan.rw + plan.rcw > 0.01;
-      scope.visible = seen && plan.sw > 0.01;
+      const sc = frame.scope ?? none;
+      scope.visible = seen && plan.sw > 0.01 && sc.shown > 0.004;
       h.res.value.set(height * cam.aspect, height);
       {
         const want = frame.placement ?? frame.director?.scope ?? 'above';
@@ -1825,7 +2018,6 @@ export const sphereKind = (ctx) => {
         fadePlacement(placed, want, sdt);
         // hidden (the section has it off): nothing to lay out
         if (scope.visible) {
-          const sc = frame.scope ?? flat;
           lay.cx = view.x;
           lay.cy = view.y;
           lay.r = view.r;
@@ -1835,7 +2027,7 @@ export const sphereKind = (ctx) => {
           lay.t = frame.t ?? 0;
           lay.level = sc.level ?? 0;
           lay.gain = sc.gain ?? 1;
-          lay.live = sc.live ?? false;
+          lay.shown = sc.shown;
           lay.mix = placed.mix;
           layout(placed.shown, sc.traces, lay, instrument.ribbon);
           ribbonP.needsUpdate = true;
@@ -1844,6 +2036,8 @@ export const sphereKind = (ctx) => {
       }
       lattice.visible = seen && w[0] > 0.01;
       halo.visible = seen && w[0] + w[1] > 0.01;
+      // (shut, the core draws nothing, but its pipeline is made with the others')
+      core.visible = halo.visible;
       ico.visible = seen && w[1] > 0.01;
       eqSprite.visible = seen && w[2] > 0.01;
       scSprite.visible = seen && w[3] > 0.01;
@@ -1896,10 +2090,10 @@ export const sphereKind = (ctx) => {
     state: () => ({ ...info, seed: seeded, counts: counts0 ? info.counts : null }),
     dispose(_ctx) {
       const { ring, scope } = instrument;
-      for (const o of [lattice, ico, halo, kids, eqSprite, scSprite, ring, scope]) {
+      for (const o of [lattice, ico, halo, kids, core, eqSprite, scSprite, ring, scope]) {
         o.material.dispose();
       }
-      for (const o of [lattice, ico, halo, kids, ring, scope]) o.geometry.dispose();
+      for (const o of [lattice, ico, halo, kids, core, ring, scope]) o.geometry.dispose();
     },
   };
 };

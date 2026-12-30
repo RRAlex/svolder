@@ -18,6 +18,7 @@
 
 import { FORM_SHAPES } from '../layers/lens-forms.js';
 import { SHAPES } from '../layers/lens.js';
+import { wholeMod } from './lib.js';
 
 export const FORM_SHAPE_NUMBERS = Object.freeze(FORM_SHAPES.map((name) => SHAPES.indexOf(name)));
 
@@ -64,7 +65,7 @@ export function writeForms(F, state, slots) {
 
 export function outlineNode(S, a, at) {
   const {
-    float, abs, cos, sin, fract, floor, mod, max, mix, step, pow,
+    float, abs, cos, sin, fract, floor, max, mix, step, pow,
   } = S;
   const TAU = 6.28318530718;
   const v0 = at(0);
@@ -89,8 +90,8 @@ export function outlineNode(S, a, at) {
     const y = x.mul(x.add(33.33));
     return fract(y.mul(y.add(y)));
   };
-  const h0 = hash(mod(ti, v2.w).add(v4.y));
-  const h1 = hash(mod(ti.add(1), v2.w).add(v4.y));
+  const h0 = hash(wholeMod(S, ti, v2.w).add(v4.y));
+  const h1 = hash(wholeMod(S, ti.add(1), v2.w).add(v4.y));
   const q0 = h0.mul(h0);
   const q1 = h1.mul(h1);
   const lump = v4.x.mul(mix(q0, q1, w).sub(0.33));

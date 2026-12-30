@@ -7,18 +7,12 @@
 // Calm hold. Run: node voidgarden-camera-moves.mjs [part of a case's name]. `VG_THEME` points it at another copy of the theme
 // (the base, to see a case red).
 import assert from 'node:assert/strict';
+import { cases, n } from './tally.mjs';
 
 const THEME = process.env.VG_THEME ?? new URL('../../../bins/svolderd/web/themes/voidgarden/', import.meta.url).href;
 const load = (path) => import(`${THEME}${path}`);
 
-let n = 0;
-const only = process.argv[2];
-const ok = async (name, fn) => {
-  if (only && !name.includes(only)) return;
-  await fn();
-  n++;
-  console.log('ok', name);
-};
+const { okLater: ok } = cases(process.argv[2]);
 
 const motion = await load('motion.js');
 const { createRig, FOV_MAX, WHIP_SHARE } = motion;
@@ -433,7 +427,7 @@ await ok('the_blur_pass_is_in_the_layer_list_before_the_cover_lens_and_not_in_th
   assert.ok(ORDER.indexOf('whipblur') >= 0 && ORDER.indexOf('whipblur') < ORDER.indexOf('coverlens') && ORDER.indexOf('coverlens') < ORDER.indexOf('post'));
   const { readFileSync } = await import('node:fs');
   for (const f of ['tsl/post.js', 'tsl/hits.js', 'tsl/moments.js', 'tsl/lens.js']) {
-    assert.ok(!/whipblur|blurOf|u\.whip/.test(readFileSync(new URL(f, THEME), 'utf8').replace(/\/\/ 0\.44\.0 5\.6 hook[^\n]*/g, '')), `${f} has no blur`);
+    assert.ok(!/whipblur|blurOf|u\.whip/.test(readFileSync(new URL(f, THEME), 'utf8')), `${f} has no blur`);
   }
 });
 
@@ -553,7 +547,7 @@ function music(seed, {
   const stepsPerBeat = (60 / bpm) / DT;
   const total = Math.round(bars * 4 * stepsPerBeat) + tail;
   let beat = 0;
-  // the director's beat phase (a beat event nudges it to the nearest beat; the event's own count runs one beat ahead of it)
+  // the director's beat phase (a beat event nudges it to the nearest beat)
   let phase = 0;
   let next = 0;
   let sections = 0;
@@ -564,7 +558,7 @@ function music(seed, {
     if (i < stopAt && i >= next) {
       next += stepsPerBeat;
       phase += (Math.round(phase) - phase) * 0.35;
-      if (beats) events.push({ type: 'beat', beat: beat + 1, bpm });
+      if (beats) events.push({ type: 'beat', beat, bpm });
       if (kicks) events.push({ type: 'kick', amp: 0.8 });
       if (peaks && beat % 4 === 0) events.push({ type: 'peak' });
       beat++;
@@ -597,11 +591,12 @@ function music(seed, {
 const speedo = (loud) => (rig) => rig.flightV() / (5 + 11 * loud);
 
 await ok('the_speed_follows_tempo_and_energy_from_100_bpm_between_the_floor_and_the_ceiling', async () => {
+  // (the plain factor's own law, the setting `fly:now`; the settings that fly by the music are voidgarden-flight-speed.mjs's)
   // the behaviour first, through the camera alone: a plain flight on a drop covers about twice the loudness' distance (1.3 times before)
   {
     const zs = [];
     music(5, {
-      bpm: 120, loud: 0.5, bars: 12, peaks: false, kicks: false, section: () => 'drop', force: { shot: 'plain' }, each: (i, r) => zs.push(r.cam.z),
+      bpm: 120, loud: 0.5, bars: 12, peaks: false, kicks: false, section: () => 'drop', force: { shot: 'plain', fly: 'now' }, each: (i, r) => zs.push(r.cam.z),
     });
     const factor = (zs[zs.length - 31] - zs[zs.length - 1]) / (5 + 11 * 0.5);
     assert.ok(factor >= 1.9 && factor <= 2.4, `a drop flies at about 2 times the plain pace (${factor.toFixed(2)})`);
@@ -627,7 +622,7 @@ await ok('the_speed_follows_tempo_and_energy_from_100_bpm_between_the_floor_and_
     // (the closest the flight comes to the factor in the last 10 s: a new shot's own speed eases in after its change)
     let gap = 9;
     const rig = music(5, {
-      bpm, loud, bars: 20 * bpm / 240, peaks: false, kicks: false, section: () => section, rings, force: { shot: 'aerial' },
+      bpm, loud, bars: 20 * bpm / 240, peaks: false, kicks: false, section: () => section, rings, force: { shot: 'aerial', fly: 'now' },
       each: (i, r) => { if (i > 30 * 10) gap = Math.min(gap, Math.abs(r.flightV() / (5 + 11 * loud) - r.pace().speed)); },
     });
     return { ...rig.pace(), gap };
@@ -650,7 +645,7 @@ await ok('the_speed_follows_tempo_and_energy_from_100_bpm_between_the_floor_and_
     const read = speedo(1);
     let top = 0;
     music(9, {
-      bpm: 175, loud: 1, bars: 30, section: () => 'drop', rings, force: { shot: 'race' },
+      bpm: 175, loud: 1, bars: 30, section: () => 'drop', rings, force: { shot: 'race', fly: 'now' },
       each: (i, rig) => { top = Math.max(top, read(rig)); },
     });
     assert.ok(top <= cap + 1e-6 && top > cap * 0.8, `rings ${rings}: the ceiling ${cap} holds and is reached (${top.toFixed(3)})`);
@@ -865,7 +860,9 @@ await ok('a_world_takes_3_to_4_shots_on_the_scene_clock_at_128_and_174_bpm_over_
 await ok('a_world_takes_3_to_4_shots_through_the_real_conductor_on_the_fixture_songs_whatever_its_length', async () => {
   // the real director, VJ and scene clock walk the fixture songs (edm, flat, dense at 90 to 175 bpm, 30 seeds, 220 bars); the rig
   // flies each; a world is the stretch between two world changes (the switch of a journey or a warp), its shots the shots begun in it
+  // (a passage that ends in the flight out of it has the flight's own move besides: `flown` counts those with 2 shots)
   const rows = { '12-15': [], '16-19': [], '20-24': [] };
+  let flown = 0;
   const bucket = (bars) => (bars < 16 ? '12-15' : bars < 20 ? '16-19' : '20-24');
   const level = levelOf('full');
   for (const kind of ['edm', 'flat', 'dense']) {
@@ -880,6 +877,7 @@ await ok('a_world_takes_3_to_4_shots_through_the_real_conductor_on_the_fixture_s
       for (const st of song.steps(30)) {
         const evs = feed.director.step(st.dt, { frame: st.frame, raw: st.raw, values: st.values, now: st.t * 1000, offsetMs: 0, mute: false, pause: false });
         let jumped = false;
+        const { kind: move, reverse } = feed.vj.V.journey;
         feed.vj.step(st.dt, {
           director: feed.director.state, values: st.values, events: evs, level, afford: { drift: 1, vjfx: true }, wallMs: st.t * 1000,
           jump: (i, c) => { feed.director.jump(i, c); jumped = true; },
@@ -891,6 +889,7 @@ await ok('a_world_takes_3_to_4_shots_through_the_real_conductor_on_the_fixture_s
         shots[id] = (shots[id] ?? 0) + rig.shotCount() - before;
         if (jumped) {
           if (from !== null) rows[bucket((st.t - from) / barS)].push(shots[id - 1] ?? 0);
+          if (from !== null && move === 'approach' && reverse === true && shots[id - 1] === 2) flown++;
           from = st.t;
         }
       }
@@ -911,10 +910,11 @@ await ok('a_world_takes_3_to_4_shots_through_the_real_conductor_on_the_fixture_s
     }
     lines.push(`  ${name} bars: ${per.length} worlds, shots ${JSON.stringify(counts)}, mean ${(per.reduce((a, b) => a + b, 0) / Math.max(1, per.length)).toFixed(2)}`);
   }
+  lines.push(`  2 shots: ${two}, ${flown} of them before the flight out of a passage`);
   console.log(lines.join('\n'));
   assert.ok(all >= 400, `${all} worlds walked`);
   assert.equal(bad.length, 0, `${bad.length} worlds take too few or too many shots (3 or 4, now and then 2): ${bad.slice(0, 8).join(', ')}`);
-  assert.ok(two <= all * 0.1, `${two} of ${all} worlds take 2 shots only`);
+  assert.ok(two - flown <= all * 0.1, `${two} of ${all} worlds take 2 shots only, ${flown} of them before a flight out`);
 });
 
 await ok('the_part_word_holds_the_camera_in_a_song_part_for_a_still', async () => {
@@ -923,7 +923,7 @@ await ok('the_part_word_holds_the_camera_in_a_song_part_for_a_still', async () =
   assert.equal(debugOf('?vg-debug=part:drop').unknown.length, 0);
   assert.deepEqual(debugOf('?vg-debug=part:bridge').unknown, ['part:bridge']);
   const held = (part, secs = 20) => {
-    const rig = createRig({ seed: 7, force: { part } });
+    const rig = createRig({ seed: 7, force: { part, fly: 'now' } });
     for (let i = 0; i < 30 * secs; i++) rig.step(DT, { motion: 'full', aspect: 1.6, features: { loud: 0.5 }, events: [] });
     return { fov: rig.cam.fov, v: rig.flightV() };
   };
@@ -984,9 +984,9 @@ await ok('the_land_has_no_hole_at_the_top_camera_speed_on_the_weakest_step', asy
     assert.equal(cache.stats().sync, CACHE.levels, `seed ${seed} ${label}: no level drawn at once after the first (${cache.stats().sync})`);
   }
   // the rig holds that ceiling by itself: at any frame rate its speed moves the camera no more than the cache draws for in a frame
-  for (const fps of [20, 30, 60]) {
+  for (const [fps, fly] of [20, 30, 60].flatMap((x) => ['now', 'fast', 'faster'].map((w) => [x, w]))) {
     for (const rings of [0.4, 0.55, 1]) {
-      const rig = createRig({ seed: 4, force: { shot: 'race' } });
+      const rig = createRig({ seed: 4, force: { shot: 'race', fly } });
       let worst = 0;
       for (let i = 0; i < fps * 30; i++) {
         rig.step(1 / fps, {
@@ -995,7 +995,9 @@ await ok('the_land_has_no_hole_at_the_top_camera_speed_on_the_weakest_step', asy
         });
         if (i > fps * 20) worst = Math.max(worst, (rig.flightV() * (1 / fps)));
       }
-      assert.ok(worst <= moveLimit(rings) * 1.05, `${fps} fps, rings ${rings}: the camera moves ${worst.toFixed(2)} a frame, at most ${moveLimit(rings).toFixed(2)}`);
+      // (the gaits' flight counts on the tiles a longer frame may draw, the plain factor on a 60th of a second's)
+      const most = fly === 'now' ? moveLimit(rings) : moveLimit(rings, 1 / fps);
+      assert.ok(worst <= most * 1.05, `${fly} ${fps} fps, rings ${rings}: the camera moves ${worst.toFixed(2)} a frame, at most ${most.toFixed(2)}`);
     }
   }
   // the law: a plain pace draws the few, speed draws more to the most, the weak step fewer, the windows reach further ahead
@@ -1209,7 +1211,7 @@ await ok('the_speed_floor_holds_under_a_live_races_cruise_and_a_break_glides_wha
   // a live race cruises at 70 % of its speed; the floor is the last word (a build, where nothing lifts the base)
   let worst = 9;
   for (let seed = 1; seed <= 60; seed++) {
-    const rig = createRig({ seed, force: { shot: 'race' } });
+    const rig = createRig({ seed, force: { shot: 'race', fly: 'now' } });
     const V = liveV({ part: 'build', tension: 0 });
     for (let i = 0; i < 30 * 12; i++) {
       rig.step(DT, { motion: 'full', aspect: 1.6, features: { loud: 0.4 }, director: { section: 'build', sections: 1 }, events: [], vj: V });
@@ -1223,7 +1225,7 @@ await ok('the_speed_floor_holds_under_a_live_races_cruise_and_a_break_glides_wha
     let min = 9;
     for (let seed = 1; seed <= 30; seed++) {
       music(seed, {
-        bpm: 128, bars: 40, section: () => part, loud: 0.22, peaks: false, kicks: false,
+        bpm: 128, bars: 40, section: () => part, loud: 0.22, peaks: false, kicks: false, force: { fly: 'now' },
         each: (i, r) => { if (i > 60) { max = Math.max(max, r.pace().speed); min = Math.min(min, r.pace().speed); } },
       });
     }

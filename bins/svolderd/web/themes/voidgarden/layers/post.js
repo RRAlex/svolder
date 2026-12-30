@@ -18,18 +18,22 @@
 //                                 handed carries the director's `events`, `director`, `section`,
 //                                 `cues`, and the live VJ's `V` as `vj` (none: neutral).
 
+import { restAccents } from './zoom.js';
 import { ASKED } from '../debug.js';
 import {
   EFFECTS, AA, FOCUS_DEFAULT, REST_EPS, aaLevelOf, createMix, cueOf, createPost, eventsOf, grooveOf, levelsOf,
 } from '../tsl/post.js';
-import { createLens, detailOf, prepareAhead } from './lens.js'; // 0.44.0 5.2b hook, 0.46.0 3.1 hook (detailOf)
-import { writeForms } from '../tsl/lens-forms.js'; // 0.46.0 3.1 hook
-import { moshFx } from './lens-looks.js'; // 0.44.0 5.3 hook
-import { planOfLevels } from '../tsl/lens-plans.js'; // 0.44.0 1.2 hook
-import { createGlyphFeed } from './glyph-lens.js'; // 0.44.0 5.2 hook
-import { createCadence } from '../vj/cadence.js'; // 0.46.0 1.1 hook
-import { createBands, seedOfForm } from './bands.js'; // 0.46.0 3.4 hook
-const HELD_LIFE_S = 0.6; // 0.46.0 3.4 hook (the barcode accent's life)
+import { createLens, detailOf, prepareAhead } from './lens.js';
+import { writeForms } from '../tsl/lens-forms.js';
+import { moshFx } from './lens-looks.js';
+import { planOfLevels } from '../tsl/lens-plans.js';
+import { createGlyphFeed } from './glyph-lens.js';
+import { createCadence } from '../vj/cadence.js';
+import { PASSES } from '../vj/drop-room.js';
+import { codeOf, createBands, playing, seedOfForm } from './bands.js'; // codeOf, playing
+import { clamp, near as ease } from '../num.js';
+
+const HELD_LIFE_S = 0.6; // the barcode accent's life
 
 /** The accents a section draws from, in turn (a drop draws two). */
 export const FAMILIES = Object.freeze({
@@ -53,33 +57,33 @@ const RISE_S = 0.09;
 /** How fast the depth of field's focus follows the hero's distance, per second. */
 const FOCUS_RATE = 2;
 
-const clamp = (v, a = 0, b = 1) => (v < a ? a : v > b ? b : v);
-const ease = (dt, rate) => 1 - Math.exp(-dt * rate);
-
 /**
  * The accents' gate and envelopes. A request must pass, in order: not Calm, not muted, 0.1 s since
  * the last accent of the same kind. No flash limit: the music's rate sets how often they fire.
  */
-export function createAccents({ cadence = null } = {}) { // 0.46.0 1.1 hook
+export function createAccents({ cadence = null } = {}) {
   const active = {};
-  const state = { lastAt: {}, turn: 0, fires: 0, ca: 0, seed0: 0 }; // 0.46.0 3.4 hook (seed0: the track's own start of the accents' seeds)
+  let clearedFor = 0; // the drop (vj/drop-room.js) the glitch bursts made way for
+  /** Whether a drop's room keeps `kind` away: the bursts, not the light (the flare, the strips at the edge). */
+  const keeps = (room, kind) => Boolean(room) && (room.alone || room.coming) && PASSES[kind] !== 'light';
+  const state = { lastAt: {}, turn: 0, fires: 0, ca: 0, seed0: 0 }; // seed0: the track's own start of the accents' seeds
 
   function fire(kind, {
-    t, dur = 1, k = 1, calm = false, mute = false,
+    t, dur = 1, k = 1, calm = false, mute = false, room = null,
   }) {
-    if (calm || mute || t - (state.lastAt[kind] ?? -Infinity) < ACCENT_GAP_S) return false;
+    if (calm || mute || keeps(room, kind) || t - (state.lastAt[kind] ?? -Infinity) < ACCENT_GAP_S) return false;
     state.lastAt[kind] = t;
     state.fires++;
-    active[kind] = { age: 0, dur: clamp(dur, DUR.min, DUR.max), k, seed: (state.seed0 + state.fires * 0.61803398875) % 1 }; // 0.46.0 3.4 hook
+    active[kind] = { age: 0, dur: clamp(dur, DUR.min, DUR.max), k, seed: (state.seed0 + state.fires * 0.61803398875) % 1 };
     return true;
   }
-  cadence?.attach(fire, FAMILIES); // 0.46.0 1.1 hook
+  cadence?.attach(fire, FAMILIES);
 
   /** The next accent of `section`'s family. */
   function next(section, { entry = false, bpm = 120, ...rest }) {
     const family = FAMILIES[section] ?? FAMILIES.build;
-    const kind = cadence ? cadence.turn(family, state, entry) : family[state.turn++ % family.length]; // 0.46.0 1.1 hook
-    if (!kind) return false; // 0.46.0 1.1 hook
+    const kind = cadence ? cadence.turn(family, state, entry) : family[state.turn++ % family.length];
+    if (!kind) return false;
     const beats = section === 'drop' ? (entry ? 2 : 1) : section === 'build' ? 2 : 4;
     return fire(kind, { ...rest, dur: (beats * 60) / bpm, k: entry ? 1 : 0.8 });
   }
@@ -87,20 +91,20 @@ export function createAccents({ cadence = null } = {}) { // 0.46.0 1.1 hook
   return {
     fire,
     state,
-    cadence, // 0.46.0 1.1 hook
+    cadence,
     /** The running accent of `kind` (`{ age, dur, seed }`: the seed is its own, kept while it runs) or null. */
-    running: (kind) => active[kind] ?? null, // 0.46.0 3.4 hook
+    running: (kind) => active[kind] ?? null,
     /** Nothing active, nothing counted: a seed's start. */
-    reset(seed) { // 0.46.0 1.1 hook
+    reset(seed) {
       for (const kind of Object.keys(active)) delete active[kind];
-      Object.assign(state, { lastAt: {}, turn: 0, fires: 0, ca: 0, seed0: (((Number(seed) || 0) * 0.7548776662) % 1 + 1) % 1 }); // 0.46.0 3.4 hook
-      cadence?.reset(seed); // 0.46.0 1.1 hook
+      Object.assign(state, { lastAt: {}, turn: 0, fires: 0, ca: 0, seed0: (((Number(seed) || 0) * 0.7548776662) % 1 + 1) % 1 });
+      cadence?.reset(seed);
     },
     /** The director's events of a step: a section's entry, a peak, a bar's start and a drop's
      * off-beats call for an accent from the section's family; a hat in a drop for the barcode;
      * a peak that flashes kicks the chromatic split. */
     onEvents(events, { section = 'build', bpm = 120, ...rest } = {}) {
-      cadence?.onEvents(events, section, bpm, rest); // 0.46.0 1.1 hook
+      cadence?.onEvents(events, section, bpm, rest);
       for (const e of events) {
         if (e.type === 'section') {
           // a drop's entry the director marked as no flash (Motion not Full): no accent
@@ -109,7 +113,8 @@ export function createAccents({ cadence = null } = {}) { // 0.46.0 1.1 hook
         } else if (e.type === 'peak') {
           if (e.flash === true && !rest.calm) state.ca = 1;
           // an explore peak asked for while Motion is not Full carries flash false: no accent
-          if (e.flash !== false) next(section, { bpm, ...rest });
+          // (the one asked for from the page comes at once, whatever a drop leaves room for)
+          if (e.flash !== false) next(section, { bpm, ...rest, room: e.explore === true ? null : rest.room });
         } else if (e.type === 'beat') {
           const beat = e.beat ?? 0;
           const bar = Math.floor(beat / 4);
@@ -119,12 +124,16 @@ export function createAccents({ cadence = null } = {}) { // 0.46.0 1.1 hook
           const offbeat = section === 'drop' && beat % 4 === 2 && bar % 2 === 1;
           if (start || offbeat) next(section, { bpm, ...rest });
         } else if (e.type === 'hat' && section !== 'intro' && e.amp > 0.5) {
-          if (!cadence || cadence.barcode(rest.t, 0.6)) fire('barcode', { ...rest, dur: 0.6, k: 0.8 }); // 0.46.0 1.1 hook
+          if (!cadence || cadence.barcode(rest.t, 0.6)) fire('barcode', { ...rest, dur: 0.6, k: 0.8 });
         }
       }
     },
-    /** Move the envelopes `dt` seconds on. */
-    step(dt) {
+    /** Move the envelopes `dt` seconds on; `room` the drop's (vj/drop-room.js): the bursts on show are gone on its hit. */
+    step(dt, room = null) {
+      if (room?.alone && room.no !== clearedFor) {
+        clearedFor = room.no;
+        for (const kind of Object.keys(active)) if (keeps(room, kind)) delete active[kind];
+      }
       for (const kind of Object.keys(active)) {
         active[kind].age += dt;
         if (active[kind].age > active[kind].dur) delete active[kind];
@@ -148,6 +157,9 @@ export function createAccents({ cadence = null } = {}) { // 0.46.0 1.1 hook
   };
 }
 
+/** Whether a lens shows the picture's edges (the city then draws fewer, larger lit areas). */
+const traces = (l) => l.on === true && l.name === 'neon' && l.amt > 0;
+
 /** The layer factory. */
 export const postLayer = (ctx) => {
   const {
@@ -155,30 +167,32 @@ export const postLayer = (ctx) => {
   } = ctx;
   const object = new T.Group();
   const post = createPost({
-    T, S, lib, u, scene, camera, renderer: gpu.renderer, atlas: ctx.atlas, // 0.44.0 5.2 hook
+    T, S, lib, u, scene, camera, renderer: gpu.renderer, atlas: ctx.atlas,
   });
   gpu.drawTargets = () => (object.visible ? post.sceneTargets : null);
-  ctx.held = post.held; // 0.43.0 3.5 hook (the objects layer's TV sets read the held frame)
-  ctx.air = post.air; // 0.46.0 2.5 hook (the air layer writes the haze's numbers and the shafts' pass)
-  ctx.chainTextures = { get bloom() { return post.bloomTexture; } }; // 0.44.0 5.1 hook (the overlay passes read the bloom)
-  Object.defineProperties(ctx.chainTextures, { depth: { get: () => (object.visible ? post.depthTexture : null) }, prev: { get: () => post.prevTexture }, exposure: { get: () => post.uniforms.exposure }, historyOn: { get: () => post.historyOn } }); // 0.44.0 5.6 hook, 0.46.0 2.5 hook (depth: the air pass reads the scene's depth; the blur pass: the scene pass's copy, the exposure, whether it is kept)
-  const accents = createAccents({ cadence: createCadence() }); // 0.46.0 1.1 hook
-  const bands = createBands(); // 0.46.0 3.4 hook
-  const heldBarcode = { age: 0, dur: 1, seed: 0 }; // 0.46.0 3.4 hook
+  ctx.held = post.held; // the objects layer's TV sets read the held frame
+  ctx.air = post.air; // the air layer writes the haze's numbers and the shafts' pass
+  ctx.chainTextures = { get bloom() { return post.bloomTexture; } }; // the overlay passes read the bloom
+  Object.defineProperties(ctx.chainTextures, { depth: { get: () => (object.visible ? post.depthTexture : null) }, prev: { get: () => post.prevTexture }, exposure: { get: () => post.uniforms.exposure }, historyOn: { get: () => post.historyOn } }); // depth: the air pass reads the scene's depth; the blur pass: the scene pass's copy, the exposure, whether it is kept
+  Object.defineProperty(ctx.chainTextures, 'scene', { get: () => (object.visible ? post.sceneTexture : null) });
+  const accents = createAccents({ cadence: createCadence() });
+  const bands = createBands();
+  const heldBarcode = { age: 0, dur: 1, seed: 0 };
   const lens = createLens();
-  ctx.lensState = lens.state; // 0.44.0 1.5 hook (the cover lens sits in slot 1's shape)
-  ctx.lensSlots = lens.slots; // 0.46.0 1.1 hook (an overlay pass gives way to an extra lens)
+  ctx.lensState = lens.state; // the cover lens sits in slot 1's shape
+  ctx.lensSlots = lens.slots; // an overlay pass gives way to an extra lens
   const mix = createMix();
   const sphere = { x: 0.5, y: 0.5, r: 0.12 };
   const spot = new T.Vector3();
   // the lens director's input, one object for every frame (nothing per frame allocates)
   const lensIn = {
     section: 'build', bpm: 120, energy: 0.5, flat: 0.2, flux: 0, entered: false, bar: false,
-    calm: false, mute: false, kick: 0, sphere: null, vj: null, events: null, rung: 3, bass: 0.3, mid: 0.3, detail: 1, t: 0, // 0.46.0 3.1 hook (bass, mid, detail, t)
+    calm: false, mute: false, kick: 0, sphere: null, vj: null, events: null, rung: 3, bass: 0.3, mid: 0.3, detail: 1, t: 0, // bass, mid, detail, t
+    rhythm: null, aspect: 1.6,
   };
-  const lensPlan = new Int8Array(3); // 0.44.0 1.2 hook
-  const glyphFeed = createGlyphFeed(); // 0.44.0 5.2 hook
-  const glyphIn = { live: false, level: 1, events: null, title: null, artist: null, sd: -1 }; // 0.44.0 5.2 hook
+  const lensPlan = new Int8Array(3);
+  const glyphFeed = createGlyphFeed();
+  const glyphIn = { live: false, level: 1, events: null, title: null, artist: null, sd: -1 };
   const seen = { peak: 0 };
   const focus = { now: null, goal: FOCUS_DEFAULT };
   const signal = { vhs: 0, block: 0, sort: 0 };
@@ -190,18 +204,27 @@ export const postLayer = (ctx) => {
     else gpu.render(scene, camera);
   };
   // the world's post hook (worlds/index.js `ctx.world.post`): the runtime tells the chain after a world's build
-  ctx.chain = { // 0.43.0 2.1 hook
+  ctx.chain = {
     applyWorld: () => post.setWorld(ctx.world?.post ?? null),
     /** Compile what `draw` would draw, in line with the renderer's other compiles (unless `wanted()` says no by then): a promise. */
     compile: (draw, wanted = null) => post.air.compile(draw, wanted),
     warmLate: () => post.warmLate(),
-    warmWorld: (hook) => post.warmWorld(hook), // 0.44.0 1.4 hook
-    releaseWorld: () => post.releaseWorld(), // 0.44.0 1.4 hook
+    warmWorld: (hook) => post.warmWorld(hook),
+    releaseWorld: () => post.releaseWorld(),
     dissolve: (state) => post.setDissolve(state),
+    windows: (state) => post.setWindows(state),
+    get windowsReady() { return post.windowsReady; },
+    wayOut: (state) => post.setWayOut(state),
+    get wayOutReady() { return post.wayOut?.ready === true; },
+    zoom: (state) => post.setZoom(state),
+    get zoomReady() { return post.zoomReady; },
+    get zoomProbe() { return post.zoomProbe; },
+    ink: (state, quality) => post.setInk(state, quality),
+    get inkPass() { return post.inkPass; },
     /** The lenses the last frame drew at once (slot 1 and the extra slots with a strength). */
     get lenses() { return post.lensesDrawn; },
-    get coldTakes() { return post.coldTakes; }, // 0.44.0 G1c hook
-    get bloomIds() { return post.bloomIds; }, // 0.44.0 G1c hook
+    get coldTakes() { return post.coldTakes; },
+    get bloomIds() { return post.bloomIds; },
   };
 
   return {
@@ -217,13 +240,13 @@ export const postLayer = (ctx) => {
     },
     /** A seed's start: nothing carried over from the frames before it. */
     build(seed = 0) {
-      accents.reset(seed); // 0.46.0 1.1 hook
-      bands.reset(); // 0.46.0 3.4 hook
+      accents.reset(seed);
+      bands.reset();
       lens.reset(seed);
-      glyphFeed.step(0, { live: false }); // 0.44.0 5.2 hook
+      glyphFeed.step(0, { live: false });
       if (ASKED?.force) lens.force(ASKED.force.style, ASKED.force.shape, ASKED.force.pure);
-      lens.want(ASKED?.lenses ?? 0); // 0.43.0 3.2 hook
-      lens.holdMorph(ASKED?.formMorph === true); // 0.46.0 3.1 hook
+      lens.want(ASKED?.lenses ?? 0);
+      lens.holdMorph(ASKED?.formMorph === true);
       mix.reset();
       seen.peak = 0;
       focus.now = null;
@@ -240,16 +263,21 @@ export const postLayer = (ctx) => {
       const groove = grooveOf(frame);
       const calm = rig.calm > 0.5;
       const events = eventsOf(ctx, frame, seen);
-      accents.onEvents(events, {
+      // what the lenses, the bands and the text lens hear: their cable's hits, when they have one
+      const glass = frame.glass?.cabled ? frame.glass : null;
+      const glassEvents = glass?.events ?? events;
+      // no accent of the section's joins a passage or the clean bars after it
+      if (!frame.rhythm?.hush) accents.onEvents(events, {
         section: groove.section,
         bpm: groove.bpm,
         t: frame.t,
-        calm,
+        calm: calm || ctx.fold?.rests === true,
         mute: frame.cues?.mute ?? rig.frost > 0.5,
+        room: frame.vj?.room ?? null,
       });
-      accents.step(dt);
-      bands.onEvents(events, calm || (frame.cues?.mute ?? rig.frost > 0.5) || Boolean(frame.cues?.pause)); // 0.46.0 3.4 hook (no beat is counted in Calm, muted or paused)
-      bands.step(dt); // 0.46.0 3.4 hook
+      accents.step(dt, frame.vj?.room ?? null);
+      bands.onEvents(glassEvents, calm || (frame.cues?.mute ?? rig.frost > 0.5) || Boolean(frame.cues?.pause)); // no beat is counted in Calm, muted or paused
+      bands.step(dt);
       mix.step(dt, groove.section);
       // the weak link's slow level, and the link drop's block and sort that fade after it
       signal.vhs += ((rig.static > 0.05 ? 1 : 0) - signal.vhs) * ease(dt, 2);
@@ -265,10 +293,11 @@ export const postLayer = (ctx) => {
       const cam = frame.camera;
       let placed = null;
       focus.goal = FOCUS_DEFAULT;
-      if (at && cam && !(at.size <= 0)) { // 0.46.0 3.6 hook (a centre of size 0 is no centre: the slab through its rest)
+      if (ctx.coverLand?.focus) focus.goal = ctx.coverLand.focus; // the hero waits past the cover's landscape
+      if (at && cam && !(at.size <= 0)) { // a centre of size 0 is no centre: the slab through its rest
         spot.set(at.x, at.y, at.z).project(cam);
         const dist = Math.hypot(at.x - cam.position.x, at.y - cam.position.y, at.z - cam.position.z);
-        focus.goal = dist;
+        focus.goal = ctx.coverLand?.focus ?? dist;
         sphere.x = spot.x * 0.5 + 0.5;
         sphere.y = spot.y * 0.5 + 0.5;
         sphere.r = clamp(
@@ -288,73 +317,89 @@ export const postLayer = (ctx) => {
         if (e.type === 'section') lensIn.entered = true;
         else if (e.type === 'beat' && (e.beat ?? 0) % 4 === 0) lensIn.bar = true;
       }
-      lensIn.calm = calm;
+      lensIn.calm = calm || ctx.fold?.rests === true; // nothing bends the picture while the ground folds
       lensIn.mute = (frame.cues?.mute ?? rig.frost > 0.5) || Boolean(frame.cues?.pause);
-      lensIn.kick = groove.kick;
+      lensIn.kick = glass?.director.groove.kick ?? groove.kick;
       lensIn.sphere = placed;
-      lensIn.vj = frame.vj ?? null; // 0.43.0 1.7 hook
-      lensIn.events = events; // 0.43.0 1.7 hook
+      lensIn.vj = frame.vj ?? null;
+      lensIn.events = glassEvents;
       lensIn.rung = budget?.lenses ?? 3;
-      lensIn.bass = rig.bass ?? 0.3; // 0.46.0 3.1 hook
-      lensIn.mid = rig.mid ?? 0.3; // 0.46.0 3.1 hook
-      lensIn.detail = detailOf(ctx.world?.kind); // 0.46.0 3.1 hook
-      lensIn.t = frame.t ?? 0; // 0.46.0 3.1 hook
+      lensIn.bass = glass?.u.bass ?? rig.bass ?? 0.3;
+      lensIn.mid = glass?.u.mid ?? rig.mid ?? 0.3;
+      lensIn.detail = detailOf(ctx.world?.kind);
+      lensIn.t = frame.t ?? 0;
+      lensIn.main = ctx.coverLights?.up === true;
+      lensIn.rhythm = frame.rhythm ?? null;
+      lensIn.aspect = frame.camera?.aspect ?? 1.6;
       lens.step(dt, lensIn);
-      writeForms(post.uniforms.lens.form, lens.state, lens.slots); // 0.46.0 3.1 hook
-      // 0.44.0 5.2 hook: the text lens's live feed (title and artist letters, the snare's slip, the drop's sweep): a frame with no VJ (a still) carries none; a moment that stops time (dt 0) holds them
-      glyphIn.live = frame.vj != null; // 0.44.0 5.2 hook
-      glyphIn.level = frame.vj?.level ?? 1; // 0.44.0 5.2 hook
-      glyphIn.events = events; // 0.44.0 5.2 hook
-      glyphIn.title = frame.track?.headline ?? null; // 0.44.0 5.2 hook
-      glyphIn.artist = frame.track?.artist ?? null; // 0.44.0 5.2 hook
-      glyphIn.sd = lens.state.name === 'type' ? lens.state.sd : lens.slots[0].name === 'type' ? lens.slots[0].sd : lens.slots[1].name === 'type' ? lens.slots[1].sd : -1; // 0.46.0 3.2 hook
-      glyphFeed.step(dt, glyphIn); // 0.44.0 5.2 hook
-      post.uniforms.lens.glyph.set(glyphFeed.state, glyphFeed.text); // 0.44.0 5.2 hook
+      ctx.neonLens = lens.state.name === 'neon' || (lens.slots?.some((s) => s.name === 'neon' && s.strength > 0) ?? false);
+      writeForms(post.uniforms.lens.form, lens.state, lens.slots);
+      ctx.lensTraces = traces(lens.state) || traces(lens.slots[0]) || traces(lens.slots[1]);
+      // the text lens's live feed (title and artist letters, the snare's slip, the drop's sweep): a frame with no VJ (a still) carries none; a moment that stops time (dt 0) holds them
+      glyphIn.live = frame.vj != null;
+      glyphIn.level = frame.vj?.level ?? 1;
+      glyphIn.events = glassEvents;
+      glyphIn.title = frame.track?.headline ?? null;
+      glyphIn.artist = frame.track?.artist ?? null;
+      glyphIn.sd = lens.state.name === 'type' ? lens.state.sd : lens.slots[0].name === 'type' ? lens.slots[0].sd : lens.slots[1].name === 'type' ? lens.slots[1].sd : -1;
+      glyphFeed.step(dt, glyphIn);
+      post.uniforms.lens.glyph.set(glyphFeed.state, glyphFeed.text);
       levels = levelsOf({
         u: rig,
-        groove,
+        groove: frame.tone ?? groove,
         mix: mix.state,
         accents: accents.levels(),
         signal,
         lens: lens.state,
-        lenses: lens.slots ?? null, // 0.43.0 3.1 hook (slots 2 and 3, filled by the lens director)
+        lenses: lens.slots ?? null, // slots 2 and 3, filled by the lens director
         lensRung: lens.drawRung(budget?.lenses ?? 3),
         budget: budget ?? { grit: true, bloom2: true },
         calm,
         off,
-        cue: cueOf(ctx.env?.exposure?.value ?? 1, ASKED?.light), // 0.46.0 2.3 hook (the light rig's blackout pop, sky.js: in the exposure only under `light:blackout`)
+        cue: cueOf(ctx.env?.exposure?.value ?? 1, ASKED?.light), // the light rig's blackout pop, sky.js: in the exposure only under `light:blackout`
       });
-      // 0.46.0 3.4 hook (the side bands' rectangles; the `bands:` word holds the barcode on in a form, its life over the accent's own 0.6 s of time, looping)
+      restAccents(levels, ctx.zoomRest, signal);
+      const room = ctx.coverLand?.room ?? 1; // the lenses give way to the cover's landscape
+      if (room < 1) {
+        levels.strengths.lens *= room;
+        for (const l of levels.lenses) l.amt *= room;
+      }
+      // the side bands' rectangles; the `bands:` word holds the barcode on in a form, its life over the accent's own 0.6 s of time, looping
       const held = ASKED?.bands ?? -1;
       if (held >= 0) {
         heldBarcode.seed = seedOfForm(held & 3, held > 3);
         heldBarcode.age = (frame.t / HELD_LIFE_S) % 1;
         levels.strengths.barcode = budget?.grit === false || off.has('barcode') ? 0 : 1;
       }
-      levels.bands = bands.fill(held >= 0 ? heldBarcode : accents.running('barcode'), levels.lens, levels.lenses);
-      if (ASKED?.dof != null) levels.strengths.dof = ASKED.dof; // 0.46.0 2.3 hook (`?vg-debug=dof:1`)
+      // in a passage and the clean bars after it the bands are the rhythm's alone
+      const beat = held >= 0 ? null : playing(frame.rhythm);
+      if (frame.rhythm?.hush && held < 0) levels.strengths.barcode = beat && beat.amp > 0 && !calm && budget?.grit !== false && !off.has('barcode') ? 1 : 0;
+      levels.bands = bands.fill(held >= 0 ? heldBarcode : accents.running('barcode'), levels.lens, levels.lenses, held >= 0 ? null : frame.rhythm,
+        held < 0 && Boolean(frame.vj?.room?.clear || frame.vj?.room?.coming));
+      if (ASKED?.dof != null) levels.strengths.dof = ASKED.dof; // `?vg-debug=dof:1`
       // the shares first: the update sizes the bloom's texel steps by them
       post.setBack(budget?.back ?? 1);
       post.setPost(budget?.post ?? 1);
-      // the black hole's lens (0.41.0 3.4 fix 1 hook): where the objects layer put it this frame
+      // the black hole's lens: where the objects layer put it this frame
       const bh = ctx.lensHole;
       post.uniforms.hole.r.value = bh?.on ? bh.r : 0;
       if (bh?.on) post.uniforms.hole.c.value.set(bh.x, bh.y);
       // the live VJ's state (a still, or a frame of a seed, carries none: neutral) and the drift level
       post.setDrift(budget?.drift ?? 1);
-      post.setVj(frame.vj ?? null, frame); // 0.43.0 1.4 hook
-      post.update(levels, accents.seed);
-      // 0.44.0 1.2 hook: the lens composite of the lenses drawn now is built and compiled from their pick on
-      planOfLevels(levels, lensPlan); // 0.44.0 1.2 hook
-      if (lensPlan[0] >= 0 || lensPlan[1] >= 0 || lensPlan[2] >= 0) post.prepareLens(lensPlan); // 0.44.0 1.2 hook
-      prepareAhead(post, lens.next, budget, off); // 0.44.0 5.2b hook
+      post.setVj(frame.vj ?? null, frame);
+      post.update(levels, beat ? codeOf(frame.rhythm) : accents.seed); // one code for a whole passage
+      // the lens composite of the lenses drawn now is built and compiled from their pick on
+      planOfLevels(levels, lensPlan);
+      if (lensPlan[0] >= 0 || lensPlan[1] >= 0 || lensPlan[2] >= 0) post.prepareLens(lensPlan);
+      prepareAhead(post, lens.next, budget, off);
+      if (frame.rhythm) for (const plan of lens.ahead) prepareAhead(post, plan, budget, off);
       post.setHistory(Boolean(budget?.grit ?? true) && !off.has('mosh'));
-      post.uniforms.lens.looks.fx.value = moshFx(budget, off) ? 1 : 0; // 0.44.0 5.3 hook (datamosh reads the kept picture, as the chain keeps it)
+      post.uniforms.lens.looks.fx.value = moshFx(budget, off) ? 1 : 0; // datamosh reads the kept picture, as the chain keeps it
       post.setBloom2(Boolean(budget?.bloom2 ?? true) && !off.has('halation'));
       // the depth of field follows the hero's distance (the first frame of a seed starts on it)
       focus.now = focus.now === null ? focus.goal : focus.now + (focus.goal - focus.now) * ease(dt, FOCUS_RATE);
       post.setDof(levels.strengths.dof > REST_EPS, focus.now);
-      // `?vg-debug=aa:none|fxaa|smaa` holds the edge smoothing whatever the budget says (SMAA still only where it can run) // 0.46.0 2.3 hook
+      // `?vg-debug=aa:none|fxaa|smaa` holds the edge smoothing whatever the budget says (SMAA still only where it can run)
       post.setAa(ASKED?.aa ? AA[ASKED.aa === 'none' ? 'off' : ASKED.aa] : aaLevelOf(budget, off), budget?.smaaable === true || ASKED?.aa === 'smaa');
 
     },
@@ -365,7 +410,7 @@ export const postLayer = (ctx) => {
     },
     dispose() {
       ctx.render = null;
-      ctx.chain = null; // 0.43.0 2.1 hook
+      ctx.chain = null;
       gpu.drawTargets = null;
       post.dispose();
     },

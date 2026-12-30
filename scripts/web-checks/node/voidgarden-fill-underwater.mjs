@@ -318,7 +318,7 @@ await okLater('a_forced_surface_is_the_only_pair_and_its_amounts_follow_it', asy
   }
 });
 
-await okLater('the_amounts_ease_toward_the_run_on_show_and_a_still_takes_them_at_once', async () => {
+await okLater('the_amounts_ease_toward_the_run_on_show_a_held_picture_keeps_them_and_a_still_takes_them_at_once', async () => {
   withWord('world:underwater,underwater:ice', () => {
     const ctx = makeCtx();
     const rt = rtOf(ctx);
@@ -344,7 +344,15 @@ await okLater('the_amounts_ease_toward_the_run_on_show_and_a_still_takes_them_at
   for (let i = 0; i < 12; i++) {
     rt.update(frameOf({ dt: 0.1 }));
     seen.push(bagOf().amount.abyss.value);
+    if (i !== 2) continue;
+    // a stutter or a rewind while it rises: pictures with no time
+    for (let k = 0; k < 5; k++) rt.update(frameOf({ dt: 0 }));
+    assert.equal(bagOf().amount.abyss.value, seen[2], 'a picture without time leaves it where it is');
   }
+  rt.update(frameOf({ dt: 0.1 }));
+  assert.ok(bagOf().amount.abyss.value < 1, 'still on its way');
+  rt.update({ ...frameOf({ dt: 0 }), whole: true });
+  assert.equal(bagOf().amount.abyss.value, 1, 'a whole frame has it at its end');
   kit.update = real;
   assert.ok(prior < 0.01);
   assert.ok(seen[0] > 0 && seen[0] < 0.5, `eased: ${seen[0]}`);
@@ -767,8 +775,8 @@ ok('the_surfaces_live_in_the_worlds_own_material_and_the_land_shader_has_no_bran
   // the land's colour is one variable before the blend, not rebuilt in each of its branches
   assert.match(src('tsl/underwater-fill.js'), /colour\.rgb\.toVar\(\)/);
   // a surface is built only where a pair names it: a hook of one surface twice builds that one and none of the other five
-  // the hook's own Fn runs its body at node-build time: here it runs at once, so the calls can be counted
-  const ctx = makeCtx({ S: { ...S, Fn: (body) => (...args) => body(...args) } });
+  // the hook's own Fn runs its body at node-build time: here it runs at once, so the calls can be counted (what stands in a branch is not this case's)
+  const ctx = makeCtx({ S: { ...S, Fn: (body) => (...args) => body(...args), If() {} } });
   const calls = [];
   const wrapped = {};
   for (const name of SURFACES) { wrapped[name] = spec.surfaces[name]; spec.surfaces[name] = (...a) => { calls.push(name); return wrapped[name](...a); }; }

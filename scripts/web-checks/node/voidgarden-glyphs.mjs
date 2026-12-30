@@ -187,8 +187,8 @@ await ok('the shader source: lines gated by their length, the atlas, soft edges,
   assert.ok(/const rule = /.test(src));
   assert.ok(!/Math\.random|Date\.now|performance\.now/.test(src), 'a clock in the shader file');
   const lens = read('tsl/lens.js');
-  assert.ok(/styleIf\(3, \(\) => \{ \/\/ 0\.46\.0 3\.2 hook\n\s+typeStyle\(/.test(lens), 'the type style is style 3');
-  assert.ok(/styleIf\(18, \(\) => \{ \/\/ 0\.46\.0 3\.2 hook\n\s+asciiStyle\(/.test(lens), 'the ascii style is style 18');
+  assert.ok(/styleIf\(3, \(\) => \{\n\s+typeStyle\(/.test(lens), 'the type style is style 3');
+  assert.ok(/styleIf\(18, \(\) => \{\n\s+asciiStyle\(/.test(lens), 'the ascii style is style 18');
   assert.ok(!/columns of marks falling/.test(lens), 'the rain style is gone');
 });
 

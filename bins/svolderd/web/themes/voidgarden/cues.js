@@ -1,7 +1,7 @@
 /* SPDX-FileCopyrightText: 2026 the svolder authors */
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 // The scene's signal cues, read from the page model: what the computer, the player and the device
-// say becomes `{ mute, pause, changed, cross, weak, linkDrop, volume, rateHz, inputRateHz }`. Pure:
+// say becomes `{ mute, pause, changed, cross, weak, linkDrop, seek, volume, rateHz, inputRateHz }`. Pure:
 // no DOM, no timers; the page model, the clock and the two things the model cannot say (whether
 // the path changes the sound, and whether the frames are silent) are handed in.
 //
@@ -11,13 +11,15 @@
 //                             clock for the signal's age; the facts' own `now_ms` by default)
 //   new CueTracker()          `update(page, { dt, silent, changed, side, nowMs })`: the cues with
 //                             what needs memory: 2 s of silent frames also pause, sound heard ends a player's pause, and a link that
-//                             leaves `on` is `linkDrop` for the one update that sees it
+//                             leaves `on` is `linkDrop` for the one update that sees it, as `seek` is a place in the track the player went to by a jump
 
 /** Seconds of silent frames before the scene drifts as if paused. */
 export const SILENT_PAUSE_S = 2;
 /** Seconds of silent frames before a player's own paused or stopped status may pause the scene:
  * a quiet passage, a fade or a gap between tracks under a stale paused player must not flicker it. */
 export const STATUS_PAUSE_S = 0.5;
+/** So many seconds from where the last reading of the player leads is a jump, not its clock. */
+export const SEEK_S = 2;
 
 /** One bar of the Bluetooth signal is below this, dBm: `Signal::weak` in
  * crates/svolder-ipc/src/socket/signal.rs (`bars`: 4 from -55, 3 from -67, 2 from -80); change
@@ -90,6 +92,19 @@ export function weakOf(page, nowMs = null) {
   return dbm < WEAK_BELOW_DBM;
 }
 
+/** Whether the reading `b` of the player's place in a track is somewhere the reading `a` of the same track does not lead to. */
+function jumped(a, b) {
+  if (!a || !b || a.name !== b.name || a.readAt === b.readAt) return false;
+  const led = a.position + (a.playing ? Math.max(0, b.readAt - a.readAt) * a.rate : 0);
+  return Math.abs(b.position - led) > SEEK_S * 1e6;
+}
+/** The player's place as the page model has it, or null. */
+function placeOf(track) {
+  const at = track?.progress;
+  if (!Number.isFinite(at?.position_us) || !Number.isFinite(at.read_at_ms)) return null;
+  return { name: `${track.headline ?? ''}\u0000${track.artist ?? ''}`, playing: track.status === 'playing', position: at.position_us, rate: at.rate_milli ?? 1000, readAt: at.read_at_ms };
+}
+
 /** The cues the page model gives by itself. `changed` is the wire's, passed in untouched. */
 export function cuesOf(page, { changed = false, side = 'device', nowMs = null } = {}) {
   const device = deviceOf(page);
@@ -103,6 +118,7 @@ export function cuesOf(page, { changed = false, side = 'device', nowMs = null } 
     cross: (device?.playing?.path?.words ?? []).includes(CROSSFEED_WORD),
     weak: weakOf(page, nowMs),
     linkDrop: false,
+    seek: false,
     volume: computer ? computerFraction(page?.host?.computer?.volume) : fraction(device?.volume),
     rateHz: Number.isFinite(sink?.rate_hz) ? sink.rate_hz : null,
     inputRateHz: rateOf((device?.controls ?? []).find((c) => c.key === 'sample_rate' && c.kind === 'readout')?.text),
@@ -118,6 +134,7 @@ export class CueTracker {
     this.silentFor = 0;
     this.link = null;
     this.shown = null;
+    this.place = null;
   }
 
   /** The cues for `page` after `dt` seconds; `silent` is whether the latest frames carry no sound. */
@@ -140,6 +157,9 @@ export class CueTracker {
     const link = linkState(page);
     cues.linkDrop = this.link === 'on' && link !== null && link !== 'on';
     if (link !== null) this.link = link;
+    const place = placeOf(page?.host?.track);
+    cues.seek = jumped(this.place, place);
+    if (place) this.place = place;
     return cues;
   }
 }

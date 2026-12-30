@@ -8,6 +8,7 @@
 // Run: node voidgarden-content.mjs
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { bareGpu } from './fixtures/bare-gpu.mjs';
 import { cases, n, failed } from './tally.mjs';
 
 const WEB = '../../../bins/svolderd/web/themes/voidgarden/';
@@ -149,8 +150,7 @@ ok('the_three_biggest_kinds_and_the_laser_cue_fan_fit_the_lights_table_together_
   // put.light drops a light silently once the table is full: the peaks of the kinds that can be alive at once
   // (OBJECTS.maxLive of them, old and new alike, the spectrum at full) and the cue fan, which draws beside them,
   // must sum within 0.9 of it
-  const caps = { tier: 'webgl2', compute: true, neighbours: false, timestamps: false, maxParticles: 40000 };
-  const gpu = { T, S, tier: 'webgl2', caps, renderer: { compute() {}, getDrawingBufferSize: (v) => v.set(1280, 800) }, render() {} };
+  const gpu = bareGpu(T, S, 'webgl2');
   const run = (kind, cue = null) => {
     const layers = createLayers(gpu, { seed: 3 });
     const objects = layers.list.find((l) => l.name === 'objects');
@@ -339,8 +339,8 @@ ok('the_uniform_block_has_dim_at_0_and_the_shading_is_neutral_there', () => {
   assert.equal(typeof lib.dimLand, 'function');
   const sky = readFileSync(new URL(`${WEB}layers/sky.js`, import.meta.url), 'utf8');
   const land = readFileSync(new URL(`${WEB}layers/land.js`, import.meta.url), 'utf8');
-  assert.match(sky, /lib\.dimSky\(u\)\), 1\); \/\/ 0\.43\.0 3\.1 hook/);
-  assert.match(land, /lib\.dimLand\(u\)\), 1\); \/\/ 0\.43\.0 3\.1 hook/);
+  assert.match(sky, /lib\.dimSky\(u\)\), 1\);/);
+  assert.match(land, /lib\.dimLand\(u\)\), 1\);/);
 });
 
 ok('lib_exports_the_table_every_module_shares_and_film_keeps_no_copy', () => {

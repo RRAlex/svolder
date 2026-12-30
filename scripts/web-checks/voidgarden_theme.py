@@ -21,6 +21,7 @@ look run's to change, and it lives in the baselines and the stills.
   the_fade_is_opacity_only_and_any_input_wakes  the bar and the HUD go by opacity only, stay in the tab order; a key or a pointer move brings them back and writes nothing
   the_mouse_drags_clicks_and_the_cursor_hides_with_the_chrome  (live cell, Full) the follow, a drag that springs back, a click, the chrome not the scene's, the cursor hidden only under vg-dim
   the_scope_listens_to_the_wave_stream       (live cell) the scene holds ?with=wave and not the plain stream, frames carry w (1024 bytes), ?vg-debug=scope-sides is forced and read out
+  a_page_load_opens_on_another_scene         a check's page opens on the song's own first scene; with `?vg-debug=visit:new` each load opens on another, over one storage, and `visit:<n>` brings one back
   no_console_error_warning_or_csp            every page of the cell: none
 Usage: python3 voidgarden_theme.py chromium|firefox [none,webgl2] [--part logic|timing]"""
 import sys
@@ -66,7 +67,7 @@ def the_page_mounts_the_garden(cell, d):
         check(tag(cell, 'the_page_mounts_the_garden: Void Garden is on show'), load(b, d) == 'voidgarden')
         if cell != 'none':
             check('  the scene is drawn by the cell\'s tier (a silent fall back to the still would pass the live cases on the still)',
-                  bool(poll(lambda: b.page(f'{DRIVER}.tier()') == cell, 40.0)), b.page(f'{DRIVER}.tier()'))
+                  bool(poll(lambda: b.page(f'{DRIVER}.tier()') == cell, vb.START_S)), b.page(f'{DRIVER}.tier()'))
         kids = b.page("[...document.getElementById('voidgarden').children].map((e) => e.id)")
         check('  its layers stand in order, the slot last (a still may stand after the canvas)',
               [k for k in kids if k != 'vg-still'] == ORDER and kids[-1] == 'vg-slot', kids)
@@ -307,7 +308,7 @@ def the_fade_is_opacity_only_and_any_input_wakes(cell, d):
         load(b, d)
         if cell != 'none':
             # a live scene's first draws block the page for seconds (each driver call waits for them): start once it has drawn
-            poll(lambda: b.page(f'{DRIVER}.perf().draws') >= 3, 60.0)
+            poll(lambda: b.page(f'{DRIVER}.perf().draws') >= 3, vb.START_S)
             # and it has faded meanwhile (the idle time is the check's 2 s): a key brings it back
             b.press('Escape')
             b.page("window.dispatchEvent(new PointerEvent('pointermove'))")
@@ -364,7 +365,7 @@ def the_mouse_drags_clicks_and_the_cursor_hides_with_the_chrome(cell, d):
         vb.forget(b, d)
         b.page("localStorage.setItem('svolder.theme.voidgarden.fade-after', '3')")
         load(b, d)
-        poll(lambda: b.page(f'{DRIVER}.perf().draws') >= 3, 90.0)
+        poll(lambda: b.page(f'{DRIVER}.perf().draws') >= 3, vb.START_S)
         ptr = f'{DRIVER}.perf().pointer'
         move = lambda x, y: (b.send('Input.dispatchMouseEvent', {'type': 'mouseMoved', 'x': x, 'y': y})
                              if vb.engine == 'chromium' else b.click(x, y))
@@ -453,6 +454,31 @@ def the_scope_listens_to_the_wave_stream(cell, d):
         b.close()
 
 
+def a_page_load_opens_on_another_scene(cell, d):
+    """The scene a page load opens on (its number and seed, read from the driver): the loader's pages stay on the song's own
+    first scene, a page asked for a picked one opens on another each time."""
+    b = fresh(cell, d)
+
+    def opens(word):
+        load(b, d, '?theme=voidgarden' + (f'&vg-debug={word}' if word else ''))
+        return poll(lambda: b.page(f'((p) => (p?.seeds?.rig ? {{ ...p.visit, seed: p.seeds.rig }} : null))({DRIVER}.perf())'), 60.0)
+    try:
+        own = [opens('') for _ in range(2)]
+        check(tag(cell, 'a_page_load_opens_on_another_scene: a check\'s page opens on the song\'s own first scene each time'),
+              own[0] is not None and own[0] == own[1] and own[0]['at'] == 0, own)
+        loads = [opens('visit:new') for _ in range(4)]
+        check('  asked for a picked one, four loads open on four scenes',
+              all(loads) and len({x['at'] for x in loads}) == 4 and len({x['seed'] for x in loads}) == 4, loads)
+        lands = b.page("(() => { const m = JSON.parse(localStorage.getItem('vg-memory-v1') ?? 'null'); return Object.keys(m?.cats?.['world:land'] ?? {}).length; })()")
+        check('  the lands of the loads before are kept (four lands apart)', lands >= 4, lands)
+        again = opens(f"visit:{loads[0]['at']}") if loads[0] else None
+        check('  and its number brings a scene back', again == loads[0], [again, loads[0]])
+        found = vb.logs(b)
+        check('  no console error or warning', found == [], found[:4])
+    finally:
+        b.close()
+
+
 def no_console_error_warning_or_csp(cell, d):
     b = fresh(cell, d)
     try:
@@ -470,7 +496,7 @@ def no_console_error_warning_or_csp(cell, d):
 CASES = [the_page_mounts_the_garden, the_menu_rows_and_their_defaults, a_choice_is_kept_across_a_reload,
          a_choice_stands_without_storage, a_cycles_the_audio_panel, the_volume_keys_step_once_and_ask_the_focus,
          the_dash_keys_in_their_order, the_driver_reaches_and_refuses, reduced_motion_changes_nothing,
-         the_fade_is_opacity_only_and_any_input_wakes, the_default_idle_time_is_3_s, no_console_error_warning_or_csp,
+         the_fade_is_opacity_only_and_any_input_wakes, the_default_idle_time_is_3_s, a_page_load_opens_on_another_scene, no_console_error_warning_or_csp,
          the_mouse_drags_clicks_and_the_cursor_hides_with_the_chrome, the_scope_listens_to_the_wave_stream]
 # a live scene costs seconds a page on software rendering, so the stock cell runs the cases that
 # are about the scene's own page (what mounts, the rows and their kept choices, the fade, the

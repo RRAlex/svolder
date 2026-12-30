@@ -137,8 +137,8 @@ await ok('the_looks_are_a_style_of_their_own_a_constant_in_a_lens_composite_and_
   const lens = read('tsl/lens.js');
   assert.match(lens, /for \(const name of LOOKS\) styleIf\(STYLES\.indexOf\(name\), \(\) => looks\[name\]\(lookFrame\)\)/, 'each look is one styleIf: a constant in a lens composite, a branch in the full composite\'s chain over every style');
   // the cost is stated, not denied: the full composite's chain grew
-  const doc = readFileSync(new URL('../../../docs/design/web-voidgarden-effects.md', import.meta.url), 'utf8');
-  assert.match(doc, /full composite[\s\S]{0,400}\bgrew\b/i, 'the effects page says the full composite carries the four');
+  const doc = readFileSync(new URL('../../../docs/design/web-voidgarden-lenses.md', import.meta.url), 'utf8');
+  assert.match(doc, /full composite[\s\S]{0,400}\bgrew\b/i, 'the lenses page says the full composite carries the four');
   assert.ok(!/knows nothing of them/.test(doc), 'the false claim is gone');
   const sh = read('tsl/lens-looks.js');
   assert.ok(!/Math\.random|Date\.now|performance\.now/.test(sh + read('layers/lens-looks.js')), 'no clock but the frame\'s');

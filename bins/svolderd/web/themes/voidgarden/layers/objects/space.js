@@ -27,11 +27,10 @@
 //                         `{ pulse, loud }`, `out.t`, `out.cam`, `out.qs` the budget's share of the count)
 
 import { hx } from '../marks-plan.js';
-import {
-  clamp, smooth, passOf, sequenceOf, tailPoint, meteorOf, HOLE_R,
-} from './space-physics.js';
+import { passOf, sequenceOf, tailPoint, meteorOf, HOLE_R } from './space-physics.js';
 import { createEclipseDraw, createPlanetDraw } from './space-draw.js';
 import { createHoleDraw, DISK, RS_CRIT } from '../../tsl/blackhole.js';
+import { clamp, sst as smooth } from '../../num.js';
 
 export const KINDS = Object.freeze(['asteroids', 'ringed', 'station', 'meteors', 'eclipse', 'eclipsehole']);
 export const READY = Object.freeze(['asteroids', 'ringed', 'station', 'meteors', 'eclipse', 'eclipsehole']);

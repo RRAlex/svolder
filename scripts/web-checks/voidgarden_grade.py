@@ -38,8 +38,8 @@ def start(b, d, words, cell):
             return b.page(f'{DRIVER}.tier()')
         except RuntimeError:
             return None
-    tier = poll(tier_now, 40.0, 0.3)
-    return tier == cell and poll(lambda: b.page(f'{DRIVER}.perf().draws') > 2, 90.0)
+    tier = poll(tier_now, vb.START_S, 0.3)
+    return tier == cell and poll(lambda: b.page(f'{DRIVER}.perf().draws') > 2, vb.START_S)
 
 
 def lumas(b, d, words, cell):

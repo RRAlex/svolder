@@ -10,41 +10,91 @@ schedule and the placer are in [web-voidgarden-fill.md](web-voidgarden-fill.md);
 
 ## tunnel
 
-The tunnel wears eleven surfaces, stands five set pieces along the flight and runs five lives (`worlds/fill/tunnel.js`; the
-surfaces' shaders and the vertex wobble are in `tsl/tunnel.js`, the wiring in `worlds/tunnel.js`). The visit starts on the
+The tunnel wears twelve surfaces, stands five set pieces along the flight and runs six lives (`worlds/fill/tunnel.js`; the
+surfaces' shaders are in `tsl/tunnel-walls.js`, the wall they are on and the vertex wobble in `tsl/tunnel.js`, the wiring in `worlds/tunnel.js`). The visit starts on the
 schedule's first run and the kit changes the surface along the flight; `tunnel:<surface>` forces one, `piece:<name>` places one
 kind, `fill:off` returns the four plain styles (picked from the seed and the palette).
 
-- **Surfaces** (`SURFACE_ORDER`): `rings`, `hex`, `veins`, `data` (the four plain styles, the same functions the style hooks use: the kit's blend
-  of one surface is the plain picture to the pixel), `carved` (courses of blocks in bond, chiselled edges, runes inlaid in some that
-  glow with the beat), `vents` (8 by 6 metal panels, bevels and rivets, every other panel a vent whose slats show a glow behind),
-  `geode` (voronoi facets, each a colour from the palette and the third, bright edges, glints), `led` (an LED wall showing the spectrum: a column a 1.3 units
-  along the tube is one band, bars rise from the floor up both walls, a peak dot; the 64 spectrum bins plus the bass, mid and
-  high), `ice` (frost, cracks holding a faint glow, glints), `glass` (the sky above the horizon and the land below it seen from
-  inside through struts that ring the tube every 12 units), `liquid` (caustics; the walls also wobble with the bass in the vertex
-  function, only with `wfx` and Motion on). Each is `(ctx, uvw) -> colour` over the wall's own coordinates and is evaluated only
-  where it shows.
-- **Pieces**, one instanced draw each, merged geometry with a per-vertex tag (frame, lamp, blade, hub): `chamber` (a colonnade of
-  six pillars with lamp rings and lintels), `branch` (a side tunnel's mouth on each wall), `catwalk` (a deck across at 16 units over the
-  camera, rails, hangers, lamps), `fan` (a ring with six blades that turn in the vertex stage, off the line, above the camera; `wfx`),
-  `gate` (an elliptical ring of lamps round the tube; `wfx`). The ones on the line keep 9 units clear of the flight line, under the
-  camera's lowest height.
-- **Life**: `racers` (24 streaks in their lanes round the wall, positions from the music's clock `phase`: it runs with the level and
-  the loudness, so Still holds them, and a mute or a pause stops it), `vents` (steam from seeded nozzles in the walls, two puffs each on the same clock; a snare
-  swells it and throws six sparks from the nozzle nearest 70 units ahead; none while paused or muted), `gates` (an `extras` life, built when the effects come on; a beat sends a front down
-  the flight at 460 units a second from the camera, each gate it passes flares and fades over a second; the front is a uniform of
-  the gates' material, keeps running after the window and parks, and a beat is taken once the last run is past the window), `fans` (an `extras` life too; the
-  blades' angle is a uniform of the fan's material that the life advances with the level and the bass, so Still holds the fan), `streaks` (24 soft tapered additive comets of the accent
-  colour: each beat event launches three, which `worlds/tunnel-shape.js` runs at the camera at the flight's speed times one plus the loudness; the life only draws them, and a pause, a mute or Still ends them). Pools are sized at build; a step allocates nothing. The tube's centre and its section form
-  are on the terrain seam (`seam.axis`, `seam.shape`) for the lives: `onWall` puts a racer, a puff or a streak on the wall of the
-  section as it is (the ellipse scaled at the angle), inset 1 to 1.2 units. The `around` set pieces follow the section: their vertex stage scales each local point about the axis by the
-  reach at its angle (`reachOf`, the wall's own function; the `section` life writes the form weights), so a gate's lamps sit within
-  3.2 units inside every form's edge and never past it by more than 0.6. The wall's own shader (`tsl/tunnel.js`) adds the kick rings to
+- **The row** (`worlds/tunnel-row.js` keeps the hits, `tsl/tunnel-row.js` lights a cell by them): everything in the tunnel is a cell of one row, with a place along the
+  flight, one round the wall and one up its own height, each 0 to 1. The places along the flight are 16 cells of 10 units, then the same again; they
+  belong to the wall, so a cell keeps its step while the camera flies on. A kick lights the camera's cell on the hit and runs away from it, a cell
+  every eighth of a beat; in a build it comes in from the far end and winds round the wall. A snare lights the floor and climbs both sides to the roof
+  in half a beat, every other cell a quarter of a beat later; from one section to the next it climbs down instead. With no kicks to be heard the beats
+  send soft ones. With a cable to the world its hits take the place of both: each is a kick and every second one climbs the walls as well, and when the cable has
+  been silent for two beats the row plays the song's own kicks and snares until it speaks again. Still holds the row, a pause or a mute starts none. The wall, the pieces, the lamps
+  and the jets all ask `rowOf(ctx).lit(along, round, up)` (`row.at` in plain numbers) for their own cell and nothing flashes for itself: what drives the row can be
+  changed in this one place.
+- **Surfaces** (`SURFACE_ORDER`), each cut into cells that ask the row for their light and lit by two lamps that fly along (`shine`): `rings` (hoops of
+  neon every 5 units on lacquered staves, the kicks' and the snares' in turn), `hex` (six-sided tiles of dark glass with broken edges, sixteen rows round
+  the tube, lit from inside), `veins` (wet cushions between veins, dark until a hit; a kick runs down the veins and shows red through the cushions), `data` (screens in steel
+  frames, one a cell of the row long: running code, the spectrum, one large sign that changes on the beat, some off; a hit turns a screen over, dark letters on glass that is
+  lit from behind), `carved` (courses of worn blocks of different lengths, light in the joints that a kick runs through, signs cut in some that a snare lights),
+  `vents` (dark steel plates with bolts; behind the slats of every other one a lamp, on the rest a row of small lamps for the snares), `geode` (cut stones, each a flat top with six
+  faces round it and in one of four colours, light inside them), `led` (an LED wall showing the spectrum: a column 1.25 units along the tube is one band, bars rise from the floor up both
+  walls, a peak lamp; a kick passes as columns that burn, a snare climbs over the bars), `ice` (thick dark plates, frost, cracks that a kick runs through), `glass` (a town at night seen from
+  inside through steel struts every 10 units with lamps in them: two rows of towers on either side, each tower a cell of the row, so a kick lights the windows of one after another down
+  the street and a snare climbs their floors), `liquid` (two nets of light, one on the water and a wider one below it that answers a cell later; the walls also wobble with the
+  bass in the vertex function, only with `wfx` and Motion on), `books` (bookshelves, below). Each is `(ctx, uvw) -> colour` over the wall's own
+  coordinates and is evaluated only where it shows; it may take no derivatives and must name the level of every texture it reads, as two are blended in a branch.
+  The wall's relief goes out towards the roof (`TUBE.meets`), so its two halves meet there, and a steel rail with a lamp in every cell covers the line where the
+  patterns meet, one on the floor and one along the roof.
+- **Pieces**, one instanced draw each (`worlds/fill/tunnel-bodies.js` lays them out, `tsl/tunnel-bodies.js` draws them). A piece is a list of
+  segments, each a loft with broken edges that the vertex stage lays on the wall's own curve (`wallOf`): it bends with the tube and its
+  section, rides the kicks' ripple, and draws back into the wall near a change of the surface and among bookshelves. `chamber`: two arches
+  of blocks with a line of lamps; the spectrum lies round them, the bass at the floor, a block stands out as far as its band is loud, a kick goes
+  from the one arch to the other and a snare climbs their lamps. `gate` (`wfx`): two rings of blocks that turn against each other by a step a beat.
+  `fan` (`wfx`): a ring of blades round the tube that turns with the bass, each as long as its band is loud; a hit runs from their feet to their tips.
+  `catwalk`: nine light tubes straight across the roof, one a half cell behind the other: every other one is a kick's, along the rest a snare closes from both walls to the
+  middle. `branch`: a loudspeaker on either side wall: four rings that turn against each other a step a beat and are thrown out by the bass, a dome in
+  the middle; a kick goes through them from the middle out. They stay low on the floor (`ROOM`) and out of the camera's room on the sides and under the roof.
+  Pieces stand from 200 units ahead (the round at the end hides what is further off) to 32 behind. A section has sixteen corners (`CORNERS`), chosen so that a
+  box, six sides and a round all come out right: each corner hands its whole make on, so many small triangles far off cost more than their pixels.
+- **What the pieces are made of** goes with the surface they stand on (`SKINS`: the section's form, how much one differs from the next, how rough,
+  mirroring and clear it is): tubes of gas for the rings, dark hexagonal plates with lit edges, bone with veins, black glass with code
+  running in it, stone with runes, milled steel with slots, crystal, lamp panels, ice, glass with a glowing wire, water. They are lit by two
+  lamps that fly along, the kicks' rings, the light at the tunnel's end and the lane on the floor. Nothing is transparent: a mirroring or a clear
+  one looks the tunnel up along the reflected or the bent line of sight (`tunnelAlong`: ribs, rings, lane, end), so the rings slide over it.
+- **The tunnel's end** (`worlds/fill/tunnel-end.js`, the life `end`; `tsl/tunnel-ends.js`): a solid round `END_AT` (160) units ahead shows what belongs to
+  the wall there, so the sky never stands in the vanishing point: hoops thrown out by the beat (rings), a shutter of plates (hex), an eye
+  (veins), a large letter made of small ones (data), a dial of runes (carved), a turbine (vents), a star of crystal (geode), a round screen of
+  the spectrum (led), a low sun behind ice that a kick cracks (ice), a dark sun with the spectrum for its corona (glass), a whirlpool
+  (liquid); the bookshelves have theirs, below, and on the way out the outside opens over it. When the surface there changes, the next end comes in from the middle on a beat. The far walls and
+  pieces fade into its light (`wallOf().haze`), which takes the next of the scene's three colours on each beat. The shutter stands open and lit at
+  rest too (`SHUTTER`: each value at rest and at its fullest). When the flight leaves the
+  tube by the way it came in (the `approach` journey run back), the outside opens in the end and comes nearer before the worlds change places, in the two most colourful
+  colours of the scene to come (an air that repaints that scene, made ahead, shows there too: grey with the one colour it keeps for the black and white, dark for black light); `ctx.wayOut` tells the way through (web-voidgarden-tunnel.md) where the round stands on the picture. The sponge has no
+  round: it ends in its own fog, and breaks open from the middle.
+- **Life**: `rails` (lamps on brackets along both walls, one a cell of the row, so the kicks run away along them; one row when it is quiet, two and three when it is
+  loud, the third the snares': a stretch gets its own as it comes up behind the round at the end, and keeps it), `vents` (jets of cold smoke from both walls,
+  `tsl/tunnel-jets.js`: a pair in every fourth cell; a snare sets off the nearest pair ahead with eight sparks, the next pair half a beat later and the one behind it
+  another half; between the hits a wisp hangs at each nozzle; a pause holds the smoke in the air), `end` (above; it also
+  hears for the pieces, `worlds/fill/tunnel-music.js`: the levels, the beats as a part that turns by notches, the light tubes'
+  swing; all of it holds at Still), `streaks` (24 soft tapered additive comets of the accent
+  colour: each beat event (with a cable to the world, each of its hits) launches three, which `worlds/tunnel-shape.js` runs at the camera at the flight's speed times one plus the loudness; the life only draws them, and a pause, a mute or Still ends them). Pools are sized at build; a step allocates nothing. The tube's centre and its section form
+  are on the terrain seam (`seam.axis`, `seam.shape`) for the lives: `onWall` puts a jet, a spark or a streak on the wall of the
+  section as it is (the ellipse scaled at the angle), inset 1 to 1.2 units. The wall's own shader (`tsl/tunnel.js`) adds the kick rings to
   every surface and leans the lamps' colour to the accent with the highs. The `openings` life draws the windows (the glass surface's
   view, `outsideOf`) and the side bore (a ray cast against a cylinder, so it has depth) as patches of their own: three instanced meshes
   of one, each with its own material, written on the wall by `seam.wallAt` and empty (`count` 0) while shut, so the wall pays nothing
   for them; see `web-voidgarden-flight.md`.
-- **Proofs**: `node/voidgarden-fill-tunnel.mjs` (the registered names and words, every surface and piece built with the real three.js
+- **Bookshelves** (`worlds/fill/tunnel-books.js`, the life `shelves`): where the surface is `books` the wall stands `SHELVES.deep` (4.4)
+  units further out and is only the dark back of the shelves; books, boards and posts are three instanced meshes placed by the wall's own
+  numbers (`wallOf` in `tsl/tunnel.js`), so they follow its curves, bulges, section forms and blends and make room for the round openings.
+  They stand in 18 rows. The spectrum lies along every shelf (the bass in the middle of 64 books, the next shelf half a length on) and
+  pushes books out, quickly out and slowly back; a kick's ring pushes some out as it passes and runs a light along the boards of one shelf
+  in three; on each beat another quarter of the glowing books lights, two quarters when it is loud. A book that moves never flashes and one
+  that flashes never moves. They are drawn 290 units ahead; behind the last of them a round (`shelf-end`) shows the same rows and
+  lamps running on into a light, which takes the next of the scene's three colours on each beat, and the far books fade into that light: the open
+  end never shows the sky. With no shelf in sight nothing is drawn (`count` 0). `seam.cover(z)` is how far the shelves reach in from the wall,
+  so streaks run before the books, and the rows of lamps draw back into the wall there as the pieces do.
+- **What flies between shelves** (`proto/loose-plan.js` the rules, `proto/loose.js` the drawing; the library's tower uses both too): winged books
+  (36 open books in four figures: two in three beat their wings once a beat, one a little after the other, the third glides and its leaves are
+  lit, half of those on each beat; all are 1.45 times as large in a drop) or ribbons of ink (three, as broad as their
+  part of the spectrum is loud, with writing that takes a step a beat and a word in four lit). A groove has the one that suits the song's
+  character and the other after 16 bars; a build winds the ink tighter; a drop throws the books off the shelves, another figure on each of its first
+  four beats, the one the song calls for (`proto/figures.js`), unless a light has the drop; a break has what was not there before. In the tower every third break has the loose pages instead. Neither
+  covers the view: both shrink away close to the lens.
+- **Proofs**: `node/voidgarden-shelves.mjs` and `node/voidgarden-loose.mjs` (the two above), `node/voidgarden-tunnel-row.mjs` (the row), `node/voidgarden-tunnel-ends.mjs` (the ends and the pieces' make), `node/voidgarden-fill-tunnel.mjs` (the registered names and words, every surface and piece built with the real three.js
   and TSL, the lives' pools and clock, the real record: made ahead, a take builds nothing, a dropped prepare frees only its own,
   a jump into and out of the tunnel; the life on the wall of every section form; the streaks on beat events; the fork on its plan's cells; the openings' patches on the wall and empty while shut) and `voidgarden_fill_tunnel.py` (neutrality of the four styles with `tubeform:round,tubefork:off`, the highs move the wall colour, every surface and piece differs
   from the visit and from each other, the lives show, the schedule swaps, the jump, the first draw cold against prepared).
@@ -52,19 +102,21 @@ kind, `fill:off` returns the four plain styles (picked from the seed and the pal
 ## underwater
 
 The sea has six surfaces, three set pieces and two kinds of life (`worlds/fill/underwater.js`; the shaders are in
-`tsl/underwater-fill.js`, the wiring in `worlds/underwater.js`). The moods (teal, violet, amber, midnight, kelp, red) are
-the water's colours and stay a pick of the visit (`underwater:<mood>`); the surfaces change along the flight on top of
+`tsl/underwater-fill.js`, the wiring in `worlds/underwater.js`). The moods (layers, shafts, bloom, milk, ink, lagoon) are
+how the water is lit and stay a pick of the visit (`underwater:<mood>`); the surfaces change along the flight on top of
 them, and `underwater:<surface>` forces one.
 
-- **Surfaces.** `sand` (ripples and grain), `rock` (plates with dark cracks and a little moss), `coral` (patches of the
+- **Surfaces.** `sand` (ripples and grain), `rock` (plates with dark cracks and tufts of growth in a colour of their own), `coral` (patches of the
   palette's two colours over dark sand), `ice`, `abyss` and `waterline`. Each is a function of the land's shaded colour and
   the pixel's place, drawn in the world's own colour hook: the land hook of the pair on show is `waterColour` over the pair's
   blend, one function for each pair made once by `ctx.fill.hookFor`, and the land shader has no branch for any of them.
   Three of them also change the water as a whole, so they are camera-level amounts the world eases toward the run on show
   (`ctx.fill.surface`; a world made ahead reads none: the stage is `ctx.live`): `ice` (a slab over the camera in the surface
   plane's own material, the light of the water coming through its cracks), `abyss` (the deep colour, the surface's light and
-  the background go nearly black, the camera's own light and the glow of the life are what shows) and `waterline` (the haze
-  pass cuts the view at a wavy line with the air over it: a sky of the palette's two colours and a low sun; with `wfx` shed
+  the background go nearly black, the camera's own light, the glow of the life and the seabed's own pools of two
+  colours, which swell with the bass, are what shows) and `waterline` (the haze
+  pass cuts the view at a wavy line with the air over it: a sky of the palette's two colours, banks of cloud and a low sun; the piece at the
+  centre is never cut: where it reaches over the line the sea holds it whole in a drop, `pieceAt` and `waterlineOf`; with `wfx` shed
   there is no haze pass and the surface is only the sunlit shallows of its seabed).
 - **Pieces** (`floor` anchored, so each stands on the seabed; the world's `flight` gives the seabed as `floorAt`, which the
   journeys' camera clearance never reads over the land's own). The placer's `arc` is one range, so an arch and a vent stand
@@ -104,8 +156,8 @@ drifts with the scene's seconds, opens with the bass and leaves the land's own s
 - **Life** `nodes`: one pooled instanced draw of glowing octahedra standing on the ground along the flight (seeded per
   cell); a beat makes them swell and raises `ink.glow`, which brightens every piece's lines (the downbeat the more; Calm
   halves it; Still, mute and pause hold it at 0). The ring a beat already sends along the ground lines is the world's own.
-- **`gridInk(ctx)`** is the one record of the lines' colours (`near`, `far`, `sun`) and the glow, one to a mount: the world
-  writes the colours as the palette moves, the pieces and the nodes read them, so a prepared build and the live one share it.
+- **`gridInk(ctx)`** is the one record of the lines' colours (`near`, `mid`, `far`, `bold`, `sun`, the shares `fill` and `block`) and the glow, one to a mount: the world
+  writes the colours every frame, the nodes read them, so a prepared build and the live one share it. A piece takes its own roles of the scene's set (`lib.tones('wire:<kind>:<seed>')`).
 - **Checks:** `node/voidgarden-fill-grid.mjs` (the schedule over seven surfaces, the pieces' geometry and the corridor, the
   placer, the life, and the prepare, take, drop and jump cases on the real `worlds/index.js` with resources counted per
   owner) and `voidgarden_fill_grid.py` (every surface and piece differs from rest and from its neighbours, one mesh per
@@ -202,10 +254,14 @@ canyon's lane (sunk) and its walls (raised by their mean height) where the surfa
 
 | word | what it shows |
 |---|---|
-| `sky:cloudsea` | the plain sea: white cloud, sunlit, the palette's tint in the shade (the same pixels as `fill:off`) |
+| `sky:cloudsea` | the plain sea: heaped cloud, sunlit, the scene's second colour in its shade (the same pixels as `fill:off`) |
 | `sky:cloudcanyon` | the sea split into walls: the vertex stage lifts a wall each side of the land's own flight line (a lane of 24 units kept clear, a foot of 22, a top 26 above the sea) and sinks the lane's floor; the lane is in cool shade, the tops lit and warm |
 | `sky:nightsea` | deep blue cloud lit by a moon, silver where it faces it; the tint gives way to the sky's own colour toward the rim |
 | `sky:lowsun` | grazing light: long shade, gold on the billows facing the sun, lilac in their shade |
+
+All four are one sheet of cloud (`tsl/cloud-sheet.js`) read at two sizes (`tsl/sky.js` `billows`): a heap stands up and hides what lies behind it the flatter the view
+is, has a side to the sun and a side away from it, and shades the heap behind it. What the sun does not reach takes the scene's second colour (`shadeOf`), nearly dark
+at the bottom of a crease. The bass lifts the heaps.
 
 The surface names avoid the sky moods' words (`sky:night`, `sky:storm`): a mood keeps its meaning. A visit that has no fill
 built (`fill:off`, or the world just built) shows the cloud sea, whatever the previous world's pair was.
@@ -213,7 +269,8 @@ built (`fill:off`, or the world just built) shows the cloud sea, whatever the pr
 Pieces (one instanced draw each, in the backdrop's layer so the sea's swells hide their feet; geometry authored facing +z):
 `skyisle` (a flat-shaded rock island hanging above the sea, strata and a mossy cap), `cloudpillar` (a column of billowing
 cloud, right of the flight) and `cloudanvil` (a tower with a flat top, left of it: an arc keeps a piece to one side, so the two
-kinds fill both), `farstorm` (a dark mass far to the right, with a vein of lightning that shows only while it flashes),
+kinds fill both; each cloud body is a card that turns to the eye and bulges toward it, its bulges run together and torn at the edge
+by the sheet of cloud, `massLook`), `farstorm` (a dark mass far to the right, with a vein of lightning that shows only while it flashes),
 `skyhalo` (two thin luminous rings and a haze, additive) and `sunrays` (crossed shafts of light standing on the cloud, additive);
 the last two are effects (`wfx`). Every piece fades toward what lies behind it at the window's far end (from 250 to 370 units
 off, the piece's own size taken in: the storm's 80): the sky dome's own base above the horizon, the sea's rim colour below it.
@@ -261,3 +318,21 @@ units. `mirror:<form>` forces one (`?vg-debug=world:mirror,mirror:kaleido`); wit
   the dropped prepare and the jump in and out against the real `worlds/index.js`) and `voidgarden_fill_mirror.py` (the forms differ
   pairwise, each is the symmetry it is named for on the screen, a flight changes form with no graph built, the turn follows the
   Motion level, stills are deterministic, a jump in and out, the mirror made ahead against a cold take).
+
+## City at night
+
+An ingredient of three worlds, never one of its own: towers on the river's banks on the ground (mirrored in the water), the same towers in the mirror world (its fold hangs them from the sky too) and towers standing up through the sky world's cloud sea.
+
+- **Parts**: `layers/city-plan.js` (pure: the share, the places, the music's state), `layers/city.js` (the layer) and `tsl/city.js` (the forms and the shading). It is a layer of its own, not a post pass.
+- **Share and variation**: a seed draws whether a visit has a city (`CITY_SHARE`: ground and mirror 0.3, the same draw for both, so a seed's city is one in the two; sky 0.55), its layout (downtown, avenue, spires) and, per district of 70 units along the flight, two or three of six forms and one of three window finishes. Rooms change on their own slow clocks.
+- **Places**: a tower stands on dry ground (never water, never a wall steeper than `STEEP`), clear of the flight's lane by its wall and of the other towers of its cell. Land that is all sea has no towers. The land's drift moves the standing towers in height, eased; one whose foot goes under water sinks. In the sky world a tower starts `SKY_DEEP` units under the cloud.
+- **Enough towers or none**: over land a visit is a city visit only with `TOWERS_MIN` towers within `NEAR` units across of the flight's path in its first `NEAR_CELLS` cells (`settleCity`): else another layout, else no city. A layout named by a word is held. About one drawn ground or mirror city in five goes this way.
+- **What a visit says**: `ctx.city` is `true` in a city visit and absent otherwise, from the city layer's build to the next one, for the layers that keep out of a city's way; `ctx.cityGap(x, z)` is how far a place is from the nearest tower, and `ctx.cityAhead(z)` says how far on a layer will ask for that ([web-voidgarden-even-frames.md](web-voidgarden-even-frames.md)). The ground never melts in a city visit (`layers/melt-plan.js` `meltGround`), and the liquid blobs rise only between the towers (`layers/liquid.js`).
+- **The foot** (land only): the lowest few units of a wall fade to dark, and flat rings about the footprint, each vertex on the ground (`APRON`, `apronOf`), shade the ground where it meets the wall and lay the windows' light on it. No tower stands where a beacon does (`ctx.beacons.members`).
+- **Before the camera**: a tower in the camera's path sinks below the eye (`sinkOf`, the same sum per vertex in the shader), so a shot never flies into a wall. It begins `SINK.ahead` units ahead and only `SINK.side` units to either side, so the fall is slow and a tower beside the path stands.
+- **Windows**: one width of columns a face for a tower's whole height, so a twisted tower's rows run on through its segments. They are a grid in the shader, box filtered over the pixel's footprint; where a pixel holds more than a window the rooms' mean takes over. The seed and the face are rounded back before any hash. Under a look that outlines every edge (the blacklight, the neon lens) a few lit bands of floors stand for the windows.
+- **Music**: beat events send a wave through the rooms (outward, upward or sideways, the order changing every 16 beats), hats blink the crowns, the bass raises one column a face, a drop lights the skyline and lets go. Silence, pause, mute, Still and reduced motion light nothing; a still fires nothing.
+- **Cost and budget**: nothing is made until a visit has a city, and nothing before the scene's first picture. The meshes (one a form; on land their reflections, over cloud the foot light) compile beside the frame, with the world made ahead when there is one, else late, and then rise into sight; the land and the mirror share them. The reflections stay visible and are shed by their count. The `wfx` rung sheds the whole city, `water` under 1 the reflections.
+- **Folding**: in about one city visit in six on the ground the land folds up through a build ([web-voidgarden-fold.md](web-voidgarden-fold.md)).
+- **Words**: `?vg-debug=city:on|off|downtown|avenue|spires`.
+- **Proofs**: `node/voidgarden-city.mjs`, `node/voidgarden-shared-visits.mjs` (with the blobs and the melt) and `voidgarden_city.py`.

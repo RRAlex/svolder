@@ -296,7 +296,7 @@ try:
     for kind in JOURNEYS:
         b.goto(f'{d.url}?theme=voidgarden&vg-debug=journey:{kind}', settle=1.0)
         b.page(BOOT)
-        poll(lambda: b.page(f'{D}.perf().draws') > 2, 60)
+        poll(lambda: b.page(f'{D}.perf().draws') > 2, vb.START_S)
         b.page(f'{D}.hold(0, 60)')
         b.page(REC)
 

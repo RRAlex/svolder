@@ -17,11 +17,7 @@
 //   meteorOf(s, out)         a meteor's burn at its life `s`: `{ lit, size, heat }`
 //   ringShadow(P, L, n, rin, rout)   whether a point of a planet's lit side lies in its ring's shadow
 
-export const clamp = (v, a = 0, b = 1) => (v < a ? a : v > b ? b : v);
-export const smooth = (a, b, x) => {
-  const t = clamp((x - a) / (b - a));
-  return t * t * (3 - 2 * t);
-};
+import { clamp, ease, sst as smooth } from '../../num.js';
 
 /** The width (in sun radii) below which a sliver of sun breaks into beads. */
 export const BEAD_WINDOW = 0.06;
@@ -59,8 +55,6 @@ export function beadsLevel(Rs, Rm, d) {
 /** The sky's dimming for the covered fraction `c` of the sun: a sun more than half hidden still lights the day
  * (an annulus dims the day a good half), the last of it takes the day away. */
 export const dimOf = (c) => 0.92 * c ** 2.4;
-
-const ease = (x) => x * x * (3 - 2 * x);
 
 /** (passOf, sequenceOf and meteorOf write their result into the caller's `out` record and return it: no step
  * allocates.)

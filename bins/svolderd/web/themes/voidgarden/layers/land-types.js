@@ -20,6 +20,9 @@
 // the centre jittered by 0.1), so no cell edge cuts one. Cell sizes are not multiples of a half
 // (the cache's texel centres land on halves).
 
+import { clamp, lerp, sst } from '../num.js';
+import { sstOf } from '../tsl/lib.js';
+
 /** The cell size of each of the seven cell weights, units. */
 export const CELL_SIZES = Object.freeze([71.3, 12.7, 9.3, 33.7, 25.9, 7.7, 3.1]);
 
@@ -27,12 +30,6 @@ export const CELL_SIZES = Object.freeze([71.3, 12.7, 9.3, 33.7, 25.9, 7.7, 3.1])
  * (the river's channel may lie off it); they fade in up to the second, units. */
 export const CELL_CLEAR = Object.freeze([10, 22]);
 
-const clamp = (v, a = 0, b = 1) => (v < a ? a : v > b ? b : v);
-const lerp = (a, b, t) => a + (b - a) * t;
-const sst = (a, b, x) => {
-  const t = clamp((x - a) / (b - a));
-  return t * t * (3 - 2 * t);
-};
 /** The low ground the crystal's cones and the coral's domes stand on: its height for each, and
  * how far the land is pressed toward it. */
 const BASE = Object.freeze([1.2, 0.6, 0.7]);
@@ -97,10 +94,7 @@ export function cellNodes(S, { nd2, lattice }) {
   const {
     float, vec2, mix, floor, sqrt, abs, max, step, sin, length,
   } = S;
-  const sstN = (a, b, x) => {
-    const t = x.sub(a).div(b - a).clamp(0, 1);
-    return t.mul(t).mul(float(3).sub(t.mul(2)));
-  };
+  const sstN = sstOf(S);
   const at = (px, py) => nd2(vec2(px, py)).x;
   return (h, x, z, dx, wallIn, sz, e, f) => {
     const wall = wallIn.mul(sstN(CELL_CLEAR[0], CELL_CLEAR[1], abs(dx))).toVar();

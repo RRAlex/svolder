@@ -7,12 +7,12 @@
 import assert from 'node:assert/strict';
 import { createV } from '../../../bins/svolderd/web/themes/voidgarden/vj/state.js';
 import {
-  createTimewarp, RING_S, RING_HZ, SWING_PIVOT, SWING_DEG, SUBJECT_REACH, SUBJECT_MIN, pickPivot, streakPeak,
+  createTimewarp, RING_S, RING_HZ, SWING_PIVOT, SWING_DEG, PLACE_SWING_DEG, PLACE_EDGE_DEG, SUBJECT_REACH, SUBJECT_MIN, pickPivot, streakPeak,
 } from '../../../bins/svolderd/web/themes/voidgarden/vj/timewarp.js';
 import { songOf } from './fixtures/vj-songs.mjs';
+import { cases, n } from './tally.mjs';
 
-let n = 0;
-const ok = async (name, fn) => { await fn(); n++; console.log('ok', name); };
+const { okLater: ok } = cases(process.argv[2]);
 
 const DT = 1 / 30;
 const BPM = songOf('flat', { seed: 3, bpm: 120 }).bpm;
@@ -562,6 +562,144 @@ await ok('bullet_circles_the_subject_180_to_270_degrees', () => {
     swings.add(Math.round(deg));
   }
   assert.ok(swings.size >= 3, 'the angle varies with the seed');
+});
+
+await ok('bullet_in_a_drawn_place_keeps_to_what_is_made', () => {
+  const hero = { x: 2, y: 10, z: -54, hs: 4 }; // 30 ahead of live(3)
+  // a beacon near by is no subject in a place: it is hidden there
+  const subjects = { hero, lights: null, beacons: [{ x: 9, z: -36, y: 6 }] };
+  const run = (extra, aspect = 1.6) => {
+    const V = createV();
+    const tw = createTimewarp();
+    const l0 = live(3);
+    l0.cam.aspect = aspect;
+    Object.assign(V.moment, { kind: 'bullet', dur: 4, k: 1, seed: 7, age: 0 });
+    V.level = 1;
+    const terrain = { place: 'arches', height: () => 0, flightX: () => l0.cam.x, ...extra(l0.cam) };
+    const at = [];
+    for (let i = 0; i <= 120; i++) {
+      V.moment.age = i * DT;
+      const { cam } = tw.step(DT, { cam: l0.cam, u: l0.u, t: 3, V, events: [], subjects, terrain });
+      near(cam.lookX, hero.x, 1e-9, 'looking at the centre piece');
+      const ahead = Math.atan2(cam.lookX - cam.x, -(cam.lookZ - cam.z)) - Math.atan2(hero.x - l0.cam.x, -(hero.z - l0.cam.z));
+      at.push({ x: cam.x, z: cam.z, y: cam.y, deg: Math.atan2(Math.sin(ahead), Math.cos(ahead)) * 180 / Math.PI });
+    }
+    near(at[0].x, l0.cam.x, 1e-6, 'from where the flight was');
+    near(at[120].x, l0.cam.x, 1e-6, 'and home again');
+    near(at[120].z, l0.cam.z, 1e-6);
+    return { at, from: l0.cam, degs: at.map((p) => p.deg) };
+  };
+  const open = run(() => ({}));
+  const half = (cam) => Math.atan(Math.tan(cam.fov * Math.PI / 360) * cam.aspect) * 180 / Math.PI;
+  const side = PLACE_EDGE_DEG - half(open.from);
+  assert.ok(side > 30 && side < PLACE_SWING_DEG);
+  near(Math.max(...open.degs), side, 1, 'to one side');
+  near(Math.min(...open.degs), -side, 1, 'and to the other');
+  const phone = run(() => ({}), 0.5);
+  near(Math.max(...phone.degs), PLACE_SWING_DEG, 1, 'further in a tall picture');
+  const wide = run(() => ({}), 2.4);
+  assert.ok(Math.max(...wide.degs) + half(wide.from) <= PLACE_EDGE_DEG + 1, 'the edge of a wide picture stays ahead');
+  // walls at both sides, one side nearer
+  const walls = (from) => ({ blocked: (x) => x - from.x > 12 || x - from.x < -5 });
+  const held = run(walls);
+  for (const p of held.at) assert.ok(!walls(held.from).blocked(p.x), `in the wall at ${p.x}`);
+  assert.ok(Math.max(...held.at.map((p) => p.x)) - held.from.x > 5, 'the wide side is used');
+  // a room: no further from the flight's line than it holds
+  const room = run(() => ({ tube: { holdX: 6 } }));
+  for (const p of room.at) assert.ok(Math.abs(p.x - room.from.x) <= 6 + 1e-9, `out of the room at ${p.x}`);
+  // a hill higher than the flight at one side
+  const hill = run((from) => ({ height: (x) => (x > from.x + 8 ? 90 : 0) }));
+  for (const p of hill.at) assert.ok(p.x <= hill.from.x + 8 && Math.abs(p.y - hill.from.y) < 1e-9, 'not over the hill');
+});
+
+await ok('a_held_pose_keeps_the_flight_where_it_was', () => {
+  // the flight goes on at 60 units a second behind a bullet, a stutter and a rewind
+  const flight = (i) => { const l = live(3); l.cam.z = -2 * i; l.cam.lookZ = l.cam.z - 34; l.cam.anchorZ = l.cam.z; l.cam.anchorY = 5 + i * 0.01; return l; };
+  for (const kind of ['bullet', 'stutter', 'rewind']) {
+    const V = createV();
+    V.level = 1;
+    const tw = createTimewarp();
+    const terrain = { place: 'clouds', height: () => 0, flightX: () => live(3).cam.x };
+    const step = (i) => { const l = flight(i); return tw.step(DT, { cam: l.cam, u: l.u, t: i * DT, V, events: i % 15 ? [] : [{ type: 'beat', beat: i / 15, bpm: BPM }], director: { beat: i / 15, bpm: BPM }, terrain }); };
+    for (let i = 0; i < 200; i++) step(i);
+    Object.assign(V.moment, { kind, dur: 4, k: 1, seed: 7, age: 0 });
+    let apart = 0;
+    let gone = 0;
+    for (let i = 0; i < 118; i++) {
+      V.moment.age = i * DT;
+      const { cam } = step(200 + i);
+      apart = Math.max(apart, Math.abs(cam.z - cam.anchorZ));
+      gone = Math.max(gone, Math.abs(cam.anchorZ - flight(200 + i).cam.z));
+    }
+    assert.ok(apart < 25, `${kind}: the place is ${apart} from the camera`);
+    assert.ok(gone > 20, `${kind}: the flight went on, by ${gone}`);
+    V.moment.kind = null;
+    const { cam } = step(320);
+    assert.equal(cam.anchorZ, flight(320).cam.anchorZ, 'the live flight again');
+  }
+});
+
+await ok('rise_over_a_drawn_place_looks_ahead_of_the_camera', () => {
+  const steepest = (terrain) => {
+    const V = createV();
+    const tw = createTimewarp();
+    const l0 = live(3);
+    Object.assign(V.moment, { kind: 'rise', dur: 6, k: 1, seed: 7, age: 0 });
+    V.level = 1;
+    let low = 0;
+    let high = 0;
+    for (let i = 0; i <= 180; i++) {
+      V.moment.age = i * DT;
+      const { cam } = tw.step(DT, { cam: l0.cam, u: l0.u, t: 3, V, events: [], terrain });
+      const down = Math.atan2(cam.y - cam.lookY, Math.hypot(cam.lookX - cam.x, cam.lookZ - cam.z)) * 180 / Math.PI;
+      low = Math.max(low, down + cam.fov / 2);
+      high = Math.max(high, cam.y - l0.cam.y);
+    }
+    return { low, high };
+  };
+  const flat = { height: () => 0 };
+  assert.ok(steepest(flat).low > 95, 'over the open land it looks straight down');
+  const place = steepest({ ...flat, place: 'clouds' });
+  assert.ok(place.low < 88, `the lower edge of the view is behind the camera: ${place.low}`);
+  assert.ok(place.high >= 36, 'as high as over the land');
+  const room = steepest({ ...flat, place: 'cave', tube: { b: 7.5, holdX: 8 } });
+  assert.ok(room.high <= 7.5 + 1e-9 && room.low < 88, 'under the ceiling');
+});
+
+await ok('rise_stops_short_of_a_rock_in_the_whirlpool_only_and_everywhere_else_is_the_same_path', () => {
+  const climb = (extra, seed) => {
+    const V = createV();
+    const tw = createTimewarp();
+    Object.assign(V.moment, { kind: 'rise', dur: 6, k: 1, seed, age: 0 });
+    V.level = 1;
+    return Array.from({ length: 181 }, (_, i) => {
+      V.moment.age = i * DT;
+      const l = live(3 + i * DT);
+      return poseOf(tw.step(DT, { cam: l.cam, u: l.u, t: 3 + i * DT, V, events: [], terrain: { place: 'whirl', height: () => 0, ...extra } }).cam);
+    });
+  };
+  for (const seed of [0.07, 0.3, 0.55, 0.8, 0.97]) {
+    const open = climb({}, seed);
+    // nothing in the way, or only beside it, before it or over all of it: not a number of the path is another one
+    assert.deepEqual(climb({ blocked: () => false }, seed), open, 'nothing blocks');
+    assert.deepEqual(climb({ blocked: (x, y, z) => Math.abs(x) > 6 || z < -8 * 9 - 4 || y > 72 }, seed), open, 'nothing blocks the way up');
+    // every other place climbs as it does with nothing over it, whatever it says of its room (the ground has no `place`)
+    for (const place of ['arches', 'garden', 'stairs', 'pipes', 'waves', 'cave', null]) {
+      assert.deepEqual(climb({ place, blocked: (_, y) => y > 20 }, seed), climb({ place }, seed), `${place}: the path is another one`);
+    }
+    let last = Infinity;
+    for (const roof of [60, 50, 34, 20, 7]) {
+      const under = climb({ blocked: (_, y) => y > roof }, seed);
+      const most = Math.max(...under.map((p) => p[1]));
+      assert.ok(most < roof, `under ${roof} it goes up to ${most}`);
+      assert.ok(most <= last && (roof < 20 || most > Math.min(roof - 10, Math.max(...open.map((p) => p[1])) - 1e-9)), `short of it by no more than it takes: ${most} under ${roof}`);
+      last = most;
+      // the same curve, only lower: no step of it is longer than one of the free one's, and it ends where the flight is
+      const step = (path) => Math.max(...path.slice(1).map((p, i) => Math.abs(p[1] - path[i][1])));
+      assert.ok(step(under) <= step(open) + 1e-9, `a step of ${step(under)}`);
+      near(under[180][1], open[180][1], 1e-9, 'home again');
+    }
+  }
 });
 
 await ok('streaks_let_go_over_the_rest_of_the_warp', () => {

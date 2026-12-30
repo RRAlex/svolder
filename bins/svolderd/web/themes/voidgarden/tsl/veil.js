@@ -51,15 +51,15 @@ export const CORNERS = Object.freeze({ alpha: 0.45, from: 0.5, breathe: 0.12 });
 /** The palette's pair as display values (the picture's own space). */
 const display = (S, v) => S.pow(S.max(v, S.vec3(0)), S.vec3(0.4545));
 
-/** Drifting warm light leaks: soft glows entering from the left, right and top edges, wandering slowly along them (y
- * down: the top edge is y 0). Warm amber to rose, a little of the palette's second colour in it. */
+/** Drifting light leaks: soft glows entering from the left, right and top edges, wandering slowly along them (y
+ * down: the top edge is y 0). In the visit's own two colours (`own`, a set of `lib.own`), a little of the scene's second in them. */
 function leaks({
-  S, u, seed, res,
+  S, u, seed, res, own,
 }) {
   const {
     vec2, vec3, float, screenUV, sin, exp, max, mix, length,
   } = S;
-  const warm = mix(vec3(1, 0.5, 0.16), vec3(1, 0.26, 0.3), 0.4);
+  const warm = mix(display(S, own.main), display(S, own.second), 0.4);
   let glow = float(0);
   const t = u.time;
   for (let i = 0; i < LEAKS.blobs; i++) {
@@ -151,7 +151,7 @@ export const SHADERS = Object.freeze({
 export const BODIES = Object.freeze(Object.keys(SHADERS));
 
 export function createVeilMaterial({
-  T, S, u, bloom: bloomTexture = null,
+  T, S, u, lib, bloom: bloomTexture = null,
 }, name, shaders = SHADERS) {
   const {
     vec3, vec4, float, clamp, uniform, screenUV,
@@ -161,7 +161,7 @@ export function createVeilMaterial({
   const seed = uniform(0);
   const bloom = (uv = screenUV) => (bloomTexture ? S.texture(bloomTexture, uv).level(0).rgb : vec3(0));
   const body = shaders[name]({
-    T, S, u, amount, res, seed, bloom,
+    T, S, u, amount, res, seed, bloom, own: name === 'leaks' ? lib.own('leak') : null,
   });
   const material = new T.NodeMaterial();
   material.fragmentNode = vec4(body.rgb, clamp(body.alpha.mul(amount), float(0), float(1)));

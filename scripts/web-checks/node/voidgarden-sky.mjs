@@ -9,19 +9,20 @@
 // Run: node voidgarden-sky.mjs
 import assert from 'node:assert/strict';
 import {
-  COVER, MOODS, MOOD_FOR, PROGRAMS, colourSpec, createMood, landCover, paletteProgram, secondSunDirection,
-  sunDirection,
+  COVER, MOODS, MOOD_FOR, PROGRAMS, ambientOf, colourSpec, createMood, landCover, paletteProgram, secondSunDirection,
+  rakeOf, skyHue, sunDirection,
 } from '../../../bins/svolderd/web/themes/voidgarden/layers/sky.js';
 import {
-  EFFECTS, START_MOODS, effectShown, moodSlug, programOf,
+  EFFECTS, START_MOODS, TRIPS, TRIP_S, aloneOf, depthOf, effectShown, moodSlug, programOf, tripAt, tripOf, turnOf,
 } from '../../../bins/svolderd/web/themes/voidgarden/layers/sky-kinds.js';
 import { debugOf } from '../../../bins/svolderd/web/themes/voidgarden/debug.js';
 import { kindsOf } from '../../../bins/svolderd/web/themes/voidgarden/vj/conductor.js';
 import { hashStr, mulberry } from '../../../bins/svolderd/web/themes/voidgarden/rng.js';
-import { PALETTES, seeded } from '../../../bins/svolderd/web/themes/voidgarden/palette.js';
+import { PALETTES, sceneColours, seeded } from '../../../bins/svolderd/web/themes/voidgarden/palette.js';
+import * as T from '../../../bins/svolderd/web/themes/voidgarden/vendor/three.webgpu.js';
+import { cases, n } from './tally.mjs';
 
-let n = 0;
-const ok = (name, fn) => { fn(); n++; console.log('ok', name); };
+const { ok } = cases(process.argv[2]);
 
 const NEW_MOODS = ['aurora', 'eclipse', 'nebula', 'neon haze', 'double sun', 'blood moon'];
 const NEW_PROGRAMS = ['analogous', 'monochrome', 'vapor', 'sunset ramp', 'tetradic'];
@@ -83,9 +84,9 @@ ok('a_run_of_sections_reaches_every_mood', () => {
 });
 
 ok('a_seed_starts_in_a_start_mood_and_kinds_of_names_it', () => {
-  assert.ok(START_MOODS.length >= 2 && START_MOODS.every((i) => MOODS[i].moon === 0 && MOODS[i].sun >= 1));
+  assert.deepEqual([...START_MOODS], MOODS.map((_, i) => i), 'every mood may start a scene');
   const starts = new Set();
-  for (let i = 0; i < 80; i++) {
+  for (let i = 0; i < 200; i++) {
     const seed = i * 1.37 + 0.11;
     const index = createMood({ seed }).index;
     starts.add(index);
@@ -94,9 +95,9 @@ ok('a_seed_starts_in_a_start_mood_and_kinds_of_names_it', () => {
   }
   assert.equal(starts.size, START_MOODS.length, 'each start mood turns up');
   assert.equal(createMood({ seed: 3 }).index, createMood({ seed: 3 }).index);
-  // the first mood of a world is dusk or golden hour by the first draw
+  // the first mood of a world is the seed's first draw
   for (const seed of [1, 2, 3, 7, 8, 11]) {
-    assert.equal(createMood({ seed }).index, mulberry(hashStr(`mood:${seed}`))() < 0.5 ? 0 : 1, `seed ${seed}`);
+    assert.equal(createMood({ seed }).index, Math.floor(mulberry(hashStr(`mood:${seed}`))() * MOODS.length), `seed ${seed}`);
   }
   // later moods name every mood: a long run of sections shows the new ones in kindsOf's vocabulary
   const names = new Set(MOODS.map((m) => m.name));
@@ -165,6 +166,102 @@ ok('the_new_programs_differ_from_the_old_ones_and_from_each_other', () => {
   assert.ok(Math.max(...[ana.mid, ana.zen, ana.skyB].map((h) => Math.abs(h - ana.hor))) <= 0.2, 'analogous stays near');
 });
 
+ok('no_program_blends_two_hues_half_a_turn_apart_and_a_turning_palette_never_makes_the_sky_jump', () => {
+  const apart = (x, y) => Math.abs((((x - y + 0.5) % 1) + 1) % 1 - 0.5);
+  for (const name of PROGRAMS) {
+    let last = null;
+    for (let a = 0; a <= 1; a += 0.0001) {
+      const p = paletteProgram(name, a, a + 0.12, 40);
+      const spec = colourSpec(MOODS[1], p);
+      // the sky blends the horizon with its far side and the middle, and the middle with the zenith
+      for (const [x, y] of [['hor', 'skyB'], ['hor', 'mid'], ['mid', 'zen']]) {
+        assert.ok(apart(p[x], p[y]) <= 0.26, `${name} at ${a.toFixed(3)}: ${x} and ${y} are ${apart(p[x], p[y]).toFixed(2)} apart`);
+      }
+      // (the duotone picks its cool side by which of the pair is warmer: it alone may change sides)
+      if (last && name !== 'warm/cool duotone') {
+        for (const k of ['hor', 'mid', 'zen', 'skyB']) {
+          assert.ok(apart(spec[k][0], last[k][0]) < 0.05, `${name} at ${a.toFixed(4)}: ${k} jumps by ${apart(spec[k][0], last[k][0]).toFixed(3)}`);
+        }
+      }
+      last = spec;
+    }
+  }
+});
+
+ok('the_skys_hue_rises_with_the_palettes_once_round_and_leaves_lime_and_dark_gold', () => {
+  for (const deep of [0, 0.3, 0.6, 1]) {
+    let last = skyHue(0, deep);
+    let lime = 0;
+    let gold = 0;
+    for (let h = 0.001; h <= 1.0005; h += 0.001) {
+      const v = skyHue(h, deep);
+      assert.ok(v >= last - 1e-9 && v - last < 0.02, `deep ${deep} at ${h.toFixed(3)}: ${last} to ${v}`);
+      const x = ((v % 1) + 1) % 1;
+      if (x > 0.15 && x < 0.34) lime++;
+      if (x > 0.05 && x < 0.34) gold++;
+      last = v;
+    }
+    assert.ok(Math.abs(skyHue(1, deep) - skyHue(0, deep) - 1) < 1e-9, 'one turn is one turn');
+    for (const h of [0.5, 0.6, 0.7, 0.85, 1.6, -0.3]) assert.ok(Math.abs(skyHue(h, deep) - h) < 1e-9, `cyan, blue and violet stay (${h})`);
+    assert.ok(lime < 45, `deep ${deep}: ${lime} of 1000 hues are left between gold and green`);
+    if (deep === 1) assert.ok(gold < 45, `the zenith keeps ${gold} of 1000 hues whose dark is brown`);
+  }
+  assert.ok(Math.abs(skyHue(0.12) - 0.12) < 0.04, 'a gold horizon is gold');
+});
+
+ok('a_gold_sky_is_light_and_strong_seldom_a_dim_brown', () => {
+  let brown = 0;
+  let n = 0;
+  for (const M of MOODS) {
+    for (let h = 0; h < 1; h += 0.005) {
+      const spec = colourSpec(M, paletteProgram('monochrome', h, h + 0.4, 0, h + 0.7));
+      for (const k of ['hor', 'mid', 'zen', 'skyB']) {
+        const [x, sat, l] = spec[k];
+        const hue = ((x % 1) + 1) % 1;
+        n++;
+        // brown: an orange or a gold of middle lightness (a night's is an ember, near black)
+        if (hue > 0.05 && hue < 0.15 && l > 0.15 && (l < 0.33 || sat < 0.5)) brown++;
+      }
+    }
+  }
+  assert.ok(brown / n < 0.02, `${brown} of ${n} are brown`);
+});
+
+ok('the_skys_hues_follow_the_songs_own_and_no_program_has_a_colour_of_its_own', () => {
+  const FAMILY = [['red', 0.97, 1.04], ['gold', 0.04, 0.17], ['green', 0.17, 0.44], ['cyan', 0.44, 0.54], ['blue', 0.54, 0.69], ['violet', 0.69, 0.97]];
+  const family = (h) => { const x = ((h % 1) + 1) % 1; return FAMILY.find(([, a, b]) => (x >= a && x < b) || x + 1 < b)[0]; };
+  const hue = (hex) => new T.Color(hex).getHSL({}, T.SRGBColorSpace).h;
+  const rnd = mulberry(9);
+  const songs = {};
+  const sky = {};
+  const per = {};
+  const N = 3300;
+  for (let i = 0; i < N; i++) {
+    const cover = [{ L: 0.5 + 0.3 * rnd(), C: 0.08 + 0.12 * rnd(), h: 360 * rnd(), w: 0.6 }, { L: 0.4 + 0.4 * rnd(), C: 0.08 + 0.12 * rnd(), h: 360 * rnd(), w: 0.4 }];
+    const [a, b, c] = sceneColours(cover, `s${i}`, i % 12).slice(0, 3).map(hue);
+    const name = PROGRAMS[i % PROGRAMS.length];
+    const spec = colourSpec(MOODS[Math.floor(rnd() * MOODS.length)], paletteProgram(name, a, b, 0, c));
+    for (const h of [a, b, c]) songs[family(h)] = (songs[family(h)] ?? 0) + 1 / 3 / N;
+    for (const k of ['hor', 'mid', 'zen']) {
+      const f = family(spec[k][0]);
+      sky[f] = (sky[f] ?? 0) + 1 / 3 / N;
+      per[name] ??= {};
+      per[name][f] = (per[name][f] ?? 0) + PROGRAMS.length / 3 / N;
+    }
+  }
+  assert.ok(sky.violet < 0.3 && sky.violet < songs.violet * 1.35, `violet and pink: ${sky.violet} of the sky, ${songs.violet} of the songs`);
+  for (const [f] of FAMILY) assert.ok(sky[f] > songs[f] * 0.4 && sky[f] > 0.07, `${f}: ${sky[f]} of the sky, ${songs[f]} of the songs`);
+  for (const [name, o] of Object.entries(per)) for (const [f, share] of Object.entries(o)) assert.ok(share < 0.42, `${name}: ${f} in ${share}`);
+});
+
+ok('the_shade_is_as_bright_as_the_skys_mean_in_the_hue_between', () => {
+  const luma = (c) => 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+  const [hor, mid, zen] = [{ r: 0.3, g: 0.1, b: 0.05 }, { r: 0.25, g: 0.05, b: 0.2 }, { r: 0.03, g: 0.05, b: 0.2 }];
+  const shade = ambientOf(hor, mid, zen, { r: 0, g: 0, b: 0 }, 0.5);
+  assert.ok(Math.abs(luma(shade) - (luma(hor) + luma(zen)) / 4) < 1e-9);
+  assert.ok(shade.g < shade.r * 0.5 && shade.g < shade.b * 0.5, 'the magenta between an orange and a blue, no grey');
+});
+
 ok('the_second_sun_stands_apart_and_is_a_unit_vector', () => {
   for (const yaw of [-1, 0, 0.7]) {
     for (const el of [0.03, 0.09, 0.3]) {
@@ -196,7 +293,7 @@ ok('the_sixteen_sets_are_distinct_frozen_and_in_range', () => {
   };
   const arc = (x, y) => { const d = Math.abs(x - y) % 1; return Math.min(d, 1 - d); };
   for (const set of PALETTES) {
-    assert.ok(Object.isFrozen(set) && set.length === 5);
+    assert.ok(Object.isFrozen(set) && set.length === 6);
     for (const c of set) assert.match(c, /^#[0-9a-f]{6}$/);
     assert.ok(arc(hue(set[0]), hue(set[2])) >= 0.15, `${set} lit colour and accent are apart`);
   }
@@ -255,6 +352,97 @@ ok('the_suns_colour_eases_with_the_moon_and_the_red_moon_with_no_snap_at_one_hal
   assert.ok(gap(sunAt({ moon: 1, blood: 0.49 }), sunAt({ moon: 1, blood: 0.51 })) < 0.03, 'no snap moon to red');
   assert.deepEqual(sunAt({ moon: 0 }), colourSpec(MOODS[0], p).sun, 'a day keeps the sun colour');
   assert.ok(sunAt({ moon: 1, blood: 1 })[0] < 0.05 && sunAt({ moon: 1, blood: 1 })[2] > 0.4, 'a red moon at one');
+});
+
+ok('the_light_travels_over_a_part_of_the_song_and_the_next_part_starts_from_another_place', () => {
+  const names = new Set();
+  const out = [0, 0, 1, 1, 0, 0];
+  let moved = 0;
+  let parts = 0;
+  let sides = 0;
+  for (let seed = 0; seed < 300; seed += 1.7) {
+    let before = null;
+    let end = null;
+    for (let part = 0; part < 11; part++) {
+      const trip = tripOf(seed, part);
+      assert.deepEqual(tripOf(seed, part), trip, 'the same seed and part, the same light');
+      names.add(trip.name);
+      assert.notEqual(trip.name, before, `seed ${seed} part ${part}: ${trip.name} twice in a row`);
+      before = trip.name;
+      parts++;
+      const a = [...tripAt(trip, 0, out)];
+      if (end) moved += Math.hypot(a[0] - end[0], a[2] - end[2], a[3] - end[3]) > 0.15;
+      if (Math.abs(a[0]) > 0.5) sides++;
+      let last = a;
+      for (let t = 0; t <= TRIP_S + 5; t += 0.5) {
+        const now = [...tripAt(trip, t, out)];
+        assert.ok(now.every(Number.isFinite));
+        assert.ok(now[2] >= 0.6 && now[2] <= 1.2 && now[3] >= 0.5 && now[3] <= 1.5, 'never black, never white');
+        assert.ok(now[4] >= 0 && now[4] <= 0.75, 'the horizon keeps some of its own colour');
+        assert.ok(Math.max(...now.map((v, i) => Math.abs(v - last[i]))) < 0.06, 'slowly');
+        last = now;
+      }
+      assert.deepEqual([...tripAt(trip, TRIP_S + 40, out)], last, 'it stays where it got to');
+      end = last;
+    }
+  }
+  assert.deepEqual([...names].sort(), Object.keys(TRIPS).sort(), 'every way is taken');
+  console.log(`  a new part starts elsewhere in ${(moved / (parts - parts / 11)).toFixed(2)}, the light from the side in ${(sides / parts).toFixed(2)} of the parts`);
+  assert.ok(moved / (parts - parts / 11) > 0.6 && sides / parts > 0.4);
+});
+
+ok('a_long_visits_light_never_makes_the_same_trip_twice_running_nor_the_trips_of_its_start_over_again', () => {
+  let again = 0;
+  for (let seed = 0; seed < 300; seed++) {
+    const trips = Array.from({ length: 48 }, (_, part) => tripOf(seed, part));
+    trips.forEach((trip, part) => { if (part) assert.notEqual(trip.name, trips[part - 1].name, `seed ${seed} part ${part}: ${trip.name} twice in a row`); });
+    const told = (from) => trips.slice(from, from + 12).map((t) => `${t.name}${t.side}`).join();
+    again += told(0) === told(12);
+  }
+  assert.ok(again < 3, `${again} of 300 visits have the first twelve parts' light over again`);
+});
+
+ok('a_dark_scenes_light_goes_to_the_side_so_the_land_has_lit_slopes_and_a_bright_one_keeps_its_own', () => {
+  assert.equal(rakeOf(1.2, 0.2, 1.1, 0.3), 0, 'a bright scene lit from the side is left alone');
+  assert.ok(rakeOf(0.6, 0.03, 0.05, 0.05) > 0.8, 'a dark one with its light behind the land is not');
+  let last = rakeOf(0.7, 0.03, 0, 0.1);
+  for (let az = 0; az <= 1.5; az += 0.02) {
+    const now = rakeOf(0.7, 0.03, az, 0.1);
+    assert.ok(now <= last + 1e-9 && last - now < 0.08, `it fades as the light comes from the side by itself: ${last} to ${now} at ${az}`);
+    assert.equal(now, rakeOf(0.7, 0.03, -az, 0.1), 'the same from the left and the right');
+    last = now;
+  }
+  const sides = [];
+  for (let seed = 0; seed < 200; seed++) sides.push(depthOf(seed * 0.7).side);
+  assert.ok(sides.every((s) => Math.abs(s) >= 0.85 && Math.abs(s) <= 1.25), 'never behind the land');
+  const left = sides.filter((s) => s < 0).length / sides.length;
+  assert.ok(left > 0.35 && left < 0.65, `from the left in ${left.toFixed(2)} of the visits`);
+});
+
+ok('a_picture_of_one_hue_is_told_from_one_of_several_and_each_part_of_it_takes_the_second_colour_in_some_visits', () => {
+  assert.ok(Math.abs(turnOf(0.95, 0.05) - 0.1) < 1e-9 && Math.abs(turnOf(0.1, 0.6) - 0.5) < 1e-9, 'round the wheel');
+  assert.equal(aloneOf([0.1, 0.12, 0.08]), 1, 'sand, rust and gold are one');
+  assert.equal(aloneOf([0.97, 0.02, 0.05]), 1, 'reds on both sides of 0 too');
+  assert.equal(aloneOf([0.1, 0.12, 0.6]), 0, 'gold land under a blue sky is two');
+  let last = 1;
+  for (let far = 0; far <= 0.5; far += 0.005) {
+    const now = aloneOf([0.3, 0.3 + far, 0.3]);
+    assert.ok(now <= last && last - now < 0.08, `it fades: ${last} to ${now} at ${far}`);
+    last = now;
+  }
+  const ways = [0, 0, 0];
+  for (let seed = 0; seed < 300; seed++) ways[depthOf(seed * 0.7).way]++;
+  assert.ok(ways.every((n) => n > 60), `the shade, the sky and the light by turns: ${ways}`);
+});
+
+ok('the_land_steps_from_near_to_far_more_in_some_visits_than_in_others', () => {
+  const mids = [];
+  for (let seed = 0; seed < 200; seed++) {
+    const d = depthOf(seed * 0.7);
+    assert.ok(d.mid >= 0.1 && d.mid <= 0.55 && d.far >= 0.2 && d.far <= 0.65 && d.from >= 15 && d.from <= 50);
+    mids.push(d.mid);
+  }
+  assert.ok(Math.max(...mids) > Math.min(...mids) * 3, 'from hardly to clearly');
 });
 
 ok('the_land_before_the_sun_takes_its_halo_out_of_the_fog_evenly_as_the_ridge_rises_and_level_ground_takes_none', () => {

@@ -1,72 +1,119 @@
 /* SPDX-FileCopyrightText: 2026 the svolder authors */
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-// The VU slab's plan: what an appearance of the centre kind `monolith` is (its forms, body, size and place), when it
-// enters, morphs and leaves (on the 8-bar grid, from the bar starts), and the burst a drop makes of its bars. Pure:
-// numbers in, numbers out, nothing allocated per step.
+// The glass body's plan: what an appearance of the centre kind `monolith` is (its body, size and place), which form it takes
+// when, and the splinters a drop throws out of it. The music chooses: how heavy, dense, bright and loud the song is right now, and what
+// part of it plays; the seed breaks ties. Pure: numbers in, numbers out, nothing allocated per step.
 //
 //   FORMS, BODIES                      the names (`slab:<form>` and `slabbody:<body>` are the debug words)
-//   appearanceOf(seed, sections, i)    the i-th appearance of a section: `{ forms, body, size, ahead, side, yaw, steps }`
-//   createSlab(seed, sections, ask)    the run's state: `{ plan, amt, target, formIdx, gridBar, phase, ... }`
-//   slabBar(st)                        one bar start: returns 0 (nothing), ENTER, LEAVE or MORPH (only on a grid bar)
+//   MUSIC                              what music brings each form (measures of proto/mood.js), and the parts it is made for
+//   fit(by, mood)                      how well such a wish suits the music, 0 to 1
+//   takeBest(names, how)               the name `how` gives most
+//   formFor(seed, turn, heard, past)   the form for the music `heard` (`{ mood, part }` or null), never one of the last three (`past`)
+//   appearanceOf(seed, sections, i, ask, heard)    the i-th appearance of a section: `{ body, size, ahead, side, yaw, steps }`
+//   createSlab(seed, sections, ask, heard)         the run's state: `{ plan, form, from, past, amt, target, morph, gridBar, phase, ... }`
+//   slabBar(st, heard)                 one bar start: returns 0 (nothing), ENTER, LEAVE, MORPH (another form) or NEXT (another appearance, out of this one)
+//   slabDrop(st, heard)                the drop hits: a form made for it, at once
 //   slabSection(st)                    a new section: the grid counts from its entry again
 //   slabStep(st, dt)                   the envelope (`amt` 0 to 1) and the morph (`morph` 0 to 1) move by `dt` seconds
-//   createBurst() / burstStart / burstStep    the drop's burst: particles out of the bars and back to them
-//   formNow(st, out)                  the pair of forms drawn and the share between them
-//   placeOn(form, t, v, out)           a point of a form (canonical size: height 1), `t` along the bars, `v` up
+//   createBurst() / burstStart / burstStep    the drop's burst: splinters out of the strips and back to them
+//   formNow(st, out)                   the pair of forms drawn and the share between them
 
 import { hashStr, mulberry } from '../../rng.js';
 import { GRID_BARS } from '../lens.js';
+import { COLS, FORMS, onLine } from './slab-shape.js';
+import { clamp, ease } from '../../num.js';
 
-export const FORMS = Object.freeze(['pane', 'strip', 'ribbon', 'ring', 'shards', 'ground']);
+export { FORMS };
 export const BODIES = Object.freeze(['frosted', 'clear', 'tinted', 'none']);
-/** The grid, in bars from its section's entry, an appearance enters, morphs and leaves on (the lens's: `GRID_BARS`). */
+/** The grid, in bars from its section's entry, an appearance changes on (the lens's: `GRID_BARS`), and the one its form changes on. */
 export const GRID = GRID_BARS;
+export const FORM_GRID = GRID_BARS / 2;
 export const NONE = 0;
 export const ENTER = 1;
 export const LEAVE = 2;
 export const MORPH = 3;
-/** Bars across a form. */
-export const BARS = 36;
-/** Seconds an enter or leave takes, and a morph. */
-export const RISE_S = 2.4;
-export const MORPH_S = 3.2;
+export const NEXT = 4;
+/** Seconds an enter or leave takes, and a morph; a drop's is as long as its flight. */
+export const RISE_S = 1.1;
+export const MORPH_S = 1.3;
 /** Particles of a burst, how far they fly (canonical units), and the bars' length of the settling. */
 export const PARTICLES = 96;
-export const BURST_REACH = 0.55;
+export const BURST_REACH = 1.15;
 export const SETTLE_BARS = 2;
 
-const clamp = (v, a = 0, b = 1) => (v < a ? a : v > b ? b : v);
+export const MUSIC = Object.freeze({
+  pane: { by: { dense: 0.35, loud: 0.45, tune: 0.4 }, parts: ['groove', 'quiet', 'build', 'break'] },
+  strip: { by: { hum: 0.75, bass: 0.7, tempo: 0.3 }, parts: ['groove', 'quiet', 'break'] },
+  ribbon: { by: { tune: 0.8, hum: 0.6, dense: 0.35 }, parts: ['groove', 'break', 'quiet'] },
+  ring: { by: { loud: 0.75, bright: 0.65, tempo: 0.6 }, parts: ['drop', 'groove'] },
+  shards: { by: { dense: 0.8, minor: 0.8, bright: 0.6 }, parts: ['drop', 'groove'] },
+  ground: { by: { bass: 0.85, dense: 0.6, loud: 0.7 }, parts: ['drop', 'groove'] },
+  pair: { by: { bass: 0.7, dense: 0.35, tempo: 0.5 }, parts: ['groove', 'build'] },
+  row: { by: { dense: 0.65, tempo: 0.7, loud: 0.65 }, parts: ['drop', 'groove'] },
+  circle: { by: { loud: 0.85, bass: 0.65, hum: 0.4 }, parts: ['drop'] },
+  tower: { by: { tune: 0.6, loud: 0.7, minor: 0.4 }, parts: ['drop', 'build', 'groove'] },
+  helix: { by: { bright: 0.75, tempo: 0.75, tune: 0.65 }, parts: ['drop', 'build', 'groove'] },
+});
+
 const pick = (list, u) => list[Math.min(list.length - 1, Math.floor(u * list.length))];
 
-/** The i-th appearance of `seed` in section `sections`. `ask` (`{ form, body }`) holds a form or a body. */
-export function appearanceOf(seed, sections, index, ask = null) {
+export function fit(by, mood) {
+  if (!mood) return 0.5;
+  let sum = 0;
+  let n = 0;
+  for (const name of Object.keys(by)) { sum += 1 - Math.abs((mood[name] ?? 0.5) - by[name]); n++; }
+  return sum / n;
+}
+
+export function takeBest(names, how) {
+  let best = names[0];
+  let most = -Infinity;
+  for (const name of names) { const x = how(name); if (x > most) { most = x; best = name; } }
+  return best;
+}
+
+const GLASS = Object.freeze(['frosted', 'clear', 'tinted']);
+const BODY = Object.freeze({ frosted: { hum: 0.75, bright: 0.35 }, clear: { bright: 0.75, dense: 0.6 }, tinted: { bass: 0.8, loud: 0.65 } });
+/** What the part of the song adds to a form made for it, and the most the seed adds. */
+const PART = 0.25;
+const LOT = 0.08;
+export function formFor(seed, turn, heard, past = []) {
+  const rng = mulberry(hashStr(`slab-form:${seed}:${turn}`));
+  const mood = heard?.mood ?? null;
+  // (with nothing heard the seed is all there is)
+  const lot = mood ? LOT : 1;
+  return takeBest(FORMS.filter((f) => !past.includes(f)), (f) => fit(MUSIC[f].by, mood) + (heard?.part && MUSIC[f].parts.includes(heard.part) ? PART : 0) + lot * rng());
+}
+
+/** The size of an appearance (units: the height of a pane in a groove), and what loud music adds. */
+const SMALLEST = 12;
+const GROWS = 8;
+/** The i-th appearance of `seed` in section `sections`: loud music brings a bigger one. */
+export function appearanceOf(seed, sections, index, ask = null, heard = null) {
   const rng = mulberry(hashStr(`slab:${seed}:${sections}:${index}`));
-  const steps = 2 + Math.floor(rng() * 3);
-  const first = pick(FORMS, rng());
-  const forms = [first];
-  for (let i = 1; i < steps; i++) forms.push(rng() < 0.6 ? pick(FORMS, rng()) : forms[i - 1]);
-  const bodyDraw = pick(BODIES, rng());
-  const big = rng();
+  const steps = 1 + Math.floor(rng() * 3);
+  const lot = rng();
+  const mood = heard?.mood ?? null;
+  // the glass: milky where the bass hums, clear where the song is bright, coloured where it is heavy (light without glass only when asked for)
+  const bodyDraw = mood ? takeBest(GLASS, (name) => fit(BODY[name], mood) + LOT * ((lot * 7.7 + name.length * 0.31) % 1)) : pick(GLASS, lot);
+  const big = 0.55 * rng() + 0.45 * (mood?.loud ?? rng());
   const sideU = rng();
-  const yaw = (rng() - 0.5) * 0.8;
-  if (ask?.form && FORMS.includes(ask.form)) forms.fill(ask.form);
-  const form = forms[0];
-  // a ground of bars has no body to hold; a ring is round the path, so it is not put to the side
-  const body = ask?.body && BODIES.includes(ask.body) ? ask.body : (forms.includes('ground') && forms.every((f) => f === 'ground') ? 'none' : bodyDraw);
-  const size = 1.9 + 21 * big ** 2.2;
-  const ring = forms.includes('ring');
-  const side = ring ? 0 : (sideU < 0.5 ? -1 : 1) * (0.28 + 0.5 * ((sideU * 7.3) % 1));
+  const yaw = (rng() - 0.5) * 0.7;
+  const size = SMALLEST + GROWS * big;
   return {
-    forms, form, body, size, ahead: 23 + 22 * clamp((size - 1.9) / 21), side, yaw, steps,
+    body: ask?.body && BODIES.includes(ask.body) ? ask.body : bodyDraw, size, ahead: 24 + 7 * clamp((size - SMALLEST) / GROWS), side: (sideU < 0.5 ? -1 : 1) * (0.55 + 0.45 * ((sideU * 7.3) % 1)), yaw, steps,
   };
 }
 
+const askedForm = (ask) => (ask?.form && FORMS.includes(ask.form) ? ask.form : null);
+
 /** A run's state for `seed` and `sections`. Its first appearance enters at the entry, grid bar 0 (`gridBar` -1 until the first
  * bar start, as the lens counts: the entry's own grid bar changes nothing, a run is whole steps from it). */
-export function createSlab(seed, sections, ask = null) {
+export function createSlab(seed, sections, ask = null, heard = null) {
+  const form = askedForm(ask) ?? formFor(`${seed}:${sections}`, 0, heard);
   return {
-    seed, sections, ask, index: 0, plan: appearanceOf(seed, sections, 0, ask), amt: 0, target: 1, formIdx: 0, from: 0, to: 0,
-    morph: 1, gridBar: -1, young: true, stepsLeft: 0, restLeft: 0, phase: 'run', enters: 1,
+    seed, sections, ask, index: 0, turn: 0, plan: appearanceOf(seed, sections, 0, ask, heard), form, from: form, past: [form], amt: 0, target: 1,
+    morph: 1, morphS: MORPH_S, gridBar: -1, young: true, runs: 0, phase: 'run', enters: 1,
   };
 }
 
@@ -75,109 +122,86 @@ export function slabSection(st) {
   st.gridBar = -1;
 }
 
-/** One bar start. Only a grid bar changes anything: the end of a run starts the leave, the end of a rest the next appearance,
- * and a run's inner grid bars the next form. */
-export function slabBar(st) {
+function turnTo(st, heard, seconds) {
+  st.turn++;
+  const form = askedForm(st.ask) ?? formFor(`${st.seed}:${st.sections}`, st.turn, heard, st.past);
+  if (form === st.form) return false;
+  st.from = st.form;
+  st.form = form;
+  st.past.push(form);
+  if (st.past.length > 3) st.past.shift();
+  st.morph = 0;
+  st.morphS = seconds;
+  return true;
+}
+
+const rests = (heard) => heard?.part === 'quiet' || heard?.part === 'break';
+function enter(st, heard) {
+  st.index++;
+  st.plan = appearanceOf(st.seed, st.sections, st.index, st.ask, heard);
+  st.runs = 0;
+  st.phase = 'run';
+  st.target = 1;
+  st.enters++;
+}
+
+/** One bar start. Every 4th bar of a section brings another form, every 8th that ends a run another appearance; where the song itself rests
+ * the body goes for 4 bars and comes back as the next. */
+export function slabBar(st, heard = null) {
   st.gridBar++;
-  if (st.gridBar % GRID !== 0) return NONE;
+  if (st.gridBar % FORM_GRID !== 0) return NONE;
   if (st.young) {
     st.young = false;
     return NONE;
   }
-  if (st.phase === 'run') {
-    st.stepsLeft++;
-    if (st.stepsLeft >= st.plan.steps) {
+  if (st.phase === 'rest') {
+    enter(st, heard);
+    turnTo(st, heard, 0.01);
+    return ENTER;
+  }
+  if (st.gridBar % GRID === 0 && ++st.runs >= st.plan.steps) {
+    if (rests(heard)) {
       st.phase = 'rest';
       st.target = 0;
-      st.restLeft = 1;
       return LEAVE;
     }
-    if (st.plan.forms[st.stepsLeft] !== st.plan.forms[st.formIdx]) {
-      st.from = st.plan.forms[st.formIdx];
-      st.to = st.plan.forms[st.stepsLeft];
-      st.formIdx = st.stepsLeft;
-      st.morph = 0;
-      return MORPH;
-    }
-    st.formIdx = st.stepsLeft;
-    return NONE;
+    enter(st, heard);
+    turnTo(st, heard, MORPH_S);
+    return NEXT;
   }
-  if (--st.restLeft > 0) return NONE;
-  st.index++;
-  st.plan = appearanceOf(st.seed, st.sections, st.index, st.ask);
-  st.phase = 'run';
-  st.stepsLeft = 0;
-  st.formIdx = 0;
-  st.morph = 1;
+  return turnTo(st, heard, MORPH_S) ? MORPH : NONE;
+}
+
+export function slabDrop(st, heard, seconds) {
+  if (st.phase === 'rest') { enter(st, heard); st.amt = 1; }
   st.target = 1;
-  st.enters++;
-  return ENTER;
+  st.young = false;
+  return turnTo(st, { mood: heard?.mood ?? null, part: 'drop' }, seconds) ? MORPH : NONE;
 }
 
 /** The envelope and the morph by `dt` seconds. */
 export function slabStep(st, dt) {
   const d = clamp(dt, 0, 0.25);
   st.amt = st.target > st.amt ? Math.min(st.target, st.amt + d / RISE_S) : Math.max(st.target, st.amt - d / RISE_S);
-  if (st.morph < 1) st.morph = Math.min(1, st.morph + d / MORPH_S);
+  if (st.morph < 1) st.morph = Math.min(1, st.morph + d / st.morphS);
 }
 
-const ease = (x) => x * x * (3 - 2 * x);
 export const easeOf = ease;
 
 /** The form pair a point is drawn with into `out`: `a` and `b` the names, `k` the share of the way from `a` to `b`. */
 export function formNow(st, out) {
-  const morphing = st.morph < 1;
-  out.a = morphing ? st.from : st.plan.forms[st.formIdx];
-  out.b = morphing ? st.to : out.a;
-  out.k = morphing ? ease(st.morph) : 1;
+  out.b = st.form;
+  out.a = st.morph < 1 ? st.from : st.form;
+  out.k = st.morph < 1 ? st.morph : 1;
   return out;
 }
 
-const SHARDS = 6;
-const SHARD = [
-  [-0.34, 0.0, 0.22, 0.5, -0.2], [0.05, 0, -0.05, 1, 0.12], [0.36, 0, 0.18, 0.7, 0.28],
-  [-0.15, 0, -0.3, 0.82, -0.08], [0.22, 0, -0.34, 0.58, 0.2], [-0.5, 0, -0.12, 0.64, 0.34],
-];
-
-/** The point of `form` at `t` (0 to 1 along the bars) and `v` (0 to 1 up the bar), at a canonical size (the pane is 1 high),
- * written into `out`. Its y is up from the foot (a ring's foot is its lowest point). */
-export function placeOn(form, t, v, out) {
-  switch (form) {
-    case 'strip':
-      out.x = (t - 0.5) * 1.5; out.y = v * 0.2; out.z = 0;
-      break;
-    case 'ribbon': {
-      const a = (t - 0.5) * 2.1;
-      out.x = Math.sin(a) * 0.62; out.y = v * 0.72; out.z = (Math.cos(a) - 1) * 0.62;
-      break;
-    }
-    case 'ring': {
-      const a = t * Math.PI * 2;
-      const r = 0.34 + v * 0.26;
-      out.x = Math.cos(a) * r; out.y = 0.6 + Math.sin(a) * r; out.z = 0;
-      break;
-    }
-    case 'shards': {
-      const k = Math.min(SHARDS - 1, Math.floor(t * SHARDS));
-      const s = SHARD[k];
-      const local = (t * SHARDS - k) - 0.5;
-      const lean = s[4] * v * s[3];
-      out.x = s[0] + local * 0.2 + lean; out.y = v * s[3]; out.z = s[2];
-      break;
-    }
-    case 'ground':
-      out.x = (t - 0.5) * 1.8; out.y = v * 0.5; out.z = 0;
-      break;
-    default:
-      out.x = (t - 0.5) * 0.3; out.y = v; out.z = 0;
-  }
-  return out;
-}
-
-/** The scale an object of `form` takes on its plan's size (a strip and a ring are read against the pane's height). */
+/** The size a form is shown at against its plan's (a wide one is smaller), and how far beside the flight line it stands (of its size; 0 for one the
+ * flight goes through or toward). */
 export const FORM_SCALE = Object.freeze({
-  pane: 1, strip: 1, ribbon: 1, ring: 1.1, shards: 1, ground: 1,
+  pane: 1, strip: 0.95, ribbon: 0.95, ring: 0.88, shards: 0.95, ground: 0.95, pair: 0.95, row: 0.92, circle: 0.98, tower: 0.86, helix: 0.84,
 });
+export const besideOf = (form) => (onLine(form) ? 0 : form === 'strip' || form === 'ribbon' ? 0.45 : 0.72);
 
 /** The burst: particles with a seeded outward vector each, a timer, and the envelope `env` (0 to 1 to 0) the bars and the
  * particles follow. */
@@ -193,7 +217,7 @@ export function createBurst(seed = 0) {
     dir[i * 3] = Math.cos(a) * r;
     dir[i * 3 + 1] = Math.abs(z) * 0.8 + 0.2;
     dir[i * 3 + 2] = Math.sin(a) * r;
-    bar[i] = Math.floor(rng() * BARS);
+    bar[i] = Math.floor(rng() * COLS);
     hv[i] = 0.35 + rng() * 0.65;
   }
   return {

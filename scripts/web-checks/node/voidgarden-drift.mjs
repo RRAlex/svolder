@@ -11,9 +11,9 @@ import { readFileSync } from 'node:fs';
 import {
   BLOCK, JUMP_M, JUMP_RAD, blockOf, blockVector, cameraJumped, createDriftStage, driftEnvelope, reproject,
 } from '../../../bins/svolderd/web/themes/voidgarden/tsl/drift.js';
+import { cases, n } from './tally.mjs';
 
-let n = 0;
-const ok = (name, fn) => { fn(); n++; console.log('ok', name); };
+const { ok } = cases(process.argv[2]);
 const near = (got, want, eps, what) =>
   assert.ok(Math.abs(got - want) <= eps, `${what}: ${got} is not within ${eps} of ${want}`);
 

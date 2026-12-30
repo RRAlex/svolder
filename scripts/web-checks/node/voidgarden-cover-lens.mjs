@@ -6,22 +6,26 @@
 // kaleido, reflect) and moves no other pick, the director takes the lens's shape when slot 1 gives one (the tint and the
 // reflection need none, the kaleidoscope waits for one), holds it its bars (twice as long for the tint and the reflection),
 // follows the beats for the tiles and the sections and bars for the kaleidoscope's wedges, draws a form lens's own outline,
-// and shows nothing on a still, in Calm, at Still or while muted. Run: node voidgarden-cover-lens.mjs
+// lies where the lens is in every shape, and shows nothing on a still, in Calm, at Still or while muted. Run: node voidgarden-cover-lens.mjs
 import assert from 'node:assert/strict';
+import { onNumbers } from './fixtures/stand-ins.mjs';
+import { cases, n } from './tally.mjs';
 
 const THEME = '../../../bins/svolderd/web/themes/voidgarden';
 const load = (path) => import(`${THEME}/${path}`);
 
-let n = 0;
-const ok = async (name, fn) => { await fn(); n++; console.log('ok', name); };
+const { okLater: ok } = cases(process.argv[2]);
 
-const { STYLES, SHAPES, lensOfStyle, pickExtraLens, pickLens, rankLenses } = await load('layers/lens.js');
+const {
+  STYLES, SHAPES, lensOfStyle, pickExtraLens, pickLens, rankLenses, shapeSdf,
+} = await load('layers/lens.js');
 const {
   COVER_EFFECTS, COVER_GAP_S, GLASS, barsFor, coverEffectOf, needsLens,
 } = await load('layers/cover-effects.js');
 const {
-  COVER_BARS, createCoverLens, glassOf, lensHeld, lensUsable, reflectAllowed,
+  COVER_BARS, createCoverLens, glassOf, lensHeld, lensUsable, placePass, reflectAllowed,
 } = await load('layers/cover-lens.js');
+const { OWN_SHAPES, createCoverLensMaterial } = await load('tsl/cover-lens.js');
 const { GLASS_ON } = await load('tsl/lens-forms.js');
 const { createVj } = await load('vj/conductor.js');
 const { createMemory } = await load('vj/memory.js');
@@ -308,6 +312,24 @@ await ok('tint and reflect show with no lens at all, held 4 to 8 bars; the kalei
   assert.equal(q.state.on, false, 'the kaleidoscope goes with its lens');
 });
 
+await ok('one that a drop interrupts comes back for the bars it had left', async () => {
+  const alone = { alone: true };
+  for (const [name, offered, held] of [['tint', 4, 8], ['reflect', 3, 6], ['halftone', 4, 4]]) {
+    const lens = needsLens(name) ? lensOn() : null;
+    const c = createCoverLens();
+    c.step(0.03, { ...LIVE, events: [offer(name, offered)], lens });
+    bars(c, 2, lens);
+    for (let i = 0; i < 3; i++) c.step(0.03, { ...LIVE, events: [bar(i * 4)], lens, room: alone });
+    assert.equal(c.state.on, false, `${name} gives way to the drop`);
+    c.step(0.03, { ...LIVE, events: [], lens });
+    assert.equal(c.state.on, true, `${name} is back after it`);
+    assert.equal(c.state.effect, COVER_EFFECTS.indexOf(name));
+    let seen = 0;
+    while (c.state.on && seen < 30) { bars(c, 1, lens); seen++; }
+    assert.equal(seen, held - 2, `${name}: ${held} bars, 2 of them before the drop`);
+  }
+});
+
 await ok('Still, Calm, mute, pause and silence give no tint, kaleidoscope or reflection', async () => {
   for (const effect of ['tint', 'kaleido', 'reflect']) {
     for (const input of [{ live: false }, { live: true, calm: true }, { live: true, mute: true }]) {
@@ -478,29 +500,7 @@ const {
 } = await load('layers/lens-forms.js');
 
 await ok('every form lens: the pass\'s uniforms are the lens\'s form record and its radius is the lens\'s outline (8 angles, 1e-4)', async () => {
-  class N {
-    constructor(v) { this.v = v; }
-    add(o) { return new N(this.v + (o instanceof N ? o.v : o)); }
-    sub(o) { return new N(this.v - (o instanceof N ? o.v : o)); }
-    mul(o) { return new N(this.v * (o instanceof N ? o.v : o)); }
-    div(o) { return new N(this.v / (o instanceof N ? o.v : o)); }
-    oneMinus() { return new N(1 - this.v); }
-  }
-  const val = (x) => (x instanceof N ? x.v : x);
-  const S = {
-    float: (x) => new N(x),
-    abs: (x) => new N(Math.abs(val(x))),
-    floor: (x) => new N(Math.floor(val(x))),
-    mod: (a, b) => new N(val(a) - val(b) * Math.floor(val(a) / val(b))),
-    cos: (x) => new N(Math.cos(val(x))),
-    sin: (x) => new N(Math.sin(val(x))),
-    fract: (x) => new N(val(x) - Math.floor(val(x))),
-    max: (a, b) => new N(Math.max(val(a), val(b))),
-    mix: (a, b, k) => new N(val(a) + (val(b) - val(a)) * val(k)),
-    step: (e, x) => new N(val(x) >= val(e) ? 1 : 0),
-    pow: (a, b) => new N(Math.pow(val(a), val(b))),
-    uniform: (v) => ({ value: v }),
-  };
+  const { S, val } = onNumbers();
   class V4 { constructor(x = 0, y = 0, z = 0, w = 0) { Object.assign(this, { x, y, z, w }); } set(x, y, z, w) { Object.assign(this, { x, y, z, w }); return this; } }
   const T = { Vector4: V4 };
   const F = createFormUniforms(T, S, 1);
@@ -510,7 +510,7 @@ await ok('every form lens: the pass\'s uniforms are the lens\'s form record and 
   };
   const vec = (k) => {
     const v = F.v[k].value;
-    return { x: new N(v.x), y: new N(v.y), z: new N(v.z), w: new N(v.w) };
+    return { x: S.float(v.x), y: S.float(v.y), z: S.float(v.z), w: S.float(v.w) };
   };
   let worst = 0;
   for (const [at, shape] of FORM_SHAPES.entries()) {
@@ -531,7 +531,7 @@ await ok('every form lens: the pass\'s uniforms are the lens\'s form record and 
       assert.equal(F.v[2 * FORM_VEC4].value.x, form.m);
       for (let i = 0; i < 8; i++) {
         const a = -3.1 + i * 0.78;
-        const got = val(coverOutline(S, new N(a), vec, new N(F.v[2 * FORM_VEC4].value.x)));
+        const got = val(coverOutline(S, S.float(a), vec, S.float(F.v[2 * FORM_VEC4].value.x)));
         worst = Math.max(worst, Math.abs(got - formOutline(form, a)));
       }
     }
@@ -709,6 +709,66 @@ await ok('a style 4 (kaleidoscope) lens keeps its own vec4 while the glass is as
 await ok('the glass strength is 0.4 and the director starts with it', async () => {
   assert.equal(GLASS, 0.4);
   assert.equal(createCoverLens().state.glass, GLASS);
+});
+
+await ok('in every shape that gives the cover a place, the cover lies where the lens is: the pass\'s own shader, drawn', async () => {
+  const THREE = await load('vendor/three.webgpu.js');
+  const TSL = await load('vendor/three.tsl.js');
+  const { createSoftGl } = await import('./fixtures/soft-gl.mjs');
+  const [W, H] = [80, 50];
+  const texture = new THREE.DataTexture(new Float32Array(16).fill(1), 2, 2, THREE.RGBAFormat, THREE.FloatType);
+  const u = Object.fromEntries(['colA', 'colB', 'colAccent'].map((name) => [name, TSL.uniform(new THREE.Color(1, 1, 1))]));
+  const { material, uniforms } = createCoverLensMaterial({ T: THREE, S: TSL, u, texture });
+  const quad = new THREE.QuadMesh(material);
+  const scene = new THREE.Scene();
+  scene.add(quad);
+  const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+  uniforms.res.value.set(W, H);
+  uniforms.amt.value = 1;
+  const gl = createSoftGl({ T: THREE, S: TSL, width: W, height: H });
+  const shapes = SHAPES.filter((shapeName) => lensHeld({ on: true, name: 'posterize', shapeName }));
+  assert.ok(shapes.length >= 13, shapes.join());
+  for (const shapeName of shapes) {
+    const wrong = [];
+    for (let i = 0; i < 6; i++) {
+      const sd = (0.05 + i * 0.193) % 1;
+      const lens = { on: true, amt: 1, name: 'posterize', shapeName, cx: 0.5, cy: 0.48, r: 0.24, rot: 0.3 + i, ph: 0.7 * i, sd };
+      if (FORM_SHAPES.includes(shapeName)) startForm(lens.form = createForm(), shapeName, sd, lens.ph);
+      const director = createCoverLens();
+      director.force('duotone');
+      director.step(0.5, { events: [], lens, live: true, calm: false, mute: false });
+      placePass(uniforms, director.state, lens);
+      gl.rgb.fill(0);
+      gl.draw(scene, camera);
+      let [inside, off] = [0, 0];
+      for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+        // (the ones the pass has no outline for take a circle)
+        const far = shapeSdf(OWN_SHAPES.includes(shapeName) ? shapeName : 'circle', (x + 0.5) / W, 1 - (y + 0.5) / H, { ...lens, asp: W / H });
+        if (far < 0) inside++;
+        // (the duotone of a white cover in white is 1.2)
+        if (Math.abs(far) > 0.03 && (gl.rgb[(y * W + x) * 3] > 0.6) !== far < 0) off++;
+      }
+      assert.ok(inside > 60, `${shapeName}: ${inside} pixels of it are in the picture`);
+      if (off > 0) wrong.push(`seed ${sd.toFixed(2)}: ${off} of ${inside}`);
+    }
+    assert.deepEqual(wrong, [], `${shapeName}: the cover and the lens part`);
+  }
+});
+
+await ok('what is left of a whole number after whole `n`s is right on a card that divides to just under a whole one (the broken glass has 5 to 8 facets, told to its shader)', async () => {
+  const { wholeMod } = await load('tsl/lib.js');
+  // the sums of a card in single precision whose quotient is one step low, as the Radeon's are for 3, 6, 7, 12 and more
+  const card = (x) => {
+    const v = Math.fround(x);
+    const of = (o) => o.v ?? o;
+    return { v, add: (o) => card(v + of(o)), sub: (o) => card(v - of(o)), mul: (o) => card(v * of(o)), div: (o) => card((v / of(o)) * (1 - 2 ** -23)) };
+  };
+  const S = { floor: (x) => card(Math.floor(x.v)) };
+  const plain = (i, by) => i.sub(by.mul(S.floor(i.div(by))));
+  assert.equal(plain(card(7), card(7)).v, 7, 'the plain sum goes wrong on such a card');
+  for (let by = 1; by <= 64; by++) {
+    for (let i = -3 * by; i <= 40 * by; i++) assert.equal(wholeMod(S, card(i), card(by)).v, ((i % by) + by) % by, `${i} after ${by}s`);
+  }
 });
 
 console.log(`voidgarden-cover-lens: ${n} cases`);

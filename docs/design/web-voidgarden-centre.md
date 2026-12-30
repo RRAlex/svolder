@@ -16,7 +16,9 @@ This page is the seam: how a kind is picked, hosted, swapped and published, and 
 | `layers/centre.js` | pure: the kind names, the pick, `HERO_FIELDS` and the record, the VJ's cue |
 | `layers/centre-host.js` | the layer (still named `hero` in `layers.js`): hosts the kind on show, swaps, warms, publishes `ctx.hero` |
 | `layers/hero.js` | the kind `sphere` (`sphereKind(ctx)`) and everything the hero was: forms, life, instrument, state |
+| `layers/centre/shell.js`, `shell-dance.js` | the sphere's shell: its plates and their glass; how it dances (pure) |
 | `layers/centre/<kind>.js` | one file per further kind (`landbars.js`, `ribbon.js`, `monolith.js`; a kind that has no module draws the sphere, see below) |
+| `layers/centre/music.js`, `voices.js` | what the dancing kinds share: the drums as steps, the spectrum's levels, the choice by the music; the three voices of the palette |
 | `vj/conductor.js` | `centreStep`: the warm-up cue and the swap under a flash (marked hook lines) |
 | `debug.js` | the word `centre:<name>`; `layers.js` takes it as the `centre` option and hands it on as `ctx.centreWord` |
 
@@ -24,8 +26,12 @@ This page is the seam: how a kind is picked, hosted, swapped and published, and 
 
 `pickCentre(seed, section, world, last)` is pure. About half the picks are `sphere` (`SPHERE_SHARE` 0.5, read off one
 seeded draw per pick). The other half chooses among `ribbon`, `monolith` and `landbars`, never `last` (so an
-alternative never follows itself) and never `landbars` in a world with no land under the flight line (`NO_LAND`: sky,
-space, underwater, tunnel).
+alternative never follows itself), never `landbars` where nothing under the flight line can rise (`NO_LAND`: the worlds
+sky, space, underwater and tunnel, and the drawn place stairs, whose steps are not the land the bars lift: only the
+thin line of the waveform was left there) and never `ribbon` where walls stand close round the flight (`NO_BAND`:
+tunnel, library, cave), which have no room for it. A tunnel is left with `monolith` alone, which may follow itself.
+`world` is the drawn place on show (`proto/places.js`) where there is one, else the world kind; a place bars what is
+listed for it and what is listed for the world it stands in for. The VJ, the host and the layers all ask with the place.
 
 `centreAt(seed, sections, world)` is the pick of section number `sections` (the director's count, `director.sections`)
 along the chain of picks from section 0, each given the one before as `last`. Every reader of the same seed, count and
@@ -65,6 +71,7 @@ a new one appears or when a field read is not in the record.
 | `layers/beacons.js` | `at` (`x`, `y`, `z`, `size`) | where the sparks leave from, and their size |
 | `layers/river.js` | `at` (via `river-pulse.js`: `x`, `y`, `z`) | the pulse's origin over the water |
 | `layers/land.js` | `pos` | the hero's light on the land (its place; the strength comes from the loudness) |
+| `layers/arc.js` | `at` (`x`, `y`, `z`, `size`) | where the song's stones circle, and the rings on the ground begin |
 | `layers/post.js` | `at` (`x`, `y`, `z`, `size`) | the lens ring's place on screen and its radius |
 | `layers/particles.js` | `t`, `sdt`, `swarm`, `kick`, `lift`, `pos`, `hs`, `px` | the swarm: its weight, its step, where it flies and how big |
 | `scene-wire.js` (the bullet moment) | `hs`, `pos` | the point a bullet circles (`vj/timewarp.js`) |
@@ -158,9 +165,10 @@ No object over the river but one line. The ring stands 23 units ahead of the cam
 through the hero shots. The kind's vertex hook `(placed) => placed` rises the ground in 24 rings of 2.4 units (the width seeded)
 by distance from the camera: the near rings follow the low bins, the far ones the high (ring 0 reads bin 0, ring 23 bin 63;
 a gain toward the far end, the highs being weaker), each ring a ridge across its width, faded in from 4 to 12 units and out by
-the reach (about 58 units, inside the finest ring's grid). Where the land is water the hook lifts the scope's trace instead,
-along the flight (64 samples over 64 units, newest nearest, the positive half), and the kind's one line mesh (a strip of quads
-along the river's course, written on the CPU from the same samples) draws it bright over that surface. Each ring's crest glows
+the reach (about 58 units, inside the finest ring's grid). Under the water the hook leaves the land where it
+is (a bed lifted over the water's sheet hides it, up to a straight edge across the river), and the kind's one line mesh (a strip of
+quads along the river's course, written on the CPU) carries the scope's trace over the water, bright (64 samples over 64 units, newest
+nearest, the positive half). Each ring's crest glows
 in its band's colour (amber for the lows, magenta, teal for the highs, scaled by the bin) from a colour hook wired after the world's.
 
 Nothing of this is in the land's own materials or the shared land shader: the vertex and colour hooks are wired into SPARE ring
@@ -169,7 +177,7 @@ made. The land's own and the world-warmed materials never take it. A spare set r
 (`ctx.land.hooks()`; a twin built for the next world reads `hooks(true)`, the hooks of the world made ahead), and the instance on
 show adopts the set matching the hooks it finds (`adoptBars`), wiring a fresh one when none matches. Adopting keeps the rings' own
 materials and puts them back on leaving (`dropBars`) without wiring, so the next `applyWorld` compares against what they were
-wired with; both swaps set the mesh's material at once, so a swap inside a frame never draws one freed. The wave table and the
+wired with; both swaps set the mesh's material at once, so a swap inside a frame never draws one freed. The
 sets are shared per audio feed and freed with the last holder (`free`); a twin's meshes use the rings' current grids
 (`placeBars`). `at`/`pos` is the ground point under the hero's usual place (plus 1.5), `size` 8 (the blacklight atmosphere's halo takes
 1.8 times the size and flooded the lower half, so it eases the size it reads down to 5 as it rolls in: `haloSizeOf`; other readers keep 8).
@@ -177,69 +185,118 @@ While the spares show, the rings' own materials are compiled once on meshes in a
 land and made once: a later visit compiles nothing; a refit, a swapped material or an in-place rewire parks new ones and lets the old go
 once those have compiled), so leaving landbars makes no pipeline: the own materials come back as the same objects, already compiled.
 
+## The kind `sphere`
+
+The sphere's forms, life and instrument are on the [theme's page](web-voidgarden.md). Its two wire globes (the lattice and the icosphere) are a
+**shell** of triangular glass plates (500 thick ones with rims, or 2880 thin ones) round a small sun. Shut it is the wire globe over its
+dark body. The shell dances (`layers/centre/shell-dance.js`, pure) and is shut again within every bar, so the sphere is always known.
+
+**Poses** (`MUSIC`): `bloom` (six petals), `peel` (strips from the top down), `rings` (three hoops of a gyroscope), `slices` (that turn on each
+other), `moons` (eight pieces round the light) open it; `inside` (through its own middle) and `shutters` (row after row) turn its plates over.
+**Figures** (`FIGURES`): `clap` (the snare opens, the kick shuts), `door`, `stairs`, `gulp`, `throw` (the snare throws the plates off, the
+kick catches them) and `breathe` say when. Both are chosen by the music with `choose` (`music.js`), as the ribbon's are, for four bars, two in
+a drop; the seed only breaks ties. Another pose begins only while the shell is shut.
+
+**The parts.** A build loosens the plates until light leaks out between them, the last breath clenches it dark, and the drop throws the whole
+shell off and catches it again. Quiet parts and breaks open it halfway, once a bar. Calm keeps a third of it and no flash; Still, a pause and
+music without a beat are a whole globe. A section change shakes the shell loose too.
+
+**How it reaches the shader.** `plateMove` moves each plate as one stiff piece round its own middle, so a pose is five weights and a few numbers and
+nothing is written per plate. The outside is dark glass with the sky in it and a tile lit by its band; the inside has the
+sphere's second hue, lit by the sun in the middle: brighter near it, never brighter than its hue. The particle forms have no shell.
+
 ## The kind `ribbon`
 
-`layers/centre/ribbon.js`. The live waveform as a long flat band in the air beside the flight line, from beside the camera out
-to 150 units. The scope's traces (the head and its five afterglows, `scope.js`) are laid end to end down the line, the newest
-nearest the camera and the older ones trailing away from it, each fading with its trace's weight and its distance; inside a
-trace the first sample is the farthest, so the band reads as one run of time going away. Each trace is drawn with 64 columns
-(its 256 samples averaged in fours), 384 columns of two vertices in all. The left channel lifts the band (less toward the far
-end), the right one pushes it a little sideways (both times the scope's display gain); the face stands upright and rocks
-slowly about its own length (a seeded start, then a spin at the Motion level: Still stops it, Calm halves it). The geometry is
-built once; each frame rewrites the amplitude attribute in place (nothing is made), and the place is the mesh's own position.
-The colour runs from the first palette colour toward the second with age, additive, with a thin bright core down the middle. The
-stills read the scope's fixed window (`scope-fixture.js`); a silent feed is a flat band.
+A long band of satin that dances in the air ahead of the camera, a gymnast's ribbon without the gymnast. Three files: `ribbon-shape.js`
+(the band: pure), `ribbon-dance.js` (what it does and when: pure), `ribbon.js` (the cloth: three.js). `music.js` holds what the
+dancing kinds share: the drums heard as steps, the levels of the spectrum, and the choice of a dance by the music; `voices.js` the
+three colours of the palette, kept at least 80 degrees apart, that such a body wears.
+
+**The band** is one line of 112 points and five strands that lie edge to edge on it. A form gives the line and a hint for the
+width's direction; every point follows its place on a spring that is stiff at the head and soft at the tail, so what the head does
+the tail does later and wider. The five strands are one band until something parts them. Nothing of it goes under the ground.
+
+**Forms** (`FORMS`): `snake` (waves), `coil`, `loops` (two turns round the way: the flight goes through them), `knot`, `bow`, `rose`,
+`cage` (the strands round a slanting line, together at its knots), `ring` (half a turn in it: its inside is its outside), `folds`, and
+`fan`, five pleated blades from one hinge, which only a drop brings. A change of form runs from the head to the tail in two beats.
+
+**The dance.** A kick presses the band, sends a light down it and pushes its waves on; the snare cracks it like a whip or parts the
+strands, which the next kick joins; the hats ruffle the hems. Seven figures (`FIGURES`: `run`, `whip`, `part`, `turn`, `pump`, `sway`, `spin`)
+say which of these is large. A build winds it up tighter and tighter, the last breath makes it small and dark, the drop throws the fan open
+from shut past its full width; it stands two bars. Quiet parts and breaks float: slower, a little smaller, half the light.
+
+**The choice** (`choose`, `music.js`): every form, figure and drawing names the music it suits by the measures of `proto/mood.js` and the
+parts of a song it is made for. The nearest wins, the seed adds at most 0.08 and only breaks ties. Every four bars and at every new part
+the three are chosen again, none of the last three forms. What a song showed is remembered with the score: the first three of the song
+before do not open the next one, and its first five stay a little less likely all through it. What this song has shown more often than the
+rest comes less (`WORN`), so a long song widens instead of going round in a circle.
+
+**The cloth.** A weave that fades where it would crawl, a herringbone woven into it that shows by its shine, long shallow folds
+(`clothLight`: a strong light nears the top and never passes it, and the folds are laid on after that, so a face in full sun keeps them;
+`drawnLight` does the same for what is drawn on it), sewn hems with a seam, a satin shine across the bends, the
+scene's sun through it from behind, its own shade on itself (`shadeRibbon`) and the scene's haze. Its two sides wear different voices, which
+travel down it with the beat. The spectrum is drawn on it in one of six ways (`LOOKS`): `bars` on one hem, a `river` of the last two seconds
+from head to tail, three embroidered `thread`s (the sound's own wave), `sequins`, glowing `hems`, `arrows` that run down it. A light is always
+deeper than its own hue, so it keeps its colour where it is bright.
+
+**How it reaches the shader.** The shape is written into one float texture each frame (three rows a strand and one for the sound along it), the
+moments of the spectrum into a ring of 64 rows. Geometry and material are made once; the vertex stage lays a cubic through the points, three
+steps between two of them. The spectrum's drawing is a weight in one material, so a change makes no pipeline.
 
 Place: `flight-spot.js` gives the spot the shots pivot on (23 units down the flight line from the anchor, at
-`max(ground + 4.1, cam.y * 0.35 + 4.1) + 0.6`, in a tube on the axis' height; `spotAt(z, ...)` is the same at any z). The band
-runs 2.3 units to a seeded side of the line, 1.6 below the spot, from the camera's own place down the line, so the camera flies
-alongside and over it. Record: `at`/`pos` the band's centre line at the spot, `size` 4.3, `hs` the same, no swarm (`swarm` 0).
+`max(ground + 4.1, cam.y * 0.35 + 4.1) + 0.6`, in a tube on the axis' height; `spotAt(z, ...)` is the same at any z). The band hangs about that
+spot, 2.3 units to a seeded side of the line, and grows a little with a wide lens. Record: `at`/`pos` the spot, `size` half its height (3.4 to
+5.2), `hs` the same, no swarm (`swarm` 0). Calm keeps a third of the movement and no flash; Still is a pose of the seed.
 
 ## The kind `monolith`
 
-`layers/centre/monolith.js` (the kind), `layers/centre/slab-plan.js` (the pure part: picks, timing, burst). The VU slab is 36
-bars of light, one a band of the spectrum, laid out as a **form**: a tall `pane`, a low wide `strip`, a curved `ribbon`, a
-`ring` round the flight line (the bars point outward; never put to the side), a cluster of six `shards` (one band each) or a
-`ground` of bars standing out of the floor. The bars' corners are rewritten into one small geometry each frame (nothing is
-allocated); a morph blends two forms' points. The row of three slabs is gone: the shards are its successor.
+`layers/centre/monolith.js` draws it, `slab-plan.js` chooses, `slab-shape.js` bends, `slab-dance.js` moves (the last three pure). It is a body
+of 32 upright strips of thick glass, each a band of the spectrum, that plays the song: it bends, twists, folds, opens into its strips and
+closes again. Every point of every strip is laid out anew each frame into one geometry (nothing is allocated).
 
-Each **appearance** (`appearanceOf(seed, sections, index)`, pure) picks 2 to 4 grid steps of 8 bars, a form per step (a form
-that differs from the last one morphs in over 3.2 s at that step), a body, a size (1.9 units, a person, up to 23, a monolith;
-the larger ones stand farther down the line, 23 to 45 units, so the air pass fogs them: the slab writes depth) and an
-off-centre place (4 units plus half its size to a seeded side of the line). The grid is the lens's (`GRID_BARS`, from
-the section's entry: its first bar start is grid bar 0, and a `section` event counts from its entry again). An appearance
-enters at the kind's entry rising over 2.4 s; it leaves at the grid bar its steps end on (falling over 2.4 s), rests one grid
-step (8 bars) and the next appearance enters on the grid. `slabBar(st)` is called only on bar starts (`beat` events with
-`beat % 4 === 0`), so with no beat events nothing leaves or morphs.
+**Forms** (`FORMS`, `slab-shape.js`): one body (`pane`, `strip`, `ribbon`, `shards`, `ground`, the `ring` round the flight line, a closed
+`tower`, a `helix`) or several that answer each other (a `pair`, a `row` of four, a `circle` of eight). A form is only where the strips stand and
+how many bodies they are; a **pose** of 16 numbers (`POSE`: turn, twist, lean, bend, fold, gap, hop, tall and so on) is what a
+body does, so each figure works on every form. What leans or turns does so later higher up (`LAGS`): the body has weight.
+
+**Figures** (`FIGURES`, `slab-dance.js`): `bow`, `wring`, `fold`, `split`, `blinds`, `flip`, `run`, `jump`, `keys`, `skyline`, `spin` and `bloom`. A
+figure has a wish like a form (`by`: measures of `proto/mood.js`; `of`: the parts of the song it is for) and lasts 4 bars, 2 in a drop, never one of the
+last three. It gives springs a target on the song's own hits: a kick is the big move, a snare the counter-move, hats the small ones. A hit the
+score knows ahead is wound up for, so the body arrives on it. With no drums heard the beat counts stand in. The part gives the size: small and slow in a
+quiet part, growing through a build, shut in the breath before a drop, biggest in the drop.
+
+**The choice** (`slab-plan.js`): the music's measures and part choose form, figure, glass and size; the seed breaks ties (`LOT`). A form changes every 4 bars
+(`FORM_GRID`), an appearance (its glass, its size of 12 to 20 units, its side of the way) after 8 to 24 bars on the lens's grid. The body rests (4 bars) only where the
+song itself does. `slabBar(st, heard)` is called only on bar starts, so with no beat events nothing leaves or changes form.
+
+**The spectrum** is drawn in five ways (`LOOKS`): bars from the foot, bars from the middle, the last beats rising up the strip as a history, a line of light, a
+field of lamps; `echo` is the bars with the bodies of a row lit one after the other. A strip's level is measured against its own usual one, so that the high bands move as the deep ones do, and
+its peak stays for a moment. The colours are the palette's, spread over a wider stretch of hues, and travel over the strips with the beat.
+
+**The drop** throws the body apart: the strips fly off in plates of four and stand together again as another form after 3 beats (`FLIGHT`), with 96
+splinters (`burstStep`; one burst at a time).
+
+**Where it stands:** beside the way (a ring, a circle and a ground are on it) with each body's foot on the ground or the water under it. In a room with walls (`ctx.terrain.tube`) it is held
+inside them. **Calm** has a third of the movement and no flash; **Still** is one pose of the form.
 
 **The record** (`ctx.hero`, read by the halo, the land light, the flash, the lens ring and focus, the beacons and the VJ's
-crash and bullet) is the form actually drawn: `at` its centre, `pos` its foot (the land light), and `at.size` / `hs` its
-half-size (held to 1.5 to 4.5 units) times the envelope, so 0 through the rest between appearances. A size of 0 is no centre: the halo, the beacons and the crash pass it by, and so
+crash and bullet) is the form at rest: `at` its centre, `pos` its foot (the land light), and `at.size` / `hs` its
+half-size (held to 1.5 to 4.5 units) times the envelope, so 0 through a rest. A size of 0 is no centre: the halo, the beacons and the crash pass it by, and so
 do the lens ring and its focus, the flash's ring burst, the river's ripples and the grid's polar rings (which ease their
 centre back to the camera's way). The land light, which cannot be dimmed, is sunk 20 units under the ground as the
 envelope goes, and the bullet and the crash read `at`, not that foot. The place never steps: a new appearance's plan lands
 as an offset from where the record stood, fading over about a second.
 
-**Bodies:** `frosted`, `clear` and `tinted` glass, or `none`: the bars are light in the haze with a thin glowing edge. A
-`ground` form has no body. The bars read through the glass: frosted blurs them (wider edges) and scatters their light up
-through the frost, clear keeps them sharp inside a bright Fresnel rim, tinted takes the palette's colour. The body has fine
-detail in both tiers (a grain, a bevel line inside the edge, a slanted sheen, a Fresnel rim from a normal tilted across the
-face) and the frost's scatter is one hash of both screen coordinates a pixel (a hash of each apart shows as a plaid). Colours
-are the palette's roles only (`colA` to `colB` across the bars, `colAccent` for the glints and the edge).
+**Bodies:** `frosted`, `clear` and `tinted` glass, or `none`, light without glass, only when asked for. The glass has thickness: a front, a back and cut sides with a bevel; it bends what is
+behind it, a little further for each colour, and mirrors a room of soft lamps.
 
 **The reflection** is a second mesh of the same geometry and material that reads its strength from its own object
 (`userData.mirror`, 0 for the slab itself), fading from the foot up the bars: on water a mirrored copy under the foot, on dry
 ground a pool of the light, the form laid flat on the ground toward the camera (length 0.4 of its height), dimmer; none where
 there is no ground (a tube).
 
-**Music:** the bars' levels are smoothed here from the spectrum's bins (rise 28 per second, fall 3.2: a smooth fall); a `hat`
-event flashes glints at the tips of some bars (new bars each hat); the bass leans the form back (0.1 rad at most); a drop
-(`section` event of `drop`, or a `vj-part` of `drop`) bursts the bars into 96 particles (one instanced mesh, count 0 when
-idle) that fly out and are back at their bars within 2 bars (`burstStep`; one burst at a time). Calm and Still
-(`u.calm`, `light` under 1, or a still frame): the bars swing less, with no lean, glint or burst.
-
 **With `wfx`** the glass bends the frame behind it: the material reads three's viewport texture (a copy of the framebuffer
-as drawn so far, one copy a frame however many slabs there are) at the screen position bent by the face's normal and by the
+as drawn so far, one copy a frame however many bodies there are and however often a pixel reads it) at the screen position bent by the face's normal and by the
 place across the slab. `bendOf` is that bend in JS and the node graph repeats it: `screenUV`'s y runs down while the view's
 y runs up, so the view's y is negated. **Without `wfx`** the glass is blended instead (see-through: clear a little, frosted more, tinted most of the colour; no copy).
 Through the rest, and for body `none`, no frame copy is made (the node's own update is skipped) and through the rest nothing
@@ -257,9 +314,10 @@ them alone, and a retired twin frees only its own, never the live instance's.
 
 `?vg-debug=centre:<name>` (`sphere`, `ribbon`, `monolith`, `landbars`) holds one kind for every section and
 world: the pick, the VJ's swaps and warms are ignored, and a world where the kind makes no sense still shows it.
-A kind with no module yet shows the sphere and says so in the log. `slab:<form>` (`pane`, `strip`, `ribbon`, `ring`, `shards`, `ground`)
-holds the slab's form and `slabbody:<body>` (`frosted`, `clear`, `tinted`, `none`) its body, for the stills; they hold nothing without
-`centre:monolith`.
+A kind with no module yet shows the sphere and says so in the log. `slab:<form>` (`pane`, `strip`, `ribbon`, `ring`, `shards`, `ground`,
+`pair`, `row`, `circle`, `tower`, `helix`) holds the body's form, `slabbody:<body>` (`frosted`, `clear`, `tinted`, `none`) its glass and `slabmove:<figure>` its figure; they hold nothing without
+`centre:monolith`. `ribbon:<form>`, `ribbonmove:<figure>` and `ribbonlook:<drawing>` do the same for `centre:ribbon`,
+`sphere:<pose>` and `spheremove:<figure>` for the sphere's shell.
 
 ## What holds it
 

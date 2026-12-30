@@ -21,6 +21,7 @@ import { SEA, seaLevel, greyOf } from '../../../bins/svolderd/web/themes/voidgar
 import { STARS, ranges } from '../../../bins/svolderd/web/themes/voidgarden/worlds/space.js';
 import { wrapAt, edgeFade } from '../../../bins/svolderd/web/themes/voidgarden/worlds/field.js';
 import { cases, n } from './tally.mjs';
+import { blockOf } from './fixtures/alloc-scan.mjs';
 
 const WEB = '../../../bins/svolderd/web/themes/voidgarden/';
 const T = await import(`${WEB}vendor/three.webgpu.js`);
@@ -424,18 +425,8 @@ ok('a_world_is_seeded_and_the_same_seed_makes_the_same_world', () => {
   }
 });
 
-/** The body of the method `update` in `source`, by its braces. */
-function stepBody(source) {
-  const at = source.search(/\n\s{4}update\(ctx, f\) \{/);
-  assert.ok(at >= 0, 'the module has an update method');
-  const open = source.indexOf('{', at);
-  let depth = 0;
-  for (let i = open; i < source.length; i++) {
-    if (source[i] === '{') depth++;
-    else if (source[i] === '}' && --depth === 0) return source.slice(open, i + 1);
-  }
-  throw new Error('the update method does not close');
-}
+/** The body of the method `update` in `source`. */
+const stepBody = (source) => blockOf(source, '    update(ctx, f) {');
 /** What a step must not write: an object or array literal, a closure, a `new`, a template string. */
 const ALLOCATES = /[=(,:?]\s*[{[]|\bnew\b|=>|\bfunction\b|`|\.\.\./;
 

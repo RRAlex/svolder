@@ -16,8 +16,9 @@ import { createModules, createWorldRuntime } from '../../../bins/svolderd/web/th
 import gridFill, { gridInk } from '../../../bins/svolderd/web/themes/voidgarden/worlds/fill/grid.js';
 import { GRID_SURFACES, wireMaterial } from '../../../bins/svolderd/web/themes/voidgarden/tsl/grid.js';
 import { debugOf } from '../../../bins/svolderd/web/themes/voidgarden/debug.js';
-import { terrainNodes, createTerrain } from '../../../bins/svolderd/web/themes/voidgarden/layers/land.js';
+import { overLand } from './fixtures/over-land.mjs';
 import { cases, n } from './tally.mjs';
+import { blockOf } from './fixtures/alloc-scan.mjs';
 
 const WEB = '../../../bins/svolderd/web/themes/voidgarden/';
 const T0 = await import(`${WEB}vendor/three.webgpu.js`);
@@ -59,22 +60,8 @@ const overFreed = () => [...freed].filter(([r, k]) => k > 1 && owners.has(r)).le
 
 /** A context for the real runtime: real three and TSL, the land's nodes, a fake scene and renderer hooks. */
 function makeCtx(seed = 7) {
-  const ctx = { T, S, caps: { tier: 'webgl2' } };
-  ctx.u = {};
-  for (const k of ['bass', 'mid', 'high', 'frost', 'fade', 'time', 'loud', 'light']) ctx.u[k] = S.uniform(0);
-  ctx.u.colA = S.uniform(new T.Color('#7fe0ff'));
-  ctx.u.colB = S.uniform(new T.Color('#ff7a4d'));
-  ctx.lib = { frost: (c) => c, finish: (c) => c };
-  ctx.land = {
-    nodes: terrainNodes(Object.assign(ctx, { gpu: {}, lib: { ...ctx.lib, uniformBlock: () => ({}) } })),
-    mirror: createTerrain(seed),
-    applyWorld() {},
-    warmWorld() { return []; },
-    releaseWorld() {},
-  };
-  ctx.lib = { frost: (c) => c, finish: (c) => c };
-  ctx.atlas = new T.DataTexture(new Uint8Array(4), 1, 1);
-  ctx.scene = new T.Scene();
+  const ctx = overLand(T, S, seed);
+  Object.assign(ctx.land, { applyWorld() {}, warmWorld() { return []; }, releaseWorld() {} });
   ctx.camera = {};
   ctx.chain = { applyWorld() {}, warmWorld() { return Promise.resolve(); }, releaseWorld() {} };
   const compiles = [];
@@ -321,26 +308,14 @@ await ok('a_beat_swells_the_nodes_and_lights_the_pieces_and_still_mute_and_pause
 });
 
 await ok('nothing_in_a_step_allocates_and_nothing_drawn_is_random', () => {
-  const body = (text, head) => {
-    const at = text.indexOf(head);
-    assert.ok(at > 0, head);
-    let depth = 0;
-    let started = false;
-    for (let i = text.indexOf('{', at); i < text.length; i++) {
-      if (text[i] === '{') { depth++; started = true; }
-      if (text[i] === '}') depth--;
-      if (started && depth === 0) return text.slice(at, i + 1).replace(/\/\/.*$/gm, '');
-    }
-    return '';
-  };
   const fillSrc = read('worlds/fill/grid.js');
-  const step = body(fillSrc, '    update(ctx, frame) {');
+  const step = blockOf(fillSrc, '    update(ctx, frame) {');
   assert.ok(step.length > 400);
   assert.ok(!/\bnew\b|=>|[=(,]\s*\[|[=(,]\s*\{|function\b|`|\.map\(|\.filter\(|\bfor\s*\([^;)]*\bof\b/.test(step), `the life's step allocates:\n${step}`);
-  const node = body(fillSrc, 'const node = (z) => {');
+  const node = blockOf(fillSrc, 'const node = (z) => {');
   assert.ok(!/\bnew\b|=>|\[|\{\s*\w+:/.test(node.slice(node.indexOf('{') + 1)));
   const gridSrc = read('worlds/grid.js');
-  const update = body(gridSrc, '    update(ctx, frame) {');
+  const update = blockOf(gridSrc, '    update(ctx, frame) {');
   assert.ok(!/\bnew\b|=>|[=(,]\s*\[|[=(,]\s*\{|function\b|\bfor\s*\([^;)]*\bof\b/.test(update), 'the world\'s step allocates');
   for (const f of ['worlds/fill/grid.js', 'tsl/grid.js', 'worlds/grid.js']) {
     assert.ok(!/Math\.random|Date\.now|performance\.now/.test(read(f)), `${f}: nothing random or timed`);

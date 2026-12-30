@@ -8,18 +8,19 @@
 //   WORLD_KINDS                the kinds in order
 //   JOURNEY_KINDS              the continuous moves between two worlds, in order
 //   MODULES, moduleOf(kind)    the modules by kind, one shared instance each, for what is fixed about a world
-//                              (`name`, `off`, `journey`); an unknown kind is the ground
+//                              (`name`, `off`, `journey`); an unknown kind is the ground, a drawn place (proto/places.js)
+//                              has its host's name
 //   createModules()            -> a fresh module of each kind: the runtime of a mount owns these. Some state
 //                              lives at page level (the cave mouth's MOUTH, the fill's form uniform); of it, creating
 //                              a runtime resets only tunnel-sponge.js's governor, budget read, visit flag and upcoming record
 //   worldOf(seed, index, salt) -> { kind, seed }: world `index` (0, 1, 2...) of the set a track `seed` (and a
-//                              new set's `salt`, 0 for the first) makes; world 0 is the ground, every later one
-//                              ground about one time in two
+//                              new set's `salt`, 0 for the first) makes; world 0 of the first set is the ground, every
+//                              other one ground about one time in two
 //   kindWeights(part, energy)  -> `{ [kind]: weight }`: how much the music leans to each kind; the ground is 1,
 //                              calm favours the sky and the sea, a dense drop the tunnel and space
 //   journeyBetween(from, to, wet = true)  -> `{ kind, reverse }` when one world has a journey into the other (a
-//                              module's `journey: { from, kind }`; `reverse` runs it the other way round), else null;
-//                              `wet` false (no water under the ground's line) refuses a dive (0.43.0 2.2a hook)
+//                              module's `journey: { from, kind }`; `reverse` runs it the other way round), else null; any passage (the tunnel, a drawn room) is left for whatever is no passage
+// by the way out of the tunnel, `{ kind: 'approach', reverse: true }`; `wet` false (no water under the ground's line) refuses a dive
 //   IDENTITY                   the hooks' resting value: `(node) => node`
 //   createWorldRuntime(ctx, modules = createModules())
 //                              -> `{ prepare(kind, seed, frame), select(kind), build(seed), update(frame), kind, module,
@@ -51,11 +52,12 @@
 //   fill      `{ surfaces, pieces, life, window } | null` (worlds/fill.js): the world's surfaces, set pieces and life,
 //             drawn by the fill kit (worlds/fill-kit.js), which this runtime builds when the world is picked, makes
 //             ahead with `prepare` and hands to the world as `ctx.fill`; null: nothing drawn
-// `ctx.world` is `{ kind, off, vertex, colour, post, fillWire }`: the kind on show, the layer names it hides, the hooks
+// `ctx.world` is `{ kind, place, off, vertex, colour, post, fillWire }`: the kind on show (a drawn place's host) and the drawn
+// place's name or null, the layer names it hides, the hooks
 // and the fill's wiring a world sets in `build` (worlds/fill-kit.js; null: none).
 
 import { hashStr, mulberry } from '../rng.js';
-import { LINGER_FRAMES, createFillKit } from './fill-kit.js'; // 0.44.0 4.1 hook, 0.44.0 4.1b hook (the kit's warm waits for the same frames)
+import { LINGER_FRAMES, createFillKit } from './fill-kit.js'; // the kit's warm waits for the same frames
 import { createData } from './data.js';
 import { createGrid } from './grid.js';
 import { createMirror } from './mirror.js';
@@ -64,6 +66,20 @@ import { createSpace } from './space.js';
 import { createTunnel } from './tunnel.js';
 import { resetPage } from './tunnel-sponge.js';
 import { createUnderwater } from './underwater.js';
+import { loadProto } from '../proto/index.js';
+import { loadKind } from '../proto/kinds.js';
+import { hostOfWorld, infoOf, isPlace, makePlace } from '../proto/places.js'; // the drawn places of a set
+import { createPick } from '../proto/lights-pick.js';
+import { createScore } from '../proto/score.js';
+import { stepPattern } from '../tsl/pattern.js';
+import { stageOver } from '../layers/ahead.js';
+import { clamp } from '../num.js';
+
+/** The drawn land the address asks for in the ground's place, or null. */
+const drawnLand = await loadProto(globalThis.location?.search);
+
+/** The drawn kind the address asks for in the place of one of the worlds, or null. */
+const drawnKind = await loadKind(globalThis.location?.search);
 
 export const WORLD_KINDS = Object.freeze(['ground', 'sky', 'space', 'underwater', 'tunnel', 'grid', 'mirror', 'data']);
 export const JOURNEY_KINDS = Object.freeze([
@@ -78,12 +94,12 @@ const LATER_GROUND_SHARE = 0.52;
 
 const ABSTRACT = WORLD_KINDS.filter((k) => k !== 'ground');
 
-/** The ground: no layer hidden, the land's flight line (the form's: 0.43.0 2.2a hook), no hooks. */
+/** The ground: no layer hidden, the land's flight line (the form's: ), no hooks. */
 const createGround = () => Object.freeze({
   name: 'ground',
-  fill: null, // 0.44.0 4.1 hook
+  fill: null,
   off: Object.freeze([]),
-  flight: (terrain) => terrain?.ground ?? null, // 0.43.0 2.2a hook (the land's own flight line)
+  flight: (terrain) => terrain?.ground ?? null, // the land's own flight line
   build() {},
   update() {},
   dispose() {},
@@ -91,7 +107,7 @@ const createGround = () => Object.freeze({
 
 /** A module of each kind, new. */
 export const createModules = () => ({
-  ground: createGround(),
+  ground: drawnLand?.() ?? createGround(),
   sky: createSky(),
   space: createSpace(),
   underwater: createUnderwater(),
@@ -99,6 +115,7 @@ export const createModules = () => ({
   grid: createGrid(),
   mirror: createMirror(),
   data: createData(),
+  ...(drawnKind ? { [drawnKind.host]: drawnKind.create() } : null),
 });
 
 /** The modules of the page's kinds, shared: what is fixed about a world (`name`, `off`, `journey`). The runtime of a
@@ -106,9 +123,7 @@ export const createModules = () => ({
 export const MODULES = Object.freeze(createModules());
 const ground = MODULES.ground;
 
-export const moduleOf = (kind) => (Object.hasOwn(MODULES, kind) ? MODULES[kind] : ground);
-
-const clamp = (v, a = 0, b = 1) => (v < a ? a : v > b ? b : v);
+export const moduleOf = (kind) => infoOf(kind) ?? (Object.hasOwn(MODULES, kind) ? MODULES[kind] : ground);
 
 /** The worlds drawn from the text's hash alone: a set's first six. */
 const HASHED = 6;
@@ -119,7 +134,7 @@ const drawOf = (text, index, of) => (index < HASHED ? hashStr(text) % of : Math.
 
 export function worldOf(seed, index, salt = 0) {
   const own = salt === 0 && index === 0 ? seed : drawOf(`${seed}\u0000${salt}\u0000${index}`, index, 10000) / 100;
-  if (index === 0) return { kind: 'ground', seed: own };
+  if (index === 0 && salt === 0) return { kind: 'ground', seed: own };
   const u = drawOf(`kind:${seed}\u0000${salt}\u0000${index}`, index, 100000) / 100000;
   const share = index < HASHED ? GROUND_SHARE : LATER_GROUND_SHARE;
   if (u < share) return { kind: 'ground', seed: own };
@@ -143,11 +158,13 @@ export function kindWeights(part, energy) {
   };
 }
 
-/** The journeys that run into the river: they need water under the ground's flight line (0.43.0 2.2a hook). */
-const WET = Object.freeze(['dive']); // 0.43.0 2.2a hook
+/** The journeys that run into the river: they need water under the ground's flight line. */
+const WET = Object.freeze(['dive']);
 
-export function journeyBetween(from, to, wet = true) { // 0.43.0 2.2a hook (wet)
-  if (!wet && WET.includes((moduleOf(to).journey ?? moduleOf(from).journey)?.kind)) return null; // 0.43.0 2.2a hook
+export function journeyBetween(from, to, wet = true) {
+  // a passage (the tunnel, or a drawn room) is left through its end, wherever it leads out to
+  if (hostOfWorld(from) === 'tunnel' && hostOfWorld(to) !== 'tunnel') return { kind: 'approach', reverse: true };
+  if (!wet && WET.includes((moduleOf(to).journey ?? moduleOf(from).journey)?.kind)) return null;
   const into = moduleOf(to).journey;
   if (into && into.from === from && to !== from) return { kind: into.kind, reverse: false };
   const back = moduleOf(from).journey;
@@ -164,9 +181,18 @@ export function createWorldRuntime(ctx, modules = createModules()) {
   ctx.world = {
     kind: 'ground', off: modules.ground.off ?? [], vertex: IDENTITY, colour: IDENTITY, post: IDENTITY,
   };
-  ctx.fill = createFillKit(ctx); // 0.44.0 4.1 hook (the kit the world modules and this runtime reach through the record)
+  ctx.score = createScore(); // the song as the drawn places play it: stepped with every frame, whatever world is on show
+  ctx.stands = createPick(); // (when the light that stands in the drawn places plays, whatever place is on show)
+  ctx.fill = createFillKit(ctx); // the kit the world modules and this runtime reach through the record
   // the land's warmed set is the world made ahead's while it exists, and the spares of landbars on show hold the pair on show
-  ctx.fill.busy = () => ahead !== null || compiling > 0 || ctx.land?.bars != null; // 0.44.0 4.1 hook
+  ctx.fill.busy = () => ahead !== null || compiling > 0 || ctx.land?.bars != null;
+  /** The module that shows `kind`: a drawn place's own, made at its first asking (its host's while its code is not there), an
+   * unknown kind the ground. */
+  const placed = {};
+  const moduleFor = (kind) => {
+    if (isPlace(kind)) return (placed[kind] ??= makePlace(kind)) ?? modules[hostOfWorld(kind)];
+    return Object.hasOwn(modules, kind) ? modules[kind] : modules.ground;
+  };
   let current = modules.ground;
   let built = false;
   // the seed the world on show was built for
@@ -186,36 +212,20 @@ export function createWorldRuntime(ctx, modules = createModules()) {
     ctx.world.vertex = IDENTITY;
     ctx.world.colour = IDENTITY;
     ctx.world.post = IDENTITY;
-    ctx.world.fillWire = null; // 0.44.0 4.1 hook
+    ctx.world.fillWire = null;
   };
   const free = () => {
     if (built) current.dispose(ctx);
     built = false;
-    ctx.fill?.free?.(); // 0.44.0 4.1 hook
+    ctx.fill?.free?.();
   };
 
-  /** A context for `module` to build and update once beside the world on show: its scene, world hooks, terrain and
-   * land mirror are scratch ones (the reads that matter fall through to the real context), so nothing of the world on
-   * show is touched. `stage.live` false hands every property back to the real context. */
-  function stageFor() {
-    const { T } = ctx;
-    const scene = new T.Scene();
-    if (ctx.scene.background?.clone) scene.background = ctx.scene.background.clone();
-    const world = {
+  /** What a world made ahead is built and updated once on (layers/ahead.js): the world hooks are its own too. */
+  const stageFor = () => stageOver(ctx, {
+    world: {
       kind: 'prepared', off: [], vertex: IDENTITY, colour: IDENTITY, post: IDENTITY,
-    };
-    const terrain = ctx.terrain ? Object.create(ctx.terrain) : null;
-    const land = ctx.land ? Object.create(ctx.land, { mirror: { value: null } }) : null;
-    const stage = Object.create(ctx);
-    stage.live = true;
-    const own = {
-      scene, world, terrain, land,
-    };
-    for (const key of Object.keys(own)) {
-      Object.defineProperty(stage, key, { get: () => (stage.live ? own[key] : ctx[key]), enumerable: true });
-    }
-    return stage;
-  }
+    },
+  });
 
   /** Dispose what a taken world kept: its programs were counted for the scratch world's meshes until now. */
   function letGo() {
@@ -251,7 +261,7 @@ export function createWorldRuntime(ctx, modules = createModules()) {
     scene.traverse((o) => {
       for (const r of [o.isSprite ? null : o.geometry, o.material]) hold(r);
     });
-    extra.forEach(hold); // 0.44.0 2.1 hook (an atmosphere's render objects and tables, freed with the others)
+    extra.forEach(hold); // an atmosphere's render objects and tables, freed with the others
     return kept;
   }
 
@@ -272,7 +282,7 @@ export function createWorldRuntime(ctx, modules = createModules()) {
       was.stage.taken = !all;
       // a world about to be built keeps the bodies its twin compiled: they leave the stage, so nothing below frees them
       if (!all) was.module?.handOver?.(was.stage);
-      const extra = [...(was.atmo?.release() ?? []), ...(was.fill?.release() ?? [])]; // 0.44.0 2.1 hook (the atmosphere's frees wait with the others), 0.44.0 4.1 hook (the fill's too)
+      const extra = [...(was.atmo?.release() ?? []), ...(was.fill?.release() ?? [])]; // the atmosphere's frees wait with the others the fill's too
       const kept = keepAlive(was.stage.scene, extra);
       if (was.module) was.module.dispose(was.stage);
       was.stage.live = false;
@@ -286,9 +296,9 @@ export function createWorldRuntime(ctx, modules = createModules()) {
       }
     }
     if (all) {
-      ctx.land?.releaseWorld?.(done ?? ctx.fill?.warmDone ?? undefined); // 0.44.0 4.1 hook (the fill's warmed pair is freed after its own compile)
-      ctx.fill?.warmLost?.(); // 0.44.0 4.1 hook
-      ctx.river?.releaseWorld?.(done); // 0.44.0 G1c hook
+      ctx.land?.releaseWorld?.(done ?? ctx.fill?.warmDone ?? undefined); // the fill's warmed pair is freed after its own compile
+      ctx.fill?.warmLost?.();
+      ctx.river?.releaseWorld?.(done);
       ctx.chain?.releaseWorld?.();
     }
   }
@@ -297,6 +307,10 @@ export function createWorldRuntime(ctx, modules = createModules()) {
     get module() { return current; },
     /** The layer names the world on show hides. */
     get off() { return current.off; },
+    /** The two forms a visit `seed` to the world on show would have now, or null. */
+    formsOf: (seed) => current.formsOf?.(ctx, seed) ?? null,
+    /** How far the camera's place in the world on show is open to the sky, 0 to 1. */
+    get airy() { return current.airy?.() ?? 1; },
     /** Whether the world on show draws its own effects (an abstract world whose visit read `wfx` on). */
     get effects() { return current.name !== 'ground' && wfx === true; },
 
@@ -311,16 +325,16 @@ export function createWorldRuntime(ctx, modules = createModules()) {
         dropAhead(true);
         return;
       }
-      const module = Object.hasOwn(modules, kind) ? modules[kind] : modules.ground;
+      const module = moduleFor(kind);
       const effects = frame?.budget?.wfx !== false;
       if (ahead && (ahead.module ?? modules.ground) === module && ahead.seed === seed && (!frame || ahead.wfx === effects)) return;
       dropAhead(true);
       // the world on show is not prepared again; the ground of another seed is (its terrain and atmosphere are made ahead),
       // an abstract kind holds one build at a time and is not
       if ((module === current && (module !== modules.ground || seed === builtSeed)) || !frame || !ctx.gpu?.compile || !ctx.land?.warmWorld) return;
-      const stage = stageFor(); // 0.44.0 2.1 hook (the ground has a scratch scene too: the next atmosphere is built in it)
+      const stage = stageFor(); // the ground has a scratch scene too: the next atmosphere is built in it
       ahead = {
-        module: module === modules.ground ? null : module, kind: module.name, seed, wfx: effects, stage, ready: false, done: null, meshes: null, scene: null,
+        module: module === modules.ground ? null : module, kind: module.proto ?? module.drawn ?? module.name, seed, wfx: effects, stage, ready: false, done: null, meshes: null, scene: null,
       };
       const made = ahead;
       try {
@@ -336,23 +350,23 @@ export function createWorldRuntime(ctx, modules = createModules()) {
         // bodies that are handed over are made after the fill and the atmosphere, as a build makes them (things at one depth
         // draw in the order they were made); any other world is built first (the tunnel's build says whether it has a fill)
         if (module !== modules.ground && !module.handOver) bodies();
-        const fill = ctx.fill?.prepare?.(module, seed, frame, stage) ?? null; // 0.44.0 4.1 hook (the next world's fill, built on the stage)
-        if (fill) made.fill = fill; // 0.44.0 4.1 hook
-        const atmo = ctx.atmo?.prepare?.(module.name, seed, frame) ?? null; // 0.44.0 2.1 hook (the next atmosphere, built beside the world)
+        const fill = ctx.fill?.prepare?.(module, seed, frame, stage) ?? null; // the next world's fill, built on the stage
+        if (fill) made.fill = fill;
+        const atmo = ctx.atmo?.prepare?.(module.name, seed, frame, module.proto ?? module.drawn ?? null, module.formsOf?.(ctx, seed) ?? null) ?? null; // the next atmosphere, built beside the world
         if (atmo) {
           made.atmo = atmo;
           stage.scene.add(atmo.root);
         }
-        if (module.handOver) bodies();
+        if (module !== modules.ground && module.handOver) bodies();
         if (atmo) hooks = { ...hooks, post: ctx.atmo.compose(hooks.post, atmo.post) };
-        // a world that hides the land makes no terrain ahead for the land's cache // 0.44.0 1.4b hook
-        if (ctx.fill?.warmed) { // 0.44.0 4.1 hook (the land holds one warmed set: the fill's pair set is freed after its compile, not under it)
-          ctx.land.releaseWorld(ctx.fill.warmDone ?? undefined); // 0.44.0 4.1 hook
-          ctx.fill.warmLost(); // 0.44.0 4.1 hook
-        } // 0.44.0 4.1 hook
+        // a world that hides the land makes no terrain ahead for the land's cache
+        if (ctx.fill?.warmed) { // the land holds one warmed set: the fill's pair set is freed after its compile, not under it
+          ctx.land.releaseWorld(ctx.fill.warmDone ?? undefined);
+          ctx.fill.warmLost();
+        }
         made.scene = stage.scene;
-        made.meshes = ctx.land.warmWorld(hooks, (module.off ?? []).includes('land') ? null : seed); // 0.44.0 1.4b hook
-        made.meshes.push(...(ctx.river?.warmWorld?.((module.off ?? []).includes('river') ? null : seed) ?? [])); // 0.44.0 G1c hook (the seed's water sheet, made ahead)
+        made.meshes = ctx.land.warmWorld(hooks, (module.off ?? []).includes('land') ? null : seed);
+        made.meshes.push(...(ctx.river?.warmWorld?.((module.off ?? []).includes('river') ? null : seed) ?? [])); // the seed's water sheet, made ahead
         for (const mesh of made.meshes) made.scene.add(mesh);
         const post = ctx.chain?.warmWorld?.(hooks.post) ?? null;
         const compiled = ctx.gpu.compile(made.scene, ctx.camera);
@@ -382,51 +396,63 @@ export function createWorldRuntime(ctx, modules = createModules()) {
     /** Leave the world on show for `kind` (an unknown kind is the ground); call `build` next. */
     select(kind) {
       free();
-      current = Object.hasOwn(modules, kind) ? modules[kind] : modules.ground;
+      current = moduleFor(kind);
       if (ahead && (ahead.module ?? modules.ground) !== current) dropAhead(true);
       ctx.world.kind = current.name;
       ctx.world.off = current.off ?? [];
+      ctx.world.place = current.proto ?? current.drawn ?? null;
       reset();
     },
 
     /** The world's body for `seed`, after the layers are built: its flight line (the ground's, else the river's, by default:
-     * 0.43.0 2.2a hook) goes on the terrain seam, its land hooks to the land, its post hook to the chain. */
+     * ) goes on the terrain seam, its land hooks to the land, its post hook to the chain. */
     build(seed) {
       free();
       reset();
       wfx = null;
       builtSeed = seed;
-      ctx.fill?.build?.(current, seed, ahead?.fill ?? null); // 0.44.0 4.1 hook (a take adopts the fill made ahead, before the drop below frees what was not taken)
+      ctx.fill?.build?.(current, seed, ahead?.fill ?? null); // a take adopts the fill made ahead, before the drop below frees what was not taken
       // the world made ahead for this seed hands over its warmed materials; any other is freed
       if (ahead) dropAhead(ahead.seed !== seed || (ahead.module ?? modules.ground) !== current);
       current.build(ctx, seed);
       built = true;
-      ctx.fill?.attach?.(); // 0.44.0 4.1 hook (the fill's lives set their hooks on the live context, after the world's build, cold or taken)
-      if (ctx.atmo) ctx.world.post = ctx.atmo.compose(ctx.world.post); // 0.44.0 2.1 hook (the atmosphere's post hook after the world's)
+      ctx.fill?.attach?.(); // the fill's lives set their hooks on the live context, after the world's build, cold or taken
+      if (ctx.atmo) ctx.world.post = ctx.atmo.compose(ctx.world.post); // the atmosphere's post hook after the world's
       const seam = ctx.terrain;
       if (seam) {
         const f = current.flight(seam);
-        seam.flightX = f?.flightX ?? seam.ground?.flightX ?? ((z) => seam.riverX(z)); // 0.43.0 2.2a hook: the land's own line
+        seam.kind = current.name; // the flight's top speed is the world kind's
+        seam.place = current.proto ?? current.drawn ?? null; // a drawn place: the camera's figures keep to its room
+        seam.flightX = f?.flightX ?? seam.ground?.flightX ?? ((z) => seam.riverX(z)); // the land's own line
         seam.flightY = f?.flightY ?? noRise;
-        seam.groundY = f ? (f.groundY ?? noRise) : (seam.ground?.groundY ?? noRise); // 0.43.0 2.2a hook
-        seam.floorAt = f?.floorAt ?? null; // 0.43.0 2.7 hook: the world's own floor for the journey camera, null = land
+        seam.groundY = f ? (f.groundY ?? noRise) : (seam.ground?.groundY ?? noRise);
+        seam.floorAt = f?.floorAt ?? null; // the world's own floor for the journey camera, null = land
+        seam.altMax = f?.altMax ?? null; // how high the flight may go under what hangs over it
+        seam.blocked = f?.blocked ?? null; // whether something stands or hangs at a place
+        seam.hollow = f?.hollow ?? null; // (how far the land is closed round the flight)
       }
       ctx.land?.applyWorld?.();
       ctx.chain?.applyWorld?.();
     },
 
     /** One frame of the linger: a taken world's scratch resources go after `LINGER_FRAMES` of them (the ground's frames
-     * count too: it has no module update). */
-    tick() {
+     * count too: it has no module update). The page's score hears the frame: the song's own hits, not those of a layer's cable. */
+    tick(frame) {
+      if (frame) {
+        const own = frame.base ?? frame;
+        ctx.score.step(own);
+        stepPattern(ctx, own);
+        own.vj?.room?.hear(ctx.score); // (what is drawn over this very frame knows of a drop that falls in it)
+      }
       if (lingering && ++lingered > LINGER_FRAMES) letGo();
     },
 
     update(frame) {
-      api.tick();
+      api.tick(frame);
       wfx ??= frame.budget?.wfx !== false;
       Object.assign(view, frame);
       view.wfx = wfx;
-      ctx.fill?.update?.(view); // 0.44.0 4.1 hook (before the world's update: a world reads this frame's run)
+      ctx.fill?.update?.(view); // before the world's update: a world reads this frame's run
       current.update(ctx, view);
     },
 

@@ -1,61 +1,71 @@
 /* SPDX-FileCopyrightText: 2026 the svolder authors */
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-// The snow atmosphere: slow flakes falling through thick fog, the land gone white, the sun a pale disc in the haze.
-// The flakes are one instanced draw (tsl/atmo/fall.js `flakeMesh`: round soft discs in a box that wraps round the
-// camera, swaying as they fall); the rest is the light: the sky written into a pale overcast haze, the albedo scaled up
-// and its hue taken to a neutral white (the light and the albedo a touch warm against the palette's blue) so the land reads as snow, the fog thick, the sun kept as a pale disc with
-// a wide glow. The flakes fall at the Motion level (Still holds them in the air). No part of it waits for the world
-// effects, so a phone reaches it whole.
+// The snow atmosphere: snow falling through the scene's own light, over a white land with coloured shade. Snow is what lies on
+// the ground and falls (the land's albedo is whitened); the light on it is the scene's: warm on the lit sides and cool in the
+// shade, or the other way round, by the scene's set (`ctx.lib.tones`; the sun's yellow and the sky's blue on some visits). The
+// scene's sky goes at most a third of the way to those colours. The snowfall thins and thickens (`gustAt`), and drifts of it
+// hang low over the land. One instanced draw of flakes (tsl/atmo/fall.js `flakeMesh`), nothing else, so a phone reaches it whole.
 //
 //   createSnow()             the module `{ name, build(ctx, seed), update(ctx, frame, k), dispose(ctx), extras }`
-//   SNOW                     the numbers: counts, the box, the grading rows
-//   gradeSnow(env, k)        write the sky's and the land's light for the roll-in `k` over what the sky wrote this frame
+//   SNOW                     the numbers: counts, the box, the light's colours as `tones` asks for them, the whitening
+//   gradeSnow(env, look, k, gust)
+//                            write the sky's and the land's light for the roll-in `k` and the snowfall's thickness `gust` over what
+//                            the sky wrote this frame; `look` the colours `{ light, sky, shade }`
 
 import { flakeMesh } from '../../tsl/atmo/fall.js';
 import {
-  countOf, fogTo, gradeColours, luma, release, seedNumber, windOf,
+  GRADE, airTo, countOf, gustAt, lean, lift, raise, release, sameHue, seedNumber, tintTo, windOf,
 } from './drift.js';
+import { luma } from '../../palette.js';
 
 export const SNOW = Object.freeze({
   count: [3200, 2000],
   box: Object.freeze({ radius: 24, height: 20 }),
   fall: 1.5,
   size: [0.05, 0.17],
-  /** Sky and light: `[name, tint, amount, boost, floor]`, the tint taken at the colour's own brightness times the boost
-   * and at least the floor (a night is lifted to a pale haze); the sky, fog and land tints are near neutral and the lights a touch warm (they multiply with the
-   * palette's blue, so a cold tint on each would read blue). */
-  rows: Object.freeze([
-    ['horC', [0.86, 0.86, 0.86], 0.9, 1.1, 0.149],
-    ['midC', [0.76, 0.76, 0.76], 0.9, 1.1, 0.13],
-    ['zenC', [0.67, 0.67, 0.68], 0.9, 1.05, 0.108],
-    ['skyB', [0.8, 0.8, 0.8], 0.9, 1.05, 0.135],
-    ['sunC', [1, 0.93, 0.8], 0.8, 1, 0],
-    ['ambC', [1, 0.97, 0.92], 1, 2.4, 0.108],
-    ['lightC', [1, 0.97, 0.92], 0.9, 1.2, 0.095],
-    ['light2C', [1, 0.97, 0.92], 0.9, 1.2, 0.081],
-    ['albT', [1, 0.93, 0.76], 1, 1, 0],
-    ['grassC', [1, 0.98, 0.92], 1, 1.1, 0.081],
-    ['folC', [1, 1, 1], 0.9, 1, 0.054],
-  ]),
-  /** How much the albedo is scaled up (the land's dark rock and grass read as snow) at full roll-in. */
-  albedo: 0.8,
+  tones: Object.freeze({
+    natural: Object.freeze({ main: [0.78, 0.05, 240], second: [0.56, 0.12, 262], accent: [0.92, 0.09, 72], dark: [0.24, 0.05, 265] }),
+    share: 0.34,
+    levels: Object.freeze({ main: [0.78, 0.08], second: [0.56, 0.14], accent: [0.91, 0.1], dark: [0.24, 0.05] }),
+    vivid: 0.55,
+  }),
+  /** The snow on things: `[name, amount, floor]`, how far each goes to white and how light it is at least. The trees keep their dark. */
+  lies: Object.freeze([['albT', 0.85, 0.95], ['grassC', 0.92, 0.42], ['folC', 0.5, 0.05]]),
+  /** How much the albedo is scaled up at full roll-in. */
+  albedo: 0.9,
 });
 
-/** The fog's tint, at unit brightness (the sky takes the fog's colour at the sky's own brightness). */
-const FOG = Object.freeze([1, 1, 1]);
+const WHITE = Object.freeze([1, 0.99, 0.97]);
 
-export function gradeSnow(env, k) {
-  gradeColours(env, SNOW.rows, k);
+export function gradeSnow(env, look, k, gust = 0.5) {
+  const a = GRADE * k;
+  lean(env.horC.value, look.light, a, 1);
+  lean(env.midC.value, look.sky, a, 1 - 0.1 * k);
+  lean(env.zenC.value, look.shade, a, 1 - 0.1 * k);
+  lean(env.skyB.value, look.shade, a, 1 - 0.15 * k);
+  lean(env.sunC.value, look.light, a);
+  // a night's snow is lit by the sky it lies under
+  lift(env.horC.value, look.light, 0.1 * k);
+  if (sameHue(look.shade, env.sunC.value)) raise(env.ambC.value, 0.07 * k); // the shade never takes the sun's hue
+  else {
+    lean(env.ambC.value, look.shade, a, 1 + 0.1 * k);
+    lift(env.ambC.value, look.shade, 0.07 * k);
+  }
+  for (const [name, amount, floor] of SNOW.lies) tintTo(env[name].value, WHITE, amount * k, 1, floor);
   env.albT.value.multiplyScalar(1 + SNOW.albedo * k);
+  airTo(env, look.shade, look.light, look.sky, k);
+  env.fogK.value = Math.max(env.fogK.value, 0.55 * k);
+  env.midK.value += (0.3 - env.midK.value) * k;
   env.cloud.value = Math.max(env.cloud.value, 0.3 * k);
   env.stars.value *= 1 - k;
-  env.sunI.value *= 1 - 0.2 * k;
-  env.glowI.value *= 1 + 0.55 * k;
-  env.fogD.value *= 1 + 2.2 * k;
-  env.mist.value = Math.max(env.mist.value, 0.5 * k);
-  fogTo(env, FOG, k);
-  env.fogK.value = Math.max(env.fogK.value, 0.55 * k);
+  env.sunI.value = Math.max(env.sunI.value * (1 - 0.1 * k), 0.7 * k);
+  env.fogD.value *= 1 + (0.4 + 2 * gust) * k;
+  env.mist.value += (0.35 + 0.5 * gust - env.mist.value) * k;
+  env.mistH.value += (4 - env.mistH.value) * k;
 }
+
+/** The visit's own colours, which `set(key, spec)` makes, for the atmosphere on show and for the sight of it out of the passage before (./ahead.js). */
+export const snowOf = (set, seed) => ({ tones: set(`snow:${seed}`, SNOW.tones) });
 
 export function createSnow() {
   let parts = null;
@@ -65,6 +75,7 @@ export function createSnow() {
 
     build(ctx, seed) {
       const { atmo } = ctx;
+      const { tones } = snowOf(ctx.lib.tones, seed);
       const flakes = flakeMesh(ctx, {
         count: countOf(ctx, SNOW.count[0], SNOW.count[1]),
         ...SNOW.box,
@@ -74,18 +85,20 @@ export function createSnow() {
         sway: 0.7,
         seed: seedNumber('snow', seed),
       });
+      flakes.mesh.material.addEventListener?.('dispose', tones.drop);
       atmo.root.add(flakes.mesh);
-      parts = { flakes };
+      parts = { flakes, seed, colours: { light: tones.accent.value, sky: tones.main.value, shade: tones.second.value } };
     },
 
     update(ctx, frame, k) {
       if (!parts) return;
       const { env, atmo } = ctx;
+      const gust = gustAt(frame.u?.time ?? 0, parts.seed);
       if (env) {
-        gradeSnow(env, k);
-        parts.flakes.bright.value = 0.55 + 0.6 * Math.min(1, luma(env.horC.value) * 1.3);
+        gradeSnow(env, parts.colours, k, gust);
+        parts.flakes.bright.value = 0.6 + 0.6 * Math.min(1, luma(env.horC.value) * 1.3);
       }
-      parts.flakes.amount.value = k;
+      parts.flakes.amount.value = k * (0.45 + 0.55 * gust);
       atmo.k = k;
     },
 

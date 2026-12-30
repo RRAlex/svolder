@@ -25,6 +25,7 @@
 //   bubblePosition(S, u)    the bubbles' place node (stateless: a function of the instance and the clock)
 //   kelpPosition(S, u, buffer)  the kelp segments' place node
 //   hazeKeep(S, full)       the haze's share under a full-frame hit (1 - full)
+//   waterlineOf(...), pieceAt(...)   the split view's waterline and the drop it holds the centre piece in; where the piece is, written each frame
 //   createHazeHook(S, u)    `(texture, full) => node`: the picture rippled by travelling light, tinted, hazed, with shafts
 //                           from the surface (`screenUV` is y down: the surface is at the top, y = 0), and, while the
 //                           bag's `amount.split` is up, the air above a wavy waterline over the top of the view
@@ -35,6 +36,9 @@
 // (the waterline view); the world writes them from the fill's run on show.
 
 import { hashStr, mulberry } from '../rng.js';
+import { uprightOf } from './upright.js';
+import { sstOf } from './lib.js';
+import { mod as modOf } from '../num.js';
 
 /** The seabed's number: the whole ground sinks by `drop` under the water line. */
 export const SEABED = Object.freeze({ drop: 4 });
@@ -53,6 +57,11 @@ export const DIVE_RAMP = Object.freeze({ from: 0.2, to: 0.5 });
 
 /** A colour node of the sea's life (a sprite, a glint) under the grade. */
 export const lifeColour = (S, colour) => colour.mul(GRADE.life);
+
+/** The water the waterline's view holds round the centre piece: how much wider than the piece's own size it is, and the most of the picture's height
+ * its radius takes. */
+export const PIECE_WIDE = 1.5;
+export const PIECE_MOST = 0.36;
 
 /** The deep colour the scene's background is and everything far fades to (the land, the surface plane). */
 export const WATER_DEEP = Object.freeze([0.006, 0.065, 0.085]);
@@ -77,7 +86,7 @@ export const KELP = Object.freeze({
 const STRANDS = KELP.rows * KELP.perRow;
 
 /** An integer hash of (a, b, c) to [0, 1): no object, no closure. */
-const hash3 = (a, b, c) => {
+export const hash3 = (a, b, c) => {
   let h = Math.imul(a | 0, 0x27d4eb2d) ^ Math.imul(b | 0, 0x165667b1) ^ Math.imul(c | 0, 0x9e3779b1);
   h = Math.imul(h ^ (h >>> 15), 0x85ebca6b);
   h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35);
@@ -118,7 +127,7 @@ export function createKelpWindow() {
       const hi = lo + KELP.rows - 1;
       let changed = false;
       for (let row = lo; row <= hi; row++) {
-        const slot = ((row % KELP.rows) + KELP.rows) % KELP.rows;
+        const slot = modOf(row, KELP.rows);
         if (loaded[slot] === row) continue;
         kelpRow(seed, row, buffer, slot * KELP.perRow * 4, height, line);
         for (let j = 0; j < KELP.perRow; j++) {
@@ -140,15 +149,18 @@ export function createKelpWindow() {
 }
 
 /** The water's colours of the visit, as uniforms made once for a namespace `S` (a mount): `deep` the colour the distance
- * fades to, `light` the light that falls through the surface, `glow` the jellyfish's, `fleck` the bioluminescence's
+ * fades to, `mid` the water's toward the surface and to one side, `light` the light that falls through the surface,
+ * `glow` the jellyfish's, `fleck` the bioluminescence's, `weed` the kelp's, `bed` and `stone` the seabed's
  * (linear RGB, written with `setWater`), `absorb` the rate each channel is lost with the distance, `beat` 0 to 1 (the
  * flecks' flash: a beat event sets it, the world's update lets it fall), `pulse` 0 to 1 (the seabed's caustics: a kick
  * event sets it, it falls in `PULSE_S`), `amount` the three camera-level amounts of the
- * fill's surfaces (`ice`, `abyss`, `split`, uniforms the world writes). Each colour is three float uniforms so no
+ * fill's surfaces (`ice`, `abyss`, `split`, uniforms the world writes), `piece` where the centre piece is on the level
+ * picture and how large (y down, `r` in heights of it, 0: none; `pieceAt`). Each colour is three float uniforms so no
  * vector type is needed here. */
 const bags = new WeakMap();
 const INITIAL = {
-  deep: WATER_DEEP, light: [0.4, 0.9, 0.8], glow: [0.5, 0.9, 1], fleck: [0.3, 1, 0.8], absorb: [1.7, 0.75, 0.4],
+  deep: WATER_DEEP, mid: [0.02, 0.2, 0.24], light: [0.4, 0.9, 0.8], glow: [0.5, 0.9, 1], fleck: [0.3, 1, 0.8], absorb: [1.7, 0.75, 0.4],
+  weed: [0.1, 0.6, 0.35], bed: [0.62, 0.5, 0.3], stone: [0.36, 0.3, 0.22],
 };
 export function waterBag(S) {
   let bag = bags.get(S);
@@ -156,6 +168,7 @@ export function waterBag(S) {
   bag = {
     beat: S.uniform(0), pulse: S.uniform(0), vary: { scale: S.uniform(1), cos: S.uniform(1), sin: S.uniform(0), rays: S.uniform(RAYS.base) },
     amount: { ice: S.uniform(0), abyss: S.uniform(0), split: S.uniform(0) },
+    piece: { x: S.uniform(0.5), y: S.uniform(2), r: S.uniform(0), share: 1 }, // (`share`: of the size it should have, a plain number)
   };
   for (const [name, v] of Object.entries(INITIAL)) {
     const r = S.uniform(v[0]);
@@ -191,9 +204,23 @@ export function setWater(bag, name, rgb) {
 }
 
 /** The most the abyss dims the deep colour and the surface's light (a share of them). */
-export const ABYSS_DIM = 0.94;
-const deep = (S) => waterBag(S).deep.node.mul(S.float(1).sub(waterBag(S).amount.abyss.mul(ABYSS_DIM)));
+export const ABYSS_DIM = 0.89;
+const dimmed = (S, colour) => colour.mul(S.float(1).sub(waterBag(S).amount.abyss.mul(ABYSS_DIM)));
+const deep = (S) => dimmed(S, waterBag(S).deep.node);
 export const deepOf = deep;
+/** How much water lies before a place `dist` units off: next to none close by, nearly all of `dist` far off, so what is near the
+ * camera stands clear in its own colours. */
+const CLEAR = 30;
+const waterBefore = (dist) => dist.mul(dist).div(dist.add(CLEAR));
+/** Where the water below the horizon turns from the other water's colour (nearer) to the deep one (units). */
+const TURN = Object.freeze({ from: 35, to: 150 });
+/** The water far off along the way from the eye to a fragment: the deep colour at the horizon (the background's), the other water's
+ * toward the surface and in the middle distance, so the depth carries both. */
+const farWater = (S, world, dist) => {
+  const up = world.sub(S.cameraPosition).y.div(S.max(dist, 0.01));
+  const near = S.float(1).sub(S.smoothstep(TURN.from, TURN.to, dist)).mul(0.8);
+  return dimmed(S, S.mix(waterBag(S).deep.node, waterBag(S).mid.node, S.max(S.smoothstep(0.03, 0.55, up), near)));
+};
 const light = (S) => waterBag(S).light.node;
 
 /** A thin bright line where `x` is near a multiple of pi: the ridge of a caustic net. */
@@ -228,7 +255,7 @@ export function waterColour(S, u, colour, grade = GRADE) {
   const world = positionWorld;
   const dist = length(world.sub(cameraPosition));
   const bag = waterBag(S);
-  const absorb = exp(dist.mul(-0.012).mul(bag.absorb.node));
+  const absorb = exp(waterBefore(dist).mul(-0.012).mul(bag.absorb.node));
   const t = u.time;
   const depthShare = clampNode(world.y.negate().mul(0.12).add(0.5), 0.2, 1);
   const caustic = causticNet(S, world.x, world.z, t).mul(depthShare).mul(exp(dist.mul(-0.01)))
@@ -238,9 +265,16 @@ export function waterColour(S, u, colour, grade = GRADE) {
   const d = sin(world.z.mul(1.1).add(t.mul(0.45)).add(sin(world.x.mul(0.7).sub(t.mul(0.35))).mul(1.2)));
   const drift = pow(max(c.mul(d), 0), 3).mul(clampNode(world.y.negate().mul(0.1).add(0.4), 0.15, 1))
     .mul(exp(dist.mul(-0.018)));
-  const tint = mix(vec3(1, 1, 1), bag.light.node.mul(1.6), 0.6);
-  const lit = colour.rgb.mul(tint).mul(grade.lit).add(light(S).mul(caustic).mul(0.7)).add(bag.glow.node.mul(drift).mul(0.3));
-  return vec4(mix(deep(S), lit, absorb.mul(float(1).sub(smoothstep(FADE.from, FADE.to, dist)))), 1);
+  const tint = mix(vec3(1, 1, 1), bag.light.node.mul(1.4), 0.3);
+  // the net lights the ground it falls on: half its own colour, half the ground's
+  const net = light(S).mul(0.4).add(colour.rgb.mul(1.1)).mul(caustic);
+  // the abyss has no light from above: its seabed glows by itself, in wide pools of two colours that swell with the bass
+  const e = sin(world.x.mul(0.21).add(t.mul(0.3)).add(sin(world.z.mul(0.17).sub(t.mul(0.2))).mul(1.6)));
+  const f = sin(world.z.mul(0.26).sub(t.mul(0.24)).add(sin(world.x.mul(0.13).add(t.mul(0.17))).mul(1.4)));
+  const pools = pow(max(e.mul(f).mul(0.5).add(0.5), 0), 3).mul(exp(dist.mul(-0.012))).mul(bag.amount.abyss).mul(u.bass.mul(1.6).add(0.7));
+  const own = mix(bag.glow.node, bag.light.node, smoothstep(-0.4, 0.4, e)).mul(colour.rgb.mul(1.6).add(0.16)).mul(caustic.mul(0.9).add(0.6)).mul(pools);
+  const lit = colour.rgb.mul(tint).mul(grade.lit).add(net).add(bag.glow.node.mul(drift).mul(0.3)).add(own.mul(2));
+  return vec4(mix(farWater(S, world, dist), lit, absorb.mul(float(1).sub(smoothstep(FADE.from, FADE.to, dist)))), 1);
 }
 
 /** The far surface seen from below as a material for a big plane hung over the camera: a soft bright window straight up,
@@ -262,12 +296,14 @@ export function surfaceMaterial(T, S, u, cover = null) {
   const fine = sin(world.x.mul(2.3).sub(t.mul(1.4)).add(wave.mul(2))).mul(sin(world.z.mul(2.1).add(t.mul(1.1)).sub(wave.mul(2))));
   const sparkle = pow(max(wave.mul(0.7).add(fine.mul(0.5)), 0), 3);
   const window = smoothstep(0.5, 0.82, up);
-  const glow = mix(deep(S).mul(1.4), light(S, u).mul(0.8), window);
+  const glow = mix(farWater(S, world, dist).mul(1.4), light(S, u).mul(0.8), window);
   // the surface's own shimmer reads out to the horizon (the water is not brightened: only the surface is)
   const water = glow.mul(sparkle.mul(0.6).add(0.85)).add(light(S, u).mul(sparkle).mul(window.mul(0.5).add(0.5)).mul(0.7));
   const dim = float(1).sub(waterBag(S).amount.abyss.mul(ABYSS_DIM));
   const ripple = (cover ? cover(water, world, dist) : water).mul(dim);
-  material.colorNode = vec4(mix(ripple, deep(S), smoothstep(SURFACE_FADE.from, SURFACE_FADE.to, dist)), 1);
+  // it ends in the background's own colour, so its far edge never shows
+  const end = mix(farWater(S, world, dist), deep(S), smoothstep(SURFACE_FADE.from, SURFACE_FADE.to, dist));
+  material.colorNode = vec4(mix(ripple, end, smoothstep(SURFACE_FADE.from * 0.6, SURFACE_FADE.to * 0.85, dist)), 1);
   return material;
 }
 
@@ -366,27 +402,159 @@ export function hazeKeep(S, full) {
   return S.float(1).sub(full);
 }
 
+/** The water's edge at the depth `depth` (`waterlineOf`): `above` 1 in the air, `seam` the bright line along it. */
+export const edgeOf = (S, depth) => ({ above: sstOf(S)(0.003, -0.003, depth), seam: S.pow(S.max(S.float(1).sub(S.abs(depth).mul(60)), 0), 2) });
+
+/** How far under the plain waterline `uv` is (under 0: in the air): a wavy line a little above the middle. */
+export function plainDepth(S, uv, t, beat) {
+  const swell = beat.mul(0.8).add(1);
+  const line = S.float(0.42).add(S.sin(uv.x.mul(21).add(t.mul(1.3))).mul(0.011).mul(swell)).add(S.sin(uv.x.mul(53).sub(t.mul(2.2))).mul(0.005).mul(swell));
+  return uv.y.sub(line);
+}
+
+/** How far outside the drop's reach `uv` is: over 0 the drop changes nothing there and `plainDepth` is the whole waterline. */
+export function dropFar(S, uv, aspect) {
+  const { x, y, r } = waterBag(S).piece;
+  return S.length(S.vec2(uv.x.sub(x).mul(aspect), uv.y.sub(y))).sub(r.mul(1.1).add(0.16));
+}
+
+/** The waterline of the split view at `uv` (the level picture, y down): a wavy line a little above the middle; where the centre piece stands the sea
+ * rises to it and holds it in a drop, so that the piece is never cut. `depth` how far under the water's edge it is (under 0: in the air), `bend` the way
+ * the picture is drawn together in the drop, `wet` how much light lies on it. `beat` 0 to 1 makes the water quiver. */
+export function waterlineOf(S, uv, t, aspect, beat, deepAt = plainDepth(S, uv, t, beat)) {
+  const { vec2, float, sin, pow, max, abs, length, atan } = S;
+  const sst = sstOf(S);
+  const { x, y, r } = waterBag(S).piece;
+  const pulse = waterBag(S).pulse;
+  // the drop: a ball round the piece whose skin runs in waves, more with a kick
+  const from = vec2(uv.x.sub(x).mul(aspect), uv.y.sub(y));
+  const off = length(from).add(1e-4);
+  const round = atan(from.y, from.x);
+  const skin = sin(round.mul(3).add(t.mul(1.7))).mul(0.035).add(sin(round.mul(5).sub(t.mul(2.6))).mul(pulse.mul(0.045).add(0.018))).add(1);
+  const radius = max(r.mul(skin), 1e-3);
+  const inDrop = radius.sub(off);
+  // where the two meet the water is drawn up between them
+  const neck = sst(0.02, 0.1, r).mul(0.13).add(0.001);
+  const near = max(neck.sub(abs(deepAt.sub(inDrop))), 0).div(neck);
+  const depth = max(deepAt, inDrop).add(near.mul(near).mul(neck).mul(0.25));
+  // only the part that stands over the sea is a lens, and only round the piece
+  const over = sst(-0.12, 0, inDrop).mul(sst(0.03, -0.05, deepAt)).mul(float(1).sub(edgeOf(S, depth).above)).mul(sst(0.02, 0.1, r));
+  const rim = pow(sst(0.75, 0, inDrop.div(radius)), 3).mul(over);
+  const way = from.div(off);
+  const gleam = pow(max(way.x.mul(0.64).sub(way.y.mul(0.77)), 0), 14).mul(sst(0.62, 0.8, off.div(radius))).mul(sst(0.97, 0.88, off.div(radius)));
+  const low = pow(max(way.y.mul(0.8).sub(way.x.mul(0.6)), 0), 5).mul(sst(0.55, 0.95, off.div(radius)));
+  return {
+    depth, bend: vec2(way.x.div(aspect), way.y).mul(rim).mul(radius).mul(-0.55), wet: gleam.mul(0.9).add(low.mul(0.22)).add(rim.mul(0.1)).mul(over),
+  };
+}
+
+/** The air over the split view's waterline: the palette's two colours, banks of cloud that lie toward the horizon and drift, a low sun behind them that
+ * lights their edges. It is worked out only where it is seen (`seen` over 0). */
+function skyOver(S, u) {
+  const { vec2, vec3, float, mix, pow, max, sin, length, Fn, If } = S;
+  const sst = sstOf(S);
+  return (uv, seen) => Fn(() => { // (the banks lie over the level horizon and not over each wave)
+    const out = vec3(0).toVar();
+    If(seen.greaterThan(0.002), () => {
+      const up = sst(0.42, 0, uv.y).toVar();
+      const to = length(vec2(uv.x.sub(0.62).mul(1.7), uv.y.sub(0.32))).toVar();
+      const far = float(0.42).sub(uv.y).max(0).add(0.07).toVar();
+      // the banks lie on a level over the sea: long and close at the horizon, wide and torn overhead
+      const p = vec2(uv.x.sub(0.5).div(far).mul(0.34).add(u.time.mul(0.012)), float(0.3).div(far)).toVar();
+      const torn = sin(p.x.mul(1.3).add(p.y.mul(0.7))).mul(0.6).add(sin(p.x.mul(2.9).sub(p.y.mul(1.9)).add(1.7)).mul(0.35)).toVar();
+      const wide = sin(p.y.mul(2.3).add(torn.mul(2)).add(p.x.mul(0.6))).toVar();
+      const small = sin(p.y.mul(5.7).sub(torn.mul(3.1)).add(p.x.mul(2.1)));
+      const wisps = sin(p.x.mul(6.3).add(p.y.mul(9.1)).add(wide.mul(2.3)));
+      const thick = wide.mul(0.3).add(small.mul(0.17)).add(wisps.mul(0.08)).add(0.45).toVar();
+      const bank = sst(0.5, 0.78, thick).mul(sst(0.02, 0.3, up)).toVar();
+      const glow = max(to.mul(-1.15).add(1), 0).toVar();
+      glow.mulAssign(glow);
+      const sun = pow(max(to.mul(-3.2).add(1), 0), 3);
+      const clear = mix(u.colB.mul(1.1), u.colA.mul(0.52), up).mul(glow.mul(0.45).add(0.88));
+      const lit = mix(u.colA, vec3(1, 0.93, 0.8), 0.35).mul(glow.mul(1.1).add(0.12));
+      const cloud = mix(mix(u.colA, u.colB, 0.4).mul(0.2), lit, sst(0.85, 0.52, thick).mul(glow.mul(0.7).add(0.3)));
+      out.assign(mix(clear, cloud, bank.mul(0.85)).add(vec3(1, 0.93, 0.8).mul(sun).mul(bank.mul(-0.45).add(0.85))));
+    });
+    return out;
+  })();
+}
+
+/** Write where the centre piece at `at` (`{ x, y, z, size }`, or null) lies on the picture turned back level into the bag's `piece`: `camera` the
+ * frame's, `turned` its turn `(cos, sin, aspect)` (tsl/upright.js). Its size comes and goes over some frames: `now` is the one it has, `ease` 0 to 1
+ * the way it goes to the one it should have. A picture without time (`ease` 0) keeps the share it had of that one, as the camera may
+ * swing on. Gives back the size it has then. Nothing is made. */
+export function pieceAt(bag, at, camera, turned, now, ease) {
+  let goal = 0;
+  if (at && camera && at.size > 0) {
+    const e = camera.matrixWorld.elements;
+    const p = camera.projectionMatrix.elements;
+    const dx = at.x - e[12];
+    const dy = at.y - e[13];
+    const dz = at.z - e[14];
+    const ahead = -(dx * e[8] + dy * e[9] + dz * e[10]);
+    if (ahead > at.size * 0.5) {
+      const c = turned ? turned.x : 1;
+      const s = turned ? turned.y : 0;
+      const a = turned ? turned.z : p[5] / p[0];
+      const px = ((dx * e[0] + dy * e[1] + dz * e[2]) * p[0] * 0.5 * a) / ahead;
+      const py = (-(dx * e[4] + dy * e[5] + dz * e[6]) * p[5] * 0.5) / ahead;
+      bag.piece.x.value = (px * c + py * s) / a + 0.5;
+      bag.piece.y.value = py * c - px * s + 0.5;
+      goal = Math.min(PIECE_MOST, (at.size * PIECE_WIDE * p[5] * 0.5) / ahead);
+    }
+  }
+  const size = ease > 0 ? now + (goal - now) * ease : goal * bag.piece.share;
+  if (ease > 0 && goal > 0) bag.piece.share = Math.min(1, size / goal);
+  bag.piece.r.value = size;
+  return size;
+}
+
 /** The world's post hook: the picture rippled by travelling light (the surface's), tinted toward the water, hazed
  * toward the deep colour lower down the screen, with shafts of light from the surface. `screenUV` is y down, so the
  * surface is the top of the screen (y = 0) and `top` is 1 there. `(texture, full)`: the ripple, the tint, the haze and
  * the shafts all scale by `1 - full`, so a full-frame hit shows the plain picture. */
 export function createHazeHook(S, u) {
   const {
-    vec2, vec3, vec4, float, mix, sin, pow, max, abs, length, smoothstep, screenUV,
+    vec2, vec3, vec4, float, mix, sin, pow, max, smoothstep, screenUV, Fn, If,
   } = S;
   const split = waterBag(S).amount.split;
+  const air = skyOver(S, u);
   return (tex, full) => {
     const keep = hazeKeep(S, full);
-    const uv = screenUV;
+    const upright = uprightOf(S, u.turned); // the surface stays overhead when the camera turns over
+    const { uv } = upright;
     const t = u.time;
     const top = float(1).sub(uv.y);
     const wob = vec2(
       sin(uv.y.mul(46).add(t.mul(1.7)).add(sin(uv.x.mul(9).add(t.mul(0.6))).mul(2))),
       sin(uv.x.mul(38).sub(t.mul(1.3)).add(sin(uv.y.mul(7).sub(t.mul(0.5))).mul(2))),
     ).mul(keep.mul(0.0035));
-    const seen = tex.sample(uv.add(wob)).rgb;
-    const haze = smoothstep(0.1, 1, uv.y).mul(0.22).add(0.08);
-    const body = mix(seen.mul(mix(vec3(1), waterBag(S).light.node.mul(1.5), keep.mul(0.45))), deep(S).mul(1.4), haze.mul(keep));
+    const share = split.mul(keep);
+    // (the waterline is worked out while there is one: under it all is water)
+    const held = Fn(() => {
+      const out = vec4(0, 0, 1, 0).toVar();
+      If(share.greaterThan(0.002), () => {
+        const aspect = u.turned ? u.turned.z : float(16 / 9);
+        const beat = u.bass ?? float(0);
+        const plain = plainDepth(S, uv, t, beat).toVar();
+        out.z.assign(plain);
+        // (and the drop only round the piece)
+        If(waterBag(S).piece.r.greaterThan(0.0005).and(dropFar(S, uv, aspect).lessThan(0)), () => {
+          const { bend, depth, wet } = waterlineOf(S, uv, t, aspect, beat, plain);
+          out.assign(vec4(bend, depth, wet));
+        });
+      });
+      return out;
+    })().toVar();
+    const edge = edgeOf(S, held.z);
+    const clear = edge.above.mul(share).toVar();
+    // (what is seen in the drop is drawn together toward its rim, as in a ball of water)
+    const seen = tex.sample(screenUV.add(wob).add(upright.way(held.x.mul(share), held.y.mul(share)))).level(0).rgb;
+    // the haze: the deep water's from below, the other water's from above and from one side, which drifts across
+    const side = smoothstep(0.15, 0.95, uv.x.add(sin(t.mul(0.04)).mul(0.3)).add(top.mul(0.35)));
+    const haze = smoothstep(0.1, 1, uv.y).mul(0.06).add(side.mul(0.12)).add(0.03);
+    const veil = mix(deep(S), dimmed(S, waterBag(S).mid.node), side).mul(1.4);
+    const body = mix(seen.mul(mix(vec3(1), waterBag(S).light.node.mul(1.4), keep.mul(0.18))), veil, haze.mul(keep));
     // the shafts fall from a far shimmering surface: rays that spread from a point well above the top of the view, their
     // brightness drifting along the ray and swelling a little with a kick's pulse; soft at the edges, strongest at the top
     const dy = uv.y.add(0.9);
@@ -398,16 +566,12 @@ export function createHazeHook(S, u) {
     const glimmer = smoothstep(0.35, 0, uv.y).mul(0.05).mul(keep);
     // in the abyss no light falls from the surface: the shafts go out with the rest of its light
     const lit = float(1).sub(waterBag(S).amount.abyss.mul(ABYSS_DIM));
-    const under = body.add(light(S, u).mul(shaft.add(glimmer)).mul(lit));
-    // the waterline: the view is cut by a wavy line a little above the middle; over it the air (a sky of the palette's two
-    // colours with a low sun and a bright seam), under it the water as it was. y is down: the sky is the smaller y
-    const line = float(0.42).add(sin(uv.x.mul(21).add(t.mul(1.3))).mul(0.011)).add(sin(uv.x.mul(53).sub(t.mul(2.2))).mul(0.005));
-    const above = smoothstep(line.add(0.004), line.sub(0.004), uv.y);
-    const up = smoothstep(line, 0, uv.y);
-    const sun = pow(max(float(1).sub(length(vec2(uv.x.sub(0.62).mul(1.7), uv.y.sub(line).add(0.1))).mul(3.2)), 0), 3);
-    const air = mix(u.colB.mul(1.15), u.colA.mul(0.5), up).add(vec3(1, 0.93, 0.8).mul(sun).mul(0.8));
-    const seam = pow(max(float(1).sub(abs(uv.y.sub(line)).mul(60)), 0), 2);
-    const share = split.mul(keep);
-    return vec4(mix(under, air, above.mul(share)).add(light(S, u).mul(seam).mul(share).mul(0.75)), 1);
+    // (where all is air nothing of the water is looked up or worked out)
+    const under = Fn(() => {
+      const out = vec3(0).toVar();
+      If(clear.lessThan(0.998), () => { out.assign(body.add(light(S, u).mul(shaft.add(glimmer)).mul(lit))); });
+      return out;
+    })();
+    return vec4(mix(under, air(uv, clear), clear).add(light(S, u).mul(edge.seam.mul(0.75).add(held.w)).mul(share)), 1);
   };
 }

@@ -24,20 +24,14 @@ import { registerFill } from '../fill.js';
 import { hashStr, mulberry } from '../../rng.js';
 import { askedWord } from '../looks.js';
 import { frameLevel } from '../../layers/marks.js';
-import { seabedY } from '../../tsl/underwater.js';
+import { hash3, seabedY } from '../../tsl/underwater.js';
 import {
   GLINTS, SHOALS, SHOAL_GLINTS, SURFACES, VENT_HEIGHT, pieceMaterial, shadowMaterial, shoalMaterial, surfaceFns,
 } from '../../tsl/underwater-fill.js';
+import { geometryOf, manyOf } from '../../shapes.js';
+import { mod, near } from '../../num.js';
 
 const TAU = Math.PI * 2;
-
-/** An integer hash of two numbers to [0, 1), for the jitter of a ring (no closure, no table). */
-const hash = (a, b) => {
-  let h = Math.imul(a | 0, 0x27d4eb2d) ^ Math.imul(b | 0, 0x165667b1);
-  h = Math.imul(h ^ (h >>> 15), 0x85ebca6b);
-  h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35);
-  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
-};
 
 export const ARCH = Object.freeze({ half: 9, rise: 11, foot: 8, radius: 12.6 });
 export const PILLAR = Object.freeze({ top: 18, foot: 8, radius: 3.9 });
@@ -61,10 +55,10 @@ function loft(T, rings, sides, cap) {
     const q = rings[i];
     for (let s = 0; s < sides; s++) {
       const phi = (s / sides) * TAU;
-      const w = q.r * (1 + (q.jag ?? 0) * (hash(i, s) - 0.5));
+      const w = q.r * (1 + (q.jag ?? 0) * (hash3(i, s, 0) - 0.5));
       const ca = Math.cos(phi) * w;
       const sa = Math.sin(phi) * w;
-      const dy = (q.drop ?? 0) * (hash(i, s + 101) - 0.5) * 2;
+      const dy = (q.drop ?? 0) * (hash3(i, s + 101, 0) - 0.5) * 2;
       position.push(q.x + ca * q.a[0] + sa * q.b[0], q.y + ca * q.a[1] + sa * q.b[1] + dy, q.z + ca * q.a[2] + sa * q.b[2]);
     }
   }
@@ -88,9 +82,7 @@ function loft(T, rings, sides, cap) {
       if (toward > 0) index.push(centre, b, a); else index.push(centre, a, b);
     }
   }
-  const geometry = new T.BufferGeometry();
-  geometry.setAttribute('position', new T.Float32BufferAttribute(position, 3));
-  geometry.setIndex(index);
+  const geometry = geometryOf(T, { position }, index);
   geometry.computeVertexNormals();
   return geometry;
 }
@@ -174,18 +166,12 @@ export function shadowGeometry(T) {
     const q = o[(i + 1) % o.length];
     position.push(0, 0, 0, p[0], 0, p[1], q[0], 0, q[1]);
   }
-  const geometry = new T.BufferGeometry();
-  geometry.setAttribute('position', new T.Float32BufferAttribute(position, 3));
-  return geometry;
+  return geometryOf(T, { position });
 }
 
 const one = (T, count, material, geometry, name, kit) => {
-  const mesh = new T.InstancedMesh(geometry, material, count);
-  // the instance matrices are the identity: the glints are placed in the shader (a place that is a function of the clock)
-  const identity = new T.Matrix4();
-  for (let i = 0; i < count; i++) mesh.setMatrixAt(i, identity);
-  mesh.instanceMatrix.needsUpdate = true;
-  mesh.frustumCulled = false;
+  // (the glints are placed in the shader: a place that is a function of the clock)
+  const mesh = manyOf(T, geometry, material, count);
   mesh.name = name;
   kit.root.add(mesh);
   return mesh;
@@ -222,7 +208,7 @@ const shoalLife = () => {
       const level = frameLevel(frame);
       const dt = Math.min(0.25, Math.max(0, frame.dt ?? 0));
       const want = (frame.u?.bass ?? 0) * 0.7 + (frame.director?.groove?.kick ?? 0) * 0.6;
-      bass += (want - bass) * (1 - Math.exp(-dt * 6));
+      bass += (want - bass) * near(dt, 6);
       const live = level > 0 && !frame.cues?.mute && !frame.cues?.pause;
       if (live) turn += dt * level * (0.12 + 2.4 * bass);
       flash *= Math.exp(-dt * 7);
@@ -270,7 +256,7 @@ const mantaLife = () => {
       for (let i = 0; i < MANTAS; i++) {
         const o = i * 4;
         // along the flight (toward -z) at the shadow's own pace, wrapped to a stretch of 560 units about the camera
-        const along = ((((home[o + 1] - phase * home[o + 2] - frame.cam.z + 280) % 560) + 560) % 560) - 280;
+        const along = mod(home[o + 1] - phase * home[o + 2] - frame.cam.z + 280, 560) - 280;
         const x = frame.cam.x + home[o] + Math.sin(phase * 0.17 + i * 2.1) * 9;
         const z = frame.cam.z + along;
         const y = (seam?.floorAt ? seam.floorAt(x, z) : seabedY(seam?.height ? seam.height(x, z, 4) : 0)) + 0.18;

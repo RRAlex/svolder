@@ -13,6 +13,7 @@ import { CHARS, ATLAS, titleGlyphs } from '../../../bins/svolderd/web/themes/voi
 import { createLayers } from '../../../bins/svolderd/web/themes/voidgarden/layers.js';
 import { debugOf } from '../../../bins/svolderd/web/themes/voidgarden/debug.js';
 import { createRig } from '../../../bins/svolderd/web/themes/voidgarden/motion.js';
+import { bareGpu } from './fixtures/bare-gpu.mjs';
 
 const WEB = '../../../bins/svolderd/web/themes/voidgarden/';
 const T = await import(`${WEB}vendor/three.webgpu.js`);
@@ -20,10 +21,7 @@ const S = await import(`${WEB}vendor/three.tsl.js`);
 
 const { tried: ok } = cases();
 
-function fakeGpu(tier) {
-  const caps = { tier, compute: true, neighbours: tier === 'webgpu', timestamps: false, maxParticles: 40000 };
-  return { T, S, tier, caps, renderer: { compute() {}, getDrawingBufferSize: (v) => v.set(1280, 800) }, render() {} };
-}
+const fakeGpu = (tier) => bareGpu(T, S, tier, { caps: { neighbours: tier === 'webgpu' } });
 const live = (loud = 0.5) => ({ running: true, silent: false, features: { l: 0.6, r: 0.5, loud } });
 
 /** The layers of seed 3 with the objects layer's film group (index 4), a frame driver and a fake held pair. */
@@ -629,9 +627,10 @@ ok('the car reads at the default camera: wide and tall enough (about 7 units acr
   g.layers.dispose();
 });
 
-import { scanModule } from './fixtures/alloc-scan.mjs';
+import { madeIn, scanModule } from './fixtures/alloc-scan.mjs';
 import { cases, n, failed } from './tally.mjs';
-const FILM_SRC = (await import('node:fs')).readFileSync(new URL(`${WEB}layers/objects/film.js`, import.meta.url), 'utf8');
+const { readFileSync } = await import('node:fs');
+const FILM_SRC = readFileSync(new URL(`${WEB}layers/objects/film.js`, import.meta.url), 'utf8');
 
 ok('the film module writes no field of the plan\'s anchor', () => {
   assert.ok(!/\bm\.(size|x|y|z|vz|k|born|side|on)\s*=[^=]/.test(FILM_SRC), 'an assignment to a field of the anchor');
@@ -639,12 +638,13 @@ ok('the film module writes no field of the plan\'s anchor', () => {
 
 // the shared scan (fixtures/alloc-scan.mjs): the factory's step functions (not the mount's `build` and `makeTvs`)
 // and the helpers they call every step
-const HELPERS = ['wallStrip', 'tvPose', 'screenCell', 'streamSpeed', 'levelOf', 'pathX', 'groundAt', 'strip', 'smooth', 'clamp'];
+const HELPERS = ['wallStrip', 'tvPose', 'screenCell', 'streamSpeed', 'pathX', 'groundAt', 'strip', 'smooth', 'clamp'];
 const SKIP = ['build', 'makeTvs'];
 export const stepLiterals = (src) => scanModule(src, HELPERS, { skip: SKIP });
 
 ok('nothing is created per step: the step bodies and the helpers they call hold no literal, new, closure, spread or copy', () => {
   assert.deepEqual(stepLiterals(FILM_SRC), []);
+  assert.deepEqual(madeIn(readFileSync(new URL(`${WEB}layers/marks.js`, import.meta.url), 'utf8'), ['frameLevel']), []);
   const red = (from, to, what) => {
     assert.ok(FILM_SRC.includes(from), `${what}: the text is there`);
     assert.ok(stepLiterals(FILM_SRC.replace(from, to)).length > 0, `red on ${what}`);
@@ -654,7 +654,7 @@ ok('nothing is created per step: the step bodies and the helpers they call hold 
   red('  return n;\n}\n\n/** The triangles', '  return { n };\n}\n\n/** The triangles', 'a returned literal in wallStrip');
   red('0.5 + 0.9 * hx(k, panel, 33)', '[0.5][0] + 0.9 * hx(k, panel, 33)', 'an array literal in streamSpeed');
   red('hx(k, i, 71) * TAU;', '[hx(k, i, 71)].map((v) => v)[0] * TAU;', 'a map in tvPose');
-  red('frame.vj?.level ?? 1,', 'frame.vj?.level ?? [1][0],', 'a literal after ?? in levelOf');
+  red('const V = frame.vj ?? null;', 'const V = frame.vj ?? {};', 'a literal after ?? in the update');
   red('const f = i / n;', 'const f = `${i}` / n;', 'a template string in strip');
   red('return Math.floor(hx(k, panel * 977 + line, ch + 17) * CHARS.length);', 'return Math.floor(Array.from([hx(k, panel * 977 + line, ch + 17)])[0] * CHARS.length);', 'Array.from in screenCell');
   red('+ WALL.sway * Math.sin(', '+ WALL.sway * ({ a: 1 }).a * Math.sin(', 'a literal in pathX');

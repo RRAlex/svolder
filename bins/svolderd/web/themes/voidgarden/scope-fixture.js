@@ -7,7 +7,7 @@
 //
 //   FIXTURE        the six `w` values as the wire sends them (base64 of 1024 signed bytes)
 //   fixtureView()  a Scope stepped through them, as the layers read it: `{ traces, gain, live,
-//                  level }`
+//                  shown, level }`
 
 import { Scope } from './scope.js';
 
@@ -141,6 +141,6 @@ export function fixtureView() {
     traces: scope.traces().map((t) => ({
       ...t, l: Float32Array.from(t.l), r: Float32Array.from(t.r),
     })),
-    gain: scope.gain, live: true, level: 0.5,
+    gain: scope.gain, live: true, shown: 1, level: 0.5,
   };
 }

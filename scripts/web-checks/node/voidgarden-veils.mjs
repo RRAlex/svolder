@@ -29,6 +29,9 @@ const fullU = () => ({
   colB: S.uniform(new T.Color('#ff7a4d')),
 });
 const bloomTexture = new T.Texture();
+/** The visit's own set of a thing (tsl/lib.js `own`). */
+const set = { main: S.uniform(new T.Color('#ff9a4d')), second: S.uniform(new T.Color('#ff5a6a')) };
+const lib = { own: () => set };
 
 /** A layer over the real namespaces with a fake renderer; each quad draw is logged at the strength it was drawn. */
 function rig(name) {
@@ -40,7 +43,7 @@ function rig(name) {
     getDrawingBufferSize: (v) => v.set(1280, 800),
     render() {},
   };
-  const ctx = { T, S, gpu: { renderer }, u: fullU(), chainTextures: { bloom: bloomTexture }, render() {} };
+  const ctx = { T, S, gpu: { renderer }, u: fullU(), lib, chainTextures: { bloom: bloomTexture }, render() {} };
   const layer = veilLayer(ctx, { asked: name });
   const quadRender = T.QuadMesh.prototype.render;
   T.QuadMesh.prototype.render = function render() { log.push(layer.state.drawAmount); };
@@ -51,11 +54,11 @@ await ok('every_veil_has_a_body_in_the_table_and_the_pass_is_a_blended_quad_with
   assert.deepEqual([...BODIES], [...VEILS], 'a body for every name of the pick, in its order');
   for (const name of NEW) {
     assert.equal(typeof SHADERS[name], 'function', name);
-    const { material, uniforms } = createVeilMaterial({ T, S, u: fullU(), bloom: bloomTexture }, name);
+    const { material, uniforms } = createVeilMaterial({ T, S, u: fullU(), lib, bloom: bloomTexture }, name);
     assert.ok(material.transparent && !material.depthTest && !material.depthWrite, `${name}: blended, no depth`);
     assert.ok(material.fragmentNode, `${name}: a fragment node`);
     assert.equal(uniforms.amount.value, 0, `${name}: starts at no strength`);
-    const bare = createVeilMaterial({ T, S, u: fullU() }, name);
+    const bare = createVeilMaterial({ T, S, u: fullU(), lib }, name);
     assert.ok(bare.material.fragmentNode, `${name}: builds with no bloom (dirt reads black)`);
   }
 });

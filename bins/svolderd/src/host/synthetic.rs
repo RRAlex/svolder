@@ -9,6 +9,8 @@
 //! (noise from a fixed seed, high-passed by differencing) leaning right, and a chord of three
 //! sines as a pad that pans slowly from left to right. A page or a TUI that shows it sees a
 //! tempo, beats, a spectrum with bass and treble, and a stereo image that moves.
+//!
+//! With `SVOLDER_FAKE_SONG` the samples are those of the test songs instead ([`super::song`]).
 
 use std::collections::VecDeque;
 use std::f64::consts::TAU;
@@ -19,6 +21,11 @@ use svolder_host::analysis::FRAME_RATE;
 use svolder_host::capture::RATE;
 use svolder_host::{Analyser, Frame, FrameCapture, unix_ms};
 use tokio::time::{Interval, MissedTickBehavior};
+
+use super::song::Tape;
+
+#[cfg(test)]
+mod tests;
 
 /// The beat period: 120 BPM.
 const BEAT_SECONDS: f64 = 0.5;
@@ -95,6 +102,8 @@ pub(super) struct SyntheticFrames {
     target: Option<String>,
     analyser: Analyser,
     music: Music,
+    /// The test songs, played in place of the loop.
+    songs: Option<Tape>,
     /// The clock a frame is made on, while it runs.
     clock: Option<Interval>,
     /// Frames made and not yet taken.
@@ -107,8 +116,17 @@ impl SyntheticFrames {
             target: None,
             analyser: Analyser::new(RATE),
             music: Music::new(),
+            songs: None,
             clock: None,
             queue: VecDeque::new(),
+        }
+    }
+
+    /// A capture of the test songs on `tape`.
+    pub(super) fn of_songs(tape: Tape) -> Self {
+        SyntheticFrames {
+            songs: Some(tape),
+            ..Self::new()
         }
     }
 }
@@ -152,10 +170,15 @@ impl FrameCapture for SyntheticFrames {
             let Some(clock) = self.clock.as_mut() else {
                 return std::future::pending().await;
             };
-            clock.tick().await;
-            let samples = self.music.block(HOP);
+            let (samples, capture_ms) = match self.songs.as_mut() {
+                Some(tape) => tape.next().await,
+                None => {
+                    clock.tick().await;
+                    (self.music.block(HOP), unix_ms())
+                }
+            };
             for mut frame in self.analyser.push(&samples) {
-                frame.capture_ms = unix_ms();
+                frame.capture_ms = capture_ms;
                 self.queue.push_back(frame);
             }
         }

@@ -286,6 +286,9 @@ the lane `node`, `pool`, `again` (the alone retry of a pool or a serial check) o
 check's waited-for descendants and the peak resident memory in MB of its largest process, from GNU
 `time`), and ends with the serial lane's wall time and the 15 slowest runs.
 
+`run-all.sh --list` prints the full gate's checks, one a line, `label|script|argument|part|lane`, and runs nothing: for
+a runner that plans the lanes itself.
+
 The quick and task gates refuse, with a message that names the file, says whether it is a smoke file
 or the gate's own harness (`common.py`, `parts.py`, `tally.py`, `run-all.sh`, `COVERAGE.md`, `fingerprint.py`, `gate_cache.sh`, `lockwait.sh`, `gate_wait.sh`) and names the rung to run
 (`make web-checks`, the merge rung), and exit 1, when a file of the smoke or one of its own checks changed against `main`

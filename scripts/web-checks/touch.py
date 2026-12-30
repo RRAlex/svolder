@@ -4,10 +4,14 @@
 Input.dispatchTouchEvent, over ordinary page area, not the knob). The browser pans on such a
 touch and cancels its pointer stream, so the smoke reads the touch events themselves. Checks: a
 touch stroke applies pointer splats and puts dye along its path; a firm flick across about three
-quarters of the width in 0.10-0.15 s (page time) forms a note once it settles, a 255 px one in
-0.10 s none; a stroke that is not a flick forms none; the page still scrolls under a vertical
+quarters of the width in 0.10-0.15 s (page time) forms a note once it settles, and so do a 255 px one in
+0.10 s and an ordinary stroke; the page still scrolls under a vertical
 drag and nothing prevents a touch move; the finger's pointer moves count once (none through the
 pointer path).
+A stroke happens in the page's own time (fakeclock.py): its clock stands at each move's place in the
+stroke, and the seconds of a settle are the page's too. On a busy computer the browser takes up to a
+second to hand on one move, so on the real clock a 0.4 s stroke would be a slow drift, which forms
+no note, or its settle would not be over yet when the check looks.
 Headless Firefox delivers touch events to the page (the profile pref dom.w3c_touch_events.enabled
 = 1 and a WebDriver pointer action of type touch) but does not pan on them, so it never cancels
 the pointer stream and cannot show the case this covers: Chromium only. Numbers only, no
@@ -16,6 +20,7 @@ import sys
 import time
 
 import common
+import fakeclock
 import tally
 from tally import check
 
@@ -30,16 +35,27 @@ HOOK = """(async () => {
 
 
 def touch(b, pts, secs):
-    """A touch stroke through `pts` spread evenly over `secs` (events carry their own times)."""
+    """A touch stroke through `pts` spread evenly over `secs`: the events carry their own times and the
+    page's clock goes on with them."""
     t0 = time.time()
     n = len(pts) - 1
     for i, (x, y) in enumerate(pts):
+        if i:
+            fakeclock.advance(b, 1000 * secs / n)
         b.send('Input.dispatchTouchEvent', {
             'type': 'touchStart' if i == 0 else 'touchMove', 'touchPoints': [{'x': x, 'y': y}],
             'timestamp': t0 + secs * i / n})
     b.send('Input.dispatchTouchEvent', {'type': 'touchEnd', 'touchPoints': [],
                                         'timestamp': t0 + secs})
-    b.sleep(0.3)
+    pass_secs(b, 0.25)
+
+
+def pass_secs(b, secs):
+    """Let `secs` of the page's time pass, a quarter of a second in one call: a frame takes the software renderer
+    up to half a second on a busy computer."""
+    for _ in range(max(1, round(4 * secs))):
+        fakeclock.advance(b, 250)
+    b.sleep(0.3)  # (the browser's own scrolling is not on the page's clock)
 
 
 def line(x0, y0, x1, y1, n):
@@ -63,6 +79,7 @@ def fresh(b, url):
     b.goto(url, settle=1.0)
     b.ev(HOOK)
     b.sleep(2.5)
+    fakeclock.take(b)
     b.ev('window.__fx.roll(0)')  # every settle wins, so a note forms wherever a stir settles
 
 
@@ -71,6 +88,7 @@ dac = common.Daemon('gungnir2-v2')
 b = common.Chromium(size=(390, 844), touch=True,
                     args=['--disable-features=OverscrollHistoryNavigation'])
 try:
+    fakeclock.install(b)
     fresh(b, dac.url)
     before_dye = band(b, 560, 640)
     s0 = stats(b)
@@ -88,7 +106,7 @@ try:
     check('  nothing prevented a touch move', b.ev('window.__prevented') == 0)
     print('      touchmove page times (s):',
           [round(t - b.ev('window.__tm')[0], 3) for t in b.ev('window.__tm')])
-    b.sleep(3.0)
+    pass_secs(b, 3.0)
     check('  not a flick: an ordinary stroke still forms one note once it settles',
           stats(b)['notes']['stamped'] == 1, stats(b)['notes'])
 
@@ -109,14 +127,14 @@ try:
     # a flick: 255 px in 0.10 s stamps one once it settles, 312 px in 0.10 s one more
     fresh(b, dac.url)
     touch(b, line(50, 600, 305, 600, 4), 0.10)
-    b.sleep(3.0)
+    pass_secs(b, 3.0)
     n = stats(b)['notes']
     check('a 255 px touch flick in 0.10 s stamps one once it settles', n['stamped'] == 1, n)
     first = n['stamped']
-    b.sleep(2.0)
+    pass_secs(b, 2.0)
     b.ev('window.__tm.length = 0')
     touch(b, line(40, 600, 352, 600, 4), 0.10)
-    b.sleep(3.0)
+    pass_secs(b, 3.0)
     n = stats(b)['notes']
     tm = b.ev('window.__tm')
     print(

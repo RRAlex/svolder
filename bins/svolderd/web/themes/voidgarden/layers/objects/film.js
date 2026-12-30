@@ -15,8 +15,10 @@
 //
 // What is drawn:
 //   bike     a wheel-and-frame silhouette of lights; behind it a light wall: a strip of continuous vertical quads
-//            standing along the path it rode (shared vertices, so no gaps), fading with age, a thin bright sheet;
-//            the path weaves across the view so the sheet shows its face
+//            standing along the path it rode (shared vertices, so no gaps), fading with age: panes in the scene's three
+//            colours, the light in each at the level of a band of the sound, strands of light running through them all, a
+//            flash back from the bike on every beat, a bright edge, and its light on the ground;
+//            the path weaves across the view so the wall shows its face
 //   tower    a four-faced glass tower: each face three or four columns of terminal screens by five to nine
 //            lines, under a flat clear glass top (one pane, a faint tint and a thin lit edge); each screen shows streams of characters from the marks layer's atlas
 //            going up a line at a time, each at its own pace and place (the cells are made by `screenCell`,
@@ -32,6 +34,8 @@
 import {
   hx, CHARS, ATLAS, titleGlyphs, TITLE_SPACE, FLAT_WORLD,
 } from '../marks-plan.js';
+import { clamp, sst as smooth } from '../../num.js';
+import { frameLevel } from '../marks.js';
 
 export const KINDS = Object.freeze(['car', 'tvs']);
 export const READY = Object.freeze(['car', 'tvs']);
@@ -44,19 +48,16 @@ export const TRAITS = Object.freeze({
 });
 
 const TAU = Math.PI * 2;
-const clamp = (v, a = 0, b = 1) => (v < a ? a : v > b ? b : v);
-const smooth = (a, b, x) => {
-  const t = clamp((x - a) / (b - a));
-  return t * t * (3 - 2 * t);
-};
 
 // ---- the bike's light wall
 
 /** The wall's numbers: samples along the path, the height of the sheet, the age at its far end, the fade's
  * exponent, the sideways weave of the path (units, and the length of one wave along it) and the share of the
- * wall next to the bike that the beat and the Motion level may move. */
+ * wall next to the bike that the beat and the Motion level may move; a pane's length along the path, how far to
+ * either side its light reaches on the ground (units), and how fast a beat's flash runs back (units a second). */
 export const WALL = Object.freeze({
   samples: 40, height: 4.5, trailS: 3.4, fadePow: 1.15, sway: 7, wave: 64, near: 0.15,
+  pane: 2.6, spill: 3.4, flash: 46,
 });
 
 /**
@@ -162,9 +163,6 @@ const ROAD_LEN = 130;
 const ROAD_BEHIND = 30;
 const CAR_V = 7;
 
-/** The Motion level of a frame: the lower of the VJ's and the rig's (1 Full, 0.5 Calm, 0 Still). */
-const levelOf = (frame) => Math.min(frame.vj?.level ?? 1, frame.u?.light ?? 1);
-
 /** The group's drawing for one mount. */
 export const createFilm = () => {
   let ctx = null;
@@ -179,7 +177,11 @@ export const createFilm = () => {
     zh: 0, len: 0, n: WALL.samples, pathX: null, groundY: null, height: WALL.height, fadePow: WALL.fadePow, boost: 1,
   };
   const tables = [];
-  const wall = { mesh: null, vis: null, pos: null, age: null, shown: false };
+  const spillPos = new Float32Array(WALL.samples * 2 * 3);
+  const wall = {
+    mesh: null, vis: null, pos: null, age: null, shown: false, spill: null, spillAt: null, zh: null, runs: null, across: null,
+    index: null, pulse: 0, turn: 0, t: 0,
+  };
   // the tower's screens
   const cells = new Float32Array(MAXP * PER);
   const panels = new Float32Array(MAXP * 4);
@@ -216,9 +218,12 @@ export const createFilm = () => {
    * land's mirror (flat while there is none). */
   let terrain = null;
   const world = {
-    riverX: (z) => (terrain ? (terrain.flightX ?? terrain.riverX)(z) : FLAT_WORLD.riverX(z)), // 0.43.0 3.11 hook
+    riverX: (z) => (terrain ? (terrain.flightX ?? terrain.riverX)(z) : FLAT_WORLD.riverX(z)),
     half: (z) => (terrain ? terrain.riverS(z) + terrain.params.ter[3] * 1.05 : FLAT_WORLD.half(z)),
-    ground: (x, z) => (terrain ? Math.max(0, terrain.height(x, z, 5)) : FLAT_WORLD.ground(x, z)),
+    ground: (x, z) => {
+      const h = terrain ? Math.max(0, terrain.height(x, z, 5)) : FLAT_WORLD.ground(x, z);
+      return ctx?.melt?.lift(x, z, h) ?? h;
+    },
   };
   const useTerrain = () => {
     terrain = ctx?.land?.mirror ?? null;
@@ -249,38 +254,100 @@ export const createFilm = () => {
     const g = new T.Group();
     group.object = g;
     const {
-      float, vec2, vec3, vec4, mix, clamp: clampN, smoothstep, varying, instanceIndex, uv, sin, min, step,
+      float, vec2, vec3, vec4, mix, clamp: clampN, smoothstep, varying, instanceIndex, uv, sin, min, max, step,
     } = S;
     const tintOf = (h) => mix(mix(u.colA, u.colB, S.min(h, 1)), vec3(1, 1, 1), clampN(h.sub(1), 0, 1).mul(0.8));
 
-    // the wall: a strip of vertical quads, positions rewritten each frame
+    // the wall: a strip of vertical quads, positions rewritten each frame, and the light it throws on the ground
     {
-      const geo = new T.BufferGeometry();
-      wall.pos = new T.BufferAttribute(wallPos, 3);
+      const stripOf = (positions, name) => {
+        const geo = new T.BufferGeometry();
+        const at = new T.BufferAttribute(positions, 3);
+        at.setUsage(T.DynamicDrawUsage);
+        geo.setAttribute('position', at);
+        geo.setAttribute('wAge', wall.age);
+        geo.setAttribute('wV', wall.across);
+        geo.setIndex(wall.index);
+        const mat = new T.MeshBasicNodeMaterial();
+        mat.transparent = true;
+        mat.depthWrite = false;
+        mat.side = T.DoubleSide;
+        const mesh = new T.Mesh(geo, mat);
+        mesh.name = name;
+        mesh.frustumCulled = false;
+        mesh.renderOrder = 2;
+        mesh.visible = false;
+        g.add(mesh);
+        return [mesh, mat, at];
+      };
       wall.age = new T.BufferAttribute(wallAlpha, 1);
-      wall.pos.setUsage(T.DynamicDrawUsage);
       wall.age.setUsage(T.DynamicDrawUsage);
-      geo.setAttribute('position', wall.pos);
-      geo.setAttribute('wAge', wall.age);
-      geo.setAttribute('wV', new T.BufferAttribute(wallV, 1));
-      geo.setIndex(new T.BufferAttribute(wallIndex(WALL.samples), 1));
-      const mat = new T.MeshBasicNodeMaterial();
+      wall.across = new T.BufferAttribute(wallV, 1);
+      wall.index = new T.BufferAttribute(wallIndex(WALL.samples), 1);
       wall.vis = S.uniform(0);
+      wall.zh = S.uniform(0);
+      wall.runs = S.uniform(new T.Vector3(1e4, 1e4, 1e4));
       const age = S.attribute('wAge', 'float');
-      const v = S.attribute('wV', 'float');
-      // a near-solid sheet of the palette's light, its top edge and its foot brighter
-      const core = mix(u.colA, u.colB, v.mul(0.5).add(0.15));
-      const rim = smoothstep(0.82, 1, v).add(float(1).sub(smoothstep(0, 0.18, v)).mul(0.6));
-      mat.colorNode = vec4(lib.finish(core.mul(float(1.15).add(rim.mul(1.6))), u), 1);
-      mat.opacityNode = age.mul(wall.vis).mul(float(0.78).add(rim.mul(0.22)));
-      mat.transparent = true;
-      mat.depthWrite = false;
-      mat.side = T.DoubleSide;
-      wall.mesh = new T.Mesh(geo, mat);
-      wall.mesh.frustumCulled = false;
-      wall.mesh.renderOrder = 2;
-      wall.mesh.visible = false;
-      g.add(wall.mesh);
+      const v = varying(S.attribute('wV', 'float'), 'wallV');
+      const z = varying(S.positionGeometry.z, 'wallZ');
+      const third = u.colAccent ?? u.colB;
+      // it stands in panes, no two beside each other alike: each its own of the scene's three colours, its own height and its own band of the
+      // sound, whose level the light in it stands at; what runs through all of them are three strands of light, and a flash back from the
+      // bike on every beat
+      const paneAt = (at) => {
+        const n = S.floor(at.div(WALL.pane)).toVar();
+        const h = S.fract(sin(n.mul(12.9898)).mul(43758.5453)).toVar();
+        const hue = S.mod(n.add(step(0.6, h)), 3).toVar();
+        return {
+          h, colour: S.select(hue.lessThan(0.5), u.colA, S.select(hue.lessThan(1.5), third, u.colB)).toVar(),
+          level: ctx.audio?.spectrum ? clampN(ctx.audio.spectrum(S.int(S.mod(S.abs(n).mul(7), 44).add(3))).mul(1.1).add(0.08), 0, 0.96).toVar() : float(0.5).toVar(),
+        };
+      };
+      const flashAt = (at) => {
+        const d = at.sub(wall.zh);
+        const one = (run) => S.exp(d.sub(run).div(2.4).pow2().negate());
+        return one(wall.runs.x).add(one(wall.runs.y)).add(one(wall.runs.z)).toVar();
+      };
+      const [mesh, mat, pos] = stripOf(wallPos, 'bike-wall');
+      wall.mesh = mesh;
+      wall.pos = pos;
+      mat.fragmentNode = S.Fn(() => {
+        const { h, colour, level } = paneAt(z);
+        const f = S.fract(z.div(WALL.pane)).toVar();
+        const high = v.div(float(1).sub(h.mul(0.22))).toVar(); // (each pane has a top of its own)
+        const px = max(S.fwidth(high), 1e-3).toVar();
+        const seam = smoothstep(0, 0.06, f).mul(smoothstep(1, 0.94, f)).toVar();
+        const fill = smoothstep(level.add(px), level.sub(px), high).toVar();
+        const flash = flashAt(z);
+        const glass = colour.mul(0.16);
+        const lit = colour.mul(high.div(level.add(0.05)).mul(0.6).add(0.3)).mul(fill);
+        const crest = S.exp(high.sub(level).div(px.add(0.018)).pow2().negate());
+        const sum = glass.add(lit).add(mix(colour, vec3(1), 0.25).mul(crest).mul(0.8)).toVar();
+        const on = fill.mul(0.42).add(crest.mul(0.5)).add(0.3).toVar();
+        [[u.bass, u.colB], [u.mid, u.colA], [u.high, third]].forEach(([band, hue], i) => {
+          const way = sin(z.mul(0.21 + i * 0.09).add(u.time.mul(1.1 + i * 0.7)).add(i * 2.1)).mul(0.07).mul(band.mul(1.4).add(0.35));
+          const thread = S.exp(S.abs(high.sub(0.24 + i * 0.25).sub(way)).div(px.add(0.014)).negate()).mul(band.mul(0.8).add(0.3));
+          sum.addAssign(hue.mul(thread));
+          on.addAssign(thread.mul(0.6));
+        });
+        const rim = smoothstep(float(0.955).sub(px), 0.975, high).toVar();
+        sum.assign(sum.mul(seam.mul(0.8).add(0.2)).mul(flash.mul(1.1).add(0.8)));
+        sum.addAssign(mix(colour, vec3(1), 0.2).mul(rim).mul(0.9)); // its edge
+        sum.addAssign(u.colB.mul(S.exp(high.mul(-11))).mul(0.5)); // where it stands
+        on.assign(clampN(on.mul(seam.mul(0.7).add(0.3)).add(rim).add(flash.mul(0.2)), 0, 0.95));
+        const whole = smoothstep(float(1).add(px), 1, high);
+        return vec4(lib.finish(min(sum, vec3(1.15)), u), age.mul(wall.vis).mul(on).mul(whole));
+      })();
+      const [spill, spillMat, spillAt] = stripOf(spillPos, 'bike-wall-light');
+      wall.spill = spill;
+      wall.spillAt = spillAt;
+      spill.renderOrder = 1;
+      spillMat.fragmentNode = S.Fn(() => {
+        const { colour, level } = paneAt(z);
+        const off = S.abs(v.sub(0.5)).mul(2).toVar();
+        const near = S.exp(off.mul(-3.2)).mul(smoothstep(1, 0.6, off));
+        return vec4(lib.finish(colour.mul(flashAt(z).mul(0.7).add(0.75)), u), age.mul(wall.vis).mul(near).mul(level.mul(0.5).add(0.15)));
+      })();
     }
 
     // the tower's screens and their streams of characters
@@ -510,6 +577,29 @@ export const createFilm = () => {
     wall.age.needsUpdate = true;
     wall.vis.value = clamp(vis) * (0.7 + 0.3 * r.loud);
     wall.mesh.visible = vis > 0.01;
+    // the light it throws on the ground beside it
+    for (let j = 0; j < WALL.samples; j++) {
+      for (let k = 0; k < 2; k++) {
+        const x = wallPos[j * 6] + (k * 2 - 1) * WALL.spill;
+        const z = wallPos[j * 6 + 2];
+        spillPos[j * 6 + k * 3] = x;
+        spillPos[j * 6 + k * 3 + 1] = groundAt(x, z) + 0.16;
+        spillPos[j * 6 + k * 3 + 2] = z;
+      }
+    }
+    wall.spillAt.needsUpdate = true;
+    wall.spill.visible = wall.mesh.visible;
+    // a flash leaves the bike on every beat and runs back along the wall
+    const runs = wall.runs.value;
+    const on = clamp(out.t - wall.t, 0, 0.1) * WALL.flash * lv;
+    runs.addScalar(on);
+    if (r.pulse > wall.pulse + 0.25) {
+      wall.turn = (wall.turn + 1) % 3;
+      runs.setComponent(wall.turn, 0);
+    }
+    wall.pulse = r.pulse;
+    wall.t = out.t;
+    wall.zh.value = zh;
     probe.wallVisible = wall.mesh.visible;
     out.size('bike');
     // the bike seen from the side: two wheels, a frame, the rider and a headlight (it faces -z)
@@ -640,13 +730,19 @@ export const createFilm = () => {
 
   /** The car on its road. */
   function carStep(out, m, vis, lv, r, dt) {
-    if (car.born !== m.born) {
+    const born = car.born !== m.born;
+    if (born) {
       car.born = m.born;
       car.k = m.k;
       car.dist = 0;
       car.chase = 0;
+    }
+    // the road's height along both edges and the middle, once (the terrain does not move), and again while it is molten
+    // and once after it set
+    const molten = ctx.melt?.lifting === true;
+    if (born || molten || car.molten) {
+      car.molten = molten;
       useTerrain();
-      // the road's height along both edges and the middle, once (the terrain does not move)
       for (let i = 0; i < ROAD_N; i++) {
         const z = m.z - ROAD_LEN + ROAD_BEHIND + (i / (ROAD_N - 1)) * ROAD_LEN;
         for (let s = 0; s < 3; s++) roadY[s * ROAD_N + i] = world.ground(m.x + (s - 1) * 4.2, z) + 0.15;
@@ -767,6 +863,7 @@ export const createFilm = () => {
   function hideRest(show) {
     if (!show.bike && wall.mesh) {
       wall.mesh.visible = false;
+      wall.spill.visible = false;
       probe.wallVisible = false;
     }
     if (!show.tower && tower.glyphMesh) {
@@ -792,7 +889,7 @@ export const createFilm = () => {
 
   function update(frame, out) {
     useTerrain();
-    const lv = levelOf(frame);
+    const lv = frameLevel(frame);
     const dt = clamp(out.t - lastT, 0, 0.1);
     lastT = out.t;
     show.bike = out.vis('bike') > 0.002;
@@ -842,7 +939,7 @@ export const createFilm = () => {
       for (const t of tables) t.dispose();
       tables.length = 0;
       if (ctx) ctx.towerTitle = false;
-      for (const m of [wall.mesh, tower.panelsMesh, tower.glyphMesh, tower.topMesh, tv.bodyMesh, tv.screenMesh]) {
+      for (const m of [wall.mesh, wall.spill, tower.panelsMesh, tower.glyphMesh, tower.topMesh, tv.bodyMesh, tv.screenMesh]) {
         if (!m) continue;
         m.geometry.dispose();
         m.material.dispose();

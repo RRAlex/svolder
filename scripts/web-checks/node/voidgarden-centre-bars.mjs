@@ -7,25 +7,23 @@
 // materials only, never the live instance's nor the land's rings' geometry) and that the live land's hook survives a
 // warm and drop of landbars. No GPU, no clock. Run: node voidgarden-centre-bars.mjs
 import assert from 'node:assert/strict';
+import { stackOf } from './fixtures/layer-stack.mjs';
+import { cases, n } from './tally.mjs';
 
 const WEB = '../../../bins/svolderd/web/themes/voidgarden/';
 const load = (path) => import(`${WEB}${path}`);
 const host = await load('layers/centre-host.js');
 const { centreAt } = await load('layers/centre.js');
 const { LANDBARS, BIN_PER_RING, ringBin, motionAmp } = await load('layers/centre/landbars.js');
-const { createDirector } = await load('director.js');
-const { createRig } = await load('motion.js');
 const T = await load('vendor/three.webgpu.js');
 const S = await load('vendor/three.tsl.js');
-const { createLayers } = await load('layers.js');
 const { HERO_FIELDS } = await load('layers/centre.js');
 const { levelOf } = await load('layers/light-rig.js');
 
-let n = 0;
 // object identity without assert's diff: a failure on a three.js object must not print (or build a diff of) its graph
 const same = (a, b, msg) => assert.ok(a === b, msg ?? 'not the same object');
 const differ = (a, b, msg) => assert.ok(a !== b, msg ?? 'the same object');
-const ok = async (name, fn) => { await fn(); n++; console.log('ok', name); };
+const { okLater: ok } = cases(process.argv[2]);
 
 /** Every dispose of a material or a geometry in the run, by the object. */
 const disposed = new Set();
@@ -39,42 +37,15 @@ for (const proto of [T.Material.prototype, T.BufferGeometry.prototype]) {
   };
 }
 
-function fakeGpu(tier, compiled) {
-  const caps = {
-    tier, compute: true, neighbours: tier === 'webgpu', timestamps: false, maxParticles: tier === 'webgpu' ? 160000 : 40000,
-  };
-  return {
-    T, S, tier, caps,
-    renderer: { compute() {}, getDrawingBufferSize: (v) => v.set(1280, 800) },
-    render() {},
-    compile: compiled ? (scene) => { if (scene?.name === 'vg-beacons-parked') return Promise.resolve(); compiled.push(scene); return Promise.resolve(); } : undefined,
-  };
-}
-
-function stack(tier, { seed = 5, centre: word = null, world = null, compiled = null } = {}) {
-  const gpu = fakeGpu(tier, compiled);
-  const layers = createLayers(gpu, { seed, centre: word, world });
-  const rig = createRig({ seed });
-  const director = createDirector();
-  director.state.seed = seed;
+/** The layers with a rig and a director; the scenes they have compiled, but for the beacons', go into `compiled`. */
+function stack(tier, { compiled = null, ...options } = {}) {
   const scope = { traces: [{ l: new Float32Array(256).fill(0.5), r: new Float32Array(256), weight: 1 }], gain: 1, live: true, level: 0.5 };
-  const api = {
-    gpu, layers, rig, director, t: 0, scope,
-    heroLayer: layers.list.find((l) => l.name === 'hero'),
-    landLayer: layers.list.find((l) => l.name === 'land'),
-    step(over = {}) {
-      const dt = over.dt ?? 1 / 30;
-      api.t += dt;
-      rig.step(dt, {
-        motion: over.motion ?? 'full', features: {}, cues: {}, director: director.state, events: [], aspect: 1.6, terrain: layers.ctx.terrain ?? undefined,
-      });
-      layers.update({
-        t: api.t, dt, cam: rig.cam, u: { ...rig.u, light: levelOf(over.motion ?? 'full') }, budget: { q: 1 }, palette: null, seed, director: director.state,
-        events: over.events ?? [], looping: over.live, scope,
-      });
-    },
-  };
-  return api;
+  const s = stackOf(tier, {
+    ...options,
+    compile: compiled ? (scene) => { if (scene?.name !== 'vg-beacons-parked') compiled.push(scene); return Promise.resolve(); } : undefined,
+    light: (over) => ({ light: levelOf(over.motion ?? 'full') }), more: (over) => ({ scope, ...over.frame }),
+  });
+  return Object.assign(s, { scope, landLayer: s.layers.list.find((l) => l.name === 'land') });
 }
 
 const sectionOf0 = (seed, kind, world) => { for (let s = 1; s < 200; s++) if (centreAt(seed, s, world) === kind) return s; return -1; };
@@ -161,30 +132,106 @@ await ok('landbars_hooks_the_live_land_with_the_shared_hook_and_a_leave_puts_the
   }
 });
 
-await ok('the_waveform_table_is_written_from_the_scope_and_zero_without_one', () => {
+/** The line's strip: the height, the middle and the width of each sample's pair of points. */
+const stripOf = (s) => {
+  const mesh = s.heroLayer.object.children.at(-1).children[0];
+  const at = mesh.geometry.attributes.position;
+  return {
+    mesh, count: at.count,
+    points: Array.from({ length: at.count / 2 }, (_, i) => ({ y: at.array[i * 6 + 1], x: (at.array[i * 6] + at.array[i * 6 + 3]) / 2, wide: at.array[i * 6 + 3] - at.array[i * 6] })),
+  };
+};
+const barsOn = (over = {}) => { const s = stack('webgl2', { centre: null, ...over }); s.step({ dt: 0 }); s.heroLayer.centre.swap('landbars'); return s; };
+const traceOf = (f) => [{ l: Float32Array.from({ length: 256 }, (_, i) => f(i / 255)), r: new Float32Array(256), weight: 1 }];
+
+await ok('the_river_line_carries_the_scope', () => {
+  const s = barsOn();
+  // a ramp, so every sample has its own value; the gain pushes the top past 1 (clamped)
+  s.scope.traces = traceOf((x) => x - 0.5);
+  s.scope.gain = 1.5;
+  for (let i = 0; i < 30; i++) s.step({ live: true });
+  const n = LANDBARS.samples;
+  const { mesh, count, points } = stripOf(s);
+  assert.equal(count, n * 2);
+  assert.ok(mesh.visible);
+  const smooth = (a, b, x) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+  const step = Math.floor(256 / n);
+  points.forEach(({ y }, i) => {
+    const along = i / (n - 1);
+    const w = Math.max(0, Math.min(1, s.scope.traces[0].l[i * step] * 1.5));
+    const want = w * LANDBARS.river * smooth(0, 0.08, along) * (1 - smooth(0.85, 1, along)) + LANDBARS.lineLift;
+    assert.ok(Math.abs(y - want) < 1e-5, `sample ${i}: ${y} vs ${want}`);
+  });
+  assert.ok(Math.max(...points.map((p) => p.y)) > 1, 'it rises');
+  s.layers.dispose();
+});
+
+await ok('where_there_is_no_sound_the_river_shows_no_line', () => {
+  const s = barsOn();
+  // the first half of the trace is silent, the second sounds
+  s.scope.traces = traceOf((x) => (x < 0.5 ? 0 : 0.6 * Math.sin(x * 90)));
+  for (let i = 0; i < 40; i++) s.step({ live: true });
+  const { mesh, points } = stripOf(s);
+  assert.ok(mesh.visible);
+  points.slice(0, 30).forEach((p, i) => assert.ok(p.wide < 1e-3, `sample ${i}: a line ${p.wide.toFixed(3)} wide with nothing in it`));
+  assert.ok(Math.max(...points.slice(36, 52).map((p) => p.wide)) > 0.3, 'and a line where it sounds');
+  // it is gone within two seconds of the music, whether the trace is silent or there is none
+  for (const traces of [traceOf(() => 0), null]) {
+    s.scope.traces = traceOf((x) => 0.6 * Math.sin(x * 90));
+    for (let i = 0; i < 30; i++) s.step({ live: true });
+    assert.ok(mesh.visible);
+    s.scope.traces = traces;
+    for (let i = 0; i < 60; i++) s.step({ live: true });
+    assert.equal(mesh.visible, false, 'no sound, no line');
+  }
+  s.layers.dispose();
+});
+
+await ok('the_river_line_moves_with_the_sound_from_side_to_side_too', () => {
+  const s = barsOn();
+  const at = [];
+  for (let i = 0; i < 30; i++) { s.scope.traces = traceOf((x) => 0.6 * Math.sin(x * 40 + i)); s.step({ live: true }); at.push(stripOf(s).points[20].x); }
+  assert.ok(Math.max(...at.slice(10)) - Math.min(...at.slice(10)) > 0.5, `${at.slice(10).map((x) => x.toFixed(2))}`);
+  s.layers.dispose();
+});
+
+await ok('a_ring_rises_by_its_band_against_what_that_band_has_been_and_lies_flat_without_it', () => {
   const lb = spy('landbars');
   try {
-    const s = stack('webgl2', { centre: null });
-    s.step({ dt: 0 });
-    s.heroLayer.centre.swap('landbars');
-    // a ramp, so every table entry has its own value; the gain pushes the top past 1 (clamped)
-    const l = Float32Array.from({ length: 256 }, (_, i) => -0.5 + i / 255);
-    s.scope.traces = [{ l, r: new Float32Array(256), weight: 1 }];
-    s.scope.gain = 1.5;
-    s.step({ live: true });
-    const wave = lb.made.at(-1).kind.probe().shared.wave;
-    const data = wave.texture.image.data;
-    assert.equal(data.length, LANDBARS.samples);
-    const step = Math.floor(256 / LANDBARS.samples);
-    for (let i = 0; i < LANDBARS.samples; i++) {
-      const want = Math.max(-1, Math.min(1, l[i * step] * 1.5));
-      assert.ok(Math.abs(data[i] - want) < 1e-6, `entry ${i}: ${data[i]} vs ${want}`);
-    }
-    assert.ok(data[0] < 0 && data[LANDBARS.samples - 1] > 0.5 && data[LANDBARS.samples - 1] <= 1, 'the ramp runs the table through');
-    assert.equal(wave.texture.version > 0, true, 'the texture was sent');
-    s.scope.traces = null;
-    s.step({ live: true });
-    assert.ok(data.every((v) => v === 0), 'no scope, a flat river');
+    const s = barsOn();
+    const rings = () => lb.made[0].kind.probe().shared.uniforms.level.array;
+    const bins = new Float32Array(64);
+    const play = (seconds, live = { bins }) => { for (let i = 0; i < seconds * 30; i++) s.step({ live: true, frame: { live } }); };
+    play(1);
+    assert.equal(rings().length, LANDBARS.rings);
+    assert.ok([...rings()].every((v) => v === 0), 'nothing heard, nothing lifted');
+    bins.fill(0.7, 0, 6);
+    play(0.2);
+    const hit = rings()[0];
+    assert.ok(hit > 0.6, `the lows lift the nearest ring (${hit.toFixed(2)})`);
+    assert.ok([...rings()].slice(5).every((v) => v < 0.02), 'and no other');
+    play(12);
+    assert.ok(rings()[0] < hit * 0.8, `a sound that only stands lets the ground down again (${rings()[0].toFixed(2)} of ${hit.toFixed(2)})`);
+    play(2, null);
+    assert.ok([...rings()].every((v) => v < 0.01), 'no sound, flat ground');
+    s.layers.dispose();
+  } finally {
+    lb.restore();
+  }
+});
+
+/** Every node of a material's graph. */
+const nodesOf = (...roots) => { const all = new Set(); const walk = (x) => { if (!x || all.has(x)) return; all.add(x); for (const c of x.getChildren?.() ?? []) walk(c); }; roots.forEach(walk); return all; };
+await ok('the_bars_wear_the_scenes_colours', () => {
+  const lb = spy('landbars');
+  try {
+    const s = barsOn();
+    const { u } = s.layers.ctx;
+    const line = nodesOf(stripOf(s).mesh.material.colorNode);
+    const { vertex, colour } = lb.made[0].kind.probe().shared.bars.make();
+    vertex(S.positionLocal);
+    const ring = nodesOf(colour(S.vec4(0)));
+    for (const [what, nodes] of [['line', line], ['rings', ring]]) for (const name of ['colA', 'colB', 'colAccent']) assert.ok(nodes.has(u[name]), `the ${what}: ${name}`);
     s.layers.dispose();
   } finally {
     lb.restore();
@@ -335,7 +382,7 @@ await ok('the_live_land_hook_survives_a_warm_and_a_drop_of_landbars_on_a_world_j
   s.layers.dispose();
 });
 
-await ok('the_shared_wave_table_is_freed_with_the_last_holder_only', async () => {
+await ok('the_shared_spare_materials_are_freed_with_the_last_holder_only', async () => {
   const lb = spy('landbars');
   try {
     const seed = 5;
@@ -345,34 +392,32 @@ await ok('the_shared_wave_table_is_freed_with_the_last_holder_only', async () =>
     const c = s.heroLayer.centre;
     c.swap('landbars');
     const live = lb.made.at(-1).kind;
-    const wave = live.probe().shared.wave;
+    const spare = live.probe().shared.sets[0].rings[0].material;
     let freed = 0;
-    const real = wave.dispose;
-    wave.dispose = () => { freed++; real(); };
+    spare.addEventListener('dispose', () => { freed++; });
     c.prepareWorld('ground', seed, sections);
     const twin = lb.made.at(-1).kind;
     differ(twin, live);
-    same(twin.probe().shared, live.probe().shared, 'one table for both');
+    same(twin.probe().shared, live.probe().shared, 'one record for both');
     c.prepareWorld(null);
     for (let i = 0; i < 5; i++) await Promise.resolve();
-    assert.equal(freed, 0, 'the twin let go (its compile settled): the live one still reads it');
+    assert.equal(freed, 0, 'the twin let go (its compile settled): the live one still wears it');
     c.swap('sphere');
     assert.equal(freed, 1, 'the last holder frees it, once');
     s.layers.dispose();
 
-    // the other order: the live one leaves first while a twin still holds the table
+    // the other order: the live one leaves first while a twin still holds the materials
     const s2 = stack('webgl2', { seed, centre: null, compiled: [] });
     s2.step({ dt: 0 });
     const c2 = s2.heroLayer.centre;
     c2.swap('landbars');
-    const wave2 = lb.made.at(-1).kind.probe().shared.wave;
-    differ(wave2, wave, 'a new feed has a table of its own');
+    const spare2 = lb.made.at(-1).kind.probe().shared.sets[0].rings[0].material;
+    differ(spare2, spare, 'a new feed has materials of its own');
     let freed2 = 0;
-    const real2 = wave2.dispose;
-    wave2.dispose = () => { freed2++; real2(); };
+    spare2.addEventListener('dispose', () => { freed2++; });
     c2.prepareWorld('ground', seed, sections);
     c2.swap('sphere');
-    assert.equal(freed2, 0, 'the live one left: the twin still holds the table');
+    assert.equal(freed2, 0, 'the live one left: the twin still holds the materials');
     c2.prepareWorld(null);
     for (let i = 0; i < 5; i++) await Promise.resolve();
     assert.equal(freed2, 1, 'the twin was last: freed once');

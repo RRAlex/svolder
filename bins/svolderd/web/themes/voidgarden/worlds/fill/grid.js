@@ -6,7 +6,8 @@
 //             `hex` (honeycomb), `polar` (rings and spokes round the
 //             centre piece) and `scanline` (rows cut into segments, columns of them half a line off). The lines are
 //             drawn by the world's colour hook (tsl/grid.js `GRID_SURFACES`)
-//   pieces    wire structures standing on the ground, drawn as additive lines in the scheme's colours:
+//   pieces    wire structures standing on the ground, drawn as additive lines, each kind in colours of its own from the scene's set (another
+//             choice than the ground's, passing slowly into the next over a long visit):
 //               canyon     two walls either side of the flight, folded in a zigzag, standing on the ground
 //               room       a run of vertical grid planes across the flight, each with a doorway to fly through
 //               pyramids   a pair of wire pyramids flanking the flight, one the larger
@@ -16,17 +17,19 @@
 //   life      `nodes`: glowing nodes standing on the ground along the flight; each beat makes them swell and lights the
 //             pieces' lines (`ink.glow`). Nothing moves at Still
 //
-// `gridInk(ctx)` is the one record of the lines' colours (`near`, `far`, `sun` as colour uniforms) and the beat's glow
-// (`glow`): the world writes the colours, the pieces' materials and the nodes read them. It is made once on first use, one
+// `gridInk(ctx)` is the one record of the ground's lines (`near`, `mid`, `far`, `bold`, `sun` as colour uniforms, `fill` and `block`:
+// worlds/looks.js `gridLook`) and the beat's glow (`glow`): the world writes them, the ground and the nodes read them. It is made once on first use, one
 // to a mount (a scratch stage of the runtime shares its mount's kit, so a world made ahead reads the live record).
 // y convention: a piece's local y is up, its local -z is the way the flight goes (they are built facing it).
 // Nothing a step does allocates.
 
 import { registerFill } from '../fill.js';
 import { frameLevel } from '../../layers/marks.js';
-import { wrapWidth } from '../../tsl/atmo/edge.js'; // 0.46.0 2.4 hook
+import { wrapWidth } from '../../tsl/atmo/edge.js';
 import { GRID_SURFACES, gridLines, wireMaterial } from '../../tsl/grid.js';
 import { colourUniform } from '../../tsl/code-text.js';
+import { LINES } from '../looks.js';
+import { geometryOf } from '../../shapes.js';
 
 const INKS = new WeakMap();
 const mountOf = (ctx) => ctx.fill ?? ctx.S;
@@ -38,8 +41,12 @@ export function gridInk(ctx) {
     const { S } = ctx;
     ink = {
       near: colourUniform(S, [1, 0.3, 0.8]),
+      mid: colourUniform(S, [1, 0.3, 0.8]),
       far: colourUniform(S, [0.2, 0.8, 1]),
+      bold: colourUniform(S, [1, 0.6, 0.9]),
       sun: colourUniform(S, [1, 0.6, 0.4]),
+      fill: S.uniform(0),
+      block: S.uniform(0),
       glow: S.uniform(0),
     };
     INKS.set(key, ink);
@@ -60,9 +67,7 @@ function joined(T, parts) {
     at += g.getAttribute('position').count * 3;
     g.dispose();
   }
-  const out = new T.BufferGeometry();
-  out.setAttribute('position', new T.BufferAttribute(pos, 3));
-  return out;
+  return geometryOf(T, { position: pos });
 }
 
 /** A wall of quads along the points (`xs[i]`, `zs[i]`), from height `y0` to `y1`. */
@@ -75,12 +80,18 @@ function strip(T, xs, zs, y0, y1) {
     put(xs[i], y0, zs[i]); put(xs[i + 1], y0, zs[i + 1]); put(xs[i + 1], y1, zs[i + 1]);
     put(xs[i], y0, zs[i]); put(xs[i + 1], y1, zs[i + 1]); put(xs[i], y1, zs[i]);
   }
-  const g = new T.BufferGeometry();
-  g.setAttribute('position', new T.BufferAttribute(v, 3));
-  return g;
+  return geometryOf(T, { position: v });
 }
 
-const material = (shape) => (ctx) => wireMaterial(ctx, gridInk(ctx), shape);
+/** The material of the piece `kind`: its lines in roles of the scene's set of its own, another choice than the ground's each visit. */
+const material = (kind, shape) => (ctx, seed) => {
+  const own = ctx.lib.tones(`wire:${kind}:${seed}`, LINES);
+  const made = wireMaterial(ctx, {
+    near: own.main, far: own.second, high: own.accent, glow: gridInk(ctx).glow,
+  }, shape);
+  made.addEventListener('dispose', own.drop);
+  return made;
+};
 
 // ---- the pieces
 
@@ -98,7 +109,7 @@ const canyon = {
     return joined(T, [left, right]);
   },
   // rows every 4 units up the wall, a column every 7 along it, the crest brighter
-  material: material((S, local) => {
+  material: material('canyon', (S, local) => {
     const rows = gridLines(S, local.y.div(4), S.float(0.03));
     const cols = gridLines(S, local.z.div(7), S.float(0.03));
     const crest = S.float(1).sub(S.smoothstep(0, 1.6, S.abs(local.y.sub(40))));
@@ -125,7 +136,7 @@ const room = {
     return joined(T, parts);
   },
   // a lattice of 5 units on each plane, the doorway's edge bright
-  material: material((S, local) => {
+  material: material('room', (S, local) => {
     const rows = gridLines(S, local.y.div(5), S.float(0.03));
     const cols = gridLines(S, local.x.div(5), S.float(0.03));
     const half = S.select(local.z.lessThan(-22), S.float(ROOM_HALF[0]), S.select(local.z.lessThan(0), S.float(ROOM_HALF[1]),
@@ -154,14 +165,14 @@ const PYRAMID_R = { x: 96, z: 10, s: 1.4 };
 const pyramids = {
   geometry: (T) => joined(T, [PYRAMID_L, PYRAMID_R].map((p) => pyramidAt(T, p.x, p.z, 38 * p.s, 62 * p.s, 10 * p.s))),
   // bands up each face, the four edges bright, the foot dim
-  material: material((S, local) => {
+  material: material('pyramids', (S, local) => {
     const left = local.x.lessThan(15);
     const centre = S.select(left, S.vec2(PYRAMID_L.x, PYRAMID_L.z), S.vec2(PYRAMID_R.x, PYRAMID_R.z));
     const size = S.select(left, S.float(PYRAMID_L.s), S.float(PYRAMID_R.s));
     const d = S.vec2(local.x, local.z).sub(centre);
     const bands = gridLines(S, local.y.div(size).div(8), S.float(0.05));
-    const turn = S.atan(d.y, d.x).div(TAU).mul(4); // 0.46.0 2.4 hook
-    const edges = gridLines(S, turn.add(0.5), S.float(0.03), wrapWidth(S, turn, 4)); // 0.46.0 2.4 hook
+    const turn = S.atan(d.y, d.x).div(TAU).mul(4);
+    const edges = gridLines(S, turn.add(0.5), S.float(0.03), wrapWidth(S, turn, 4));
     return S.max(bands.mul(0.7), edges.mul(0.9)).mul(S.smoothstep(-2, 6, local.y.div(size)));
   }),
   weight: 1,
@@ -176,12 +187,12 @@ const ARCH_SINK = 0.2;
 const arch = {
   // a half ring whose legs go on a little under the ground, so no foot floats
   geometry: (T) => new T.RingGeometry(0.93, 1, 62, 1, -ARCH_SINK, Math.PI + 2 * ARCH_SINK),
-  material: material((S, local) => {
+  material: material('arch', (S, local) => {
     const radial = S.length(local.xy);
     const t = radial.sub(0.93).div(0.07);
     const rim = S.max(S.float(1).sub(S.smoothstep(0, 0.2, t)), S.smoothstep(0.8, 1, t));
-    const turn = S.atan(local.y, local.x).div(Math.PI).mul(18); // 0.46.0 2.4 hook
-    const rungs = gridLines(S, turn, S.float(0.08), wrapWidth(S, turn, 36)).mul(0.8); // 0.46.0 2.4 hook
+    const turn = S.atan(local.y, local.x).div(Math.PI).mul(18);
+    const rungs = gridLines(S, turn, S.float(0.08), wrapWidth(S, turn, 36)).mul(0.8);
     return S.max(rim, rungs);
   }),
   weight: 1,
@@ -215,14 +226,12 @@ function rangeAt(T, side, phase) {
       put(x0, z0); put(x1, z1); put(x0, z1);
     }
   }
-  const g = new T.BufferGeometry();
-  g.setAttribute('position', new T.BufferAttribute(new Float32Array(v), 3));
-  return g;
+  return geometryOf(T, { position: v });
 }
 const mountains = {
   geometry: (T) => joined(T, [rangeAt(T, -1, 0.7), rangeAt(T, 1, 2.9)]),
   // a mesh of lines over the slopes, the crest bright
-  material: material((S, local) => {
+  material: material('mountains', (S, local) => {
     const along = gridLines(S, local.z.div(10), S.float(0.03));
     const across = gridLines(S, S.abs(local.x).div(15), S.float(0.03));
     const crest = S.smoothstep(14, 30, local.y);

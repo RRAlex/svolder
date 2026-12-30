@@ -3,9 +3,9 @@
 // The hero's oscilloscope, without a canvas or a GPU: the sound's own window (the frame's `w`,
 // 512 signed bytes a channel, ~42.7 ms, the capture averaged in fours) triggered on a rising zero
 // crossing, held and eased between frames, an afterglow of the last traces, and where on the
-// screen the trace is drawn (five placements). Pure: the time is passed in, nothing is random, the same input gives the same
-// numbers. No sample is ever made up: a trace is the window's own samples (a crossing's place is
-// found between two of them), and with no window the scope draws a flat line.
+// screen the trace is drawn (five placements, all but the sides' at the sphere and of its size). Pure: the time is passed in,
+// nothing is random, the same input gives the same numbers. No sample is ever made up: a trace is the window's own samples (a
+// crossing's place is found between two of them), and without a sound to draw (no window, or a silent one) there is no trace.
 //
 //   triggerOf(win)            where the left channel rises through zero (after it has been below
 //                             `-HYST`) in the first `SEARCH` samples, as a place between samples
@@ -16,7 +16,7 @@
 //                             -1..1: `out` is `{ l, r }` (new by default); returns `out`
 //   new Scope()               `step(dt, win, now)` takes the window the model holds (the same
 //                             object until a frame brings a new one); `traces()` the head and its
-//                             afterglow as `[{ l, r, weight }]`; `gain`, `live`
+//                             afterglow as `[{ l, r, weight }]`; `gain`, `live`, and `shown`, 0..1, how much of it is drawn
 //   placementOf(input)        the director's pick: `{ seed, section, count, width, prev }`
 //   fadePlacement(state, want, dt)   the change of placement: out, switch, in
 //   layout(placement, traces, view, out)   the ribbon's vertices (see there)
@@ -24,6 +24,7 @@
 //   SCOPE, PLACEMENTS         the numbers and the placements' names
 
 import { hashStr, mulberry } from './rng.js';
+import { clamp, sst as smooth } from './num.js';
 
 export const SCOPE = Object.freeze({
   /** Samples drawn of a channel, from the trigger: 256 is 21 ms, two periods at 100 Hz. */
@@ -53,15 +54,21 @@ export const SCOPE = Object.freeze({
   LIVE_S: 0.5,
   /** The change of placement takes this long each way, seconds. */
   SWITCH_S: 0.35,
+  /** The trace comes in and goes in this long, seconds; it is there for a peak over `HEARD[1]` and not under `HEARD[0]`. */
+  SHOW_S: 0.4,
+  HEARD: Object.freeze([0.012, 0.05]),
+  /** The stereo figure is opened to at least this share of its height (its width is what the two sides differ by, and most mixes
+   * differ by little), by at most `SIDE_GAIN`; one that stays narrower has its light down with its width, to `NARROW`. */
+  OPEN: 0.5,
+  SIDE_GAIN: 12,
+  NARROW: 0.12,
+  /** The sphere's radius on screen (clip y units) under which its trace starts to go, and at which there is none. */
+  FAR: Object.freeze([0.1, 0.035]),
 });
 
 export const PLACEMENTS = Object.freeze(['above', 'ring', 'stereo', 'under', 'sides']);
 
-const clamp = (v, a = 0, b = 1) => (v < a ? a : v > b ? b : v);
-const smooth = (a, b, x) => {
-  const t = clamp((x - a) / (b - a));
-  return t * t * (3 - 2 * t);
-};
+const mix01 = (a, b, x) => a + (b - a) * clamp(x);
 
 /** The window's sample at the place `pos` of the channel starting at `base`, between two samples. */
 function sampleAt(win, base, pos) {
@@ -106,6 +113,7 @@ export class Scope {
     this.peak = 0;
     this.live = false;
     this.seen = false;
+    this.shown = 0;
     // the traces() result, rewritten in place each call
     this.out = [];
     this.pool = Array.from({ length: SCOPE.TRACES }, () => ({ l: null, r: null, weight: 0, age: 0 }));
@@ -113,7 +121,7 @@ export class Scope {
 
   /** One draw of `dt` seconds at time `now`: `win` is the model's window (Int8Array(1024) or null). A
    * window that is not the one before is new: the head goes into the afterglow and eases toward it
-   * (the first one is taken at once). With none the head eases to a flat line. */
+   * (the first one is taken at once). With none the trace keeps its shape while it goes, and then holds nothing. */
   step(dt, win, now) {
     this.now = now;
     if (win && win !== this.last) {
@@ -134,8 +142,6 @@ export class Scope {
       }
     } else if (!win) {
       this.last = null;
-      this.target.l.fill(0);
-      this.target.r.fill(0);
     }
     this.live = Boolean(win) && now - this.lastAt < SCOPE.LIVE_S;
     const k = 1 - Math.exp(-Math.max(0, dt) / SCOPE.EASE_S);
@@ -147,6 +153,18 @@ export class Scope {
     }
     this.peak = Math.max(top, this.peak - Math.max(0, dt) / SCOPE.PEAK_FALL_S);
     this.gain = clamp(SCOPE.AIM / Math.max(this.peak, 1e-3), 1, SCOPE.MAX_GAIN);
+    const want = this.live ? smooth(SCOPE.HEARD[0], SCOPE.HEARD[1], this.peak) : 0;
+    const by = Math.max(0, dt) / SCOPE.SHOW_S;
+    this.shown = want > this.shown ? Math.min(want, this.shown + by) : Math.max(want, this.shown - by);
+    if (!win && this.shown === 0 && this.seen) this.clear();
+  }
+
+  /** Holds no sound any more: the next window is taken at once. */
+  clear() {
+    for (const t of [this.head, this.target]) { t.l.fill(0); t.r.fill(0); }
+    while (this.ghosts.length) this.spare.push(this.ghosts.pop());
+    this.seen = false;
+    this.peak = 0;
   }
 
   /** The head, then the afterglow newest first, each with its weight (0 to 1): the head's is 1, an
@@ -206,12 +224,6 @@ export function placementOf({
   return PLACEMENTS[0];
 }
 
-/** The placement to draw for the director's `want`. When frames come with no sample window
- * (`blind`: a guest's carry none) the stereo figure, whose flat line is a single point, is a ring. */
-export function placementFor(want, blind) {
-  return blind && want === 'stereo' ? 'ring' : want;
-}
-
 /** One step of the change of placement over `dt` seconds: `state` is `{ shown, mix }` (null `shown`
  * takes `want` at once). The shown one fades out, the next takes its place, fades in. */
 export function fadePlacement(state, want, dt) {
@@ -233,7 +245,7 @@ export function fadePlacement(state, want, dt) {
 /** How far each placement reaches from the hero, across and up and down, in radii. The stereo figure
  * is (|a| + |b|) * 1.1 r at most 2.2 r at full scale, so it never has to clamp. */
 const REACH = Object.freeze({
-  ring: [1.25, 1.25], stereo: [2.2, 2.2], under: [1.9, 0.8], above: [0, 0], sides: [0, 0],
+  ring: [1.25, 1.25], stereo: [2.2, 2.2], under: [1.9, 0.8], above: [1.45, 1.75], sides: [0, 0],
 });
 
 const NO_REACH = Object.freeze([0, 0]);
@@ -282,20 +294,20 @@ const SCRATCH = {
  * Fill `out` (createRibbon) with the ribbon of `traces` drawn in `placement`. `view`: `cx`, `cy` the
  * hero's place in clip units, `r` its radius on screen (clip y units), `aspect` the canvas's width
  * over its height, `height` its height in pixels, `px` the pixel scale, `t` seconds, `level` 0..1,
- * `gain` the display gain, `live` whether a window is coming, `mix` 0..1 the placement's fade.
+ * `gain` the display gain, `shown` 0..1 how much of the trace is there (`Scope`), `mix` 0..1 the placement's fade.
  * Returns `out.stats`, `{ minX, maxX, minY, maxY, clipped, r }` (rewritten by each call; copy it to
  * keep it): the reach of the points and how many had to be clamped into the screen. Nothing is
  * allocated.
  */
 export function layout(placement, traces, view, out) {
   const {
-    cx = 0, cy = 0, aspect = 1.6, height = 800, px = 1, t = 0, level = 0, gain = 1, live = true,
-    mix = 1,
+    cx = 0, cy = 0, aspect = 1.6, height = 800, px = 1, t = 0, level = 0, gain = 1, shown = 1, mix = 1,
   } = view;
   const reach = REACH[placement] ?? NO_REACH;
   const rx = reach[0];
   const ry = reach[1];
-  let r = clamp(view.r ?? 0.3, 0.12, 0.5);
+  const size = view.r ?? 0.3;
+  let r = clamp(size, 0.05, 0.5);
   if (rx) r = Math.min(r, ((LIMIT - Math.abs(cx)) * aspect) / rx);
   if (ry) r = Math.min(r, (LIMIT - Math.abs(cy)) / ry);
   r = Math.max(r, 0.05);
@@ -307,8 +319,8 @@ export function layout(placement, traces, view, out) {
   stats.maxY = -Infinity;
   stats.clipped = 0;
   stats.r = r;
-  const breath = live ? 1 : 0.55 + 0.45 * level;
-  const widthK = live ? 1 : 0.6 + 0.8 * level;
+  // (the sides stand at the screen's own edges: they have no sphere to be far from)
+  const there = shown * mix * (rx ? smooth(SCOPE.FAR[1], SCOPE.FAR[0], size) : 1);
   const N = SCOPE.N;
   const { xs, ys, tone, edge } = SCRATCH;
   const lines = placement === 'sides' ? 2 : 1;
@@ -316,6 +328,24 @@ export function layout(placement, traces, view, out) {
   out.aC.fill(0);
 
   put.stats = stats;
+  // the stroke is drawn finer round a small sphere, as the sphere's own wires are
+  const thick = rx ? clamp(r / 0.28, 0.45, 1) : 1;
+  // the stereo figure's own display gain across, and its light
+  let across = 1;
+  let spread = 1;
+  if (placement === 'stereo') {
+    let mid = 1e-4;
+    let side = 1e-5;
+    for (let g = 0; g < SCOPE.TRACES && g < traces.length; g++) {
+      const { l, r: right } = traces[g];
+      for (let i = 0; i < N; i++) {
+        mid = Math.max(mid, Math.abs(l[i] + right[i]));
+        side = Math.max(side, Math.abs(l[i] - right[i]));
+      }
+    }
+    across = clamp((SCOPE.OPEN * mid) / side, 1, SCOPE.SIDE_GAIN);
+    spread = mix01(SCOPE.NARROW, 1, (across * side) / (SCOPE.OPEN * mid));
+  }
 
   for (let g = 0; g < SCOPE.TRACES; g++) {
     const trace = traces[g];
@@ -331,9 +361,10 @@ export function layout(placement, traces, view, out) {
         let e = smooth(0, 0.14, u) * smooth(1, 0.86, u);
         let v = a;
         if (placement === 'above') {
-          const half = Math.min(0.42, 0.67 / aspect);
-          x = clamp(cx, -0.45, 0.45) + (u - 0.5) * 2 * half;
-          y = clamp(cy + 0.32, 0.08, 0.52) + a * 0.15 * (0.6 + 0.8 * level);
+          const ang = Math.PI * (0.84 - 0.68 * u);
+          const rr = r * (1.34 + a * 0.36 * (0.6 + 0.4 * level) * e);
+          x = cx + (Math.cos(ang) * rr) / aspect;
+          y = cy + Math.sin(ang) * rr;
         } else if (placement === 'ring') {
           const ang = u * Math.PI * 2 - Math.PI / 2;
           e = 1;
@@ -342,7 +373,7 @@ export function layout(placement, traces, view, out) {
           y = cy + Math.sin(ang) * rr;
         } else if (placement === 'stereo') {
           const s = r * 2.2 * 0.5;
-          x = cx + ((a - b) * s) / aspect;
+          x = cx + ((a - b) * across * s) / aspect;
           y = cy + (a + b) * s;
           v = (Math.abs(a) + Math.abs(b)) * 0.7;
           e = smooth(0, 0.08, u) * smooth(1, 0.92, u);
@@ -367,7 +398,7 @@ export function layout(placement, traces, view, out) {
         tone[i] = clamp(0.5 + 0.5 * v);
         edge[i] = e;
       }
-      const hw = (g === 0 ? 5 : 3.5) * px * widthK;
+      const hw = (g === 0 ? 5 : 3.5) * px * thick;
       for (let i = 0; i < N; i++) {
         const i0 = Math.max(0, i - 1);
         const i1 = Math.min(N - 1, i + 1);
@@ -379,7 +410,9 @@ export function layout(placement, traces, view, out) {
         dy /= len;
         const ox = (-dy * hw * 2) / resX;
         const oy = (dx * hw * 2) / height;
-        const alpha = trace.weight * edge[i] * mix * breath;
+        // where the figure turns back on itself in a small place its light would pile up: a short step carries less
+        const step = placement === 'stereo' ? spread * 0.8 * Math.min(1, 0.06 + len / (hw * 6)) : 1;
+        const alpha = trace.weight * edge[i] * there * step;
         for (let s = 0; s < 2; s++) {
           const side = s ? 1 : -1;
           const vtx = base + i * 2 + s;

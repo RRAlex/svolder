@@ -9,7 +9,8 @@ The parts of [web-voidgarden.md](web-voidgarden.md) that make the flight change 
 camera's shots, the river's own light and the land's types and drift.
 
 **The camera's shots** (`motion.js`). Each section takes a shot from the seed and the music: a low
-**skim**, a high **aerial** (60 units at the most), an **orbit** round the hero, a **dolly** in, a
+**skim**, a high **aerial** (60 units at the most), an **orbit** round the hero (under `fly:fast` and
+`fly:faster` it looks down as far as it takes to keep the hero in the picture), a **dolly** in, a
 **roll**, a side **track**, a **crane** (from near the ground up, the lens narrowing), a **spiral** (a
 climbing turn round the hero that widens as it rises), a **handheld** (a small fast tremor of the view), a
 low **chase** beside the flight line, a **dutch** (a held tilt of the horizon), a **race** (low and fast along
@@ -33,7 +34,109 @@ a cut shrink at once where the clearance would be lost, the shot's share at a fi
 under 85 degrees down, and the pivot is the hero's distance. Calm shows half a shot, Still none.
 `u.shock` is the camera's shake. `node/voidgarden-camera.mjs` and `node/voidgarden-camera-moves.mjs` prove it.
 
-**The speed** (`motion.js`). The flight's speed factor (times `5 + 11 * loudness` units a second) has a floor of 0.8
+**The speed by the music** (`flight-gait.js`, `flight-drive.js`, `driveStep` in `motion.js`). The flight has three gaits. It **glides** (6 units
+a second and a little more) while no beat plays: an intro, a break, calm music. It **cruises** at about half its top speed while one does: three
+hits at ordinary loudness make a beat, and it holds for a bar without one. And it **rushes** at the top speed for a counted number of bars, from
+a downbeat to a downbeat. `createGait` holds the rules, all in bars of the director's grid (`barOf`):
+
+| A rush opens | Its length (`rush:middle`, the one in force) |
+|---|---|
+| on the first downbeat of a drop, pending or there | 16 bars; it lets go at bar 8 or 12 when the music has cooled |
+| when a strong part comes back after 5 s or more without a beat | as a drop; 8 bars when the page opens in the middle of a loud song |
+| in the last bars of a build (the VJ's tension from 0.7) | a ramp over 4 bars up to 92 % of the top; the drop makes it the rush itself, 16 bars in all |
+| in a hot groove (heat 0.72, and near the hottest of late), once rested, on a 4-bar phrase | 8 bars as a rule, now and then 12 or 4 |
+| after 24 bars of beat without one, whatever the heat | 8 or 12 |
+
+No rush is longer than 32 seconds (whole phrases, so 8 bars at 85 bpm). A break or a silence ends one at once; nothing else does in the middle of
+a bar. After one the flight falls back over a bar or two, a breath under the cruise, and cruises for twice its bars and 4 more (8 at the least, 24
+at the most); a drop, a return or a build cuts that to 8. So a song with a beat rushes for a quarter to a third of its time. Each rush is flown
+its own way, never the last one's again and the least seen first (`HOWS`: low along the river, a race with the lens opening, a weave, beside the
+line, up over a crest and down, aside, from under), in one shot, with a second one from the phrase boundary after 8 bars and no cut that turns the view away. A world keeps one of its
+four shots for its first rush until its 16th bar. No lens is swapped in and no covering lens is offered while a rush runs. A build whose kicks drop out
+still ramps, and the drop has 2 s to bring the beat back. `rush:<middle|short|long|off>`
+compares: `short` rushes for 4 to 8 bars and rests 8 to 12, `long` for 8 to 16 and rests 24 to 28, `off` has no gaits: the heat alone gives the
+speed. The wire writes `V.gait` and `V.rushLeft` (the bars still to go) for the VJ and the overlays, and no rush opens while `V.rushHold` is true.
+The readout shows the gait, the speed flown and asked for, and what holds it (the scene, a bend, the frame rate, a turned shot, the land's
+budget, a journey).
+
+The heat (0 to 1) says how hot the music is: the channels' level, the last kicks' hardness, the hits a second, the bass, the flux and the tempo
+(from 70 bpm; hard kicks at a slow tempo count twice the beats), gated by the level so quiet music has none. It rises within two beats and falls
+over seconds; no word of the song's parts is in it. In a cruise it moves the speed between 42 and 49 % of the top (of 70 % of the ground's top at the
+least, so the sea's cruise is no walk; never over 62 % of what the land's budget allows), and a shot or a peak bends that by a few percent; a kick shoves the camera on by up to 7 %. `PACES` holds the settings: `fast` (84 units a second at the top over the ground, the
+one in force: `PACE`), `faster` (116) and `now`, the plain factor below, which has no gaits. `fly:<now|fast|faster>` picks one; a still, Motion
+Still fly the plain factor, Calm halves. `TOPS` gives each kind of world its share of the top: about three quarters in the sky and in space,
+a little over half under water (the lens, the lean and the sink show as much at a lower top); where no land is drawn (`LANDLESS`) the land's budget holds nothing. The speed also holds under the
+rate the view may turn with the bends ahead (`yaw`), a fifth lower while the view is turned to the side or back, and at 45 units a second while a
+journey runs (the journey's camera may move 1.3 times the flight's own speed, never under 48 a second, so its lift and fall fit in; past the switch
+its view turns at most 55 degrees a second until it has caught up).
+
+The speed is the same at 60, 30 and 20 frames a second. What a flight needs of the land is tiles a second, so a longer frame of the cache may draw
+more tiles (`fillMost(rings, dt)`: 32 in a 60th of a second, 72 in a 30th, 112 in a 20th; 20, 48 and 76 on the budget's weak land steps, where the top is 74 %), its
+windows move with the seconds, and the most the camera may move in a frame (`moveLimit(rings, dt)`) grows with it.
+
+At speed the look-ahead over the ground reaches 1.25 s of flight, the climb is a damped spring, the camera leans into the bend, sinks toward the
+ground and opens the lens (`bank`, `sink`, `fov`), and a peak streaks the picture for its surge under the live VJ. No tree stands on the line
+(`treesAround`'s `lane`: a river that splits round an island puts the line over the island), and a shot that rides beside it keeps its height and
+climbs over a forest there. What is placed ahead of the camera (the marks, the river's pulses, the kick's band on the land, the
+objects) goes further out by `leadOf(v)`, so it is seen as long, and a fast flight is given up to three times the objects a bar, so it meets as
+many on the way. `node/voidgarden-flight-speed.mjs` prints the speeds and the rushes over the fixture songs and flies the land cache under the
+flight itself.
+
+**The figures** (`flight-acro.js`, `acroStep` in `motion.js`). In a rush the flight turns over now and then. A figure starts on a downbeat, lasts
+a counted number of bars and ends level on a downbeat:
+
+| Figure | What the camera does | Bars |
+|---|---|---|
+| `upsidedown` | half a turn in 1 or 2 beats (`halfTurnBeats`), on along the line on its back, and on round to upright | 4 or 8 |
+| `corkscrew` | one even turn over the whole figure | 4 or 8 |
+| `quarters` | a quarter turn on each downbeat, still in between | 4 |
+| `over` | up 26 units looking up, over the top on its back, down looking down, level | 4 |
+| `helix` | a circle 16 units wide round the line, its back to the outside | 4 or 8 |
+| `knife` | one bend flown at 80 degrees, leaning into it | 1 |
+
+Each peak of a song has one (a drop or a beat that comes back, after 24 bars of beat; in a song with no drop for 48 bars its fourth rush), of the other
+rushes one in three at the most, and 16 bars lie between two. A song's first big one is `upsidedown`; before it only the small ones come (`corkscrew`,
+`quarters`, `knife`). Calm music, Calm and Still have none, and Calm tilts the horizon by 15 degrees at the most. The scene says what it has
+room for (`offersOf`, what suits it first): no `over` and no `helix` in a tube, a drawn place or a low forest, no `corkscrew` among trees, and no
+`upsidedown` in the mirror world, whose picture is the same on its back, or in space and a tube, which have no up. The VJ's memory picks the least seen of them. What takes the picture for itself (a journey, a
+moment, melting ground, the cover's landscape, a fold) holds a planned figure back for up to 4 bars; a peak asks again while its rush lasts.
+
+A figure's own look down (`over`, `helix`) fades out from 0.45 to 0.72 radians below level (`FIGURE_DOWN`): when the flight already looks into a deep
+valley, the corners of the turned picture still show drawn land.
+
+A figure turns the picture about the middle of the view, so the eye keeps the point it flies to, and its heading is the line's: the land's window
+needs no more than before (the corners see the ground 15 units behind the camera at the most, the drawn lands reach 16). While one runs the rest of the camera is
+quiet (`still`): no other tilt, no kick on the lens or the speed, no hard cut, no vertigo, no handheld, no weave; the VJ swaps no lens, holds its
+titles and changes no world (`V.turn`). A break, a silence or a journey brings the view home at once in 1 to 2 seconds, on round past a quarter turn, else
+back. The picture's own up is `u.turned` (`tsl/upright.js`): what is drawn over the whole picture (haze, sun rays, rain on the lens, the
+mirror's slices, black light) reads it, so rain falls to the ground and the rays come from the sun whichever way up the view is; the hero stands
+by the level view's right and up. `turn:<figure>` shows one again and again, `turn:more` more of them, `turn:off` none and `turn:<degrees>` holds the
+view turned for a still; the readout names the figure and its bars left. `node/voidgarden-acrobatics.mjs` proves it.
+
+**The slow roll** (`flight-roll.js`, `slowStep` in `motion.js`). Where one flies through something the view turns once round its own middle, evenly and
+over many bars. The places are those that hand the rig a tube (the tunnels, the sponge corridor, the cave, the library with its tower, the lute, the
+music box, the open sea) and the inside of a wave, which says through `hollow` how far it is closed round the flight. It needs no rush, and the music says
+what it does:
+
+| What | From what in the music | Value |
+|---|---|---|
+| when | a line of the phrase (every 4 bars), 2 bars into the place at the soonest | 8 bars upright between two in soft music, 4 in loud |
+| how long | the heat: the fewest of 8, 12 and 16 bars that take the seconds asked for | 22 s in soft music, 13 s in loud |
+| which way | the last four bars against the four before: brighter to the right, darker to the left, the same the other way than last | 5 % |
+| a stop on its back | those bars are softer (under 0.8 of the ones before), or it would be the third whole turn in a row | 4 bars there, 4 bars for each half |
+| a break in the first half of a turn | the break itself, or a bar under half the song's usual loudness | on its back until the beat is back, 16 bars at the most |
+
+It starts and ends upright on a bar line. The end of the place, a silence, a journey, a lower Motion level and a figure bring it home in 1 to 4 seconds, on
+round past 150 degrees, else back; a figure that is planned waits for that, so the two are never seen together. Beside it the other tilts keep 15 % (`still`)
+and the barrel cut stays away. Lights, lenses, words and a change of scene go on, for it leads nothing; only its beginning waits while a light has the drop
+or an endless zoom runs. The zoom turns by itself and goes on the way the view was rolling (`V.rolling`). Calm and Still have none. `roll:on` turns again and
+again, `roll:back` with the stop, `roll:off` never; the readout names it with its bars left. `node/voidgarden-roll.mjs` proves it and prints how often it comes.
+
+A rush also leans up to 1.6 times as far into its bends (`RUSH_LEAN`), and two of its ways turn the view: `aside` hangs it 34 degrees out to one side
+of the line and then to the other (inside what a turned view may do at full speed), `under` flies low and looks up at what stands there. One rush in three
+ends in a look back over what it flew through (the `reverse` cut).
+
+**The plain factor** (`motion.js`, `fly:now`). The flight's speed factor (times `5 + 11 * loudness` units a second) has a floor of 0.8
 (an orbit or a crane still drifts forward; a break's own is 0.9), a drop's base of 2 (`DROP_BASE`; a peak on a drop
 surges it by up to 30 % over 1.4 s) and a ceiling of 3.8 (`SPEED_MAX`; `SPEED_WEAK` 2.6 on the land budget's weakest
 step, `speedCap(rings)`). The tempo adds to it: from 100 bpm a loud passage flies up to 35 % faster by 130 bpm and
@@ -98,10 +201,15 @@ not tied: the camera's speed is `motion.js`'s.
 
 **The sphere's presence** (`layers/hero.js`). Each section draws from the seed whether the sphere is there (half of
 them it is away; Calm a quarter), where it stands (centred in about half, else off to a side or up and
-down) and how far (small and far in 3 sections in 10). It fades out and in over a few seconds and never
+down) and how far (further off in 3 sections in 10). It fades out and in over a few seconds and never
 pops; a still, a probe, Still shows it whole and centred. In every frame the disc is
 kept inside the frame: the body shrinks as it nears an edge and is gone by the time its centre leaves it,
 so it is never cut. `ctx.hero.hs` carries the shrink; the layer draws nothing under 2 % of it.
+Where it is there, it is at arm's length in every land: the globe fills at least a share of the picture's height that depends on the part
+of the song and the loudness (`HERO.seen`: 0.3 in an intro, 0.33 in a break, 0.42 in a build, 0.62 in a drop). It comes nearer along the
+flight for that, down to `HERO.near` units, and grows for the rest, `HERO.grow` times at most, still above the ground; it comes within a
+second and goes back slowly. An open shell is measured with all its plates: they fill `HERO.open` of the height at the most, whole inside the
+frame. A still, a probe and Still keep the plain place and size.
 
 **The river's light** (`layers/river-pulse.js` is the pure part, `layers/river.js` draws it). The water's
 own light moves with the music: a pulse on each beat, in the colour of its band (the kick's bass in the
@@ -142,8 +250,8 @@ director's morph event draws a target from the song's lean (the seed) times what
 the knobs follow over 12 s. The mirror and
 shader read them rounded to 1/32, up to 4 quanta a step, one step per 1.2 s, only when the terrain cache
 has redrawn the last step and the budget has not thinned the rings; stale tiles keep their place and are
-redrawn nearest first, a few a frame (8 at a plain pace; the cache draws more as the camera's move in a frame grows, up to 32,
-20 on the budget's weak land steps, and sits its windows further ahead, `fillOf` and `aheadOf` in `layers/land-cache.js`, so the flight
+redrawn nearest first, a few a frame (8 at a plain pace; the cache draws more as the camera's move in a frame grows, up to 32
+in a 60th of a second, 20 on the budget's weak land steps, and sits its windows further ahead, `fillOf` and `aheadOf` in `layers/land-cache.js`, so the flight
 at its ceiling draws no level at once and shows no hole: `node/voidgarden-camera-moves.mjs` flies the cache at the top speed of each step). The walls take a palette hue per section; `u.cross` lays a river mist.
 `?vg-debug=land:<type>` keeps one type, `arch:<name>` one of the sixteen archetypes in every world
 (valley, canyon, delta, archipelago, mesas, coast, gorge, spires, highlands, fjord, twins, tablelands,

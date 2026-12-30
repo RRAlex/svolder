@@ -14,9 +14,16 @@
 //                              appearance's seed, `life` in [0, 1] how far through it the band is, `w` the base width
 //                              in heights, `beat` the beat events counted since it began, `spark` the hats' sparkle
 //   bandsSdf(x, y, p)          the signed distance (heights, negative inside) of a lens `strips` shape at (x, y), y up
+//   playAt(out, h, no, look, amp, edge)   the rectangles of a rhythm passage's cue (vj/rhythm.js), written at out[0..7]
+//   `edge` (of both)           in a drop's first beats the scene has the picture (vj/drop-room.js `clear`): a band that would travel, step,
+//                              turn or stand inside it lies on the edge it belongs to, and one that began so stays so to its end
 //   createBands()              the music's side of it: counts beat events (the beat column's steps) and hat sparkle,
 //                              and fills the rectangles the shader reads
 //   STRIPS_SHAPE, BARCODE_W    the strips' number in SHAPES, the barcode accent's base width
+
+import { draw } from '../vj/rhythm.js';
+import { clamp, sst as smooth } from '../num.js';
+import { churn } from '../rng.js';
 
 export const FORMS = Object.freeze(['thin', 'pair', 'sweep', 'beat']);
 export const STRIPS_SHAPE = 7;
@@ -34,16 +41,8 @@ export const LENS_TALL = 0.3;
 
 /** A number in [0, 1) from the seed `s` and a stream index `i`. */
 function unit(s, i) {
-  let x = Math.imul((s * 4294967296) >>> 0, 0x9E3779B1) ^ Math.imul(i + 1, 0x85EBCA6B);
-  x = Math.imul(x ^ (x >>> 15), 0x2C1B3C6D);
-  x = Math.imul(x ^ (x >>> 12), 0x297A2D39);
-  return ((x ^ (x >>> 15)) >>> 0) / 4294967296;
+  return (churn(Math.imul((s * 4294967296) >>> 0, 0x9E3779B1) ^ Math.imul(i + 1, 0x85EBCA6B)) >>> 0) / 4294967296;
 }
-const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
-const smooth = (a, b, x) => {
-  const t = clamp((x - a) / (b - a), 0, 1);
-  return t * t * (3 - 2 * t);
-};
 
 /** A seed whose appearance has form `f` and turns (`turn`) or stays what it is (for a word that holds one). */
 export function seedOfForm(f, turn = false) {
@@ -88,22 +87,22 @@ export function idle(out, o) {
   out[o + 4] = 1; out[o + 5] = 0.5; out[o + 6] = BARCODE_W / 2; out[o + 7] = 0.5;
 }
 
-export function bandsAt(out, o, s, life, w, beat = 0, spark = 0, tall = 0.16) {
+export function bandsAt(out, o, s, life, w, beat = 0, spark = 0, tall = 0.16, edge = false) {
   const form = formOf(s);
   const side = unit(s, 1) < 0.5 ? 0 : 1;
   let a = 0.5 * w * (0.7 + 0.9 * unit(s, 2)) * (1 + 0.6 * spark);
   let b = tall + (0.5 - tall) * unit(s, 3);
   let ay = unit(s, 4);
   const dir = unit(s, 5) < 0.5 ? -1 : 1;
-  const k = turns(s)
+  const k = turns(s) && !edge
     ? smooth(0.35 + 0.3 * unit(s, 7) - 0.1, 0.35 + 0.3 * unit(s, 7) + 0.1, life) : 0;
   const m = (life * 2 - 1) * 0.9 * dir;
   let ax = side;
-  if (form === 2) ax = side + (1 - 2 * side) * smooth(0, 1, life);
+  if (form === 2 && !edge) ax = side + (1 - 2 * side) * smooth(0, 1, life);
   if (form === 3) {
     const n = beat & 63;
     const q = unit(s, 20 + n);
-    ax = side ? 1 - q * 0.3 : q * 0.3;
+    if (!edge) ax = side ? 1 - q * 0.3 : q * 0.3;
     b = 0.2 + 0.3 * unit(s, 100 + n);
     ay = unit(s, 180 + n);
     a *= 1.5;
@@ -131,6 +130,41 @@ export function rectsSdf(out, o, x, y, asp) {
   return d;
 }
 
+// ---- the bands in a rhythm passage
+
+/** What the bands draw in a passage: posts that shoot up, bars that shoot in from a side, blocks at two corners. */
+const PLAYS = 3;
+const rect = (out, o, ax, ay, hx, hy) => { out[o] = ax; out[o + 1] = ay; out[o + 2] = hx; out[o + 3] = hy; };
+
+/** The two rectangles of a cue of the passage `no` (`h` the song's hash) at the strength `amp`: `look` 0 on one side, 1 on the
+ * other, 2 (the turn's) on both. They grow out of an edge to their full length and a little over their width on the beat. */
+export function playAt(out, h, no, look, amp, edge = false) {
+  const form = Math.floor(draw(h, no, 60) * PLAYS);
+  const flip = draw(h, no, 61) < 0.5;
+  const w = 0.05 + 0.035 * draw(h, no, 62);
+  const a = Math.max(0, Math.min(1, amp));
+  const fat = w * (0.5 + 0.5 * amp);
+  const first = (look === 0) !== flip;
+  off(out, 0);
+  off(out, 4);
+  if (amp <= 0) return out;
+  if (form === 0) {
+    const x = edge ? 0 : 0.2 + 0.1 * draw(h, no, 63);
+    if (look === 2 || first) rect(out, 0, x, 0, fat, 0.5 * a);
+    if (look === 2 || !first) rect(out, look === 2 ? 4 : 0, 1 - x, 1, fat, 0.5 * a);
+  } else if (form === 1) {
+    const y = edge ? 0 : 0.16 + 0.14 * draw(h, no, 63);
+    const long = look === 2 ? 0.8 : 0.5;
+    if (look === 2 || first) rect(out, 0, 0, 1 - y, long * a, fat);
+    if (look === 2 || !first) rect(out, look === 2 ? 4 : 0, 1, y, long * a, fat);
+  } else {
+    const tall = 0.24 + 0.1 * draw(h, no, 63);
+    if (look === 2 || first) rect(out, 0, 0, 0, fat * 2.1, tall * a);
+    if (look === 2 || !first) rect(out, look === 2 ? 4 : 0, 1, 1, fat * 2.1, tall * a);
+  }
+  return out;
+}
+
 const scratch = new Float32Array(8);
 export function bandsSdf(x, y, p) {
   const { r, ph = 0, sd = 0, asp = 1.6, beat = 0, spark = 0 } = p;
@@ -138,18 +172,27 @@ export function bandsSdf(x, y, p) {
   return rectsSdf(scratch, 0, x, y, asp);
 }
 
+/** The field's seed for a whole passage: the places change, the pattern does not. */
+export const codeOf = (rhythm) => draw(rhythm.hash, rhythm.no, 64);
+/** The voice of a rhythm passage that is the bands', or null. */
+export const playing = (rhythm) => {
+  if (!rhythm?.on) return null;
+  for (const v of rhythm.voices) if (v.lead === 'bands' && v.n >= 0) return v;
+  return null;
+};
+
 /** The music's side: `out.accent` (8 floats) for the barcode accent and `out.lens` (24: three slots) for the strips
  * lenses, refilled by `fill` each frame. */
 export function createBands() {
-  const state = { beats: 0, spark: 0, begun: -1, beat0: 0 };
-  const out = { accent: new Float32Array(8), lens: new Float32Array(24) };
+  const state = { beats: 0, spark: 0, begun: -1, beat0: 0, cue: -1, edge: false };
+  const out = { accent: new Float32Array(8), lens: new Float32Array(24), ink: 0 }; // ink: 1 in the scene's own colour
   idle(out.accent, 0);
   for (let i = 0; i < 24; i += 8) idle(out.lens, i);
   return {
     out,
     state,
     reset() {
-      state.beats = 0; state.spark = 0; state.begun = -1; state.beat0 = 0;
+      state.beats = 0; state.spark = 0; state.begun = -1; state.beat0 = 0; state.cue = -1; state.edge = false;
     },
     /** Beat events step the beat column; hats make the bands sparkle. Nothing is counted while `quiet` (Calm, muted or
      * paused) or while silent. */
@@ -162,12 +205,20 @@ export function createBands() {
     },
     step(dt) { state.spark *= Math.exp(-dt * 6); },
     /** The rectangles of this frame: `barcode` is the running accent (`{ age, dur, seed }`) or null; `lens` and `extra`
-     * are the lens director's slot 1 and slots 2 and 3 (an entry is a state with a shape, or absent). */
-    fill(barcode, lens, extra) {
-      if (barcode) {
-        if (barcode.seed !== state.begun) { state.begun = barcode.seed; state.beat0 = state.beats; }
+     * are the lens director's slot 1 and slots 2 and 3 (an entry is a state with a shape, or absent); `rhythm` (vj/rhythm.js's
+     * `out`, or null) has the accent's rectangles in a passage the bands play in; `edge` keeps them at the picture's edge. */
+    fill(barcode, lens, extra, rhythm = null, edge = false) {
+      const voice = playing(rhythm);
+      out.ink = voice ? 1 : 0;
+      if (voice) {
+        if (voice.n !== state.cue) { state.cue = voice.n; state.edge = false; }
+        state.edge ||= edge;
+        playAt(out.accent, rhythm.hash, rhythm.no, voice.look, voice.amp, state.edge);
+      } else if (barcode) {
+        if (barcode.seed !== state.begun) { state.begun = barcode.seed; state.beat0 = state.beats; state.edge = false; }
+        state.edge ||= edge;
         bandsAt(out.accent, 0, barcode.seed, clamp(barcode.age / barcode.dur, 0, 1), BARCODE_W,
-          state.beats - state.beat0, state.spark);
+          state.beats - state.beat0, state.spark, undefined, state.edge);
       } else idle(out.accent, 0);
       for (let i = 0; i < 3; i++) {
         const l = i === 0 ? lens : extra?.[i - 1];

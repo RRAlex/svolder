@@ -88,6 +88,16 @@ def check(name, cond, detail=''):
         print(f'FAIL {name}: {detail}')
 
 
+def read(b):
+    """What the page counted so far: a software renderer on a busy machine may hold the page for more than one question's time."""
+    for _ in range(4):
+        try:
+            return b.page(READ)
+        except TimeoutError:
+            print('info the page did not answer in time, asking again')
+    return b.page(READ)
+
+
 def visit(d, tier, name):
     b = common.Chromium(size=SIZE, args=FLAGS) if engine == 'chromium' else common.Firefox(size=SIZE, extra_prefs=FIREFOX_WEBGPU)
     try:
@@ -96,10 +106,10 @@ def visit(d, tier, name):
         b.goto(f'{d.url}?theme=voidgarden&vg-gpu={tier}{words}', settle=1.0)
         b.page(BOOT)
         end = time.time() + 240 + SECONDS
-        got = b.page(READ)
+        got = read(b)
         while time.time() < end and (got['draws'] < 1 or got['now'] - got['first'] < SECONDS * 1000):
             time.sleep(1.0)
-            got = b.page(READ)
+            got = read(b)
         if tier == 'webgpu' and got['tier'] == 'webgl2':
             print(f'     {tier} {name}: this browser gives the page no WebGPU, nothing to count')
             return

@@ -285,6 +285,16 @@ const ENV_VARS: &[EnvVar] = &[
                room. Unset by default.",
     },
     EnvVar {
+        name: "SVOLDER_FAKE_SONG",
+        read_by: "svolderd",
+        dev_only: true,
+        what: "With `SVOLDER_HOST=fake`, `club` or `broken` gives the fake player that test song \
+               to begin with, in place of its one track over an endless loop: music with a quiet \
+               opening, builds, drops and breaks, which the two songs take in turns, each with a \
+               title, a cover and a length of its own. Only the visualizer hears it; nothing is \
+               played. Unset by default.",
+    },
+    EnvVar {
         name: "SVOLDER_BLE_TRACE",
         read_by: "svolder, svolderd",
         dev_only: false,

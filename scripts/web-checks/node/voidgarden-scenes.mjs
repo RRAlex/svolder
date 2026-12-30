@@ -1,12 +1,13 @@
 // SPDX-FileCopyrightText: 2026 the svolder authors
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Node harness for the scenes and their transitions (themes/voidgarden/vj/scenes.js, the conductor's scene hooks,
-// the dip warp, tsl/cover.js's dark bands): a world stays 12 to 24 bars and changes on a phrase boundary, a beatless
-// track still changes by 24 bars, every change is a crafted transition (a journey, a warp, a drift, a dip through black:
+// the dip warp, tsl/cover.js's dark bands): a world stays 12 to 24 bars (8 or more before a drop) and changes on a phrase
+// boundary, a beatless track still changes by 24 bars, every change is a crafted transition (a journey, a warp, a drift, a dip through black:
 // never a plain crossfade), and the scene clock is silent with the music.
-// Songs are fixtures/vj-songs.mjs's. Run: node voidgarden-scenes.mjs [part of a case's name]
+// Songs are fixtures/vj-songs.mjs's and, for the share of drops that cut, fixtures/bar-songs.mjs's. Run: node voidgarden-scenes.mjs [part of a case's name]
 import assert from 'node:assert/strict';
-import { songOf } from './fixtures/vj-songs.mjs';
+import { SOUNDS, framesOf } from './fixtures/bar-songs.mjs';
+import { heardOf, songOf, stepFeed } from './fixtures/vj-songs.mjs';
 import { createFeed } from '../../../bins/svolderd/web/themes/voidgarden/scene-wire.js';
 import { levelOf } from '../../../bins/svolderd/web/themes/voidgarden/layers/light-rig.js';
 import { TUNING as CADENCE } from '../../../bins/svolderd/web/themes/voidgarden/vj/cadence.js';
@@ -15,15 +16,9 @@ import { TUNING as SURPRISE } from '../../../bins/svolderd/web/themes/voidgarden
 import { WARPS } from '../../../bins/svolderd/web/themes/voidgarden/vj/state.js';
 import { WORLD_KINDS } from '../../../bins/svolderd/web/themes/voidgarden/worlds/index.js';
 import { FLASH, flashEnvelope, flashLength } from '../../../bins/svolderd/web/themes/voidgarden/tsl/hits.js';
+import { cases, n } from './tally.mjs';
 
-let n = 0;
-const only = process.argv[2];
-const ok = (name, fn) => {
-  if (only && !name.includes(only)) return;
-  fn();
-  n++;
-  console.log('ok', name);
-};
+const { ok } = cases(process.argv[2]);
 const ALL = Object.freeze({ drift: 1, vjfx: true });
 /** The dip's quickest way into black at Full (conductor.js `DIP_IN_S`), seconds. */
 const DIP_IN_S_MIN = 0.6;
@@ -42,10 +37,13 @@ function walk(kind, opts, { force = null, motion = 'full', rate = 30 } = {}) {
   let lastSection = 0;
   let wasPending = null;
   const prepares = []; // when the next world was asked for
+  const fliesOut = () => feed.vj.V.journey.kind === 'approach' && feed.vj.V.journey.reverse;
+  // an ink begins before the change and opens on it: `lead` is the seconds between
+  const note = (at, type, kind, beats = 0) => starts.push({
+    lead: kind === 'ink' ? feed.vj.V.warp.switchAt : 0, at, type, kind, since: at - lastSection, part: feed.vj.V.part, phase: (feed.director.state.beat + beats) % 4, beat: feed.director.state.beat + beats,
+  });
   for (const step of song.steps(rate)) {
-    const evs = feed.director.step(step.dt, {
-      frame: step.frame, raw: step.raw, values: step.values, now: step.t * 1000, offsetMs: 0, mute: false, pause: false,
-    });
+    const evs = feed.director.step(step.dt, heardOf(step));
     if (feed.director.state.pending !== wasPending) {
       wasPending = feed.director.state.pending;
       if (wasPending === 'drop') pends.push(feed.director.state.beat);
@@ -57,14 +55,19 @@ function walk(kind, opts, { force = null, motion = 'full', rate = 30 } = {}) {
       }
     }
     feed.vj.step(step.dt, {
-      director: feed.director.state, values: step.values, events: evs, level, afford: ALL, wallMs: step.t * 1000,
-      jump: (i, c) => { jumps.push({ at: step.t, cover: c, kind: feed.director.state.worldAt(i).kind }); feed.director.jump(i, c); },
+      director: feed.director.state, values: step.values, events: evs, level, afford: ALL, wallMs: step.t * 1000, wayOut: true, outside: true,
+      jump: (i, c) => {
+        jumps.push({ at: step.t, cover: c, kind: feed.director.state.worldAt(i).kind });
+        // the endless zoom begins in the build; its change is the throw, which stands on the bar line it ends on
+        if (feed.vj.V.warp.kind === 'zoom') note(step.t, 'vj-warp', 'zoom', feed.vj.V.zoom.long);
+        // so does the flight out of a passage: its change is the burst of the wall at its end
+        if (fliesOut()) note(step.t, 'vj-journey', 'approach');
+        feed.director.jump(i, c);
+      },
     });
     for (const e of evs) {
       if (e.type === 'vj-prepare' && e.kind !== null) prepares.push(step.t);
-      if (e.type === 'vj-warp' || e.type === 'vj-journey') {
-        starts.push({ at: step.t, type: e.type, kind: e.kind, since: step.t - lastSection, part: feed.vj.V.part, phase: feed.director.state.beat % 4, beat: feed.director.state.beat });
-      }
+      if ((e.type === 'vj-warp' && e.kind !== 'zoom') || (e.type === 'vj-journey' && !fliesOut())) note(step.t, e.type, e.kind);
     }
   }
   return {
@@ -134,13 +137,26 @@ ok('a_scene_changes_only_past_its_least_on_a_section_start_the_grid_from_bar_16_
   assert.equal(firstDue({ beats: false, part: 'break', bars: 120 }).bars, CAP, 'no beat events: the most');
 });
 
-ok('a_drop_starts_the_change_on_its_first_downbeat_from_the_range_s_low_end_and_not_before', () => {
+ok('a_drop_starts_the_change_on_its_first_downbeat_from_8_bars_and_the_bar_after_a_breakdown_from_12', () => {
   // a section event with no pending phase before it (a hand-made director): the first bar after it is the entry
   const early = firstDue({ part: 'build', at: (b) => (b === 6 ? { events: [{ type: 'section', section: 'drop' }] } : {}) });
   assert.ok(early.bars >= CAP, `a drop 6 bars in is too soon for a change (due at bar ${early.bars})`);
   const late = firstDue({ part: 'build', at: (b) => (b === 14 ? { events: [{ type: 'section', section: 'drop' }] } : {}) });
   assert.ok(late.bars >= SCENE.minBars[0] && late.at <= 15 + 1, `a drop at bar 14 takes the change on its downbeat (bar ${late.at}, ${late.bars} bars)`);
   assert.equal(late.s.entry, true);
+  // a drop may cut a scene sooner than anything else: from its 8th bar, whether its event or its pending phase says so first
+  assert.ok(SCENE.dropBars >= 8 && SCENE.dropBars < SCENE.minBars[0], `a drop's own least is ${SCENE.dropBars}`);
+  for (const [how, at] of [['its event', (b) => (b === 9 ? { events: [{ type: 'section', section: 'drop' }] } : {})],
+    ['its pending phase', (b) => ({ ctx: { active: true, section: 'build', pending: b >= 9 ? 'drop' : null, leadBars: 0 } })]]) {
+    const r = firstDue({ part: 'build', at });
+    assert.ok(r.bars >= SCENE.dropBars && r.bars <= SCENE.dropBars + 3, `a drop at bar 9 by ${how} takes the change (${r.bars} bars)`);
+  }
+  // the first bar after a breakdown does not, before the 12th
+  for (const [how, at] of [['its event', (b) => (b === 4 ? { events: [{ type: 'section', section: 'break' }] } : b === 9 ? { events: [{ type: 'section', section: 'build' }] } : {})],
+    ['its pending phase', (b) => (b === 4 ? { events: [{ type: 'section', section: 'break' }] } : { ctx: { active: true, section: 'break', pending: b >= 9 ? 'build' : null, leadBars: 0 } })]]) {
+    const r = firstDue({ part: 'build', at });
+    assert.ok(r.bars >= SCENE.minBars[0], `a build after a breakdown at bar 9 by ${how} changed a scene of ${r.bars} bars`);
+  }
   // a build after an intro is no start; the section after a breakdown is one
   const build = firstDue({ part: 'build', at: (b) => (b === 14 ? { events: [{ type: 'section', section: 'build' }] } : {}) });
   assert.equal(build.bars, CAP, 'a build after an intro is not a start');
@@ -196,7 +212,7 @@ ok('every_world_change_starts_on_a_downbeat_and_a_drop_s_on_the_drop_s_own', () 
   Object.assign(SURPRISE, { momentGapS: 1e6 }); // no crazy moment holds a change up: a held-up change is tried again a bar later
   try {
   // the scene clock's bar and the conductor's (`floor(beat / 4)`) are one count: through the real director a change starts
-  // within half a beat of a bar line, never on the bar's 4th beat (the beat events' own count runs one beat ahead)
+  // within half a beat of a bar line, never on the bar's 4th beat
   let all = 0;
   let drops = 0;
   for (const [label, kind, opts] of [['edm at 126 bpm', 'edm', { seed: 3, bars: 400, bpm: 126 }], ['edm at 177 bpm', 'edm', { seed: 4, bars: 400, bpm: 177 }],
@@ -286,13 +302,16 @@ const FIXTURES = [
 /** The bars from the previous world change to the start of each transition (the first from the song's start). */
 const startGaps = (r) => r.starts.map((st, i) => (st.at - (i ? r.jumps[i - 1]?.at ?? 0 : 0)) / r.barS);
 
+/** Whether the change at `at` seconds of a walk is a drop's: the drop's section event is a few seconds from it. */
+const dropAt = (r, at) => r.sections.some((x) => x.section === 'drop' && Math.abs(x.at - at) <= 6);
+
 ok('a_world_stays_12_to_24_bars_on_three_fixtures_and_the_175_bpm_one', () => {
   for (const [label, kind, opts] of FIXTURES) {
     const r = walk(kind, opts);
     const gaps = gapsOf(r);
     assert.ok(gaps.length >= Math.floor(r.song.bars / 24), `${label}: ${gaps.length} changes in ${r.song.bars} bars`);
-    // the 24 bars count to the transition's start (the switch comes a second or two into it); at least 12 to the switch
-    for (const g of gaps) assert.ok(g >= 12 && g <= 24 + 2, `${label}: a world stayed ${g.toFixed(1)} bars (${gaps.map((x) => x.toFixed(1))})`);
+    // the 24 bars count to the transition's start (the switch comes a second or two into it); at least 12 to the switch, 8 to a drop's
+    gaps.forEach((g, i) => assert.ok(g >= (dropAt(r, r.jumps[i].at) ? SCENE.dropBars : 12) && g <= 24 + 2, `${label}: a world stayed ${g.toFixed(1)} bars (${gaps.map((x) => x.toFixed(1))})`));
     for (const g of startGaps(r)) assert.ok(g <= SCENE.maxBars + SCENE.graceBars, `${label}: a change started ${g.toFixed(1)} bars in (most ${SCENE.maxBars} + ${SCENE.graceBars})`);
   }
 });
@@ -321,6 +340,78 @@ ok('the_users_boundaries_win_most_changes_start_on_a_drop_or_after_a_breakdown_w
   // and in the 112-bar walk of the song the world changes at the first drop (bar 32)
   const r = walk('edm', { seed: 3, bars: 112 });
   assert.ok(r.starts.some((st) => { const b = st.at / r.barS; return b >= 31 && b <= 36; }), `no change at the drop at bar 32 (${r.starts.map((st) => (st.at / r.barS).toFixed(1))})`);
+});
+
+/** Six shapes of a song, in bars: intro, build, drop, breakdown, verse, chorus. */
+const PARTS = {
+  i: [16, SOUNDS.pads], b: [16, { ...SOUNDS.band, level: -30, kick: -26 }], h: [8, { ...SOUNDS.band, level: -30, kick: -26 }],
+  D: [32, SOUNDS.drop], d: [16, SOUNDS.drop], k: [16, SOUNDS.pads], j: [8, SOUNDS.bridge], v: [16, SOUNDS.verse], w: [24, SOUNDS.verse],
+};
+const SHAPES = ['ibDkDkbD', 'idkdjDkd', 'vjdvjdkd', 'whdwhdjD', 'ihDjhDkD', 'vhdkbDjd'];
+
+/** A bar song live, 30 frames a second: its drops (`{ t, bars }`: the scene's bars when the drop was first heard), its changes and
+ * the lengths of its scenes in seconds with whether a drop ended each. */
+function playBars(shape, bpm, seed) {
+  const chords = [[0, false], [9, true], [5, false], [7, false]];
+  const parts = [...shape].map((k) => ({ name: k, bars: PARTS[k][0], chords, sound: PARTS[k][1], beatless: PARTS[k][1] === SOUNDS.pads }));
+  const feed = createFeed({ force: null });
+  let heard = null;
+  feed.model.step = () => ({ frame: heard });
+  feed.capture({ capture: 'running', sink: 'x', why: null });
+  const page = { host: { track: { headline: `${shape} ${seed}`, artist: 'x' } } };
+  const frames = framesOf({ bpm, seed, vary: 0.3, parts });
+  const out = { drops: [], starts: [], scenes: [] };
+  let ms = 0;
+  let from = 0;
+  let pend = null; // the scene's bars when the drop on the way was first heard
+  for (let f = frames.next(); f; f = frames.next()) {
+    heard = { ...f, t: ms };
+    for (let b = 0; b < f.left.length; b++) {
+      feed.model.left[b] = f.left[b] / 255;
+      feed.model.right[b] = f.right[b] / 255;
+    }
+    ms += 1000 / 30;
+    const bars = feed.vj.scenes.bars;
+    const s = feed.step(1 / 30, ms, { page, level: 1, wallMs: ms, afford: ALL });
+    if (s.director.pending === 'drop') pend ??= bars;
+    for (const e of s.events) {
+      if (e.type === 'section') {
+        if (e.section === 'drop') out.drops.push({ t: ms / 1000, bars: pend ?? bars });
+        pend = null;
+      } else if ((e.type === 'vj-warp' && e.kind !== 'zoom') || e.type === 'vj-journey') out.starts.push(ms / 1000);
+      else if (e.type === 'reseed') {
+        // (the endless zoom begins in the build: its cut is the throw)
+        if (feed.vj.V.warp.kind === 'zoom') out.starts.push(ms / 1000);
+        out.scenes.push(ms / 1000 - from);
+        from = ms / 1000;
+      }
+    }
+  }
+  return out;
+}
+
+ok('most_drops_cut_and_few_scenes_are_under_20_s', () => {
+  const all = { drops: 0, cut: 0, old: 0, missed: 0, scenes: 0, short: 0 };
+  for (const bpm of [90, 125, 174]) for (const [i, shape] of SHAPES.entries()) {
+    const r = playBars(shape, bpm, 10 + i);
+    for (const drop of r.drops) {
+      // (a loud verse that opens a song is heard as a drop: the song's own first world has just begun)
+      if (drop.t < (8 * 240) / bpm) continue;
+      const cut = r.starts.some((at) => at >= drop.t - 4.5 && at <= drop.t + 1);
+      all.drops++;
+      if (cut) all.cut++;
+      if (drop.bars >= SCENE.dropBars) {
+        all.old++;
+        if (!cut) all.missed++;
+      }
+    }
+    all.scenes += r.scenes.length;
+    all.short += r.scenes.filter((x) => x < 20).length;
+  }
+  console.log(`  drops that cut: ${all.cut} of ${all.drops} (${((100 * all.cut) / all.drops).toFixed(0)} %); drops that met a scene of ${SCENE.dropBars} bars or more and did not: ${all.missed} of ${all.old}; scenes under 20 s: ${all.short} of ${all.scenes}`);
+  assert.ok(all.cut / all.drops >= 0.55, `${all.cut} of ${all.drops} drops cut`);
+  assert.ok(all.missed <= all.old * 0.1, `${all.missed} of ${all.old} drops found the scene old enough and did not cut`);
+  assert.ok(all.short / all.scenes <= 0.12, `${all.short} of ${all.scenes} scenes were under 20 s`);
 });
 
 /** The abstract world kinds. */
@@ -395,11 +486,12 @@ ok('a_change_starts_on_a_phrase_boundary_or_at_the_most', () => {
     const r = walk(kind, opts);
     const gaps = startGaps(r);
     r.starts.forEach((s, i) => {
-      const scene = gaps[i];
+      const scene = gaps[i] + s.lead / r.barS;
+      const since = s.since + s.lead;
       const forced = scene >= CAP - 1.5; // the first scene's bar line at the song's start is a whole bar (1 more than a later scene's count)
       const entry = onStart(r.song, s.at / r.barS);
-      const onGrid = [0, 1].includes(Math.round(s.since / r.barS) % SCENE.gridBars) || s.since / r.barS < 1.5;
-      assert.ok(forced || entry || (onGrid && scene >= SCENE.gridFrom - 0.5), `${label}: a ${s.kind} change at scene bar ${scene.toFixed(1)}, ${(s.since / r.barS).toFixed(1)} bars into its section`);
+      const onGrid = [0, 1].includes(Math.round(since / r.barS) % SCENE.gridBars) || since / r.barS < 1.5;
+      assert.ok(forced || entry || (onGrid && scene >= SCENE.gridFrom - 0.5), `${label}: a ${s.kind} change at scene bar ${scene.toFixed(1)}, ${(since / r.barS).toFixed(1)} bars into its section`);
       assert.ok(s.part !== 'build' || forced || entry, `${label}: a build changes its world only at the most or after a breakdown`);
     });
   }
@@ -430,11 +522,8 @@ ok('the_dip_fades_through_black_and_never_on_a_drop', () => {
   let jumpAge = -1;
   const level = levelOf('full');
   for (const step of song.steps(30)) {
-    const evs = feed.director.step(step.dt, {
-      frame: step.frame, raw: step.raw, values: step.values, now: step.t * 1000, offsetMs: 0, mute: false, pause: false,
-    });
-    feed.vj.step(step.dt, {
-      director: feed.director.state, values: step.values, events: evs, level, afford: ALL, wallMs: step.t * 1000,
+    stepFeed(feed, step, {
+      level, afford: ALL,
       jump: (i, c) => { if (kind !== null && jumpAge < 0) jumpAge = feed.vj.V.warp.age; feed.director.jump(i, c); },
     });
     const V = feed.vj.V;
@@ -469,13 +558,7 @@ ok('the_dip_at_calm_is_slower_but_still_goes_to_full_black', () => {
   const level = levelOf('calm');
   let seen = null;
   for (const step of song.steps(30)) {
-    const evs = feed.director.step(step.dt, {
-      frame: step.frame, raw: step.raw, values: step.values, now: step.t * 1000, offsetMs: 0, mute: false, pause: false,
-    });
-    feed.vj.step(step.dt, {
-      director: feed.director.state, values: step.values, events: evs, level, afford: ALL, wallMs: step.t * 1000,
-      jump: (i, c) => feed.director.jump(i, c),
-    });
+    stepFeed(feed, step, { level, afford: ALL });
     const V = feed.vj.V;
     if (V.warp.kind === 'dip' && seen === null) seen = { k: V.hit.k, kind: V.hit.kind, switchAt: V.warp.switchAt, dur: V.hit.dur };
   }

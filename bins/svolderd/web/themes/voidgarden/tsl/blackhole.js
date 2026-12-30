@@ -29,6 +29,9 @@
 //                         the disk's plane (known analytically) and where it leaves. It draws only while a
 //                         hole shows (the plane's sprite count is 0 otherwise), so it costs nothing at rest.
 
+import { createQuads, layOver } from './quads.js';
+import { smooth } from '../num.js';
+
 export const RS_CRIT = 1.5 * Math.sqrt(3);
 /** The geodesic integrator's step (radians of the ray's plane) and count: the table and `traceRay` share them. */
 export const GEO = Object.freeze({ h: 0.075, steps: 96 });
@@ -56,8 +59,7 @@ export const deflection = (b, rs = 1) => {
 /** The impact parameter (rs units) whose light the picture at `b` shows: the lens equation of a point mass,
  * b - LEVER * deflection(b), blended in from the identity between `KEEP_IN` and `KEEP_OUT` rs. */
 export const sourceB = (b) => {
-  const t = Math.min(1, Math.max(0, (b - KEEP_IN) / (KEEP_OUT - KEEP_IN)));
-  return b - LEVER * deflection(b) * (t * t * (3 - 2 * t));
+  return b - LEVER * deflection(b) * smooth((b - KEEP_IN) / (KEEP_OUT - KEEP_IN));
 };
 
 /** The screen radius whose picture shows at `rho`, for a shadow of screen radius `R`. */
@@ -155,18 +157,13 @@ export function createHoleDraw(ctx) {
     T, S, lib, u,
   } = ctx;
   const {
-    float, vec2, vec3, vec4, mix, clamp, smoothstep, varying, instanceIndex, uv, dot, sqrt, max,
+    float, vec2, vec3, vec4, mix, clamp, smoothstep, uv, dot, sqrt, max,
     sin, cos, atan, exp, floor, If, Loop, length, pow,
   } = S;
-  const N = 2;
-  const A = lib.cpuBuffer(N, 'vec4'); // x, y, z, the quad's width in world units
-  const B = lib.cpuBuffer(N, 'vec4'); // the whole's strength, the disk's, the tilt (the disk's elevation), the roll
-  const C = lib.cpuBuffer(N, 'vec4'); // a seed, the age, the shadow's strength, the stars'
-  const D = lib.cpuBuffer(N, 'vec4'); // the photon ring's strength (the beat's pulse in it), the spin's sign
-  const a = new Float32Array(N * 4);
-  const b = new Float32Array(N * 4);
-  const c = new Float32Array(N * 4);
-  const d = new Float32Array(N * 4);
+  const own = lib.own('hole');
+  // the numbers of each: its place and the quad's width; the whole's strength, the disk's, the tilt (the disk's elevation), the roll; a seed, the age,
+  // the shadow's strength, the stars'; the photon ring's strength (the beat's pulse in it), the spin's sign
+  const { material, object, rows: [a, b, c, d], own: [vB, vC, vD], upload, dispose } = createQuads(ctx, 'bh', 2);
   const table = buildTable(T);
   const rayTex = new T.DataTexture(table.rays, table.W, table.H, T.RGBAFormat, T.HalfFloatType);
   const metaTex = new T.DataTexture(table.meta, table.W, 1, T.RGBAFormat, T.HalfFloatType);
@@ -176,13 +173,6 @@ export function createHoleDraw(ctx) {
     tx.generateMipmaps = false;
     tx.needsUpdate = true;
   }
-  const material = new T.SpriteNodeMaterial();
-  const i = instanceIndex;
-  material.positionNode = A.element(i).xyz;
-  material.scaleNode = vec2(A.element(i).w);
-  const vB = varying(B.element(i), 'bhB');
-  const vC = varying(C.element(i), 'bhC');
-  const vD = varying(D.element(i), 'bhD');
 
   const shade = S.Fn(() => {
     const q0 = uv().mul(2).sub(1);
@@ -247,8 +237,7 @@ export function createHoleDraw(ctx) {
           .mul(float(1).sub(smoothstep(reach.mul(0.72), reach, r)));
         const beam = float(0.3).add(pow(clamp(gain, 0.05, 3), float(3)).mul(0.7));
         const heat = clamp(pow(float(3.4).div(r), float(1.1)).mul(pow(gain, float(0.8))), 0, 1.4);
-        const hue = mix(vec3(1, 0.36, 0.09), vec3(1, 0.93, 0.82), clamp(heat, 0, 1))
-          .add(vec3(-0.05, 0.05, 0.3).mul(clamp(heat.sub(1), 0, 0.4)));
+        const hue = mix(mix(own.second, own.main, smoothstep(0.1, 0.45, heat)), own.accent, smoothstep(0.45, 1, heat)).mul(1.15);
         const lum = prof.mul(fil).mul(beam).mul(1.7);
         const cover = clamp(prof.mul(1.8), 0, 0.85).mul(vB.y);
         col.addAssign(hue.mul(lum).mul(vB.y).mul(trans));
@@ -279,7 +268,7 @@ export function createHoleDraw(ctx) {
     // the photon ring: light that has grazed the unstable orbit, a thin glow just outside the shadow
     const ringD = bb.sub(bc * 1.012).div(0.16);
     const ring = exp(ringD.mul(ringD).negate()).mul(vD.x).mul(vC.z);
-    const ringCol = vec3(1, 0.88, 0.7).mul(ring).mul(1.0);
+    const ringCol = own.accent.mul(ring);
     const emission = col.add(stars).add(ringCol).mul(edge);
     const alpha = max(shadow, float(1).sub(trans)).mul(edge);
     return vec4(emission, alpha);
@@ -288,18 +277,8 @@ export function createHoleDraw(ctx) {
   const out = shade();
   material.colorNode = vec4(lib.finish(out.rgb.mul(vB.x), u), 1);
   material.opacityNode = out.a.mul(vB.x);
-  material.transparent = true;
-  material.depthWrite = false;
   // premultiplied: the emission adds, the shadow and the disk's body hide what is behind
-  material.blending = T.CustomBlending;
-  material.blendSrc = T.OneFactor;
-  material.blendDst = T.OneMinusSrcAlphaFactor;
-  material.blendSrcAlpha = T.ZeroFactor;
-  material.blendDstAlpha = T.OneFactor;
-  const object = new T.Sprite(material);
-  object.count = 0;
-  object.frustumCulled = false;
-  object.renderOrder = 2;
+  layOver(T, material);
   object.name = 'blackhole-quad';
 
   return {
@@ -322,16 +301,9 @@ export function createHoleDraw(ctx) {
       d[k * 4] = ring;
       d[k * 4 + 1] = spin;
     },
-    upload(n) {
-      object.count = n;
-      if (n === 0) return;
-      lib.upload(A, a);
-      lib.upload(B, b);
-      lib.upload(C, c);
-      lib.upload(D, d);
-    },
+    upload,
     dispose() {
-      material.dispose();
+      dispose();
       rayTex.dispose();
       metaTex.dispose();
     },

@@ -24,8 +24,8 @@ import {
 } from '../../tsl/sky.js';
 import { hashStr } from '../../rng.js';
 import { frameLevel } from '../../layers/marks.js';
-
-const BACK_LAYER = 1; // the backdrop's camera layer (tsl/post.js `BACK_LAYER`, which imports the worlds)
+import { geometryOf } from '../../shapes.js';
+import { BACK_LAYER } from '../../backdrop.js';
 
 /** A hash of three numbers, 0 to 1: the geometry's jitter (a function of place, so a seam of duplicated vertices agrees). */
 const h3 = (x, y, z) => {
@@ -49,89 +49,62 @@ export function islandGeometry(T) {
   return g;
 }
 
-/** Spheres merged into one geometry, each `[x, y, z, rx, ry, rz]`: the normal is the sphere's own (so a body is smooth), the
- * surface bulges by a function of its direction. With `veined` a zigzag strip stands in front of the front face, its
- * `vein` attribute 1 (the lightning's bolt: the material shows it only while it flashes); the others have it 0. */
+/** The card a cloud body is drawn on (tsl/sky.js `cloudMass`): a sheet of cells round the bulges `blobs`, each `[x, y, z, rx, ry, rz]`, with room for the
+ * tatters at its edge, bulging as they do; it is turned to the eye where it is drawn. With `veined` a zigzag strip stands in front of it, its `vein` attribute 1 (the
+ * lightning's bolt: the material shows it only while it flashes); the card has it 0. */
+const CARD = Object.freeze({ across: 12, up: 14, room: 0.4 });
 export function blobsGeometry(T, blobs, veined = false) {
-  const unit = new T.SphereGeometry(1, 14, 10);
-  const up = unit.attributes.position;
-  const un = unit.attributes.normal;
-  const ix = unit.index.array;
-  const count = blobs.length * up.count + (veined ? 24 : 0);
-  const pos = new Float32Array(count * 3);
-  const nor = new Float32Array(count * 3);
-  const vein = new Float32Array(count);
+  const front = (x, y) => Math.max(0, ...blobs.map(([bx, by, bz, rx, ry, rz]) => bz + rz * Math.sqrt(Math.max(0, 1 - ((x - bx) / (rx + CARD.room)) ** 2 - ((y - by) / (ry + CARD.room)) ** 2))));
+  const reach = (k, way) => blobs.map((b) => b[k] + way * b[3 + k]);
+  const [left, right] = [Math.min(...reach(0, -1)) - CARD.room, Math.max(...reach(0, 1)) + CARD.room];
+  const [bottom, top] = [Math.min(...reach(1, -1)) - CARD.room, Math.max(...reach(1, 1)) + CARD.room];
+  const pos = [];
+  const vein = [];
   const index = [];
-  let o = 0;
-  for (const [cx, cy, cz, rx, ry, rz] of blobs) {
-    for (let i = 0; i < up.count; i++) {
-      const dx = un.getX(i);
-      const dy = un.getY(i);
-      const dz = un.getZ(i);
-      const bulge = 1 + 0.12 * Math.sin(dx * 6.1 + dy * 4.3 + cx) * Math.cos(dz * 5.2 + dy * 3.7 + cz);
-      pos[(o + i) * 3] = cx + dx * rx * bulge;
-      pos[(o + i) * 3 + 1] = cy + dy * ry * bulge;
-      pos[(o + i) * 3 + 2] = cz + dz * rz * bulge;
-      nor[(o + i) * 3] = dx;
-      nor[(o + i) * 3 + 1] = dy;
-      nor[(o + i) * 3 + 2] = dz;
+  for (let y = 0; y <= CARD.up; y++) {
+    for (let x = 0; x <= CARD.across; x++) {
+      const [px, py] = [left + ((right - left) * x) / CARD.across, bottom + ((top - bottom) * y) / CARD.up];
+      pos.push(px, py, front(px, py));
+      vein.push(0);
+      const at = y * (CARD.across + 1) + x;
+      if (x < CARD.across && y < CARD.up) index.push(at, at + 1, at + CARD.across + 2, at, at + CARD.across + 2, at + CARD.across + 1);
     }
-    for (let i = 0; i < ix.length; i++) index.push(o + ix[i]);
-    o += up.count;
   }
-  unit.dispose();
   if (veined) {
-    // a zigzag of six segments down the front face, each a quad (two triangles), in front of the biggest blob
-    let top = 0;
-    let bottom = 1e9;
-    let front = 0;
-    for (const [, cy, cz, , ry, rz] of blobs) {
-      top = Math.max(top, cy + ry);
-      bottom = Math.min(bottom, cy - ry);
-      front = Math.max(front, cz + rz);
-    }
+    // a zigzag of six segments down the front, each a quad (two triangles)
+    const tall = top - bottom - 2 * CARD.room;
     let x = 0;
     for (let s = 0; s < 6; s++) {
-      const y0 = top - ((top - bottom) * s) / 6;
-      const y1 = top - ((top - bottom) * (s + 1)) / 6;
-      const x1 = x + (s % 2 ? -1 : 1) * (0.1 + 0.07 * ((s * 5) % 3)) * (top - bottom) * 0.3;
-      const base = o;
-      const wv = 0.012 * (top - bottom);
-      const quad = [[x - wv, y0], [x + wv, y0], [x1 + wv, y1], [x1 - wv, y1]];
-      for (let q = 0; q < 4; q++) {
-        pos[(o + q) * 3] = quad[q][0];
-        pos[(o + q) * 3 + 1] = quad[q][1];
-        pos[(o + q) * 3 + 2] = front + 0.02;
-        nor[(o + q) * 3 + 2] = 1;
-        vein[o + q] = 1;
-      }
+      const y0 = top - CARD.room - (tall * s) / 6;
+      const y1 = top - CARD.room - (tall * (s + 1)) / 6;
+      const x1 = x + (s % 2 ? -1 : 1) * (0.1 + 0.07 * ((s * 5) % 3)) * tall * 0.3;
+      const base = vein.length;
+      const wide = 0.012 * tall;
+      const [z0, z1] = [front(x, y0) + 0.06, front(x1, y1) + 0.06];
+      pos.push(x - wide, y0, z0, x + wide, y0, z0, x1 + wide, y1, z1, x1 - wide, y1, z1);
+      vein.push(1, 1, 1, 1);
       index.push(base, base + 1, base + 2, base, base + 2, base + 3);
-      o += 4;
       x = x1;
     }
   }
-  const g = new T.BufferGeometry();
-  g.setAttribute('position', new T.BufferAttribute(pos.subarray(0, o * 3), 3));
-  g.setAttribute('normal', new T.BufferAttribute(nor.subarray(0, o * 3), 3));
-  g.setAttribute('vein', new T.BufferAttribute(vein.subarray(0, o), 1));
-  g.setIndex(index);
-  return g;
+  const normal = Float32Array.from({ length: pos.length }, (_, k) => (k % 3 === 2 ? 1 : 0));
+  return geometryOf(T, { position: Float32Array.from(pos), normal, vein: Float32Array.from(vein) }, index);
 }
 
 /** A column of billowing cloud: a stack of bulges widening to a crown, root at y 0 (the sea hides its foot). */
 const PILLAR = [
-  [0, 0.4, 0, 0.85, 0.7, 0.85], [0.05, 1.1, 0, 0.7, 0.6, 0.7], [-0.08, 1.7, 0.02, 0.8, 0.6, 0.8],
-  [0.04, 2.3, 0, 0.62, 0.55, 0.62], [0, 2.8, 0, 0.78, 0.55, 0.78], [0.12, 3.25, 0.05, 0.55, 0.45, 0.55],
+  [0, 0.35, 0, 1.05, 0.6, 1.05], [0.38, 0.95, 0.1, 0.68, 0.6, 0.68], [-0.32, 1.2, 0, 0.72, 0.62, 0.72], [0.12, 1.8, 0, 0.8, 0.58, 0.8],
+  [-0.3, 2.35, 0, 0.5, 0.48, 0.5], [0.26, 2.65, 0.05, 0.68, 0.52, 0.68], [0, 3.2, 0, 0.46, 0.42, 0.46],
 ];
 /** A tower with a flat anvil: a narrow stem and a wide spread top. */
 const ANVIL = [
-  [0, 0.4, 0, 0.55, 0.8, 0.55], [0.03, 1.2, 0, 0.5, 0.7, 0.5], [0, 2, 0, 0.45, 0.6, 0.45],
-  [0, 2.65, 0, 1.15, 0.3, 1.15], [0.7, 2.6, 0.2, 0.7, 0.24, 0.7], [-0.7, 2.58, -0.15, 0.75, 0.24, 0.75],
+  [0, 0.3, 0, 1, 0.5, 1], [0.2, 0.9, 0, 0.66, 0.6, 0.66], [-0.14, 1.5, 0, 0.6, 0.55, 0.6], [0.06, 2.05, 0, 0.66, 0.5, 0.66],
+  [0.1, 2.48, 0, 1.05, 0.36, 1], [0.8, 2.68, 0.2, 0.85, 0.24, 0.7], [-0.62, 2.62, -0.15, 0.62, 0.22, 0.6], [1.45, 2.76, 0, 0.5, 0.13, 0.5],
 ];
 /** A far storm: a wide dark mass of overlapping bulges under a spread top, with a vein of lightning in front. */
 const STORM = [
-  [0, 0.7, 0, 1.4, 0.7, 0.9], [-1.2, 0.6, 0.1, 1, 0.6, 0.8], [1.25, 0.65, 0, 1.05, 0.65, 0.8],
-  [0, 1.5, 0, 1.2, 0.7, 0.85], [-0.6, 1.95, 0, 1, 0.55, 0.75], [0.7, 2, 0, 1.1, 0.55, 0.75], [0.05, 2.45, 0, 1.6, 0.28, 1],
+  [0, 0.5, 0, 1.8, 0.6, 0.9], [-1.35, 0.6, 0.1, 0.8, 0.5, 0.7], [1.4, 0.7, 0, 0.9, 0.6, 0.8], [0.1, 1.2, 0, 1.45, 0.65, 0.85],
+  [-0.7, 1.7, 0, 0.85, 0.55, 0.75], [0.6, 1.8, 0, 1, 0.55, 0.75], [0.15, 2.3, 0, 1.5, 0.36, 1], [1.3, 2.5, 0, 0.9, 0.18, 0.7],
 ];
 
 /** The shaft of light: two crossed trapezoids, standing on y 0 and leaning 0.3 of their height. uv.y is the height. */
@@ -153,11 +126,7 @@ function raysGeometry(T) {
     }
     index.push(q * 4, q * 4 + 1, q * 4 + 2, q * 4, q * 4 + 2, q * 4 + 3);
   }
-  const g = new T.BufferGeometry();
-  g.setAttribute('position', new T.BufferAttribute(pos, 3));
-  g.setAttribute('uv', new T.BufferAttribute(uv, 2));
-  g.setIndex(index);
-  return g;
+  return geometryOf(T, { position: pos, uv }, index);
 }
 
 // the pieces: the arcs keep a piece to one side (0 right, pi up, pi left) at the height its anchor gives
@@ -171,17 +140,17 @@ const skyisle = {
 };
 const cloudpillar = {
   geometry: (T) => blobsGeometry(T, PILLAR),
-  material: (ctx) => cloudMass(ctx, { glow: 0.45 }),
+  material: (ctx) => cloudMass(ctx, { blobs: PILLAR, glow: 0.45 }),
   weight: 1, radius: 0.9, size: [9, 17], reach: [6, 70], arc: RIGHT, anchor: 'floor',
 };
 const cloudanvil = {
   geometry: (T) => blobsGeometry(T, ANVIL),
-  material: (ctx) => cloudMass(ctx, { glow: 0.45, scaleK: 0.09 }),
+  material: (ctx) => cloudMass(ctx, { blobs: ANVIL, glow: 0.45 }),
   weight: 0.9, radius: 1.2, size: [10, 18], reach: [6, 70], arc: LEFT, anchor: 'floor',
 };
 const farstorm = {
   geometry: (T) => blobsGeometry(T, STORM, true),
-  material: (ctx) => cloudMass(ctx, { vein: true, glow: 1, dark: 0.82, scaleK: 0.045, extent: 80 }),
+  material: (ctx) => cloudMass(ctx, { blobs: STORM, vein: true, glow: 1, dark: 0.6, heap: 0.035, extent: 80 }),
   weight: 0.5, radius: 1.6, size: [34, 52], reach: [150, 230], arc: RIGHT, anchor: 'floor', spin: false,
 };
 const skyhalo = {
@@ -257,7 +226,7 @@ const lightning = () => {
       const quiet = frame.cues?.mute || frame.cues?.pause;
       const level = quiet ? 0 : frameLevel(frame);
       flashStep(state, Math.min(frame.dt ?? 0, 0.25), snares, level, frame.u?.loud ?? 0, state.seed, t);
-      // 0.46.0 5.18 hook: a held time (stutter, dt 0) shows no lightning; a flash frozen there held the picture white
+      // a held time (stutter, dt 0) shows no lightning; a flash frozen there held the picture white
       if (state.uniform) state.uniform.value = (frame.dt ?? 0) > 0 ? state.flash * level : 0;
     },
     dispose() {

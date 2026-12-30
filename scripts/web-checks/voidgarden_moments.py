@@ -223,9 +223,9 @@ def run_cell(cell):
     shots = {}
     try:
         load(b, d, '?theme=voidgarden&vg-debug=atmo:none')
-        tier = poll(lambda: b.page(f'{DRIVER}.tier()'), 40.0, 0.3)
+        tier = poll(lambda: b.page(f'{DRIVER}.tier()'), vb.START_S, 0.3)
         check(f'[{cell}] the scene is on the {cell} tier', tier == cell, tier)
-        poll(lambda: b.page(f'{DRIVER}.perf().draws') > 2, 30.0)
+        poll(lambda: b.page(f'{DRIVER}.perf().draws') > 2, vb.START_S)
         b.page(SETUP)
         w = json.dumps(bool(SHOTS))
         twice = call(b, 'twice()')

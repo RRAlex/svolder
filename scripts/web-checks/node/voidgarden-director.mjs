@@ -11,10 +11,13 @@ import {
   SECTION, createDirector, seedOf,
 } from '../../../bins/svolderd/web/themes/voidgarden/director.js';
 import { Features } from '../../../bins/svolderd/web/themes/voidgarden/features.js';
+import { PLACES } from '../../../bins/svolderd/web/themes/voidgarden/proto/places.js';
+import { kindsOf, landOf } from '../../../bins/svolderd/web/themes/voidgarden/scene-pick.js';
+import { ONE, createDownbeat } from '../../../bins/svolderd/web/themes/voidgarden/vj/downbeat.js';
 import { frame, rmsByte, within } from './voidgarden-rig.mjs';
+import { cases, n } from './tally.mjs';
 
-let n = 0;
-const ok = (name, fn) => { fn(); n++; console.log('ok', name); };
+const { ok } = cases(process.argv[2]);
 const near = (got, want, eps, what) =>
   assert.ok(Math.abs(got - want) <= eps, `${what}: ${got} is not within ${eps} of ${want}`);
 
@@ -114,6 +117,87 @@ ok('the_beat_follows_another_tempo_a_phase_off_zero_and_a_daemon_clock_far_from_
       near(((marks[i].bar - marks[i - 1].bar + 1.25) % 1) - 0.5, 0, 0.1, `the bar moves a quarter at beat ${marks[i].beat}`);
     }
   }
+});
+
+ok('a_beats_number_is_the_beat_it_is_on', () => {
+  // the event's number and the phase are one count, so a bar line is the same one for whoever reads either
+  for (const rate of RATES) {
+    const director = createDirector();
+    let last = null;
+    let beats = 0;
+    for (let i = 1; i <= 20 * rate; i++) {
+      const t = i / rate;
+      const k = Math.floor(t * 30);
+      const f = k > Math.floor((t - 1 / rate) * 30) ? tempoFrame(k) : null;
+      const raw = { bass: 0.3, mid: 0.3, high: 0.3, loud: 0.3, flux: 0 };
+      for (const e of director.step(1 / rate, { frame: f, raw, values: raw, now: t * 1000 })) {
+        if (e.type !== 'beat') continue;
+        beats++;
+        assert.equal(e.beat, Math.round(director.state.beat), `at ${rate}, ${t} s`);
+        if (last !== null) assert.equal(e.beat, last + 1, `one after the other at ${rate}, ${t} s`);
+        last = e.beat;
+      }
+    }
+    assert.ok(beats >= 39, `${beats} beats`);
+  }
+});
+
+ok('a_hit_off_the_beat_is_no_beat_while_the_tempo_is_away', () => {
+  // four seconds of tempo, then frames that only flag hits: one on every beat and one 200 ms after each
+  const flagged = (k) => {
+    const t = (k * 1000) / 30;
+    const into = Math.round(t % 500);
+    return frame({ t, bpm: null, phase: 0, beat: into === 0 || into === 200, levels: [100, 100, 0, 0] });
+  };
+  const { events, director } = run({ rate: 60, seconds: 12, frameAt: (k) => (k < 360 ? (k < 120 ? tempoFrame(k) : flagged(k)) : undefined) });
+  const beats = events.filter((e) => e.type === 'beat');
+  assert.ok(beats.length >= 23 && beats.length <= 24, `${beats.length} beats in 12 s at 120`);
+  near(director.state.beat, 24, 0.2, 'the count after 12 s');
+});
+
+ok('the_one_is_the_beat_things_begin_on_not_the_empty_one_before', () => {
+  // eight bars, a break of seven beats that ends on an empty one, and the music back on the one: over and over
+  const heard = (skip) => {
+    const down = createDownbeat();
+    const input = { dt: 1 / 60, chroma: null, heard: 0, raw: null, snare: false };
+    for (let i = 0; i < 128 * 30; i++) {
+      const beat = i / 30;
+      const at = beat % 32;
+      const loud = at < 24 ? 0.6 : at < 31 ? 0.3 : 0.02;
+      input.raw = { loud, bass: loud, mid: loud, high: loud };
+      down.step(beat + skip, input);
+    }
+    return down;
+  };
+  for (let skip = 0; skip < 4; skip++) {
+    const down = heard(skip);
+    assert.equal(down.one, skip, `the count ${skip} beats off`);
+    assert.ok(down.sure > ONE.move, `sure ${down.sure}`);
+    assert.equal(down.phrase, 7, 'the last beat is in the last bar of a phrase');
+  }
+});
+
+ok('it_is_not_sure_of_the_one_before_it_heard_enough_nor_once_the_place_may_be_lost', () => {
+  const down = createDownbeat();
+  const input = { dt: 1 / 60, chroma: null, heard: 0, raw: null, snare: false };
+  const play = (from, to) => {
+    for (let i = from * 30; i < to * 30; i++) {
+      const loud = Math.floor(i / 480) % 2 ? 0.6 : 0.3; // another level every fourth bar
+      input.raw = { loud, bass: loud, mid: loud, high: loud };
+      down.step(i / 30, input);
+    }
+  };
+  assert.equal(down.sure, 0);
+  play(0, 15);
+  assert.equal(down.sure, 0, 'nothing has changed yet');
+  play(15, 100);
+  assert.equal(down.one, 0);
+  assert.ok(down.sure > 0.6, `after six changes: ${down.sure}`);
+  down.doubt();
+  assert.equal(down.one, 0, 'the count goes on where it was');
+  assert.ok(down.sure < ONE.move, `but not sure: ${down.sure}`);
+  play(100, 180);
+  assert.ok(down.sure > ONE.move, `and sure again: ${down.sure}`);
 });
 
 ok('a_beat_flag_over_120_ms_late_is_dropped_and_one_in_time_is_not', () => {
@@ -416,45 +500,118 @@ ok('a_new_seed_and_the_next_scene_reseed_through_the_fade_the_same_at_any_step_r
     assert.notEqual(seeds[0], 12.34, `${kind}: another world`);
     assert.ok(seeds[0] >= 0 && seeds[0] < 100);
   }
-  assert.notEqual(landed(60, 'seed'), landed(60, 'scene'), 'a new set is not the next world of the old');
+  assert.notEqual(landed(60, 'seed'), landed(60, 'scene'), 'the place redrawn is not the next scene');
   assert.notEqual(landed(60, 'scene', 2), landed(60, 'scene', 1), 'the next scene walks on');
   assert.notEqual(landed(60, 'scene', 6), 12.34, 'the track’s own world does not come round again');
 });
 
-ok('the_scene_key_and_a_jump_carry_the_running_index_and_a_long_run_keeps_no_list', () => {
+ok('the_scene_key_walks_on_in_the_set_and_a_long_run_keeps_no_list', () => {
   const d = createDirector();
   d.state.seed = 12.34;
   quiet(d, 1);
   for (let i = 1; i <= 8; i++) {
+    const was = d.state.world;
     d.explore('scene');
     quiet(d, 4);
-    assert.equal(d.state.world, i);
-    assert.equal(d.state.seed, d.worldSeed(i));
+    assert.ok(d.state.world > was, `a later world: ${was} then ${d.state.world}`);
+    assert.equal(d.state.seed, d.worldSeed(d.state.world));
+    assert.equal(d.state.worldKind, d.state.worldAt(d.state.world).kind);
   }
   const keys = Object.keys(d.state).join();
   const size = () => JSON.stringify(d.state).length;
   const before = size();
-  for (let i = 9; i < 600; i++) d.jump(i, 'warp');
+  for (let i = d.state.world + 1; i < 5000; i++) d.jump(i, 'warp');
   quiet(d, 0.1);
-  assert.equal(d.state.world, 599);
-  assert.equal(d.state.seed, d.worldSeed(599));
+  assert.equal(d.state.world, 4999);
+  assert.equal(d.state.seed, d.worldSeed(4999));
   assert.equal(Object.keys(d.state).join(), keys);
   assert.ok(size() < before + 40, `the state does not grow with the worlds shown (${before} -> ${size()})`);
 });
 
-ok('a_seed_depends_only_on_the_track_the_set_and_the_world', () => {
+/** A director on the track's own ground with every drawn place at hand, `scenes` presses of N into its set. */
+function onScene(seed, scenes) {
   const d = createDirector();
-  d.track('Song', 'Artist');
+  d.state.seed = seed;
+  d.state.places = Object.keys(PLACES);
+  quiet(d, 1);
+  for (let i = 0; i < scenes; i++) {
+    d.explore('scene');
+    quiet(d, 4);
+  }
+  return d;
+}
+const sceneOf = (d) => ({ kind: d.state.worldKind, seed: d.state.seed });
+/** The scenes shown for the seed key's tests: 80 of every sort. */
+const VISITS = [3.21, 12.34, 47.5, 88.02].flatMap((seed) => Array.from({ length: 20 }, (_, i) => [seed, i]));
+
+ok('the_seed_key_keeps_the_place_and_draws_it_in_another_sky_and_other_colours', () => {
+  const kinds = new Set();
+  let landKept = 0;
+  let landed = 0;
+  for (const [seed, scenes] of VISITS) {
+    const d = onScene(seed, scenes);
+    for (let i = 0; i < 3; i++) {
+      const was = sceneOf(d);
+      d.explore('seed');
+      quiet(d, 4);
+      const now = sceneOf(d);
+      const what = `${was.kind} ${was.seed} -> ${now.kind} ${now.seed}`;
+      assert.equal(now.kind, was.kind, `the same place: ${what}`);
+      assert.notEqual(now.seed, was.seed, `drawn anew: ${what}`);
+      assert.notEqual(kindsOf(now.seed).sky, kindsOf(was.seed).sky, `another sky: ${what}`);
+      assert.notEqual(kindsOf(now.seed).colours, kindsOf(was.seed).colours, `other colours: ${what}`);
+      if (was.kind === 'ground' || was.kind === 'mirror') {
+        landed++;
+        if (landOf(now) === landOf(was)) landKept++;
+      }
+      kinds.add(now.kind);
+    }
+  }
+  assert.ok(kinds.size >= 15, `the walk saw many kinds of place: ${[...kinds]}`);
+  assert.equal(landKept, landed, 'a valley and its mirror keep their land');
+});
+
+ok('the_seed_key_stays_in_the_song_s_set_so_its_parts_find_their_scenes_again', () => {
+  const d = onScene(12.34, 3);
+  const home = { ...d.state.worldAt(d.state.world) };
+  const at = d.state.world;
+  d.explore('seed');
   quiet(d, 4);
-  assert.equal(d.state.seed, seedOf('Song', 'Artist'));
-  d.explore('scene');
-  quiet(d, 4);
-  const second = d.state.seed;
-  d.track('Song', 'Artist');
-  quiet(d, 4);
-  d.explore('scene');
-  quiet(d, 4);
-  assert.equal(d.state.seed, second, 'the same track and world, the same seed: frame(seed, t) is the seed’s alone');
+  assert.deepEqual(d.state.worldAt(at), home, 'the scene the part had is still there');
+  assert.equal(d.state.set, 0);
+  assert.ok(d.state.world > at, 'a later world of the set');
+});
+
+ok('the_next_scene_still_knows_the_scenes_before_a_place_was_redrawn', () => {
+  for (const [seed, scenes] of VISITS.filter(([, i]) => i >= 3)) {
+    const d = onScene(seed, scenes);
+    const before = onScene(seed, scenes - 1).state.worldKind;
+    for (let i = 0; i < 4; i++) {
+      d.explore('seed');
+      quiet(d, 4);
+    }
+    const here = d.state.worldKind;
+    d.explore('scene');
+    quiet(d, 4);
+    assert.notEqual(d.state.worldKind, here, 'N goes somewhere else');
+    if (Object.hasOwn(PLACES, before)) assert.notEqual(d.state.worldKind, before, `not back to ${before}, seen just before`);
+  }
+});
+
+ok('a_seed_depends_only_on_the_track_and_what_was_shown', () => {
+  const play = () => {
+    const d = createDirector();
+    d.track('Song', 'Artist');
+    quiet(d, 4);
+    assert.equal(d.state.seed, seedOf('Song', 'Artist'));
+    for (const kind of ['scene', 'seed', 'scene']) {
+      d.explore(kind);
+      quiet(d, 4);
+      assert.equal(d.state.seed, d.worldSeed(d.state.world), 'frame(seed, t) is the seed’s alone');
+    }
+    return d.state.seed;
+  };
+  assert.equal(play(), play(), 'the same track and the same keys, the same seed');
 });
 
 ok('an_explore_effect_is_one_peak_or_morph_and_flashes_on_full_only_however_often_it_is_asked', () => {
@@ -504,12 +661,6 @@ ok('jump_takes_the_world_without_a_fade', () => {
   assert.equal(re[0].seed, d.worldSeed(3));
   assert.equal(d.state.fade, 1, 'the picture never fades');
   assert.equal(d.state.section, before, 'the section stays');
-  // the same world the `scene` key reaches on the third press
-  const e = createDirector();
-  e.state.seed = 12.34;
-  quiet(e, 1);
-  for (let i = 0; i < 3; i++) { e.explore('scene'); quiet(e, 4); }
-  assert.equal(e.state.seed, d.state.seed, 'jump(3) = three scene keys');
   d.jump(0, 'drift');
   assert.equal(d.state.seed, 12.34, 'world 0 of the first set is the track’s own seed');
   assert.equal(quiet(d, 0.1).filter((x) => x.type === 'reseed' && x.jump).length, 1, 'drift covers the same way');

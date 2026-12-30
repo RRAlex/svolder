@@ -96,14 +96,15 @@ CASES = vb.page_js("""(async (withShots) => {
   }
   // the pure Ikeda in the full frame: black and white, no hue; and it moves
   const k0 = await full('ikeda', 'full', {}, true);
+  // the same moment with the lens off: the scene moves between two calls of `full`
+  post.setEffectsOff(['lens']); layers.update(frame()); layers.draw(); const bareI = grab(); await tick();
   let hue = 0, lit = 0;
   for (let i = 0; i < k0[1].length; i += 4) { hue = Math.max(hue, Math.abs(k0[1][i] - k0[1][i + 1]), Math.abs(k0[1][i + 1] - k0[1][i + 2])); lit += k0[1][i]; }
   const a1 = await full('ikeda', 'full', { t: 3, u: { time: 3, gt: 3 } }, true);
   layers.update(frame({ dt: 1 / 30, t: 3.033, u: { time: 3.033, gt: 3.033 } })); layers.draw(); const a2 = grab(); await tick();
   out.ikeda = { hue, move: diff(a1[1], a2[1]), m1: mean(a1[1]), m2: mean(a2[1]), pure: post.lens.state.pure };
   // the pure Ikeda is capped at half opaque: a pixel p over the bare scene s is s + a (v - s) with v 0 or
-  // 255, so |p - s| / max(s, 255 - s) is at most a (the 99th percentile, for the odd moving pixel)
-  const bareI = await full('ikeda', 'full', {}, true, true);
+  // 255, so |p - s| / max(s, 255 - s) is at most a (the 99th percentile, for the grain)
   const ratios = [];
   let bareHue = 0;
   for (let i = 0; i < k0[1].length; i += 4) {
@@ -365,8 +366,9 @@ def cases(b, cell):
           all(sl['keptOn']) and sl['kept'] < 0.3 and sl['keptVsOne'] > 0.5
           and not any(sl['afterOn']) and sl['after'] < 0.3, sl)
     ac = got['accent']
-    check(f'[{cell}] the barcode accent draws at the sides beside a running lens, and leaves the middle to it',
-          ac['sides'] > 20 and ac['middle'] < 0.5, ac)
+    # (threads of light: the picture stands between them, so the strips change it far less than a filled box would, which is over 20)
+    check(f'[{cell}] the barcode accent draws threads at the sides beside a running lens, and leaves the middle to it',
+          3 < ac['sides'] < 20 and ac['middle'] < 0.5, ac)
     for style, c in got['comp'].items():
         check(f'[{cell}] the lens composite draws style {style} as the full composite does',
               c['fv'] == 'full' and c['lv'] == 'lens' and c['rdy'] and c['diff'] < 0.6 and c['changes'] > 0.3, c)

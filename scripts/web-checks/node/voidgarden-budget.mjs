@@ -1,9 +1,9 @@
 /* SPDX-FileCopyrightText: 2026 the svolder authors */
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 // Node harness for the theme Void Garden's frame budget (themes/voidgarden/budget.js): the ladder's
-// hierarchy (the backdrop first in two rounds of small steps: the sky's, the water's and the land's
+// hierarchy (a large frame's size, the backdrop in two rounds of small steps: the sky's, the water's and the land's
 // detail, the trees, then the backdrop's share of the resolution; then the particles, the post
-// chain's cost, the effects, the hero's particles, and the whole frame's resolution last of all),
+// chain's cost, the effects, the hero's particles, and the rest of the frame's resolution last of all),
 // the aim at 60 with the backdrop's steps only and the fall to 30 that goes back to the least step
 // holding it, the way up
 // (a calm spell, a step on trial, the way shut after a failed one), the same steps at 30, 60 and
@@ -17,9 +17,9 @@ import {
   BUDGET, GROUPS, baseScale, createBudget, groupOf, groupOfStep, ladderOf, paceUnder, tierKey,
 } from '../../../bins/svolderd/web/themes/voidgarden/budget.js';
 import { AA, aaLevelOf } from '../../../bins/svolderd/web/themes/voidgarden/tsl/post.js';
+import { cases, n } from './tally.mjs';
 
-let n = 0;
-const ok = (name, fn) => { fn(); n++; console.log('ok', name); };
+const { ok } = cases(process.argv[2]);
 const near = (got, want, eps, what) =>
   assert.ok(Math.abs(got - want) <= eps, `${what}: ${got} is not within ${eps} of ${want}`);
 
@@ -459,7 +459,7 @@ ok('a_pause_is_no_evidence_and_draws_far_apart_in_a_row_are', () => {
   assert.ok(rate.step >= 1, 'under a draw a second for 2 s steps down as well');
 });
 
-ok('the_base_density_is_at_most_1_75_and_3_7_megapixels_and_4k_keeps_its_frame_while_the_backdrop_steps', () => {
+ok('the_base_density_is_at_most_1_75_and_3_7_megapixels_and_4k_gives_two_steps_of_it_before_the_backdrop', () => {
   near(baseScale(1280, 800, 2), 1.75, 1e-9, 'a laptop at density 2');
   near(baseScale(1280, 800, 1), 1, 1e-9, 'density 1 is 1');
   near(baseScale(2560, 1440, 2), 1.0016, 0.001, '1440p at density 2 lands on 3.7 MP, about 1.0');
@@ -469,8 +469,8 @@ ok('the_base_density_is_at_most_1_75_and_3_7_megapixels_and_4k_keeps_its_frame_w
   near(b.scale, 0.668, 0.001, '4K starts at 0.668');
   b.forceDrawMs(28);
   run(b, { rate: 60, seconds: 30, ms: 1 });
-  assert.equal(b.back, 0.5, 'the backdrop down to half the frame\'s resolution');
-  near(b.scale, 0.668, 0.001, 'the frame (the sphere) still at its base');
+  near(b.scale, 0.668 * 0.82 ** 2, 0.001, 'the frame by its two cuts, no more');
+  near(b.back * b.scale, BUDGET.backLeast, 0.001, 'the backdrop down to its floor of 0.3 per CSS pixel');
   assert.equal(whatAt(0.668, 1), 'smaa', 'the SMAA pass first');
   assert.equal(whatAt(0.668, 2), 'drift', 'then the live VJ');
   assert.equal(whatAt(0.668, VJ_STEPS + 1), 'sky', 'then the backdrop');
@@ -578,8 +578,8 @@ function play(b, { hz, costs, secs, spike = null, jitter = 0.3 }) {
 }
 
 /** The kept tier of a budget that settled on `step` at `fps`, for the device and size class. */
-const keptTier = (step, fps, device = '', base = 1) =>
-  ({ v: BUDGET.version, key: tierKey(device, base), step, fps });
+const keptTier = (step, fps, device = '', base = 1, cuts = 0) =>
+  ({ v: BUDGET.version, key: tierKey(device, base, cuts), step, fps });
 
 ok('sim_a_load_spike_that_gave_60_up_does_not_keep_30_for_good', () => {
   const b = desktop();
@@ -741,7 +741,7 @@ ok('at_30_the_chases_steps_that_do_not_raise_the_rate_stop_the_descent_and_go_ba
 });
 
 ok('the_kept_tier_is_keyed_by_the_tier_gpu_and_size_class', () => {
-  const tier = keptTier(10, 30, 'webgl2|amd radeonsi', 0.668);
+  const tier = keptTier(10, 30, 'webgl2|amd radeonsi', 0.668, 2);
   const same = createBudget({ device: 'webgl2|amd radeonsi', start: tier });
   same.size(3840, 2160, 1);
   assert.deepEqual([same.step, same.target], [10, 30], 'the same GPU and size class starts where it left off');
@@ -760,13 +760,15 @@ ok('the_kept_tier_is_keyed_by_the_tier_gpu_and_size_class', () => {
 });
 
 ok('a_resize_maps_the_levels_by_their_meaning_not_by_step_number', () => {
-  // the backdrop's steps are shares, the same on every ladder: a step there keeps its levels
+  // the backdrop's steps are shares, the same on every ladder: a step there keeps its levels (and a large frame has given up
+  // the two steps of its size that come before them)
   const b = desktop({ start: keptTier(Q, 30) });
   const before = view(b);
   assert.equal(b.back, 0.5);
   b.size(3840, 2160, 1);
-  assert.deepEqual({ ...view(b), scale: 1 }, { ...before, scale: 1 }, '4K: the same levels');
-  near(b.scale, 0.668, 0.001, 'at the 4K frame\'s base');
+  near(b.scale, 0.449, 0.001, 'at the 4K frame\'s base, cut twice');
+  assert.deepEqual({ ...view(b), scale: 1, back: 0.5, step: 0 }, { ...before, step: 0 }, '4K: the same levels');
+  near(b.back * b.scale, BUDGET.backLeast, 0.001, 'the backdrop at its floor');
   b.size(1920, 1080, 1);
   assert.deepEqual(view(b), before, 'and back');
   assert.equal(b.target, 30, 'the target stays');
@@ -792,7 +794,7 @@ ok('a_resize_at_the_top_stays_at_the_top_and_a_backdrop_step_keeps_its_share', (
   const shared = desktop({ start: keptTier(7 + VJ_STEPS, 60) });
   assert.equal(shared.back, 0.82);
   shared.size(3840, 2160, 1);
-  assert.deepEqual([shared.step, shared.back, shared.q], [7 + VJ_STEPS, 0.82, 1], 'the same backdrop share on the 4K ladder');
+  assert.deepEqual([shared.step, shared.back, shared.q], [7 + VJ_STEPS + 2, 0.82, 1], 'the same backdrop share on the 4K ladder');
 });
 
 ok('a_phones_backdrop_share_stops_at_0_6_and_its_frame_is_not_below_0_75', () => {
@@ -1352,6 +1354,146 @@ ok('the SMAA pass is the first rung: shed before the VJ rungs; where a tier cann
   assert.equal(aaLevelOf({ fxaa: false, smaa: false }, null), AA.off);
   assert.equal(aaLevelOf({ fxaa: true, smaa: true }, new Set(['smaa'])), AA.fxaa, 'the bisect switch for SMAA alone');
   assert.equal(aaLevelOf({ fxaa: true, smaa: true }, new Set(['fxaa'])), AA.off, 'and for the whole smoothing');
+});
+
+/** A window of 2560x1440 on a density-1 screen: 3.69 megapixels at a base scale of 1.0 (a 4K screen at 150 % too). */
+const large = (opts) => {
+  const b = createBudget(opts);
+  b.size(2560, 1440, 1);
+  return b;
+};
+const LARGE_MP = 2560 * 1440 / 1e6;
+
+ok('a_large_frame_gives_its_size_up_after_the_vjs_steps_and_before_every_detail', () => {
+  const lad = ladderOf(1, false, LARGE_MP);
+  assert.deepEqual(lad.slice(0, VJ_STEPS), ladderOf(1).slice(0, VJ_STEPS));
+  assert.deepEqual(lad.slice(VJ_STEPS, VJ_STEPS + 3).map((s) => [s.what, Number(s.value.toFixed(3))]), [['scale', 0.82], ['scale', 0.672], ['sky', 0.5]]);
+  const cuts = lad.filter((s) => s.cut);
+  assert.ok(cuts.every((s) => groupOfStep(s) === 'backdrop'), 'they are quiet steps: spent for 60 too');
+  assert.ok(LARGE_MP * cuts.at(-1).value ** 2 >= BUDGET.cutLeast, 'never under cutLeast megapixels');
+  const rest = (l) => l.filter((s) => s.what !== 'scale');
+  assert.deepEqual(rest(lad), rest(ladderOf(1)), 'every other step stands as it was');
+  assert.deepEqual(lad.filter((s) => s.what === 'scale' && !s.cut).map((s) => Number(s.value.toFixed(2))), [0.55, 0.45, 0.37, 0.3], 'the last resort goes on from there');
+  assert.deepEqual(ladderOf(1, false, 1920 * 1080 / 1e6), ladderOf(1), 'a 1080p frame has no such step');
+  assert.deepEqual(ladderOf(1, true, LARGE_MP), ladderOf(1, true), 'nor has a phone');
+  const dense = ladderOf(1.75, false, 1280 * 800 * 1.75 ** 2 / 1e6).filter((s) => s.what === 'scale').map((s) => s.value);
+  assert.ok(dense.every((v, i) => i === 0 || v < dense[i - 1] - 1e-9), 'a dense screen gives no size up twice');
+  assert.equal(large().steps, lad.length);
+});
+
+ok('sim_a_card_far_too_slow_for_a_large_frame_holds_30_within_seconds_and_keeps_its_effects', () => {
+  // the readings of a whirlpool at 2560x1440 (ms): 76 with everything on, 26 with every detail given up, 14 at 0.67 of the size, 8 at 0.3
+  for (const timer of [true, false]) {
+    const b = large();
+    const lad = ladderOf(1, false, LARGE_MP);
+    const details = lad.filter((s) => s.what !== 'scale').length;
+    const cost = () => 6 + b.scale ** 2 * (20 + 50 * (1 - lad.slice(0, b.step).filter((s) => s.what !== 'scale').length / details));
+    const vs = 1000 / 60;
+    const rateIn = (from, to, at) => at.filter((t) => t >= from && t < to).length / (to - from);
+    const at = [];
+    for (let t = 0; t < 40000;) {
+      const ms = cost();
+      t += Math.max(b.capped ? 2 : 1, Math.ceil(ms / vs)) * vs;
+      at.push(t / 1000);
+      b.offer(vs);
+      b.sample({ ms: 5, gpuMs: timer ? ms : null, seconds: t / 1000, full: true });
+    }
+    const name = timer ? 'with a timer' : 'by the rate alone';
+    const from = timer ? 8 : 20; // (a timer says it every second and takes two steps when far over, the rate alone every two and one)
+    assert.ok(rateIn(from, from + 4, at) >= 28, `${name}: 30 a second after ${from} s (${rateIn(from, from + 4, at)})`);
+    assert.ok(rateIn(from, 40, at) >= 28, `${name}: and from then on (${rateIn(from, 40, at)})`);
+    assert.ok(b.scale > 0.67, `${name}: no less than the two cuts (${b.scale})`);
+    assert.deepEqual([b.q, b.post, b.grit, b.hero], [1, 1, true, 1], `${name}: the particles, the glow, the grit and the hero stay`);
+  }
+});
+
+ok('sim_a_hitch_does_not_leave_a_large_picture_soft_for_good_the_size_waits_for_no_feature_of_the_vj', () => {
+  const b = large();
+  run(b, { rate: 12, seconds: 8, ms: 5, gpuMs: 80, drew: IDLE });
+  assert.ok(b.scale < 0.68, `given up in the hitch (${b.scale})`);
+  // a step given up on the GPU's own time is not tried again for five minutes: the size is the first detail back then
+  run(b, { rate: 60, seconds: 400, from: 8, ms: 2, gpuMs: 4, drew: IDLE });
+  assert.equal(b.scale, 1, `back, whether the VJ's features draw or not (step ${b.step})`);
+});
+
+ok('sim_a_card_that_clocks_down_for_want_of_work_gets_its_details_back_and_its_30', () => {
+  // an integrated card at 2560x1440: under 16 ms of work a frame it saves power and its draws come at every third refresh (20 a second), with
+  // more they come at 30. The visit begins from a level kept when something else had slowed the page
+  const b = large({ start: keptTier(36, 30, '', 1, 2) });
+  assert.equal(b.step, 36);
+  const lad = ladderOf(1, false, LARGE_MP);
+  const quiet = lad.findIndex((s) => groupOfStep(s) !== 'backdrop' && groupOfStep(s) !== 'vj');
+  const gpu = () => 12 + (36 - b.step) * 0.8;
+  const at = [];
+  const moves = [];
+  let was = b.step;
+  for (let t = 0; t < 200;) {
+    const ms = gpu();
+    t += ms < 16 ? 0.05 : 1 / 30;
+    at.push(t);
+    b.offer(1000 / 60);
+    b.sample({ ms: 5, gpuMs: ms, seconds: t, full: true });
+    if (b.step !== was) { was = b.step; moves.push(`${t.toFixed(0)}s:${was}`); }
+  }
+  const rate = (from, to) => at.filter((t) => t >= from && t < to).length / (to - from);
+  assert.ok(rate(8, 60) > 28, `30 a second from the eighth second on (${rate(8, 60)}; ${moves.join(' ')})`);
+  assert.ok(rate(60, 200) > 28, `and it stays (${rate(60, 200)}; ${moves.join(' ')})`);
+  assert.ok(b.step <= quiet, `what was given up for nothing past the quiet steps is back (${b.step})`);
+});
+
+ok('sim_a_failed_trial_of_60_from_a_low_level_stays_where_30_holds_instead_of_going_back_down', () => {
+  // the same card holding its 30 at the low level: clocked down, its time reads 20 ms there, as much as the quiet steps' end costs at its full
+  // clock, so no step looks cheap enough to come back by itself
+  const b = large({ start: keptTier(36, 30, '', 1, 2) });
+  const cost = () => (b.step > 30 ? 20 : 17 + (27 - b.step) * 0.6);
+  const seen = [];
+  let was = `${b.step}@${b.target}`;
+  for (let t = 0; t < 60;) {
+    const ms = cost();
+    t += Math.max(b.capped ? 2 : 1, Math.ceil(ms / (1000 / 60))) / 60;
+    b.offer(1000 / 60);
+    b.sample({ ms: 5, gpuMs: ms, seconds: t, full: true });
+    if (`${b.step}@${b.target}` !== was) { was = `${b.step}@${b.target}`; seen.push(`${t.toFixed(0)}s:${was}`); }
+  }
+  assert.deepEqual([b.step <= 27, b.target], [true, 30], seen.join(' '));
+  // a card for which the quiet steps' end is too much at 30 too goes back to where it was
+  const slow = large({ start: keptTier(36, 30, '', 1, 2) });
+  for (let t = 0; t < 40; t += 1 / 30) slow.sample({ ms: 5, gpuMs: slow.step > 30 ? 20 : 26, seconds: t, full: true });
+  assert.deepEqual([slow.step, slow.target], [36, 30]);
+});
+
+ok('steps_past_the_quiet_ones_that_do_not_help_are_given_back_once_not_over_and_over', () => {
+  // the draws come at 20 a second whatever the page gives up: others hold them back
+  const b = large({ start: keptTier(36, 30, '', 1, 2) });
+  const seen = [];
+  let was = b.step;
+  for (let i = 1; i <= 20 * 280; i++) {
+    b.sample({ ms: 5, gpuMs: 12, seconds: i / 20, full: true });
+    if (b.step !== was) { was = b.step; seen.push(was); }
+  }
+  assert.equal(seen[0], 27, 'back to the end of the quiet steps at once');
+  assert.ok(seen.every((n) => n <= 27), `and no way down again while the rule rests (${seen})`);
+});
+
+ok('a_resize_between_a_large_window_and_a_small_one_keeps_what_was_given_up', () => {
+  const b = large({ start: keptTier(14, 30, '', 1, 2) });
+  assert.equal(b.step, 14);
+  const { scale, ...before } = b.levels;
+  near(scale, 0.672, 0.001, 'both cuts');
+  b.size(1920, 1080, 1);
+  const { scale: small, ...after } = b.levels;
+  assert.deepEqual([small, after, b.step], [1, before, 12], 'the small window: its whole size, the same details, nothing more');
+  b.size(2560, 1440, 1);
+  assert.deepEqual([b.step, b.levels.scale], [14, scale], 'and back');
+  const first = large({ start: keptTier(VJ_STEPS + 1, 30, '', 1, 2) });
+  first.size(3840, 2160, 1);
+  assert.equal(first.step, VJ_STEPS + 1, 'one cut of a large window is one cut of another');
+});
+
+ok('a_kept_tier_of_a_small_window_is_not_a_large_ones', () => {
+  assert.equal(tierKey('gpu', 1), 'gpu|20');
+  assert.notEqual(large({ device: 'gpu' }).tier.key, tierKey('gpu', 1));
+  assert.equal(large({ start: keptTier(9, 30) }).step, 0);
 });
 
 console.log(`voidgarden-budget: ${n} ok`);

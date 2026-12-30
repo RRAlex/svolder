@@ -31,8 +31,7 @@
 //                               forceVariant(name), prepareLens(styles), lensReady(styles), dispose() }`
 //   createRestLatch(renders)    `step(resting)` -> whether the lean composite is drawn (see below)
 //   REST_EPS, REST_RENDERS      a strength that is no effect; the renders at rest before the lean one
-//   BACK_LAYER, PRIME_LAYER     the camera layers of the backdrop and of the quad that lays it under
-//                               the rest
+//   PRIME_LAYER                 the camera layer of the quad that lays the backdrop under the rest
 //
 // The live VJ's seams: three stages (tsl/drift.js, tsl/hits.js, tsl/moments.js) the chain
 // is built with. The composite samples through `vuv = moments.uv(hits.uv(screenUV))`; the scene's
@@ -55,26 +54,36 @@
 // force: the lean composite with the lenses of the moment, built for their styles (tsl/lens-plans.js; the
 // full composite draws the lens until that is compiled, and the lean one as soon as no lens is drawn).
 //
-// The worlds' seams (worlds/index.js): a journey's cover (vj/journey.js `coverOf`) is a small mix toward its
-// colour on the finished picture, strength 0 at rest (a branch of one mix, skipped). A world's own post hook
+// The worlds' seams (worlds/index.js): a journey's cover (vj/journey.js `coverOf`) is a mix toward its
+// colour, or toward cloud in the scene's own light, on the finished picture (tsl/hits.js `journeyCover`), strength 0 at rest (a branch, skipped). A world's own post hook
 // (`setWorld(hook)`) is not in the composite at all: while a hook other than the identity is set each composite (the
 // full and the lean) is drawn into a target of its own and `hook(texture)` is the pipeline's output (a pass and a
 // material of their own), so a world alone does not force the full composite; with the identity the pipeline's output
 // is the composite itself.
 
+import { BACK_LAYER } from '../backdrop.js';
+import { clamp, near } from '../num.js';
 import { createDriftStage } from './drift.js';
-import { createHitStage } from './hits.js';
+import { sheetOf, sheetReader } from './cloud-sheet.js';
+import {
+  coverPlay, coverTones, createHitStage, journeyCover,
+} from './hits.js';
 import { createLens, createLensUniforms, LENS_SLOTS } from './lens.js';
-import { writeBands } from './bands.js'; // 0.46.0 3.4 hook
+import { acesOf } from './lib.js';
+import { writeBands } from './bands.js';
 import { createMomentStage } from './moments.js';
-import { afterCompiles, inLine } from '../gpu.js'; // 0.44.0 1.4 hook
-import { IDENTITY } from '../worlds/index.js'; // 0.43.0 2.1 hook
-import { createLensPlans, lensPlanDraw } from './lens-plans.js'; // 0.44.0 1.2 hook
+import { afterCompiles, inLine } from '../gpu.js';
+import { IDENTITY } from '../worlds/index.js';
+import { createLensPlans, lensPlanDraw } from './lens-plans.js';
 import { createV } from '../vj/state.js';
-import { coverOf } from '../vj/journey.js'; // 0.43.0 2.1 hook
+import { COVERS, coverOf } from '../vj/journey.js';
 import { createDissolve } from './cover.js';
-import { holeRemap } from './blackhole.js'; // 0.43.0 3.6 hook
-import { createAir } from './shafts.js'; // 0.46.0 2.5 hook
+import { createInk } from './ink.js';
+import { createWindows } from './windows.js';
+import { createWayOut } from './way-out.js';
+import { createZoom } from './zoom.js';
+import { holeRemap } from './blackhole.js';
+import { createAir } from './shafts.js';
 
 /** The `V` of a frame that carries none: neutral. */
 const NEUTRAL_V = createV();
@@ -135,9 +144,10 @@ export function grooveOf(frame) {
   const d = frame.director;
   if (d?.groove) {
     const { groove } = d;
+    // (each part a number whatever the caller left out: they go into uniforms, which have no type without a value)
     return {
-      kick: groove.kick, snare: groove.snare, hat: groove.hat, energy: groove.energy,
-      bar: groove.bar, down: groove.down, beat: d.beat, bpm: d.bpm,
+      kick: groove.kick ?? 0, snare: groove.snare ?? 0, hat: groove.hat ?? 0, energy: groove.energy ?? 0.3,
+      bar: groove.bar ?? 0, down: groove.down ?? 0, beat: d.beat ?? 0, bpm: d.bpm ?? 120,
       kn: d.hits?.[0] ?? 0, sn: d.hits?.[1] ?? 0, section: frame.section ?? d.section ?? 'build',
     };
   }
@@ -158,6 +168,12 @@ export function grooveOf(frame) {
     section: frame.section ?? 'build',
   };
 }
+
+const COVER_KINDS = Object.keys(COVERS);
+/** What the cloud of a flight is made of and moved by (tsl/hits.js `coverPlay`). */
+const heardBy = (frame) => ({
+  loud: frame?.u?.loud, bass: frame?.u?.bass, high: frame?.u?.high, kick: frame?.u ? grooveOf(frame).kick : 0, seed: frame?.director?.seed ?? 0,
+});
 
 /** The director's events of a frame, each peak carrying whether it flashes (`flash`). With
  * the director's events (`frame.events`) the field is the director's own (false only for an explore
@@ -198,9 +214,6 @@ export function createSurge() {
 /** How fast the mix eases toward a section's, per second. */
 const MIX_RATE = 0.8;
 
-const clamp = (v, a = 0, b = 1) => (v < a ? a : v > b ? b : v);
-const ease = (dt, rate) => 1 - Math.exp(-dt * rate);
-
 /** The mix, eased: a section's change moves it over a second or two, never at once. */
 export function createMix() {
   const state = { ...MIX.intro };
@@ -212,7 +225,7 @@ export function createMix() {
     },
     step(dt, section) {
       const to = mixOf(section);
-      const k = ease(dt, MIX_RATE);
+      const k = near(dt, MIX_RATE);
       for (const key of Object.keys(state)) state[key] += (to[key] - state[key]) * k;
       return state;
     },
@@ -325,18 +338,17 @@ const FLOOD_BLOOM = 0.7;
 const FLOOD_STREAK = 0.35;
 const FLOOD_EXPOSURE = 0.3;
 
-/** The camera layer the backdrop's objects are on (the sky, the land, the river, the trees: drawn at
- * the budget's share of the canvas's resolution), and the one of the quad that lays the backdrop
- * (its colour and its depth) under the rest, which is drawn at the canvas's own (layer 0). */
-export const BACK_LAYER = 1;
+/** The camera layer of the quad that lays the backdrop (its colour and its depth: `BACK_LAYER`, the sky, the land, the river, the
+ * trees, drawn at the budget's share of the canvas's resolution) under the rest, which is drawn at the canvas's own (layer 0). */
 export const PRIME_LAYER = 2;
 
 /** The chain's output under a world's post hook: the hook's picture of the composite `pass`. The hook is
  * handed `full` (the hits stage's strength of the kinds that set the frame's colour) so a black, white, plug,
  * or strobe is the last word on the frame: a world that colours the picture (the underwater haze) scales
- * its own colouring by `1 - full`, a world that moves it (the mirror) ignores it. */
-export function worldOutput(S, hook, pass, full) {
-  return hook(pass, full);
+ * its own colouring by `1 - full`, a world that moves it (the mirror) ignores it. `turned` is the negative's
+ * strength: black and white (tsl/atmosphere.js) lets it through in its own colours. */
+export function worldOutput(S, hook, pass, full, turned) {
+  return hook(pass, full, turned);
 }
 
 /** The film grade, all of it luma-preserving (it never lights or darkens a picture): the shadows lean toward the
@@ -374,10 +386,10 @@ const STREAK = [2.5, 6, 14];
 /**
  * The chain on `renderer` (`gpu.renderer`), for `scene` seen by `camera`, reading the uniform
  * block `u`. `T` and `S` are the vendored namespaces and `lib` the shared shading functions; `atlas` is the marks
- * layer's glyph atlas (the text lens reads it; none: the text lens draws no letters). // 0.44.0 5.2 hook
+ * layer's glyph atlas (the text lens reads it; none: the text lens draws no letters).
  */
 export function createPost({
-  T, S, lib, u, scene, camera, renderer, atlas = null, // 0.44.0 5.2 hook
+  T, S, lib, u, scene, camera, renderer, atlas = null,
 }) {
   const {
     vec2, vec3, vec4, float, uniform, mix, clamp: sclamp, max, min, abs, floor, fract, step, smoothstep,
@@ -389,14 +401,24 @@ export function createPost({
   const edgeOn = uniform(1); // 1: the edge pass searches and smooths; 0: it keeps the pixel (the grain follows either way)
   const px = uniform(1);
   const barSeed = uniform(0);
-  const lensU = createLensUniforms(T, S, atlas); // 0.44.0 5.2 hook
-  // the black hole's lens (0.41.0 3.4 fix 1 hook): its centre in `screenUV`, its radius in screen
+  const lensU = createLensUniforms(T, S, atlas);
+  // the black hole's lens: its centre in `screenUV`, its radius in screen
   // heights (0: none); the picture is pulled in around it, apart from the one lens
   const hole = { c: uniform(new T.Vector2(0.5, 0.5)), r: uniform(0) };
   // a journey's cover of the switch: its strength (0: none) and colour (display colour)
   const cover = uniform(0);
   const coverC = uniform(new T.Vector3(0, 0, 0));
-  const coverNow = { strength: 0, r: 0, g: 0, b: 0 }; // 0.43.0 2.1 hook
+  const coverLit = uniform(0); // (1: the cover is drawn in the scene's own light)
+  const coverIn = [uniform(new T.Color()), uniform(new T.Color())]; // (its two colours: they glide when the scene changes under it)
+  const [coverNows, coverGoals] = [coverIn.map((c) => c.value), [null, null]];
+  // the cloud of the flights: its sheet, and how this one's lies, moves and is lit
+  const cloudPlay = coverPlay();
+  const cloud = { clock: uniform(0), beat: uniform(0), shape: uniform(new T.Vector4(1, 0, 1, 1)) };
+  const cloudSheet = sheetOf(T);
+  const coverParts = { S, u, sheet: sheetReader(T, S) };
+  const coverNow = {
+    strength: 0, r: 0, g: 0, b: 0, lit: 0,
+  };
   const res = uniform(new T.Vector2(1, 1));
   // the VJ's: the colour drained toward grey, and the camera's matrices (this render's, the last
   // render's) for the stages that read the depth
@@ -495,7 +517,7 @@ export function createPost({
   // the depth of field: the scene blurred by each pixel's circle of confusion (its depth against the focus), at half size, with
   // the circle in the alpha; drawn only while the depth of field is in force
   const depthTex = scenePass.getTextureNode('depth');
-  const air = createAir({ T, S, depthTex, near: camera.near, far: camera.far }); // 0.46.0 2.5 hook (the depth haze and the shafts' light, in the composite)
+  const air = createAir({ T, S, depthTex, near: camera.near, far: camera.far, sound }); // the depth haze and the shafts' light, in the composite
   const dof = shared(S.Fn(() => {
     const p = uv();
     const { near, far } = camera;
@@ -536,7 +558,7 @@ export function createPost({
   const worldRtt = (node) => once(rtt(node, 1));
   /** Run a world pass now whatever `ran` holds (in `compileNow`, a compile of what it draws). */
   const runPass = (pass) => { if (pass) ungated.get(pass)({ renderer }); };
-  const sceneFrame = { renderer }; // the frame `render()` hands the scene pass when it draws it itself // 0.44.0 H6 hook
+  const sceneFrame = { renderer }; // the frame `render()` hands the scene pass when it draws it itself
 
   // the previous scene, for the datamosh: a copy of the scene pass kept one frame back, at half size
   const prev = new T.RenderTarget(1, 1, { type: T.HalfFloatType });
@@ -557,8 +579,8 @@ export function createPost({
     new T.RenderTarget(1, 1, { type: T.HalfFloatType, depthBuffer: false }),
   ];
   held.share = 1;
-  held.want = false; // 0.43.0 3.5 hook (a copy is asked for; `got` is the answer)
-  held.got = false; // 0.43.0 3.5 hook
+  held.want = false; // a copy is asked for; `got` is the answer
+  held.got = false;
   const heldMaterial = new T.NodeMaterial();
   heldMaterial.fragmentNode = vec4(at(sceneTex, screenUV).rgb, 1);
   const heldQuad = new T.QuadMesh(heldMaterial);
@@ -581,9 +603,9 @@ export function createPost({
     held[1] = first;
   };
   const stageParts = {
-    T, S, lib, u, renderer, held, uniforms: { prevViewProj, viewProjInv, res, px, exposure }, // 0.43.0 1.5 hook
-    sceneAt: (p) => at(sceneTex, p), depthTex: scenePass.getTextureNode('depth'), camera, // 0.43.0 1.3 hook
-    pass: { shared, once }, // 0.46.0 3.5 hook (the fog's blur passes)
+    T, S, lib, u, renderer, held, uniforms: { prevViewProj, viewProjInv, res, px, exposure },
+    sceneAt: (p) => at(sceneTex, p), depthTex: scenePass.getTextureNode('depth'), camera,
+    pass: { shared, once }, // the fog's blur passes
   };
   const drift = createDriftStage(stageParts);
   const hits = createHitStage(stageParts);
@@ -591,9 +613,7 @@ export function createPost({
   const stages = [drift, hits, moments];
 
   const lum = (c) => dot(c, vec3(0.2126, 0.7152, 0.0722));
-  const aces = (x) => S.clamp(
-    x.mul(x.mul(2.51).add(0.03)).div(x.mul(x.mul(2.43).add(0.59)).add(0.14)), 0, 1,
-  );
+  const aces = acesOf(S);
   // the scene's tone: the ACES-fitted curve, then a highlight roll-off (bright colour loses its saturation toward white)
   const tone = (c, ex = exposure) => {
     const t = aces(c.mul(ex));
@@ -629,7 +649,7 @@ export function createPost({
     S, lib, u, L: lensU, st, sceneTex, prevTex, bloomTex: b1, res, px, tone, encode, lum, bayer4, at, barSeed,
   });
 
-  const drawPlan = lensPlanDraw({ S, lens, st, lensU }); // 0.44.0 1.2 hook
+  const drawPlan = lensPlanDraw({ S, lens, st, lensU });
   // the composite, full or `lean` (only what a picture at rest draws: see the header)
   // the grain at a pixel of the display-referred picture `c`: strongest in the mid-tones, least in deep shadow and in the whites
   const grainOf = (c, frag) => {
@@ -638,7 +658,7 @@ export function createPost({
     return lib.h13(vec3(frag, fract(u.gt).mul(61))).sub(0.5)
       .mul(mix(float(0.026), float(0.018), u.grain)).mul(u.flat.mul(0.8).add(0.6)).mul(st.grain).mul(weight);
   };
-  const compositeOf = (lean, plan = null) => S.Fn(() => { // 0.44.0 1.2 hook
+  const compositeOf = (lean, plan = null) => S.Fn(() => {
     const asp = vec2(res.x.div(res.y), 1);
     const cc0 = screenUV.sub(0.5).mul(asp);
     const r2 = dot(cc0, cc0);
@@ -655,7 +675,7 @@ export function createPost({
     if (!lean) {
       If(hole.r.greaterThan(0), () => {
         // the picture at a radius shows the sky the point-mass lens gives (tsl/blackhole.js)
-        p.assign(holeRemap(S, p, hole.c, hole.r, asp)); // 0.43.0 3.6 hook
+        p.assign(holeRemap(S, p, hole.c, hole.r, asp));
       });
       If(st.haze.greaterThan(0), () => {
         const hz = vec2(
@@ -729,7 +749,7 @@ export function createPost({
       const blurred = at(dof, uvw);
       c.assign(mix(c, blurred.rgb, blurred.a.mul(st.dof)));
     });
-    c.assign(air.apply(c, uvw)); // 0.46.0 2.5 hook (the air: the haze by the scene's depth, and the shafts' light, in linear before bloom and tone)
+    c.assign(air.apply(c, uvw)); // the air: the haze by the scene's depth, and the shafts' light, in linear before bloom and tone
     // the light: bloom, halation tinted toward warm, the anamorphic streak in the palette's light
     const anaC = mix(u.colA, vec3(1, 1, 1), 0.55);
     c.addAssign(at(b1, uvw).rgb.mul(st.bloom));
@@ -744,10 +764,10 @@ export function createPost({
     toned.assign(mix(toned, toned.mul(toned).mul(float(3).sub(toned.mul(2))), 0.3));
     toned.assign(mix(toned, gradeOf(toned), st.grade));
     // the colour drained toward grey (the build's tension: long spells, one mix, so the lean one has it too)
-    If(drain.greaterThan(0), () => {
-      toned.assign(mix(toned, vec3(lum(toned)), drain));
+    If(drain.notEqual(0), () => {
+      toned.assign(mix(toned, vec3(lum(toned)), drain).max(0));
     });
-    if (plan) drawPlan(plan, toned, vuv); // 0.44.0 1.2 hook
+    if (plan) drawPlan(plan, toned, vuv);
     if (!lean) {
       // VHS: the colour bleeds sideways and the scanlines darken
       If(st.vhs.greaterThan(0), () => {
@@ -803,9 +823,11 @@ export function createPost({
       const hitC = hits.color(toned, vuv);
       if (hitC !== toned) toned.assign(hitC);
     }
-    // the cover of a journey's switch (the world changes under it; one mix, the lean one has it too) // 0.43.0 2.1 hook
+    // the cover of a journey's switch (the world changes under it; the lean one has it too)
     If(cover.greaterThan(0), () => {
-      toned.assign(mix(toned, coverC, cover));
+      toned.assign(journeyCover(coverParts, toned, {
+        strength: cover, colour: coverC, lit: coverLit, q: vuv, time: u.time, tones: coverIn, play: cloud,
+      }));
     });
     // the anti-banding dither (the grain is the edge pass's, after the smoothing)
     const dq = frag.add(fract(gt.mul(7.31)).mul(vec2(47, 17)));
@@ -898,8 +920,8 @@ export function createPost({
 
   const compositeNode = compositeOf(false)();
   const leanNode = compositeOf(true)();
-  let pipeline = new T.RenderPipeline(renderer, compositeNode); // 0.44.0 1.4 hook
-  let leanPipeline = new T.RenderPipeline(renderer, leanNode); // 0.44.0 1.4 hook
+  let pipeline = new T.RenderPipeline(renderer, compositeNode);
+  let leanPipeline = new T.RenderPipeline(renderer, leanNode);
   // the chain encodes its own output (see the tone), so the pipelines add no transform
   pipeline.outputColorTransform = false;
   leanPipeline.outputColorTransform = false;
@@ -913,36 +935,36 @@ export function createPost({
     ...[drift, hits, moments].flatMap((stage) => Object.values(stage.strengths)),
   ];
   const latch = createRestLatch();
-  // 0.44.0 1.2 hook: the lens composites (tsl/lens-plans.js): the lean composite with the lenses in force
-  const apartFromLens = watched.filter((w) => w !== st.lens && w !== lensU.more && w !== st.barcode); // 0.44.0 1.2 hook
-  const lensPlans = createLensPlans({ // 0.44.0 1.2 hook
-    slots: LENS_SLOTS, // 0.44.0 1.2 hook
-    amt: (i) => (i === 0 ? st.lens.value : lensU.slots.amt.array[i]), // 0.44.0 1.2 hook
-    style: (i) => (i === 0 ? lensU.style.value : lensU.slots.style.array[i]), // 0.44.0 1.2 hook
-    on: () => renderer.backend?.isWebGPUBackend === true, // 0.44.0 1.2 hook
-    build: (styles, hook) => { // 0.44.0 1.2 hook (carries the world's hook as the lean composite does)
-      const node = compositeOf(true, styles)(); // 0.44.0 1.2 hook
-      const pass = hook ? worldRtt(node) : null; // 0.44.0 1.2 hook
-      const pipe = new T.RenderPipeline(renderer, hook ? worldOutput(S, hook, pass, hits.uniforms.full) : node); // 0.44.0 1.2 hook
-      pipe.outputColorTransform = false; // 0.44.0 1.2 hook
-      return { pipe, dispose() { pass?.dispose?.(); pipe.dispose?.(); }, pass }; // 0.44.0 1.2 hook
-    }, // 0.44.0 1.2 hook
-    compile: (entry, done) => { // 0.44.0 1.2 hook (as the draw renders it, in line with the renderer's other compiles)
-      const live = () => !entry.disposed; // 0.44.0 1.2 hook
-      Promise.resolve(compileNow(() => entry.pipe.render(), live)) // 0.44.0 1.2 hook
-        .then(() => compileNow(() => runPass(entry.made.pass), live)) // 0.44.0 1.2 hook
-        .then(done, done); // 0.44.0 1.2 hook
-    }, // 0.44.0 1.2 hook
-  }); // 0.44.0 1.2 hook
-  const apartRest = () => { // 0.44.0 1.2 hook
-    for (let i = 0; i < apartFromLens.length; i++) if (apartFromLens[i].value > REST_EPS) return false; // 0.44.0 1.2 hook
-    return true; // 0.44.0 1.2 hook
-  }; // 0.44.0 1.2 hook
+  // the lens composites (tsl/lens-plans.js): the lean composite with the lenses in force
+  const apartFromLens = watched.filter((w) => w !== st.lens && w !== lensU.more && w !== st.barcode);
+  const lensPlans = createLensPlans({
+    slots: LENS_SLOTS,
+    amt: (i) => (i === 0 ? st.lens.value : lensU.slots.amt.array[i]),
+    style: (i) => (i === 0 ? lensU.style.value : lensU.slots.style.array[i]),
+    on: () => renderer.backend?.isWebGPUBackend === true,
+    build: (styles, hook) => { // carries the world's hook as the lean composite does
+      const node = compositeOf(true, styles)();
+      const pass = hook ? worldRtt(node) : null;
+      const pipe = new T.RenderPipeline(renderer, hook ? worldOutput(S, hook, pass, hits.uniforms.full, hits.uniforms.turned) : node);
+      pipe.outputColorTransform = false;
+      return { pipe, dispose() { pass?.dispose?.(); pipe.dispose?.(); }, pass };
+    },
+    compile: (entry, done) => { // as the draw renders it, in line with the renderer's other compiles
+      const live = () => !entry.disposed;
+      Promise.resolve(compileNow(() => entry.pipe.render(), live))
+        .then(() => compileNow(() => runPass(entry.made.pass), live))
+        .then(done, done);
+    },
+  });
+  const apartRest = () => {
+    for (let i = 0; i < apartFromLens.length; i++) if (apartFromLens[i].value > REST_EPS) return false;
+    return true;
+  };
   let compiled = false;
   let dofWarm = false;
   let warmDof = false;
   let dofOn = false;
-  let warmBoth = false; // 0.44.0 1.3 hook
+  let warmBoth = false;
   let forcedVariant = null;
   let variant = 'lean';
   /** Whether no effect the lean composite leaves out has a strength now. */
@@ -953,11 +975,11 @@ export function createPost({
   // the world's post hook in force and the passes drawn for it, one under each composite (none without a hook)
   let worldHook = null;
   let worldPass = null;
-  let leanWorldPass = null; // 0.44.0 1.3 hook (the lean composite carries the world's hook too, so a world alone does not force the full one)
+  let leanWorldPass = null; // the lean composite carries the world's hook too, so a world alone does not force the full one
   // the pipelines (and their world passes) made for the next world's hook, compiled while the world on show draws
-  let ahead = null; // 0.44.0 1.4 hook
+  let ahead = null;
   /** Free what `warmWorld` made and `setWorld` did not take; a compile still in flight finishes first. */
-  const releaseAhead = () => { // 0.44.0 1.4 hook
+  const releaseAhead = () => {
     const made = ahead;
     ahead = null;
     if (!made) return;
@@ -980,7 +1002,15 @@ export function createPost({
    * they would draw (`compileAsync`): a promise of the last one's. */
   // the world hooks taken without a pipeline made ahead for them (the cold path of `setWorld`)
   let coldTakes = 0;
-  const compileNow = (draw, wanted = null) => inLine(renderer, () => { // 0.44.0 1.4 hook
+  /** Lets go of a pass of its own (or null), once no compile holds it. */
+  const letGo = (gone) => { if (gone) afterCompiles(renderer, () => gone.dispose()); };
+  /** Compiles a pass step by step, as long as it is `wanted`. */
+  const warm = (steps, wanted) => {
+    let chain = Promise.resolve();
+    for (const step of steps) chain = chain.then(() => compileNow(step, wanted));
+    return chain;
+  };
+  const compileNow = (draw, wanted = null) => inLine(renderer, () => {
     if (wanted && !wanted()) return null;
     let done = null;
     const own = Object.getOwnPropertyDescriptor(renderer, 'render');
@@ -992,7 +1022,7 @@ export function createPost({
       try {
         // a draw that renders several things (SMAA's edge, weight and blend passes) compiles each: all of them are waited for
         const one = renderer.compileAsync(target, camera);
-        done = done ? Promise.all([done, one]) : one; // 0.46.0 G3 hook
+        done = done ? Promise.all([done, one]) : one;
       } finally {
         renderer.depth = depth;
       }
@@ -1007,9 +1037,13 @@ export function createPost({
       if (own) Object.defineProperty(renderer, 'render', own);
       else delete renderer.render;
     }
+    if (!done) return null;
+    air.hold(true);
+    const free = () => air.hold(false);
+    done.then(free, free);
     return done;
   });
-  air.compile = (draw, wanted = null) => compileNow(draw, wanted); // 0.46.0 2.5 hook (the shafts' pass compiled as its own draw builds it)
+  air.compile = (draw, wanted = null) => compileNow(draw, wanted); // the shafts' pass compiled as its own draw builds it
   // The SMAA pass (WebGPU only; three's SMAANode, vendor/SMAANode.js): loaded when the tier may use it, its four pipelines
   // (the edge, weight and blend passes into their own targets, then the output to the canvas) compiled ahead, drawn in place
   // of the edge pass only while the level asks for it and both of its lookup textures have decoded.
@@ -1046,6 +1080,11 @@ export function createPost({
   // the dissolve journey's pass over the finished picture (tsl/cover.js): made, and its materials compiled, when the journey
   // starts; freed when it ends
   let dissolve = null;
+  // the windows warp's pass (tsl/windows.js), the same way
+  let panes = null;
+  let way = null; // the way out of the tunnel's pass, tsl/way-out.js: made when that journey starts, freed when it ends
+  let nest = null; // the endless zoom's pass, tsl/zoom.js: made while a fall is coming, freed after it
+  let ink = null; // the ink's passes, tsl/ink.js: made when one is planned, freed when it has gone
   const size = new T.Vector2();
   let history = true;
   // the lenses the last update gave a strength (slot 1 and the extra slots)
@@ -1070,7 +1109,7 @@ export function createPost({
   }
 
   return {
-    get pipeline() { return pipeline; }, // 0.44.0 1.4 hook
+    get pipeline() { return pipeline; },
     /** How many world hooks (or returns to the plain composite) were taken with no pipeline made ahead for them. */
     get coldTakes() { return coldTakes; },
     /** For the checks: the material ids of the nine shared bloom quads (a pipeline of one is labelled `renderPipeline_RTT_<id>`). */
@@ -1088,13 +1127,14 @@ export function createPost({
       exposure, barSeed, px, res, lens: lensU, hole, drain, prevViewProj, viewProjInv, dofFocus,
     },
     held,
-    /** The bloom's first level as a texture (the overlay passes read it; null before it exists). */ // 0.44.0 5.1 hook
-    get bloomTexture() { return b1.renderTarget?.texture ?? null; }, // 0.44.0 5.1 hook
-    air, // 0.46.0 2.5 hook (the layers/shafts.js writes its uniforms and draws its pass)
-    get depthTexture() { return scenePass.renderTarget.depthTexture ?? null; }, // 0.46.0 2.5 hook (the air pass reads the scene's depth)
-    get prevTexture() { return prev.texture; }, // 0.44.0 5.6 hook (the blur pass reads the scene pass's copy)
-    get historyOn() { return history; }, // 0.44.0 5.6 hook
-    camera, // 0.43.0 1.3 hook (the checks move it)
+    /** The bloom's first level as a texture (the overlay passes read it; null before it exists). */
+    get bloomTexture() { return b1.renderTarget?.texture ?? null; },
+    air, // the layers/shafts.js writes its uniforms and draws its pass
+    get depthTexture() { return scenePass.renderTarget.depthTexture ?? null; }, // the air pass reads the scene's depth
+    get sceneTexture() { return scenePass.renderTarget.texture ?? null; }, // what the cover's light falls on
+    get prevTexture() { return prev.texture; }, // the blur pass reads the scene pass's copy
+    get historyOn() { return history; },
+    camera, // the checks move it
     stages: { drift, hits, moments },
     /** The lenses the last update gave a strength, slot 1 included (the budget's lens rungs read it). */
     get lensesDrawn() { return drawnLenses; },
@@ -1109,12 +1149,12 @@ export function createPost({
     get bloom() { return [bright, b1h, b1, copy, b2h, b2, a1, a2, an]; },
     /** For the checks and the measure: 'lean' or 'full' drawn whatever the latch says (null: the latch). */
     forceVariant(name) {
-      forcedVariant = name === 'lean' || name === 'full' || name === 'lens' ? name : null; // 0.44.0 1.2 hook
+      forcedVariant = name === 'lean' || name === 'full' || name === 'lens' ? name : null;
     },
     /** The lens composite for `styles` (a style per slot, -1: none) built and compiled ahead (WebGPU only). */
-    prepareLens: (styles) => lensPlans.prepare(styles), // 0.44.0 1.2 hook
+    prepareLens: (styles) => lensPlans.prepare(styles),
     /** Whether the lens composite for `styles` can draw. */
-    lensReady: (styles) => lensPlans.ready(styles), // 0.44.0 1.2 hook
+    lensReady: (styles) => lensPlans.ready(styles),
     /** Move the uniforms to a frame's: `levels` from `levelsOf`, the barcode's seed. */
     update(levels, seed) {
       resize();
@@ -1153,16 +1193,26 @@ export function createPost({
       for (let i = 1; i < LENS_SLOTS; i++) if (A.amt.array[i] > 0) drawnLenses++;
       exposure.value = levels.exposure;
       barSeed.value = seed;
-      if (levels.bands) writeBands(lensU.bands, levels.bands); // 0.46.0 3.4 hook
+      if (levels.bands) writeBands(lensU.bands, levels.bands);
     },
     /** The VJ's state for the next render: the stages' strengths, the drain. `V` is the feed's (null
      * or neutral: everything at rest); `frame` is the layers' frame. */
     setVj(V, frame) {
       const v = V ?? NEUTRAL_V;
-      drain.value = v.drain;
-      coverOf(v.journey, coverNow, 'post'); // 0.43.0 2.1 hook; 0.43.0 L2.3 hook (an own cover draws in layers/journey-cover.js)
+      drain.value = v.drain - (frame?.colour ?? 0) * (1 - v.drain); // under 0 the colours deepen
+      coverOf(v.journey, coverNow, 'post'); // an own cover draws in layers/journey-cover.js
+      coverGoals[0] = u.colA.value;
+      coverGoals[1] = u.colB.value;
+      coverTones(coverNows, coverGoals, cover.value > 0 && coverNow.strength > 0, frame?.dt ?? 0);
       cover.value = coverNow.strength;
+      coverLit.value = coverNow.lit;
       if (coverNow.strength > 0) coverC.value.set(coverNow.r, coverNow.g, coverNow.b);
+      const flying = coverNow.strength > 0 && coverNow.lit !== 2;
+      if (flying) cloudSheet.whole(); else cloudSheet.grow();
+      cloudPlay.step(flying, COVER_KINDS.indexOf(v.journey.kind), frame?.dt ?? 0, flying ? heardBy(frame) : undefined);
+      cloud.clock.value = cloudPlay.clock;
+      cloud.beat.value = cloudPlay.beat;
+      cloud.shape.value.set(...cloudPlay.shape);
       // a stage with passes of its own rests in a live frame until the late compile has made them (the page's first seconds)
       const early = lateRuns && frame?.looping === true;
       for (const stage of stages) stage.update(early && stage.warmSteps ? NEUTRAL_V : v, frame);
@@ -1172,48 +1222,48 @@ export function createPost({
      * node is each pipeline's output; both passes are freed and the plain composites put back when the hook is the
      * identity again. Wired only when the hook changed, and both outputs are compiled at the next render (the one
      * not drawn first, off the canvas: the drawn one follows over it), so a later swap of composite does not hitch. */
-    setWorld(hook) { // 0.43.0 2.1 hook
+    setWorld(hook) {
       const next = hook === IDENTITY ? null : hook ?? null;
       if (next === worldHook) return;
       worldHook = next;
-      lensPlans.setHook(next); // 0.44.0 1.2 hook
+      lensPlans.setHook(next);
       freePasses(worldPass, leanWorldPass);
       worldPass = null;
-      leanWorldPass = null; // 0.44.0 1.3 hook
+      leanWorldPass = null;
       // the pipelines made and compiled ahead for this hook (`warmWorld`) are the chain's now
-      if (ahead && ahead.hook === next) { // 0.44.0 1.4 hook
+      if (ahead && ahead.hook === next) {
         pipeline.dispose?.();
         leanPipeline.dispose?.();
         ({ pipeline, leanPipeline, pass: worldPass, leanPass: leanWorldPass } = ahead);
-        warmBoth = !ahead.ready; // 0.44.0 1.4 hook (a take before its compile ended leaves a variant to compile)
+        warmBoth = !ahead.ready; // a take before its compile ended leaves a variant to compile
         ahead = null;
         return;
       }
-      releaseAhead(); // 0.44.0 1.4 hook
+      releaseAhead();
       coldTakes++;
       if (next) {
         worldPass = worldRtt(compositeNode);
-        leanWorldPass = worldRtt(leanNode); // 0.44.0 1.3 hook
-        pipeline.outputNode = worldOutput(S, next, worldPass, hits.uniforms.full);
-        leanPipeline.outputNode = worldOutput(S, next, leanWorldPass, hits.uniforms.full); // 0.44.0 1.3 hook
+        leanWorldPass = worldRtt(leanNode);
+        pipeline.outputNode = worldOutput(S, next, worldPass, hits.uniforms.full, hits.uniforms.turned);
+        leanPipeline.outputNode = worldOutput(S, next, leanWorldPass, hits.uniforms.full, hits.uniforms.turned);
       } else {
         pipeline.outputNode = compositeNode;
-        leanPipeline.outputNode = leanNode; // 0.44.0 1.3 hook
+        leanPipeline.outputNode = leanNode;
       }
-      leanPipeline.needsUpdate = true; // 0.44.0 1.3 hook
+      leanPipeline.needsUpdate = true;
       pipeline.needsUpdate = true;
-      warmBoth = true; // 0.44.0 1.3 hook
+      warmBoth = true;
     },
     /** Make the pipeline `setWorld(hook)` will want (a hook, or `null` for the plain composite) and compile it
      * without drawing: a promise that settles when it is ready. */
-    warmWorld(hook) { // 0.44.0 1.4 hook
+    warmWorld(hook) {
       releaseAhead();
-      lensPlans.release(); // 0.44.0 1.2 hook
+      lensPlans.release();
       const next = hook === IDENTITY ? null : hook ?? null;
       if (next === worldHook) return Promise.resolve();
       const pass = next ? worldRtt(compositeNode) : null;
       const leanPass = next ? worldRtt(leanNode) : null;
-      const out = (node, via) => (next ? worldOutput(S, next, via, hits.uniforms.full) : node);
+      const out = (node, via) => (next ? worldOutput(S, next, via, hits.uniforms.full, hits.uniforms.turned) : node);
       const spare = new T.RenderPipeline(renderer, out(compositeNode, pass));
       const leanSpare = new T.RenderPipeline(renderer, out(leanNode, leanPass));
       spare.outputColorTransform = false;
@@ -1229,12 +1279,12 @@ export function createPost({
         .then(() => step(() => leanSpare.render()))
         .then(() => step(() => runPass(leanPass)));
       made.done.then(() => { made.ready = true; }, () => { made.ready = true; });
-      // the lens plan for the new hook queues its compile behind the world's own composites (a take before those end compiles at once) // 0.44.0 1.2 hook
-      made.done.then(() => { if (ahead === made) lensPlans.warm(next); }, () => {}); // 0.44.0 1.2 hook
+      // the lens plan for the new hook queues its compile behind the world's own composites (a take before those end compiles at once)
+      made.done.then(() => { if (ahead === made) lensPlans.warm(next); }, () => {});
       return made.done;
     },
     /** Free the pipeline made ahead and not taken. */
-    releaseWorld() { releaseAhead(); lensPlans.release(); }, // 0.44.0 1.4 hook, 0.44.0 1.2 hook
+    releaseWorld() { releaseAhead(); lensPlans.release(); },
     /** What the dissolve journey draws this frame (`{ s, take, t, angle, phase }`, tsl/cover.js), or null: none runs. */
     setDissolve(next) {
       if (!next) {
@@ -1259,16 +1309,82 @@ export function createPost({
       Object.assign(dissolve.state, next);
       dissolve.state.on = true;
     },
+    /** What the windows warp draws this frame (tsl/windows.js `state`), or null: none runs. */
+    setWindows(next) {
+      if (!next) {
+        letGo(panes);
+        panes = null;
+        return;
+      }
+      if (!panes) {
+        const made = createWindows(T, S);
+        panes = made;
+        warm(made.warmSteps(renderer, aaTarget), () => panes === made).then(() => made.warmed(), () => made.warmed());
+      }
+      Object.assign(panes.state, next);
+      panes.state.on = true;
+    },
+    get windowsReady() { return panes?.ready() === true; },
+    /** What the way out of the tunnel draws this frame (tsl/way-out.js `state`), or null: none runs. */
+    setWayOut(next) {
+      if (!next) {
+        letGo(way);
+        way = null;
+        return;
+      }
+      if (!way) {
+        const made = createWayOut(T, S);
+        way = made;
+        // a compile that fails (a lost device) leaves it not ready: the change is then covered
+        warm(made.warmSteps(renderer, aaTarget), () => way === made).then(() => { made.ready = true; }, () => {});
+      }
+      Object.assign(way.state, next);
+      way.state.on = true;
+    },
+    get wayOut() { return way; },
+    /** What the endless zoom draws this frame (tsl/zoom.js `state`, and `lite` its form when it is made), or null: none is coming. */
+    setZoom(next) {
+      if (!next) {
+        letGo(nest);
+        nest = null;
+        return;
+      }
+      if (!nest) {
+        const made = createZoom(T, S, { camera, lite: next.lite === true });
+        nest = made;
+        warm(made.warmSteps(renderer, aaTarget, scenePass.renderTarget.depthTexture), () => nest === made).then(() => made.warmed(), () => made.warmed());
+      }
+      Object.assign(nest.state, next);
+    },
+    get zoomReady() { return nest?.ready() === true; },
+    get zoomProbe() { return nest?.probe() ?? null; },
+    /** The ink between two scenes (tsl/ink.js): `state` is what its layer writes, the passes are made and compiled at the first
+     * one; null lets go of them. */
+    setInk(state, quality) {
+      if (!state) {
+        letGo(ink);
+        ink = null;
+        return;
+      }
+      if (!ink) {
+        const made = createInk(T, S, { quality, camera, depth: () => scenePass.renderTarget.depthTexture ?? null });
+        ink = made;
+        // a compile that fails (a lost device) leaves it not ready: the conductor then never takes it
+        warm(made.warmSteps(renderer, aaTarget), () => ink === made).then(() => { made.ready = true; }, () => {});
+      }
+      Object.assign(ink.state, state);
+    },
+    get inkPass() { return ink; },
     /** The drift level of the budget (1, 0.5, 0): the size the held targets take. At 0 (the drift is
      * shed) the targets keep the last non-zero share, 0.5 if there was none, never a bigger one. */
     setDrift(level) {
       held.share = level > 0 ? level : Math.min(held.share, 0.5);
-      drift.setLevel(level); // 0.43.0 1.3 hook
+      drift.setLevel(level);
     },
     /** Draw the chain to the canvas and keep the scene for the datamosh when it is on. */
     render() {
       // a compile that began under a pass's target leaves that target set when it ends: the frame starts on the canvas
-      renderer.setRenderTarget(null); // 0.44.0 1.4 hook
+      renderer.setRenderTarget(null);
       ran.clear();
       // the camera's matrices: this render's and the last one's
       camera.updateMatrixWorld();
@@ -1278,10 +1394,10 @@ export function createPost({
       lastViewProj.copy(viewProj);
       // the stages read the scene as the last draw left it: a pass of theirs does not draw this frame's
       // early (it draws once, in the chain; `ran` lets a pass through once)
-      ran.add(scenePass); // 0.43.0 1.3 hook
+      ran.add(scenePass);
       for (const stage of stages) stage.render(renderer);
-      if (held.want) { held.want = false; held.got = held.capture(); } // 0.43.0 3.5 hook (the objects' TV sets ask for a copy)
-      ran.delete(scenePass); // 0.43.0 1.3 hook
+      if (held.want) { held.want = false; held.got = held.capture(); } // the objects' TV sets ask for a copy
+      ran.delete(scenePass);
       if (split) {
         // the backdrop at its share of the drawing buffer, into the target the quad reads
         const bw = Math.max(1, Math.floor(size.x * backShare));
@@ -1298,23 +1414,25 @@ export function createPost({
       // composite it would sit one render deeper with a world hook (the hook's pass draws the composite) than without, and
       // three keeps an object's render objects per render depth, so a hook taken or let go would draw the scene in other
       // render objects and build again the nodes of a mesh whose key moved meanwhile (the flora's, by its count)
-      scenePass.updateBefore(sceneFrame); // 0.44.0 H6 hook
-      if (air.draw) { air.draw(); renderer.setRenderTarget(null); } // 0.46.0 2.5 hook (the shafts' pass: into its own target, after the scene's depth exists)
+      scenePass.updateBefore(sceneFrame);
+      if (air.keep) { air.keep(); renderer.setRenderTarget(null); }
+      if (air.draw) { air.draw(); renderer.setRenderTarget(null); } // the shafts' pass: into its own target, after the scene's depth exists
+      if (air.light) { air.light(split ? backTarget : null); renderer.setRenderTarget(null); } // the light of the cover in the air, into the same target after the shafts
       const lean = latch.step(resting());
       variant = forcedVariant ?? (lean ? 'lean' : 'full');
-      let drawing = variant === 'lean' ? leanPipeline : pipeline; // 0.44.0 1.2 hook
-      const chosen = lensPlans.choose(forcedVariant, apartRest(), st.barcode.value > REST_EPS); // 0.44.0 1.2 hook
-      if (chosen === 'lean') { // 0.44.0 1.2 hook
-        variant = 'lean'; // 0.44.0 1.2 hook
-        drawing = leanPipeline; // 0.44.0 1.2 hook
-      } else if (chosen) { // 0.44.0 1.2 hook
-        variant = 'lens'; // 0.44.0 1.2 hook
-        drawing = chosen.pipe; // 0.44.0 1.2 hook
-      } else if (variant === 'lens') { // 0.44.0 1.2 hook (a forced lens with none to draw is the full composite)
-        variant = 'full'; // 0.44.0 1.2 hook
-        drawing = pipeline; // 0.44.0 1.2 hook
-      } // 0.44.0 1.2 hook
-      if (!compiled || warmBoth) { // 0.44.0 1.3 hook (a changed world hook compiles both outputs at the next render too)
+      let drawing = variant === 'lean' ? leanPipeline : pipeline;
+      const chosen = lensPlans.choose(forcedVariant, apartRest(), st.barcode.value > REST_EPS);
+      if (chosen === 'lean') {
+        variant = 'lean';
+        drawing = leanPipeline;
+      } else if (chosen) {
+        variant = 'lens';
+        drawing = chosen.pipe;
+      } else if (variant === 'lens') { // a forced lens with none to draw is the full composite
+        variant = 'full';
+        drawing = pipeline;
+      }
+      if (!compiled || warmBoth) { // a changed world hook compiles both outputs at the next render too
         // both composites are compiled at the first render (the one not drawn first, then the one
         // drawn over it), so neither swap hitches; the same after a world hook change
         compiled = true;
@@ -1323,18 +1441,26 @@ export function createPost({
         warmDof = !dofWarm;
         dofWarm = true;
         if (warmDof) dof.autoUpdate = true;
-        hits.warm(true); // 0.46.0 3.5 hook (the fog's blur passes compile with the rest)
+        hits.warm(true); // the fog's blur passes compile with the rest
         renderer.setRenderTarget(aaTarget);
-        // 0.44.0 1.2 hook: a lens composite drawing leaves both the lean and the full composite to compile
-        if (variant === 'lens') { leanPipeline.render(); pipeline.render(); } else (variant === 'lean' ? pipeline : leanPipeline).render(); // 0.44.0 1.2 hook
+        // a lens composite drawing leaves both the lean and the full composite to compile
+        if (variant === 'lens') { leanPipeline.render(); pipeline.render(); } else (variant === 'lean' ? pipeline : leanPipeline).render();
         renderer.setRenderTarget(null);
       }
       // the chain into the edge pass's target, and the SMAA pass or the edge pass to the canvas
       if (dissolve?.ready) dissolve.before(renderer); // the picture of the last draw, held at its switch
+      panes?.before(renderer);
+      if (way?.ready) way.before(renderer, aaTarget);
+      nest?.before(renderer);
+      ink?.before(renderer);
       renderer.setRenderTarget(aaTarget);
-      drawing.render(); // 0.44.0 1.2 hook
+      drawing.render();
       renderer.setRenderTarget(null);
       if (dissolve?.ready) dissolve.draw(renderer, aaTarget);
+      panes?.draw(renderer, aaTarget);
+      if (way?.ready) way.draw(renderer, aaTarget);
+      nest?.draw(renderer, aaTarget);
+      ink?.draw(renderer, aaTarget);
       const useSmaa = (aaLevel === AA.smaa || edge === 'making') && smaaReady();
       if (useSmaa) {
         smaa.pipeline.render();
@@ -1352,7 +1478,7 @@ export function createPost({
       if (smaa.drawn && !useSmaa) smaa.node.setSize(1, 1);
       smaa.drawn = useSmaa;
       if (warmDof) dof.autoUpdate = dofOn;
-      hits.warm(false); // 0.46.0 3.5 hook
+      hits.warm(false);
       warmDof = false;
       drawn = true;
       if (history) {
@@ -1429,12 +1555,16 @@ export function createPost({
       for (const node of second) node.autoUpdate = on;
     },
     dispose() {
-      releaseAhead(); // 0.44.0 1.4 hook
+      releaseAhead();
       freePasses(worldPass, leanWorldPass);
       this.setDissolve(null);
+      this.setWindows(null);
+      this.setZoom(null);
+      this.setInk(null);
+      this.setWayOut(null);
       pipeline.dispose?.();
       leanPipeline.dispose?.();
-      lensPlans.dispose(); // 0.44.0 1.2 hook
+      lensPlans.dispose();
       for (const stage of stages) stage.dispose();
       for (const target of held) target.dispose();
       heldMaterial.dispose();
@@ -1449,7 +1579,7 @@ export function createPost({
         smaa.pipeline?.dispose?.();
         smaa.node?.dispose?.();
         aaTarget.dispose();
-        air.target.dispose(); // 0.46.0 2.5 hook
+        air.target.dispose();
         scenePass.dispose?.();
         backTarget.depthTexture.dispose();
         backTarget.dispose();

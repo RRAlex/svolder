@@ -41,6 +41,11 @@ SVOLDER = os.environ.get('SVOLDER', f'{REPO}/target/debug/svolder')
 # binary's own copies (SMOKE_EMBEDDED=1).
 LIVE_ASSETS = os.environ.get('SMOKE_EMBEDDED') != '1' and os.environ.get('SVOLDERD') is None
 
+
+def stills(check):
+    """The folder a check keeps its pictures in: $WEB_CHECK_SHOTS, or one of the check's own under target/ (/tmp is memory on many machines)."""
+    return os.environ.get('WEB_CHECK_SHOTS') or f'{CHECKS}/stills/{check}'
+
 os.makedirs(CHECKS, exist_ok=True)
 
 # The files each browser check loads, for touched.py: the page's own requests (path only, the
@@ -222,6 +227,9 @@ class Daemon:
             # the fake computer starts at full volume, so the signal path reads untouched (a check of the
             # computer's own volume starts it lower by setting the variable before it makes a daemon)
             environ['SVOLDER_FAKE_COMPUTER_VOLUME'] = os.environ.get('SVOLDER_FAKE_COMPUTER_VOLUME', '100')
+            # `SVOLDER_FAKE_SONG=club` before a check or a look: the test songs in place of the loop
+            if os.environ.get('SVOLDER_FAKE_SONG'):
+                environ['SVOLDER_FAKE_SONG'] = os.environ['SVOLDER_FAKE_SONG']
         if LIVE_ASSETS:
             environ['SVOLDER_WEB_ASSETS'] = WEB
         if fleet:
@@ -391,6 +399,10 @@ class Daemon:
     close = stop
 
 
+# Every page of a check opens Void Garden's tracks on their own first scene, the same at every load; a page of the
+# user's opens on another one each time. A check of that asks for it in its address (`vg-debug=visit:new`).
+FIXED = 'window.__vgVisit = false;'
+
 # ---------------------------------------------------------------- Chromium over CDP
 
 KEYS = {
@@ -405,6 +417,9 @@ KEYS = {
     't': ('t', 'KeyT', 84, 't'), 'T': ('T', 'KeyT', 84, 'T'),
     **{d: (d, f'Digit{d}', 48 + int(d), d) for d in '0123456789'},
 }
+
+
+CALL_S = 900  # seconds one call of Chromium may take: the software renderer beside other checks draws a long case for minutes (at load 60 six checks ran past 60 s)
 
 
 class Chromium:
@@ -463,6 +478,7 @@ class Chromium:
         self.reader = asyncio.ensure_future(self._read())
         for domain in ('Page', 'Runtime', 'Log', 'Network'):
             await self._send(f'{domain}.enable')
+        await self._send('Page.addScriptToEvaluateOnNewDocument', {'source': FIXED})
         await self._apply_metrics()
 
     async def _apply_metrics(self):
@@ -504,14 +520,14 @@ class Chromium:
                 elif m == 'Runtime.consoleAPICalled' and p['type'] == 'error':
                     self.errors.append('console.error: ' + json.dumps(p['args'])[:200])
 
-    async def _send(self, method, params=None):
+    async def _send(self, method, params=None, limit=CALL_S):
         self.next_id += 1
         fut = self.loop.create_future()
         self.waiting[self.next_id] = fut
         await self.ws.send(
             json.dumps({'id': self.next_id, 'method': method, 'params': params or {}}),
         )
-        msg = await asyncio.wait_for(fut, 60)
+        msg = await asyncio.wait_for(fut, limit)
         if 'error' in msg:
             raise RuntimeError(f'{method}: {msg["error"]}')
         return msg.get('result', {})
@@ -630,7 +646,7 @@ def software_gpu_env():
     return {'VK_ICD_FILENAMES': found[-1], 'VK_DRIVER_FILES': found[-1], 'LIBGL_ALWAYS_SOFTWARE': '1'}
 
 
-BIDI_S = 180
+BIDI_S = 180  # seconds one BiDi command of Firefox may take
 
 
 def bidi(url, method, params, limit=BIDI_S):
@@ -763,7 +779,7 @@ class Firefox:
         so it runs before the first script of every page from now on."""
         # pagehide keeps the page's resource entries in sessionStorage, so a page that navigates
         # itself (a reload, a link) does not lose them: _harvest reads them back
-        self.preload("performance.setResourceTimingBufferSize(5000); window.__errs = [];"
+        self.preload(FIXED + "performance.setResourceTimingBufferSize(5000); window.__errs = [];"
                      " addEventListener('pagehide', () => { try {"
                      " const k = '__svolder_loaded';"
                      " const s = new Set(JSON.parse(sessionStorage.getItem(k) || '[]'));"
@@ -956,6 +972,17 @@ if __name__ == '__main__' and '--self-test' in sys.argv:
 
         async def recv(self):
             await asyncio.Event().wait()
+
+    async def _unanswered():
+        b = Chromium.__new__(Chromium)
+        b.loop, b.next_id, b.waiting, b.ws = asyncio.get_running_loop(), 0, {}, _Silent()
+        try:
+            await asyncio.wait_for(b._send('Runtime.evaluate', limit=0.05), 5)
+            raise AssertionError('a silent Chromium gave an answer')
+        except TimeoutError:
+            assert b.next_id == 1
+
+    asyncio.run(_unanswered())
 
     sys.modules['websockets'] = type('websockets', (), {'connect': lambda *_, **__: _Silent()})
     try:

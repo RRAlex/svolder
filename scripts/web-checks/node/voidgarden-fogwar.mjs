@@ -5,6 +5,7 @@
 // spots, a drop lifts the fog for a bar of the tempo, no event means no new spot (the open ones fade out), Still and a paused
 // or muted step open none, and one seed gives one set of places. Run: node voidgarden-fogwar.mjs
 import assert from 'node:assert/strict';
+import { cases, n } from './tally.mjs';
 
 const THEME = '../../../bins/svolderd/web/themes/voidgarden';
 const load = (path) => import(`${THEME}/${path}`);
@@ -14,8 +15,7 @@ const {
 const { createHitStage } = await load('tsl/hits.js');
 const state = await load('vj/state.js');
 
-let n = 0;
-const ok = async (name, fn) => { await fn(); n++; console.log('ok', name); };
+const { okLater: ok } = cases(process.argv[2]);
 
 const DT = 1 / 60;
 const KICK = { type: 'kick', amp: 0.9 };

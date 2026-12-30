@@ -18,10 +18,12 @@
 
 import { registerFill } from '../fill.js';
 import { frameLevel } from '../../layers/marks.js';
-import { hashStr, mulberry } from '../../rng.js';
+import { drawAt, hashStr, mulberry, seedKey } from '../../rng.js';
 import {
   MOODS, beltMaterial, cometMaterial, moodOf, planetMaterial, ringMaterial, stationMaterial, streakMaterial,
 } from '../../tsl/space.js';
+import { sst as smooth } from '../../num.js';
+import { geometryOf, manyOf } from '../../shapes.js';
 
 const TAU = Math.PI * 2;
 
@@ -182,10 +184,7 @@ function annulus(s, inner, seg, k) {
 
 /** The soup as a geometry: `position`, `normal` and the one-float `part`; the belt's also `rock`, its rock's centre and reach (vec4). */
 function toGeometry(T, s) {
-  const g = new T.BufferGeometry();
-  g.setAttribute('position', new T.Float32BufferAttribute(s.p, 3));
-  g.setAttribute('normal', new T.Float32BufferAttribute(s.n, 3));
-  g.setAttribute('part', new T.Float32BufferAttribute(s.k, 1));
+  const g = geometryOf(T, { position: s.p, normal: s.n, part: s.k });
   if (s.c.length) g.setAttribute('rock', new T.Float32BufferAttribute(s.c, 4));
   return g;
 }
@@ -302,25 +301,6 @@ const ringplane = {
 
 // ---------------------------------------------------------------- life
 
-const identity = (T) => new T.Matrix4();
-
-/** An integer hash of a few numbers to a number in [0, 1): the comets' launches draw from it, no stream to carry. */
-const mixInt = (h) => {
-  let x = h | 0;
-  x ^= x >>> 16;
-  x = Math.imul(x, 0x85ebca6b);
-  x ^= x >>> 13;
-  x = Math.imul(x, 0xc2b2ae35);
-  x ^= x >>> 16;
-  return x >>> 0;
-};
-const draw = (base, i) => mixInt(base + Math.imul(i + 1, 0x9e3779b1)) / 4294967296;
-const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
-const smooth = (a, b, v) => {
-  const x = clamp01((v - a) / (b - a));
-  return x * x * (3 - 2 * x);
-};
-
 /** The comets: `POOL` instances of one draw; the first always drifts across the sky, the others launch on a drop's entry and
  * its peaks. Every comet is placed relative to the camera, so it crosses the sky wherever the flight goes. */
 export const COMETS = Object.freeze({ pool: 6, life: 3.2, ambient: 140, tail: 46, speed: 1 });
@@ -347,15 +327,15 @@ const comets = () => {
   };
   /** The ambient comet: slow, far, always somewhere across the sky; its place in the sky is the seed's. */
   const ambient = () => {
-    const side = draw(seedBase, 50) < 0.5 ? -1 : 1;
+    const side = drawAt(seedBase, 50) < 0.5 ? -1 : 1;
     const o = 0;
     st[o] = side * 150;
-    st[o + 1] = 25 + 40 * draw(seedBase, 51);
-    st[o + 2] = -(200 + 40 * draw(seedBase, 52));
+    st[o + 1] = 25 + 40 * drawAt(seedBase, 51);
+    st[o + 2] = -(200 + 40 * drawAt(seedBase, 52));
     st[o + 3] = -side * 2 * 150 / COMETS.ambient;
     st[o + 4] = -3 / COMETS.ambient * 30;
     st[o + 5] = 0;
-    st[o + 6] = COMETS.ambient * (0.3 + 0.4 * draw(seedBase, 53));
+    st[o + 6] = COMETS.ambient * (0.3 + 0.4 * drawAt(seedBase, 53));
     st[o + 7] = COMETS.ambient;
     st[o + 8] = COMETS.tail * 1.1;
     alive[0] = 1;
@@ -364,7 +344,7 @@ const comets = () => {
     for (let i = 1; i < COMETS.pool; i++) {
       if (alive[i]) continue;
       const base = seedBase + Math.imul(++launches, 0x27d4eb2f);
-      place(i, draw(base, 0) < 0.5 ? -1 : 1, draw(base, 1), draw(base, 2), draw(base, 3), draw(base, 4));
+      place(i, drawAt(base, 0) < 0.5 ? -1 : 1, drawAt(base, 1), drawAt(base, 2), drawAt(base, 3), drawAt(base, 4));
       return;
     }
   };
@@ -417,7 +397,7 @@ const comets = () => {
       mesh.frustumCulled = false;
       mesh.name = 'comets';
       kit.root.add(mesh);
-      seedBase = Math.imul(Math.floor(seed * 4096) | 0, 0x9e3779b1) ^ hashStr('space:comets');
+      seedBase = Math.imul(seedKey(seed), 0x9e3779b1) ^ hashStr('space:comets');
       launches = 0;
       alive.fill(0);
       ambient();
@@ -468,10 +448,7 @@ const hyperspace = () => {
     build(ctx, seed, kit) {
       const { T, S } = ctx;
       uniform = S.uniform(0);
-      mesh = new T.InstancedMesh(new T.PlaneGeometry(1, 1), streakMaterial(ctx, uniform), HYPER.lines);
-      const id = identity(T);
-      for (let i = 0; i < HYPER.lines; i++) mesh.setMatrixAt(i, id);
-      mesh.frustumCulled = false;
+      mesh = manyOf(T, new T.PlaneGeometry(1, 1), streakMaterial(ctx, uniform), HYPER.lines);
       mesh.count = 0; // visible but drawing nothing, so the compile sees it
       mesh.name = 'hyperspace';
       kit.root.add(mesh);

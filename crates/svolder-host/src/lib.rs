@@ -39,6 +39,7 @@ pub mod cover;
 pub mod eq;
 pub mod fake;
 pub mod fft;
+mod grid;
 pub mod players;
 pub mod route;
 pub mod scratch;

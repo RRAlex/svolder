@@ -90,8 +90,8 @@ def pace(b, d, query, on):
     load(b, d, query)
     b.page(f"(() => {{ localStorage.setItem('svolder.theme.voidgarden.slow-start', '{'true' if on else 'false'}'); return 1; }})()")
     load(b, d, query)
-    poll(lambda: b.page(f'{DRIVER}.tier()'), 40.0, 0.3)
-    poll(lambda: b.page(f'{DRIVER}.perf().draws') > 2, 30.0)
+    poll(lambda: b.page(f'{DRIVER}.tier()'), vb.START_S, 0.3)
+    poll(lambda: b.page(f'{DRIVER}.perf().draws') > 2, vb.START_S)
     time.sleep(1.5)
     return b.page(f'{DRIVER}.slowStart()')
 
@@ -129,7 +129,7 @@ def a_still_is_equal_on_and_off(cell, d):
             load(b, d, query)
             b.page(f"(() => {{ localStorage.setItem('svolder.theme.voidgarden.slow-start', '{'true' if on else 'false'}'); return 1; }})()")
             load(b, d, query)
-            poll(lambda: b.page(f'{DRIVER}.tier()'), 40.0, 0.3)
+            poll(lambda: b.page(f'{DRIVER}.tier()'), vb.START_S, 0.3)
             hashes[name] = b.page(GRAB)
         check(tag(cell, 'a_still_is_equal_on_and_off: the still of seed 7 at 20 s is the same four ways'),
               len(set(hashes.values())) == 1 and hashes['off'], hashes)

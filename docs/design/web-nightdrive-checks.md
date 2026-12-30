@@ -52,6 +52,11 @@ time-based, from each draw's own time and the clock handed in; no DOM.
 `megapixels` (2.5) backing pixels in all (`baseScale`), whatever the screen's density; the CSS size
 is not touched. A phone at density 3.75 whose canvas is 682 by 1274 backing pixels is drawn at 2.00.
 
+**The start does not count.** The draws of a visit's first `startS` (2 s) are not measured, whatever tier the visit starts from.
+A cold page's draws cost up to five times what the same scene costs a moment later (measured in Chromium on a graphics card with
+the processor slowed four and six times, and in headless Firefox; the first ten or so are the dearest), so a page that is under
+the limit once it runs would lose its wet road for three minutes to its own start.
+
 **What steps it down.** A mean draw time over `slowMs` (12 ms) across the last `window` (60) draws,
 or fewer than `minFps` (24) draws a second for `lowForS` (3 s) while the scene asks for every frame
 (a page slow in compositing or input handling draws fast and seldom; at the cap the bar is 0.7 of

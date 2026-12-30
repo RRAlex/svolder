@@ -36,9 +36,11 @@ import { GRID_BARS } from '../layers/lens.js';
 import { frameLevel } from '../layers/marks.js';
 import { createSpongeMaterial } from '../tsl/sponge.js';
 import { BUDGET } from '../budget.js';
+import { barsOf, plays } from '../tsl/pattern.js';
+import { clamp, near } from '../num.js';
+import { BACK_LAYER } from '../backdrop.js';
 
 const TAU = Math.PI * 2;
-const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 
 export const FORMS = Object.freeze(['round', 'square', 'hex', 'flower']);
 export const KINDS = Object.freeze(['sponge', 'land']);
@@ -352,7 +354,7 @@ export const retiredCount = () => retired.length;
 
 const rampOf = (a) => Math.sin(Math.PI * clamp(a, 0, 1));
 
-/** The sponge visit's controller. `deps` is `{ TUBE, tubePath, tubePhases, BACK_LAYER, MOUTH }` from worlds/tunnel.js (`createMaterial`: the
+/** The sponge visit's controller. `deps` is `{ TUBE, tubePath, tubePhases, MOUTH }` from worlds/tunnel.js (`createMaterial`: the
  * checks' stand-in for the raymarch material). */
 export function createSponge(deps) {
   const { TUBE, tubePath, tubePhases } = deps;
@@ -404,7 +406,7 @@ export function createSponge(deps) {
     const geometry = new T.PlaneGeometry(2, 2);
     mesh = new T.Mesh(geometry, made.material);
     mesh.frustumCulled = false;
-    mesh.layers.set(deps.BACK_LAYER);
+    mesh.layers.set(BACK_LAYER);
     mesh.renderOrder = -1;
     mesh.userData.U = made.U;
     ctx.scene.add(mesh);
@@ -472,7 +474,7 @@ export function createSponge(deps) {
       const silent = frame.cues?.mute === true || frame.cues?.pause === true || loud < 0.02;
       const bpm = frame.director?.bpm ?? 120;
       const energy = frame.director?.groove?.energy ?? 0.3;
-      st.loud += (loud - st.loud) * (1 - Math.exp(-dt * 2));
+      st.loud += (loud - st.loud) * near(dt, 2);
       st.t += dt * level;
       // the flow along the corridor: tempo and energy set its speed (units a second), the Motion level its share
       st.flow += dt * level * (2 + 6 * energy) * clamp(bpm / 120, 0.7, 1.5);
@@ -481,11 +483,12 @@ export function createSponge(deps) {
       // the kick ring: one for each kick event, none while silent, paused, muted or at Still; the rest end at once
       if (level <= 0 || silent) rings.kill();
       else if (frame.events) {
-        for (let i = 0; i < frame.events.length; i++) if (frame.events[i].type === 'kick') rings.spawn(cam.z - 2, (0.6 + 0.4 * energy) * level);
+        const struck = plays('rows') ? barsOf(ctx, frame.events) : frame.events; // (one ring a bar while the pattern has the walls)
+        for (let i = 0; i < struck.length; i++) if (struck[i].type === 'kick') rings.spawn(cam.z - 2, (0.6 + 0.4 * energy) * level);
       }
       rings.step(dt);
       const want = level > 0 && !silent ? RIPPLE.max * clamp(frame.u?.bass ?? 0, 0, 1) * level : 0;
-      st.ripple += (want - st.ripple) * (level > 0 && !silent ? 1 - Math.exp(-dt * RIPPLE.ease) : 1);
+      st.ripple += (want - st.ripple) * (level > 0 && !silent ? near(dt, RIPPLE.ease) : 1);
       const back = frame.budget && Number.isFinite(frame.budget.back) ? frame.budget.back : 1;
       st.back = back;
       st.steps = stepsOf(back);

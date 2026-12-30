@@ -17,11 +17,12 @@
 // A frame carries the director's `events`, `director`, `section`.
 //
 //   BEACON                       the numbers of the placement
-//   placeBeacons({ seed, cells, terrain, kinds, near })   the members of the clusters in `cells`
+//   placeBeacons({ seed, cells, terrain, kinds, near, stone })   the members of the clusters in `cells` (`stone`: the pillars are no crystals)
 //   worldKinds(seed, world)      the four kinds a world of the seed's flight draws
 //   kindsFor(name, seed, world)  the kinds the `beacon:<kind>` word keeps, else the world's
 //   worldOf(frame), needsPlace   the world a frame shows; whether the clusters are placed anew
 //   pillarBeam, obeliskBeam      where a beam's base and top stand over its source, from the music
+//   beamPlace(S, side, quad, drawn)   the place across a beam at a fragment, 0 to 1
 //   laserDir, spotDir, arcApex   the fan, the sky light's direction and the arc's apex height
 //   crystalFormOf(roll, open)    the crystal form a cluster of pillars takes (cluster, spire, shards)
 //   growthOf(distance, h)        a crystal's growth (0 to 1) as the camera closes in on it
@@ -38,19 +39,22 @@
 //   heightsOf(terrain, at)       the heights table an eruption lands on
 //   beaconsLayer(ctx)            the layer factory
 
-import { hashStr, mulberry } from '../rng.js';
+import { hashStr, mulberry, shuffle } from '../rng.js';
 import { ASKED } from '../debug.js';
 import { afterCompiles } from '../gpu.js';
 import { computeAhead } from './ahead.js';
 import {
   ALL_KINDS, kindOfName, CRYSTAL_FORMS, CHIMNEY_FORMS, hazeOf, airReading, AIR_K,
 } from './beacon-kinds.js';
+import { crystalSource, growsCrystals } from '../crystals.js';
 import { crystalShade, crystalBend, crystalDetail } from '../tsl/crystal.js';
 import { lineLight, pixelSize, streakLine } from '../tsl/atmo/edge.js';
+import { faceNormal, wholeMod } from '../tsl/lib.js';
 import { shading } from './sky.js';
 import {
   createMix, createSurge, eventsOf, grooveOf,
 } from '../tsl/post.js';
+import { clamp, smooth } from '../num.js';
 
 const TAU = Math.PI * 2;
 
@@ -67,6 +71,8 @@ export const BEACON = Object.freeze({
 /** The particle pools: 520 eruption particles and 260 sparks, their gravity and drag. */
 export const POOLS = Object.freeze({
   eruptions: 520, sparks: 260, gravity: 9, drag: 0.8, landedS: 0.6, eruptGapS: 0.25, slices: 4,
+  // a fountain's particles: the least and the most speed and life, and the share of the speed that goes sideways
+  speed: Object.freeze([6, 28]), life: Object.freeze([1.6, 3.4]), aside: 0.55,
 });
 
 const FLAT = Object.freeze({ height: () => 0, riverX: () => 0 });
@@ -77,7 +83,7 @@ const NONE = Object.freeze([]);
 /** The body shapes a kind cycles through, one step each 4-bar phrase from the member's start (0
  * crystal, 1 monolith, 2 ring, 3 lantern, 4 obelisk, 5 octahedron; the masts' own 6 slim, 7 stacked, 8 twisted shaft). */
 export const SHAPE_LISTS = Object.freeze({
-  0: [0, 5], 1: [6, 7, 8], 2: [3], 3: [0, 1, 4, 2, 3, 5], 4: [0], 5: [1, 4, 0, 2],
+  0: [0, 5], 1: [6, 7, 8], 2: [3], 3: [1, 4, 2, 3], 4: [0], 5: [1, 4, 2],
 });
 const KINDS = ALL_KINDS;
 
@@ -87,8 +93,7 @@ export const UNFOLD = Object.freeze({ half: 32, ease: 3, easeCalm: 10 });
 /** How Calm the groove reads, 0 to 1, from the motion amount `am`: eased across `am` .4 to .6, so
  * the unfold and the morph widths never step when `am` crosses the middle inside an ease. */
 export function calmness(am) {
-  const t = clamp((am - 0.4) / 0.2);
-  return 1 - t * t * (3 - 2 * t);
+  return 1 - smooth((am - 0.4) / 0.2);
 }
 
 /**
@@ -100,8 +105,7 @@ export function unfold(beat, calm = 0) {
   const b = Math.max(0, Number.isFinite(beat) ? beat : 0);
   const k = Math.floor(b / UNFOLD.half);
   const f = (b - k * UNFOLD.half) / (UNFOLD.ease + (UNFOLD.easeCalm - UNFOLD.ease) * (+calm));
-  const t = clamp(f);
-  const e = t * t * (3 - 2 * t);
+  const e = smooth(f);
   const was = k > 0 ? (k - 1) % 2 : 0;
   return was + ((k % 2) - was) * e;
 }
@@ -112,12 +116,7 @@ export function unfold(beat, calm = 0) {
 export function worldKinds(seed, world = 0) {
   if (world === 0) return [3, 5, 0, 2];
   const r = mulberry(hashStr(`kinds:${seed}:${world}`));
-  const ks = KINDS.slice();
-  for (let i = ks.length - 1; i > 0; i--) {
-    const j = Math.floor(r() * (i + 1));
-    [ks[i], ks[j]] = [ks[j], ks[i]];
-  }
-  return ks.slice(0, 4);
+  return shuffle(KINDS.slice(), r).slice(0, 4);
 }
 
 /** The kinds the `beacon:<kind>` word `name` keeps (that one kind), else the world's four. */
@@ -146,8 +145,6 @@ export function needsPlace(placed, {
     || world !== placed.world || ground !== (placed.ground ?? GROUND_STEPS);
 }
 
-const clamp = (v, a = 0, b = 1) => (v < a ? a : v > b ? b : v);
-
 /** Where a beam stands, in units: the pillars' (a base lift, a shortest and a longest length) and
  * the obelisks'. A beam's base rises off its source and its top climbs with the music, so the whole
  * beam moves, not only its top. */
@@ -156,7 +153,7 @@ export const BEAM = Object.freeze({
   obelisk: Object.freeze({ min: 4, max: 150, lift: 18 }),
 });
 
-/** The beams' lengths before 0.43.0: the pillars' (70 to 125 on the kick) and the obelisks'
+/** The beams' first lengths: the pillars' (70 to 125 on the kick) and the obelisks'
  * (3 to 33 on the mids), for the range the new beams are measured against. */
 export const LEGACY_BEAM = Object.freeze({
   pillar: (on) => 70 + 55 * on,
@@ -256,21 +253,52 @@ export function countsOf(q, caps) {
   return { eruptions: share(POOLS.eruptions), sparks: share(POOLS.sparks) };
 }
 
-/** A table of the terrain's heights on a square grid of `BEACON.tableCells` cells of
- * `BEACON.tableStep` around (`x`, `z`): row by row. */
-export function heightsOf(terrain, { x, z }) {
+/** The cells of the heights' table from its middle outward, ring by ring. */
+let ringed = null;
+function cellsOutward() {
+  const n = BEACON.tableCells;
+  const ring = (i) => Math.max(Math.abs((i % n) - n / 2), Math.abs(Math.floor(i / n) - n / 2));
+  ringed ??= Uint16Array.from({ length: n * n }, (_, i) => i).sort((a, b) => ring(a) - ring(b) || a - b);
+  return ringed;
+}
+
+/** No ground: what a cell of the table holds until its height is there, so nothing lands on it. */
+const NO_GROUND = -1e4;
+
+/** A table of the terrain's heights on a square grid of `BEACON.tableCells` cells of `BEACON.tableStep` around (`x`, `z`), row by
+ * row, made from its middle outward: `{ values, more(count) }`, `more` the next `count` cells, whether any were left to make. */
+export function heightTable(terrain, { x, z }) {
   const n = BEACON.tableCells;
   const step = BEACON.tableStep;
-  const out = new Float32Array(n * n);
+  const values = new Float32Array(n * n).fill(NO_GROUND);
   const x0 = x - (n * step) / 2;
   const z0 = z - (n * step) / 2;
-  for (let iz = 0; iz < n; iz++) {
-    for (let ix = 0; ix < n; ix++) {
-      out[iz * n + ix] = terrain.height(x0 + ix * step, z0 + iz * step);
-    }
-  }
-  return out;
+  const order = cellsOutward();
+  let at = 0;
+  return {
+    values,
+    more(count) {
+      const end = Math.min(order.length, at + count);
+      if (at === end) return false;
+      for (; at < end; at++) {
+        const i = order[at];
+        values[i] = terrain.height(x0 + (i % n) * step, z0 + Math.floor(i / n) * step);
+      }
+      return true;
+    },
+  };
 }
+
+/** The whole table at once. */
+export function heightsOf(terrain, at) {
+  const table = heightTable(terrain, at);
+  table.more(Infinity);
+  return table.values;
+}
+
+/** How many of its cells the table has as an eruption starts: a square of 40, more than its own particles can reach; and how many
+ * come with each frame after, for the ones of the last eruptions that still fly further out. */
+export const TABLE = Object.freeze({ first: 1600, more: 850 });
 
 /** The cells (indices along the flight) that hold beacons for a camera at depth `z`. */
 export function cellsAt(z) {
@@ -282,13 +310,15 @@ export function cellsAt(z) {
   return out;
 }
 
+/** What a stone pillar's form is raised by in its shape's number (`cf`, a cluster or a spire, plus this). */
+const STONE = 3;
 
 /** The crystals: the weights of the forms (cluster, spire, shards; the shards only where the sky is open, else the other two
  * share the weight), the crystals a cluster and a field of shards hold, and the sky's open worlds. */
 export const CRYSTAL = Object.freeze({
-  weights: Object.freeze([0.45, 0.3, 0.25]),
-  cluster: Object.freeze([3, 7]),
-  shards: Object.freeze([5, 9]),
+  weights: Object.freeze([0.35, 0.4, 0.25]),
+  cluster: Object.freeze([2, 3]),
+  shards: Object.freeze([3, 4]),
   open: Object.freeze(['ground', 'mirror', 'sky']),
 });
 
@@ -349,8 +379,7 @@ export const chimneyTheta = (ph, j, tower = 0) => ph * 1.7 + j * 2.4 + tower * 1
 export const CLIMB = Object.freeze({ first: 0.1, step: 0.2, width: 0.1 });
 export function climbLevel(bass, k) {
   const at = CLIMB.first + CLIMB.step * k;
-  const t = clamp((bass - (at - CLIMB.width)) / (2 * CLIMB.width));
-  return t * t * (3 - 2 * t);
+  return smooth((bass - (at - CLIMB.width)) / (2 * CLIMB.width));
 }
 
 /** How far a chimney's sparks are seen, units, and the share of the half field of view (the vertical one) a chimney's top must
@@ -402,7 +431,7 @@ const lightMode = (r) => (r < 0.55 ? 0 : r < 0.8 ? 1 : 2);
  * `CHIMNEY_FORMS`; `chimney` forces one).
  */
 export function placeBeacons({
-  seed, cells, terrain = FLAT, kinds = worldKinds(seed), near = null, open = true, crystalform = null, chimney = null,
+  seed, cells, terrain = FLAT, kinds = worldKinds(seed), near = null, open = true, crystalform = null, chimney = null, stone = false,
 }) {
   const out = [];
   const ground = (x, z) => Math.max(terrain.height(x, z), 0);
@@ -434,7 +463,7 @@ export function placeBeacons({
       kind = near.kind;
     }
     if (r() > 0.8 && !here) continue;
-    const c0 = (terrain.flightX ?? terrain.riverX)(zc); // 0.43.0 2.2a hook: the flight line
+    const c0 = (terrain.flightX ?? terrain.riverX)(zc); // the flight line
     const side = r() < 0.5 ? -1 : 1;
     const RV = BEACON.river;
     let ax = c0 + side * (RV + r() * (kind === 2 ? 6 : 34));
@@ -451,8 +480,10 @@ export function placeBeacons({
     }
     const members = [];
     let cf = 0;
+    // (no crystals here: the pillars are stone, which does not float)
+    const bare = kind === 0 && (stone || growsCrystals(terrain, zc));
     if (kind === 0) {
-      cf = crystalform !== null ? CRYSTAL_FORMS.indexOf(crystalform) : crystalFormOf(r(), open);
+      cf = crystalform !== null ? CRYSTAL_FORMS.indexOf(crystalform) : crystalFormOf(r(), open && !bare);
       if (cf === 0) {
         const n = CRYSTAL.cluster[0] + Math.floor(r() * (CRYSTAL.cluster[1] - CRYSTAL.cluster[0] + 1));
         const lead = snap(ax, zc, 2, r);
@@ -461,8 +492,8 @@ export function placeBeacons({
           const rr = 1.5 + r() * 2.8;
           const at = j === 0 ? lead : snap(lead.x + Math.cos(a) * rr, lead.z + Math.sin(a) * rr, 1.5, r);
           members.push(j === 0
-            ? { x: lead.x, z: lead.z, h: 1.7 + r() * 0.5, w: 1.2 }
-            : { x: at.x, z: at.z, h: 1 + r() * 1.1, w: 0.4 + r() * 0.45 });
+            ? { x: lead.x, z: lead.z, h: 1.9 + r() * 0.5, w: 1.5 }
+            : { x: at.x, z: at.z, h: 1 + r() * 1.1, w: 0.65 + r() * 0.4 });
         }
       } else if (cf === 1) {
         const s = snap(ax, zc, 2, r);
@@ -471,7 +502,7 @@ export function placeBeacons({
         const lead = snap(ax, zc, 2, r);
         for (let j = 0, n = CRYSTAL.shards[0] + Math.floor(r() * (CRYSTAL.shards[1] - CRYSTAL.shards[0] + 1)); j < n; j++) {
           const at = snap(lead.x + (r() - 0.5) * 20, lead.z + (r() - 0.5) * 20, 3, r);
-          members.push({ x: at.x, z: at.z, h: 1.3 + r() * 0.7, w: 0.3 + r() * 0.35 });
+          members.push({ x: at.x, z: at.z, h: 1.3 + r() * 0.7, w: 0.55 + r() * 0.35 });
         }
       }
     } else if (kind === 1) {
@@ -526,7 +557,7 @@ export function placeBeacons({
     const lm = lightMode(r());
     const ph = r() * TAU;
     let shape = Math.floor(r() * (SHAPE_LISTS[kind] ?? [0]).length);
-    if (kind === 0) shape += 4 * cf;
+    if (kind === 0) shape += 4 * (cf + (bare ? STONE : 0));
     if (kind === 1 && chimney !== null) shape = CHIMNEY_FORMS.indexOf(chimney);
     let sx = 0;
     let sz = 0;
@@ -557,6 +588,7 @@ export function placeBeacons({
         wet: Math.abs(m.x - terrain.riverX(m.z)) < 18 ? 1 : 0,
         shape,
         cf,
+        stone: bare,
       });
     });
   }
@@ -601,6 +633,26 @@ export function packStatic(members, slots) {
   return arrays;
 }
 
+/** The arrays of beams that are held by a land (kind 11, proto/mix-stand.js), rewritten every frame: `a` holds `x, y, z, level`; `b` holds the
+ * integers (`f`, a beam's place between the set's colours, in the cluster's index; its width in quarters of a unit in the cluster's size; how many times
+ * as wide its end is, in quarters, in the width class; whether it keeps its whole length, in the water's bit), `yaw`, `el` and its length. */
+export function packHeld(beams, slots, arrays) {
+  beams.forEach((m, i) => {
+    const ints = packInts({
+      kind: 11, lm: 0, wet: m.whole ? 1 : 0, w: clamp(Math.round(m.end * 4), 0, 31) / 10 - 1, j: Math.round(m.f * HELD), n: clamp(Math.round(m.w * 4), 1, 63),
+    });
+    for (let s = 0; s < slots; s++) {
+      arrays.a.set([m.x, m.y, m.z, m.level], (i * slots + s) * 4);
+      arrays.b.set([ints, m.yaw, m.el, m.h], (i * slots + s) * 4);
+    }
+  });
+}
+const HELD = 47;
+
+/** The place across a beam at a fragment, 0 to 1 over the width `drawn` there, from the corner's side `side` (-0.5 or 0.5) and the quad's width `quad` at that
+ * corner: by the distance from the axis, or the light of a beam wider at one end breaks where the quad's two triangles meet. */
+export const beamPlace = (S, side, quad, drawn) => S.varying(side.mul(quad), 'beamAcross').div(drawn).add(0.5);
+
 /** The terrain of the context (flat until the land layer sets one). */
 const terrainOf = (ctx) => ctx.terrain ?? FLAT;
 
@@ -627,6 +679,11 @@ export const beaconsLayer = (ctx) => {
     const t = smoothstep(0.4, 0.6, bu.am);
     return float(1).sub(t);
   };
+  /** Of a tower's lamp at the place `f` in its flash: whether it is lit (`strobeOn`), and how far its light goes up and down. */
+  const flashAt = (f) => [
+    select(bu.am.lessThan(1).or(bu.lv.lessThan(0.5)), float(STROBE.duty), select(f.lessThan(STROBE.duty), float(1), float(0))),
+    bu.am.mul(0.75).add(0.25),
+  ];
   const M = BEACON.members;
   const object = new T.Group();
   const U = (v = 0) => uniform(v);
@@ -701,14 +758,14 @@ export const beaconsLayer = (ctx) => {
     const n = bits(BITS.n, 6);
     const w = bits(BITS.wq, 5).div(10).sub(1);
     const gateK = select(
-      bu.drop.greaterThan(0.5).and(mod(bu.kn, max(n, 1)).notEqual(j)), bu.kk.mul(0.15), bu.kk,
+      bu.drop.greaterThan(0.5).and(wholeMod(S, bu.kn, max(n, 1)).notEqual(j)), bu.kk.mul(0.15), bu.kk,
     );
     const th = bu.bp.mul(TAU).add(b.y);
     const sw = bu.sus.mul(float(1).sub(u.flat.mul(0.5)));
-    const sq = mod(bu.sqn, max(n, 1));
+    const sq = wholeMod(S, bu.sqn, max(n, 1));
     const on5 = select(sq.equal(j), bu.sn, float(0));
     const run = max(n.div(2), 1);
-    const jj = mod(j, run);
+    const jj = wholeMod(S, j, run);
     const chase = fract(bu.bt).mul(run);
     const dd = mod(mod(chase.sub(jj), run).add(run), run);
     return {
@@ -738,9 +795,11 @@ export const beaconsLayer = (ctx) => {
    * lean and the top the lamp and the beam stand on. */
   const pillarOf = (r) => {
     const cf = floor(r.shape.div(4));
-    const shard = cf.greaterThan(1.5);
+    const stone = cf.greaterThan(2.5);
+    const shard = cf.greaterThan(1.5).and(stone.not());
     const hj = hashOf(r.j, r.ph);
-    const grow = growNode(r, hj);
+    // (a stone pillar stands whole from the start: it is the crystals that grow)
+    const grow = select(stone, float(1), growNode(r, hj));
     const swell = bu.F.mul(0.3).add(bu.am.mul(r.gateK).mul(0.55)).add(1);
     const size = swell.mul(2.1).mul(r.w).mul(grow);
     const bob = sin(u.time.mul(0.6).add(hj.mul(TAU))).mul(0.5).add(0.5)
@@ -750,7 +809,7 @@ export const beaconsLayer = (ctx) => {
     const spin = sin(u.time.mul(0.3).add(hj.mul(5))).mul(0.25).mul(bu.am);
     const tilt = select(shard, lean.mul(1.6).add(spin), select(r.j.greaterThan(0.5), lean, float(0)));
     return {
-      cf, shard, size, lift, tilt, top: r.y.add(lift).add(size.mul(r.h)),
+      cf, shard, stone, size, lift, tilt, top: r.y.add(lift).add(size.mul(r.h)),
       mid: r.y.add(lift).add(size.mul(r.h).mul(0.5)),
     };
   };
@@ -789,11 +848,11 @@ export const beaconsLayer = (ctx) => {
       select(r.kind.equal(3), pick(SHAPE_LISTS[3], i), select(r.kind.equal(5),
         pick(SHAPE_LISTS[5], i), select(r.kind.equal(1), float(SHAPE_LISTS[1][0]),
           select(r.kind.equal(2), float(SHAPE_LISTS[2][0]), float(SHAPE_LISTS[4][0]))))));
-    const len = select(r.kind.equal(0), float(2), select(r.kind.equal(3), float(6),
-      select(r.kind.equal(5), float(4), float(1))));
+    const len = select(r.kind.equal(0), float(2), select(r.kind.equal(3), float(4),
+      select(r.kind.equal(5), float(3), float(1))));
     const now = r.shape.add(phrase);
     const shape = {
-      a: idAt(mod(now.add(len).sub(1), len)), b: idAt(mod(now, len)),
+      a: idAt(wholeMod(S, now.add(len).sub(1), len)), b: idAt(wholeMod(S, now, len)),
       m: select(len.greaterThan(1.5), mt, float(0)),
     };
     const fixed = (id) => ({ a: float(id), b: float(id), m: float(0) });
@@ -814,7 +873,9 @@ export const beaconsLayer = (ctx) => {
     If(r.kind.equal(0).and(first), () => {
       const pc = pillarOf(r);
       const form = {
-        a: select(pc.shard, shape.a, float(0)), b: select(pc.shard, shape.b, float(0)),
+        // (stone: a monolith for a cluster's members, an obelisk for a spire)
+        a: select(pc.stone, select(pc.cf.greaterThan(3.5), float(4), float(1)), select(pc.shard, shape.a, float(0))),
+        b: select(pc.stone, select(pc.cf.greaterThan(3.5), float(4), float(1)), select(pc.shard, shape.b, float(0))),
         m: select(pc.shard, shape.m, float(0)),
       };
       put(pc.size, pc.lift, r.h, pc.tilt, select(pc.shard, r.gateK.mul(bu.am).mul(0.4), float(0)),
@@ -870,6 +931,11 @@ export const beaconsLayer = (ctx) => {
     return { P, Q, C, Sx };
   };
 
+  /** The colour of a beam a land holds: from the set's first light over its second to its accent, by the beam's own place. */
+  const heldLight = (r) => {
+    const f = r.j.div(HELD).mul(2);
+    return mix(mix(u.colA, u.colB, S.clamp(f, 0, 1)), u.colAccent, S.clamp(f.sub(1), 0, 1)).mul(1.5);
+  };
   /** The nodes of a lamp slot: `P` the place, `Z` the size, `C` the light, `R` the reflection's
    * size (0 away from the water). */
   const lampNodes = () => {
@@ -937,9 +1003,7 @@ export const beaconsLayer = (ctx) => {
     // towers: four lamps up the shaft strobing a 16th apart, white-hot (`strobeOn`)
     If(r.kind.equal(8), () => {
       const f = fract(bu.bt.mul(STROBE.rate).add(r.slot.mul(0.25)).add(r.j.mul(0.37)));
-      const lit = select(bu.am.lessThan(1).or(bu.lv.lessThan(0.5)), float(STROBE.duty),
-        select(f.lessThan(STROBE.duty), float(1), float(0)));
-      const amp = bu.am.mul(0.75).add(0.25);
+      const [lit, amp] = flashAt(f);
       const at = lampsAt(r.ph.mul(1.7).add(r.j.mul(2.4)).add(1.3), 0);
       let hAt = at;
       for (let k = 1; k < 4; k++) {
@@ -966,6 +1030,10 @@ export const beaconsLayer = (ctx) => {
     If(r.kind.equal(10).and(s0), () => {
       lamp(r.y.add(0.6), float(3), r.k2.mul(1.6).add(0.3),
         light({ lm: r.lm, j: r.j, n: r.n, ph: r.ph, pal: kc(3) }));
+    });
+    // beams a land holds: a lamp at the foot, as bright as the beam
+    If(r.kind.equal(11).and(s0).and(r.rot0.greaterThan(0.01)), () => {
+      lamp(r.y.add(0.3), r.rot0.mul(0.6).add(0.6).mul(S.min(r.n.mul(0.25), 0.7).add(1.2)), r.rot0.mul(1.8), { rgb: heldLight(r), spec: float(-1) });
     });
     // the ring's own heart lamp, once per cluster: the ring's centre is its first stone's place
     // less the ring's radius
@@ -1057,9 +1125,7 @@ export const beaconsLayer = (ctx) => {
     // strobing towers: a beam up from the lamp that flashes with it (`strobeOn`)
     If(r.kind.equal(8).and(first), () => {
       const f = fract(bu.bt.mul(STROBE.rate).add(r.j.mul(0.37)));
-      const lit = select(bu.am.lessThan(1).or(bu.lv.lessThan(0.5)), float(STROBE.duty),
-        select(f.lessThan(STROBE.duty), float(1), float(0)));
-      const amp = bu.am.mul(0.75).add(0.25);
+      const [lit, amp] = flashAt(f);
       const top = r.y.add(r.h);
       beam(r.x, top, r.z, float(0.25), r.x, top.add(lit.mul(amp).mul(50).add(8)), r.z,
         lit.mul(amp).mul(1.4).add(0.3),
@@ -1095,6 +1161,24 @@ export const beaconsLayer = (ctx) => {
       const to = from.add(aimNode(yaw, el).mul(90));
       beam(from.x, from.y, from.z, float(0.5), to.x, to.y, to.z, float(7),
         light({ lm: r.lm, j: r.j, n: r.n, ph: r.ph, pal: kc(3), alt: s }), r.k2.mul(1.1));
+    });
+    // beams a land holds: as long and as bright as their level, and a bead of light runs up each with the kick
+    If(r.kind.equal(11).and(r.rot0.greaterThan(0.01)), () => {
+      const level = r.rot0;
+      const lit = { rgb: heldLight(r), spec: float(-1) };
+      const dir = aimNode(r.ph, r.shape);
+      const len = r.h.mul(mix(level.mul(0.75).add(0.25), float(1), r.wet));
+      const wide = r.n.mul(0.25).mul(mix(level.mul(0.4).add(0.6), float(1), r.wet)).toVar();
+      const at = (t) => vec3(r.x, r.y, r.z).add(dir.mul(len.mul(t)));
+      const end = at(1);
+      If(first, () => {
+        beam(r.x, r.y, r.z, wide, end.x, end.y, end.z, wide.mul(r.w.add(1).mul(2.5)), lit, pow(level, 1.25).mul(2.9).div(wide.mul(0.35).add(1)));
+      });
+      If(first.not().and(r.wet.lessThan(0.5)).and(bu.kk.mul(bu.am).greaterThan(0.06)), () => {
+        const up = float(1).sub(bu.kk).mul(0.9);
+        const [low, high] = [at(up), at(up.add(0.14))];
+        beam(low.x, low.y, low.z, wide.mul(1.4), high.x, high.y, high.z, wide.mul(1.1), lit, level.mul(bu.kk).mul(6).div(wide.mul(0.35).add(1)));
+      });
     });
     return { A, B, C };
   };
@@ -1271,7 +1355,7 @@ export const beaconsLayer = (ctx) => {
         const V = vW.sub(S.cameraPosition);
         const dist = length(V);
         const vd = V.div(dist);
-        const flat = normalize(cross(S.dFdx(vE), S.dFdy(vE)));
+        const flat = faceNormal(S, vE);
         const facing = select(dot(flat, vd).greaterThan(0), flat.negate(), flat);
         // what needs screen derivatives is made here, outside the branches: the crystal's banding and the chimney's relief fade
         // away where a pixel cannot resolve them, and the frame copy is read here
@@ -1391,13 +1475,14 @@ export const beaconsLayer = (ctx) => {
     const quad = max(line.quad, hh.mul(4));
     const shape = S.varying(vec3(core, quad, px), 'beamShape');
     beamMaterial.positionNode = along.add(side.mul(positionGeometry.x.mul(quad)));
-    const across = S.uv().x.sub(0.5).mul(quad).div(hh);
+    const x = beamPlace(S, positionGeometry.x, quad, shape.y);
+    const across = x.sub(0.5).mul(quad).div(hh);
     const halo = exp(across.mul(across).mul(-2)).mul(HALO.share).mul(hz);
     // dust drifting through the beam
     const dust = sin(t.mul(55).add(u.time.mul(2.3)).add(s.x.mul(3))).mul(0.12).add(0.88);
     const ends = smoothstep(0, 0.08, S.uv().y).mul(float(1).sub(smoothstep(0.9, 1, S.uv().y)))
       .mul(float(1).sub(S.uv().y.mul(0.6)));
-    const fade = lineLight(S, shape, S.uv().x, true).add(halo).mul(dust).mul(ends);
+    const fade = lineLight(S, shape, x, true).add(halo).mul(dust).mul(ends);
     beamMaterial.colorNode = vec4(finish(c.rgb.mul(loudness(c.w))).mul(fade).mul(0.5), 1);
     beamMaterial.transparent = true;
     beamMaterial.depthWrite = false;
@@ -1492,17 +1577,27 @@ export const beaconsLayer = (ctx) => {
     const key = i.add(fx.salt.mul(57.3));
     const a = lib.h11(key.mul(1.37)).mul(TAU);
     const el = lib.h11(key.mul(2.11).add(3)).mul(1.1).add(0.35);
-    const sp = lib.h11(key.mul(3.7).add(9)).mul(22).add(6);
-    const life = lib.h11(key.mul(5.3).add(1)).mul(1.8).add(1.6);
+    const sp = lib.h11(key.mul(3.7).add(9)).mul(POOLS.speed[1] - POOLS.speed[0]).add(POOLS.speed[0]);
+    const life = lib.h11(key.mul(5.3).add(1)).mul(POOLS.life[1] - POOLS.life[0]).add(POOLS.life[0]);
     // only the slice this eruption owns is respawned; the others fly on
-    const rel = mod(i.sub(fx.eruptStart).add(fx.count), fx.count);
+    const rel = wholeMod(S, i.sub(fx.eruptStart).add(fx.count), fx.count);
     If(rel.lessThan(fx.eruptN), () => {
       ePos.element(instanceIndex).assign(vec4(fx.origin.x, fx.origin.y.add(0.5), fx.origin.z, life));
-      eVel.element(instanceIndex).assign(vec4(cos(a).mul(cos(el)).mul(sp).mul(0.55), sin(el).mul(sp),
-        sin(a).mul(cos(el)).mul(sp).mul(0.55), 0));
+      eVel.element(instanceIndex).assign(vec4(cos(a).mul(cos(el)).mul(sp).mul(POOLS.aside), sin(el).mul(sp),
+        sin(a).mul(cos(el)).mul(sp).mul(POOLS.aside), 0));
     });
   })().compute(POOLS.eruptions);
 
+  /** A thing in the air a step on: slowed, and moved by its speed. */
+  const fly = (p, v) => {
+    const drag = exp(fx.dt.mul(-POOLS.drag));
+    v.x.mulAssign(drag);
+    v.y.mulAssign(drag);
+    v.z.mulAssign(drag);
+    p.x.addAssign(v.x.mul(fx.dt));
+    p.y.addAssign(v.y.mul(fx.dt));
+    p.z.addAssign(v.z.mul(fx.dt));
+  };
   const eruptStep = S.Fn(() => {
     const p = ePos.element(instanceIndex).toVar();
     const v = eVel.element(instanceIndex).toVar();
@@ -1510,13 +1605,7 @@ export const beaconsLayer = (ctx) => {
       p.w.subAssign(fx.dt);
       If(v.w.lessThan(0.5), () => {
         v.y.subAssign(fx.dt.mul(POOLS.gravity));
-        const drag = exp(fx.dt.mul(-POOLS.drag));
-        v.x.mulAssign(drag);
-        v.y.mulAssign(drag);
-        v.z.mulAssign(drag);
-        p.x.addAssign(v.x.mul(fx.dt));
-        p.y.addAssign(v.y.mul(fx.dt));
-        p.z.addAssign(v.z.mul(fx.dt));
+        fly(p, v);
         const ground = heightAt(p.x, p.z);
         If(p.y.lessThan(ground), () => {
           p.y.assign(ground);
@@ -1533,7 +1622,7 @@ export const beaconsLayer = (ctx) => {
 
   const sparkSpawn = S.Fn(() => {
     const i = float(instanceIndex);
-    const rel = mod(i.sub(fx.sparkStart).add(fx.sparkCount), fx.sparkCount);
+    const rel = wholeMod(S, i.sub(fx.sparkStart).add(fx.sparkCount), fx.sparkCount);
     const key = i.add(fx.sparkSalt.mul(31.7));
     If(rel.lessThan(fx.sparkN), () => {
       const a = lib.h11(key.mul(1.91)).mul(TAU);
@@ -1556,13 +1645,7 @@ export const beaconsLayer = (ctx) => {
     const v = sVel.element(instanceIndex).toVar();
     If(p.w.greaterThan(0), () => {
       p.w.subAssign(fx.dt);
-      const drag = exp(fx.dt.mul(-POOLS.drag));
-      v.x.mulAssign(drag);
-      v.y.mulAssign(drag);
-      v.z.mulAssign(drag);
-      p.x.addAssign(v.x.mul(fx.dt));
-      p.y.addAssign(v.y.mul(fx.dt));
-      p.z.addAssign(v.z.mul(fx.dt));
+      fly(p, v);
     });
     sPos.element(instanceIndex).assign(p);
     sVel.element(instanceIndex).assign(v);
@@ -1593,6 +1676,10 @@ export const beaconsLayer = (ctx) => {
   });
 
   object.add(bodies, beams, lamps, reflections, eruptions, sparks);
+  (ctx.standing ??= []).push(
+    { mesh: bodies, at: () => bodyP.element(instanceIndex).xyz }, { mesh: beams, at: () => beamS.element(instanceIndex).xyz },
+    { mesh: lamps }, { mesh: reflections }, { mesh: eruptions }, { mesh: sparks },
+  );
   // the lights and streaks blend over the river (drawn at order 1, writing no depth): they come
   // after it, or the water paints over them
   for (const o of [beams, lamps, reflections, eruptions, sparks]) o.renderOrder = 2;
@@ -1604,13 +1691,14 @@ export const beaconsLayer = (ctx) => {
   const surge = createSurge();
   const strobe = { since: STROBE_LIVE_S };
   const mastAt = { x: 0, y: 0, z: 0, size: 1.6 };
+  let table = null; // the last eruption's heights, while cells of it are still to be made
   const seenPeak = { peak: 0 };
   const airNow = { fogD: 0, air: 0, mist: 0 };
   const state = {
     seed: null, first: null, terrain: null, spawnAt: -1e9, erupts: 0, eruptsAt: 0, sparksAt: 0, sparkSeq: 0,
-    members: [], air: 0, eruptions: 0, spinWas: 0, kinds: null, forced: null, world: 0, glint: 0,
+    members: [], rode: 0, air: 0, eruptions: 0, spinWas: 0, kinds: null, forced: null, world: 0, glint: 0,
   };
-  ctx.beacons = state; // 0.43.0 1.4 hook (the world warp's subjects read its members, scene-wire.js)
+  ctx.beacons = state; // the world warp's subjects read its members, scene-wire.js
 
   /** The kind the debug words keep: `force`'s, `beacon:<kind>`, or the kind a `crystalform:` / `chimney:` word needs. */
   const askedKind = () => state.forced ?? ASKED?.beacon ?? (ASKED?.crystalform ? 'pillars' : ASKED?.chimney ? 'masts' : null);
@@ -1627,16 +1715,50 @@ export const beaconsLayer = (ctx) => {
     state.first = cells[0];
     state.terrain = ctx.terrain;
     state.ground = groundKeyOf(ctx);
-    state.members = placeBeacons({
+    state.members = ctx.stand?.beams ?? placeBeacons({
       seed, cells, terrain, kinds: state.kinds,
       near: { z: -BEACON.near, kind: state.kinds[0] },
       open: skyOpen(ctx.world?.kind),
+      stone: askedKind() === null && crystalSource(seed, ctx.world?.kind ?? 'ground', state.kinds.includes(0)) !== 'beacons',
       crystalform: ASKED?.crystalform ?? null,
       chimney: ASKED?.chimney ?? null,
     });
+    packs.length = 0;
     for (const [set, slots] of [[st.body, 2], [st.lamp, 4], [st.beam, 2]]) {
       const packed = packStatic(state.members, slots);
       for (const key of Object.keys(packed)) lib.upload(set[key], packed[key]);
+      packs.push({ set, slots, a: packed.a, b: packed.b });
+    }
+    ridden = false;
+  }
+
+  // on a molten ground each beacon moves by the height change under its foot (its body, lamps, beams and
+  // their reflections all come from the placed heights); once it has set they go back
+  const packs = [];
+  let ridden = false;
+  function ride() {
+    if (ctx.stand?.beams) {
+      for (const { set, slots, a, b } of packs) {
+        if (set === st.body) continue;
+        packHeld(state.members, slots, { a, b });
+        lib.upload(set.a, a);
+        lib.upload(set.b, b);
+      }
+      return;
+    }
+    const molten = ctx.melt?.lifting === true;
+    if (!molten && !ridden) return;
+    ridden = molten;
+    state.rode = 0; // (the members moved over half a unit, for the checks)
+    for (const { set, slots, a } of packs) {
+      for (let i = 0; i < state.members.length; i++) {
+        const m = state.members[i];
+        const foot = Math.max(m.y, 0);
+        const y = molten ? m.y + ctx.melt.lift(m.x, m.z, foot) - foot : m.y;
+        if (set === st.body && Math.abs(y - m.y) > 0.5) state.rode++;
+        for (let s = 0; s < slots; s++) a[(i * slots + s) * 4 + 1] = y;
+      }
+      lib.upload(set.a, a);
     }
   }
 
@@ -1663,6 +1785,12 @@ export const beaconsLayer = (ctx) => {
       bodyPasses, lampPasses, beamPasses, eruptClear, sparkClear, eruptSpawn, eruptStep, sparkSpawn,
       sparkStep,
     },
+    /** The passes of a first update, for the beacons made ready while a world hides them (layers/unseen.js), the body's other variant
+     * compiled beside them (the first update may wear it); the particles' own are compiled once they are on show. */
+    unseenPasses() {
+      warmAbsent(ctx.camera);
+      return [...bodyPasses, ...lampPasses, ...beamPasses, eruptClear, sparkClear];
+    },
     /** A seed's start: the spins and the eased mix back at their start and the particles gone, so a
      * frame of the seed reads nothing the frames before it left. The clusters are placed by the next
      * update, not here: the world's build runs after the layers' and puts its flight line and its
@@ -1675,9 +1803,10 @@ export const beaconsLayer = (ctx) => {
       strobe.since = STROBE_LIVE_S;
       seenPeak.peak = 0;
       Object.assign(state, { spawnAt: -1e9, eruptsAt: 0, sparksAt: 0, pendingSpawn: false });
-      state.sparkSeq = 0; // 0.46.0 1.1 hook
+      state.sparkSeq = 0;
       state.glint = 0;
       state.clear = true;
+      table = null;
       state.seed = seed;
       state.world = 0;
       state.kinds = kindsFor(askedKind(), seed, 0);
@@ -1693,11 +1822,13 @@ export const beaconsLayer = (ctx) => {
       place(state.seed ?? 0, state.cam ?? 0);
     },
 
-    /** Start an eruption at (`x`, `z`): the heights table from the terrain, and the spawn pass. */
+    /** Start an eruption at (`x`, `z`): the heights table from the terrain (its middle; the updates make the rest), and the spawn pass. */
     erupt(x, z, y = null) {
       const terrain = terrainOf(ctx);
       const ground = y ?? Math.max(terrain.height(x, z), 0);
-      grid.write(heightsOf(terrain, { x, z }));
+      table = heightTable(terrain, { x, z });
+      table.more(TABLE.first);
+      grid.write(table.values);
       fx.patch.value.set(x, 0, z);
       fx.origin.value.set(x, ground, z);
       fx.salt.value = ++state.erupts;
@@ -1723,6 +1854,14 @@ export const beaconsLayer = (ctx) => {
         seed: frame.seed, first, terrain: ctx.terrain, world, ground: groundKeyOf(ctx),
       })) {
         place(frame.seed ?? state.seed ?? 0, cam.z, world);
+      }
+      // (a land that holds them and has none lit now shows and works out nothing, once what the last world left is gone)
+      object.visible = !ctx.stand?.beams || state.members.some((m) => m.level > 0);
+      if (!object.visible && !state.clear) return;
+      ride();
+      if (table) {
+        if (table.more(frame.whole === true ? Infinity : TABLE.more)) grid.write(table.values);
+        else table = null;
       }
       bu.kk.value = calm ? 0.3 : groove.kick;
       bu.sn.value = calm ? 0.3 : groove.snare;
@@ -1793,7 +1932,13 @@ export const beaconsLayer = (ctx) => {
       if (burst > 0) {
         // every other burst leaves the top of the nearest chimney ahead (up and out), when one stands in view
         const top = (rig.light ?? 1) > 0 && state.sparkSeq % 2 === 0 ? chimneyTopOf(state.members, cam, mastAt) : null;
-        if (top) hi = 1;
+        if (top) {
+          hi = 1;
+          if (ctx.melt?.lifting) { // the chimney rides
+            const foot = Math.max(terrain.height(top.x, top.z), 0);
+            top.y += ctx.melt.lift(top.x, top.z, foot) - foot;
+          }
+        }
         const at = top ?? hero ?? {
           x: cam.x + (cam.lookX - cam.x) * 0.4, y: cam.y + 1, z: cam.z + (cam.lookZ - cam.z) * 0.4,
           size: 2,
@@ -1816,7 +1961,7 @@ export const beaconsLayer = (ctx) => {
     },
     /** After every layer's update (the air's layer comes later in the order and sets its level in its own update): the beams'
      * haze reads the air as this frame left it, never the last frame's, so a still of a seed is the same each time. */
-    late() { // 0.46.0 4.3 hook
+    late() {
       state.air = airReading(ctx, airNow).air;
       bu.air.value = state.air;
     },

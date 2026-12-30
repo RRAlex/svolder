@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { debugOf } from '../../../bins/svolderd/web/themes/voidgarden/debug.js';
 import { WORLD_KINDS } from '../../../bins/svolderd/web/themes/voidgarden/worlds/index.js';
+import { bareGpu } from './fixtures/bare-gpu.mjs';
 import { cases, n } from './tally.mjs';
 
 const WEB = new URL('../../../bins/svolderd/web/themes/voidgarden/', import.meta.url);
@@ -25,8 +26,7 @@ const {
 
 const { ok } = cases(process.argv[2]);
 
-const caps = { tier: 'webgl2', compute: true, neighbours: false, timestamps: false, maxParticles: 40000 };
-const gpu = { T, S, tier: 'webgl2', caps, renderer: { compute() {}, getDrawingBufferSize: (v) => v.set(1280, 800) }, render() {} };
+const gpu = bareGpu(T, S, 'webgl2');
 const layers = createLayers(gpu, { seed: 1 });
 const base = layers.ctx;
 const depth = new T.DepthTexture(4, 4);
@@ -411,6 +411,24 @@ ok('the_shafts_pass_is_drawn_by_the_chain_into_a_half_size_target_only_while_sho
   assert.equal(ctx.air.draw, null);
   assert.equal(ctx.air.target.width, 1, 'the target is held at a pixel while no shafts show');
   assert.equal(ctx.air.uniforms.shaftOn.value, 0);
+});
+
+ok('the_target_keeps_its_size_while_a_compile_runs_and_takes_the_last_one_asked_for_after_it', () => {
+  const air = airOf();
+  let freed = 0;
+  air.target.addEventListener('dispose', () => freed++);
+  air.size(640, 400);
+  freed = 0;
+  air.hold(true);
+  air.size(1, 1);
+  air.size(320, 200);
+  assert.deepEqual([air.target.width, air.target.height, freed], [640, 400, 0], 'the texture a pipeline is made for is not freed');
+  air.hold(false);
+  assert.deepEqual([air.target.width, air.target.height], [320, 200]);
+  air.hold(true);
+  air.hold(false);
+  air.size(320, 200);
+  assert.deepEqual([air.target.width, freed], [320, 1], 'the same size frees nothing');
 });
 
 ok('the_next_visits_pass_is_made_ahead_when_the_world_runtime_asks_for_the_next_world_so_the_take_only_swaps', () => {

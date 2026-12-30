@@ -7,7 +7,8 @@
 // at a time; and each part of a song has its own shape (a build tenses, a drop releases, a breakdown strips to the scene
 // and one accent). Songs are fixtures/vj-songs.mjs's. Run: node voidgarden-cadence.mjs [part of a case's name]
 import assert from 'node:assert/strict';
-import { songOf } from './fixtures/vj-songs.mjs';
+import { songOf, stepFeed } from './fixtures/vj-songs.mjs';
+import { barcodeRun } from './fixtures/vj-parts.mjs';
 import { createFeed } from '../../../bins/svolderd/web/themes/voidgarden/scene-wire.js';
 import { createAccents } from '../../../bins/svolderd/web/themes/voidgarden/layers/post.js';
 import {
@@ -19,24 +20,19 @@ import {
 import { levelOf } from '../../../bins/svolderd/web/themes/voidgarden/layers/light-rig.js';
 import { VEILS, pickVeil } from '../../../bins/svolderd/web/themes/voidgarden/layers/veil-kinds.js';
 import { createCoverLens, lensHeld, lensUsable } from '../../../bins/svolderd/web/themes/voidgarden/layers/cover-lens.js';
-import { COVER_EFFECTS } from '../../../bins/svolderd/web/themes/voidgarden/layers/cover-effects.js';
+import { COVER_EFFECTS, needsLens } from '../../../bins/svolderd/web/themes/voidgarden/layers/cover-effects.js';
 import { veilLayer } from '../../../bins/svolderd/web/themes/voidgarden/layers/veil.js';
 import { createMemory } from '../../../bins/svolderd/web/themes/voidgarden/vj/memory.js';
 import { createV } from '../../../bins/svolderd/web/themes/voidgarden/vj/state.js';
 import { TUNING as SURPRISE } from '../../../bins/svolderd/web/themes/voidgarden/vj/surprise.js';
+import { lensOver } from './fixtures/lens-walk.mjs';
+import { cases, n } from './tally.mjs';
 
 const THEME = new URL('../../../bins/svolderd/web/themes/voidgarden/', import.meta.url);
 const T = await import(new URL('vendor/three.webgpu.js', THEME));
 const S = await import(new URL('vendor/three.tsl.js', THEME));
 
-let n = 0;
-const only = process.argv[2];
-const ok = async (name, fn) => {
-  if (only && !name.includes(only)) return;
-  await fn();
-  n++;
-  console.log('ok', name);
-};
+const { okLater: ok } = cases(process.argv[2]);
 
 const DT = 1 / 30;
 /** A neutral VJ state at Motion `level` (1 Full, 0.5 Calm, 0 Still), a part and nothing in force. */
@@ -56,19 +52,7 @@ function play(kind, seed, each, { motion = 'full', jumps = true, cover = false }
       feed.director.state.seed = 12.34;
       first = false;
     }
-    const events = feed.director.step(step.dt, {
-      frame: step.frame, raw: step.raw, values: step.values, now: step.t * 1000, offsetMs: 0, mute: false, pause: false,
-    });
-    feed.vj.step(step.dt, {
-      director: feed.director.state,
-      values: step.values,
-      events,
-      level,
-      afford: { drift: 1, vjfx: true },
-      cover,
-      wallMs: step.t * 1000,
-      jump: (index, cover) => (jumps ? feed.director.jump?.(index, cover) : undefined),
-    });
+    const events = stepFeed(feed, step, { level, cover, jump: (index, cover) => (jumps ? feed.director.jump(index, cover) : undefined) });
     each({
       t: step.t, dt: step.dt, events, d: feed.director.state, V: feed.vj.V, values: step.values,
     });
@@ -257,37 +241,18 @@ await ok('a_glitch_lens_is_on_only_with_the_snare_and_any_other_lens_stays_on', 
 
 /** Scenes of 32 bars of a synthetic section script: the share of windows in which a slot shows the `shape`. */
 function sceneShare(shapes, count) {
-  const script = ['intro', 'build', 'drop', 'drop', 'break', 'build', 'drop', 'drop'];
   const hit = Object.fromEntries(shapes.map((s) => [s, 0]));
   let scenes = 0;
   for (let seed = 1; seed <= count; seed++) {
     const lens = createLens();
-    lens.reset(seed);
-    const bpm = 128;
-    const per = Math.round((240 / bpm) * 30);
-    const input = {
-      section: 'build', bpm, energy: 0.6, flat: 0.5, flux: 0.3, entered: false, bar: false, vj: null, events: [], kick: 0,
-    };
     const seen = new Set();
-    let sec = 0;
-    for (let b = 0; b < 32 * 8; b++) {
-      input.bar = true;
-      input.entered = b % 16 === 0;
-      if (input.entered) input.section = script[sec++ % script.length];
-      input.energy = input.section === 'drop' ? 0.8 : input.section === 'build' ? 0.5 : 0.25;
-      input.flat = ((seed * 7 + b) % 10) / 10;
-      input.flux = 0.3 + ((seed * 3 + b) % 5) / 10;
-      for (let i = 0; i < per; i++) {
-        lens.step(DT, input);
-        input.bar = false;
-        input.entered = false;
-        for (const st of [lens.state, ...lens.slots]) {
-          if (st.amt <= thr) continue;
-          seen.add(st.shapeName);
-          if (st.name === 'kaleidoscope' || st.name === 'mirror') seen.add('kal');
-        }
+    for (const { bar, ends } of lensOver(lens, seed, { vj: null })) {
+      for (const st of [lens.state, ...lens.slots]) {
+        if (st.amt <= thr) continue;
+        seen.add(st.shapeName);
+        if (st.name === 'kaleidoscope' || st.name === 'mirror') seen.add('kal');
       }
-      if ((b + 1) % 32 === 0) {
+      if (ends && (bar + 1) % 32 === 0) {
         scenes++;
         for (const s of shapes) if (seen.has(s)) hit[s]++;
         seen.clear();
@@ -330,32 +295,13 @@ await ok('the_kaleidoscope_and_the_mirror_are_in_about_one_scene_in_three_not_a_
 
 /** The share of the time, per section, that no slot shows a lens (the synthetic script, 60 seeds). */
 function noLensShare() {
-  const script = ['intro', 'build', 'drop', 'drop', 'break', 'build', 'drop', 'drop'];
   const none = {};
   const tot = {};
   for (let seed = 1; seed <= 60; seed++) {
     const lens = createLens();
-    lens.reset(seed);
-    const bpm = 128;
-    const per = Math.round((240 / bpm) * 30);
-    const input = {
-      section: 'build', bpm, energy: 0.6, flat: 0.5, flux: 0.3, entered: false, bar: false, vj: null, events: [], kick: 0,
-    };
-    let sec = 0;
-    for (let b = 0; b < 256; b++) {
-      input.bar = true;
-      input.entered = b % 16 === 0;
-      if (input.entered) input.section = script[sec++ % script.length];
-      input.energy = input.section === 'drop' ? 0.8 : input.section === 'build' ? 0.5 : 0.25;
-      input.flat = ((seed * 7 + b) % 10) / 10;
-      input.flux = 0.3 + ((seed * 3 + b) % 5) / 10;
-      for (let i = 0; i < per; i++) {
-        lens.step(DT, input);
-        input.bar = false;
-        input.entered = false;
-        tot[input.section] = (tot[input.section] ?? 0) + 1;
-        if (![lens.state, ...lens.slots].some((st) => st.amt > thr)) none[input.section] = (none[input.section] ?? 0) + 1;
-      }
+    for (const { input: { section } } of lensOver(lens, seed, { vj: null })) {
+      tot[section] = (tot[section] ?? 0) + 1;
+      if (![lens.state, ...lens.slots].some((st) => st.amt > thr)) none[section] = (none[section] ?? 0) + 1;
     }
   }
   return Object.fromEntries(Object.keys(tot).map((k) => [k, (none[k] ?? 0) / tot[k]]));
@@ -425,24 +371,7 @@ await ok('the_toon_is_picked_less_often_so_its_screen_time_is_about_half_of_the_
 });
 
 await ok('the_barcode_accent_is_on_screen_about_half_as_long_with_a_seeded_gap_of_at_least_its_length', async () => {
-  // eighth-note hats at 128 bpm, the hat after a barcode that is not yet over passes
-  const run = (cadence, seed) => {
-    const a = createAccents(cadence ? { cadence: createCadence({ seed }) } : undefined);
-    const starts = [];
-    let shown = 0;
-    let t = 0;
-    for (let i = 0; i < 128 * 4; i++) {
-      t = i * (60 / 128 / 2);
-      const before = a.state.lastAt.barcode;
-      a.onEvents([{ type: 'hat', amp: 0.8 }], { section: 'drop', bpm: 128, t });
-      if (a.state.lastAt.barcode !== before) starts.push(t);
-      for (let k = 0; k < 7; k++) {
-        a.step((60 / 128 / 2) / 7);
-        if (a.levels().barcode > thr) shown += (60 / 128 / 2) / 7;
-      }
-    }
-    return { starts, shown: shown / t };
-  };
+  const run = (cadence, seed) => barcodeRun(createAccents(cadence ? { cadence: createCadence({ seed }) } : undefined), thr);
   const old = run(false, 1);
   const now = run(true, 1);
   assert.ok(old.shown > 0.7, `the base shows it ${old.shown.toFixed(2)} of the time`);
@@ -976,9 +905,10 @@ await ok('a_ducked_lens_holds_a_running_cover_and_a_glitch_lens_never_gives_it_a
     play(kind, seed, (x) => {
       l.step(x.dt, lensInput(x));
       cover.step(x.dt, { events: x.events, lens: l.state, live: true });
+      // (the tint and the reflection sit in no lens, so they may start beside any)
       if (cover.state.on && !was) {
         began++;
-        if (GLITCH.has(l.state.name)) inGlitch++;
+        if (needsLens(COVER_EFFECTS[cover.state.effect]) && GLITCH.has(l.state.name)) inGlitch++;
       }
       was = cover.state.on;
     }, { cover: true });

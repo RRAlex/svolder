@@ -32,3 +32,21 @@ export const digestOf = (value) => createHash('sha1')
   .update(JSON.stringify(value, (k, v) => (typeof v === 'number' ? Number(v.toFixed(5)) : v)))
   .digest('hex')
   .slice(0, 16);
+
+/** How long the barcode is on screen (a share of the time) and when it starts, of the accents `a`, on eighth-note hats at 128 bpm: on from the level `from`; the hat after a barcode that is not yet over passes. */
+export function barcodeRun(a, from = 0.02) {
+  const starts = [];
+  let shown = 0;
+  let t = 0;
+  for (let i = 0; i < 128 * 4; i++) {
+    t = i * (60 / 128 / 2);
+    const before = a.state.lastAt.barcode;
+    a.onEvents([{ type: 'hat', amp: 0.8 }], { section: 'drop', bpm: 128, t });
+    if (a.state.lastAt.barcode !== before) starts.push(t);
+    for (let k = 0; k < 7; k++) {
+      a.step((60 / 128 / 2) / 7);
+      if (a.levels().barcode > from) shown += (60 / 128 / 2) / 7;
+    }
+  }
+  return { starts, shown: shown / t };
+}

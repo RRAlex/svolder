@@ -77,13 +77,16 @@ CASES = vb.page_js("""(async () => {
         diff: diff(d, bare), dim: layers.ctx.u.dim.value, lens: layers.ctx.lensHole.on,
         left: arc(d, cx, cy, 2.4 * out.ring.holePx, Math.PI, 0.25) - arc(bare, cx, cy, 2.4 * out.ring.holePx, Math.PI, 0.25),
         right: arc(d, cx, cy, 2.4 * out.ring.holePx, 0, 0.25) - arc(bare, cx, cy, 2.4 * out.ring.holePx, 0, 0.25),
-        up: arc(d, cx, cy, 1.25 * out.ring.holePx, Math.PI / 2, 0.45), down: arc(d, cx, cy, 1.25 * out.ring.holePx, -Math.PI / 2, 0.45),
         far: arc(d, cx, cy, 3.2 * out.ring.holePx, Math.PI / 2, 0.2) };
-      // the hole's sides against a bare sky under the hole's own dimming and sun disc (a bare shot resets both)
-      if (name === 'hole') {
+      // the sky alone under the phase's own dimming and sun disc (a bare shot resets both): what the piece takes from it, and what the hole's sides and arches add to it
+      if (name !== 'approach' && name !== 'morph') {
         const ph = out.ph[name], disc = layers.ctx.env.sunDisc?.value;
         layers.setOff(['objects']); layers.ctx.u.dim.value = ph.dim; if (disc !== undefined) layers.ctx.env.sunDisc.value = disc;
         const sides = await shot('', m.born + s * SEQ); layers.setOff([]);
+        ph.sky = meanLuma(sides);
+        // (an arch has a dark gap between it and the ring of light round the shadow, so it is looked for from there on out)
+        const arch = (ang) => Math.max(...[1.25, 1.5, 1.75, 2].map((k) => arc(d, cx, cy, k * out.ring.holePx, ang, 0.45) - arc(sides, cx, cy, k * out.ring.holePx, ang, 0.45)));
+        ph.up = arch(Math.PI / 2); ph.down = arch(-Math.PI / 2);
         ph.left = arc(d, cx, cy, 2.4 * out.ring.holePx, Math.PI, 0.25) - arc(sides, cx, cy, 2.4 * out.ring.holePx, Math.PI, 0.25);
         ph.right = arc(d, cx, cy, 2.4 * out.ring.holePx, 0, 0.25) - arc(sides, cx, cy, 2.4 * out.ring.holePx, 0, 0.25);
       }
@@ -169,12 +172,12 @@ def cases(b, cell):
           0.4 < ann['dim'] < 0.8 and tot['dim'] > 0.85, (ann, tot))
     check(f'[{cell}] eclipse_phases: totality has no ring of fire ({tot["ring"]:.0f}) and a corona beyond ({tot["corona"]:.0f})',
           tot['ring'] < 0.8 * tot['corona'] and tot['ring'] < 0.6 * ann['ring'] and tot['corona'] > 6, tot)
-    check(f'[{cell}] eclipse_phases: the picture darkens from the annulus to totality ({ann["mean"]:.1f} -> {tot["mean"]:.1f})',
-          tot['mean'] < ann['mean'], (ann, tot))
+    check(f'[{cell}] eclipse_phases: the sky round the piece darkens from the annulus to totality ({ann["sky"]:.1f} -> {tot["sky"]:.1f})',
+          tot['sky'] < ann['sky'], (ann, tot))
     check(f'[{cell}] eclipse_phases: the lens starts with the morph ({mor["lens"]}) and not before ({tot["lens"]})',
           mor['lens'] and not tot['lens'], (tot, mor))
-    check(f'[{cell}] eclipse_phases: the black hole has a black shadow ({hole["centre"]:.0f}) and the disk arches over ({hole["up"]:.0f}) '
-          f'and under ({hole["down"]:.0f}) it', hole['centre'] < 40 and hole['up'] > 25 and hole['down'] > 25, hole)
+    check(f'[{cell}] eclipse_phases: the black hole has a black shadow ({hole["centre"]:.0f}) and the disk\'s light arches over ({hole["up"]:.0f}) '
+          f'and under ({hole["down"]:.0f}) it', hole['centre'] < 40 and hole['up'] > 15 and hole['down'] > 15, hole)
     side = max(hole['left'], hole['right']) / max(min(hole['left'], hole['right']), 1)
     check(f'[{cell}] eclipse_phases: one side of the disk is brighter ({hole["left"]:.0f} against {hole["right"]:.0f}), both lit above the sky',
           side > 1.25 and min(hole['left'], hole['right']) > 2, hole)

@@ -249,10 +249,11 @@ CASES = vb.page_js("""(async (withShots) => {
     const B = await cut(shipped);
     const s = post.lens.state, k = cl.director.state;
     const R = s.r * H;
-    // the pixels inside the lens, away from its edge and the rim: the green channel's spread and the mirror about the wedges' seam
-    const ring = (px, f) => { const out = []; for (let ri = 0; ri < 3; ri++) for (let ai = 0; ai < 72; ai++) { const rr = R * (0.3 + 0.2 * ri), a = ai * Math.PI * 2 / 72; out.push(f(rr * Math.cos(a), rr * Math.sin(a), px)); } return out; };
+    // the pixels inside the lens, away from its edge and the rim: the green channel's spread (the middle too: a wedge that lies over the
+    // dark floor shows the scene there alone) and the mirror about the wedges' seam
+    const ring = (px, f, radii = [0.3, 0.5, 0.7]) => { const out = []; for (const ri of radii) for (let ai = 0; ai < 72; ai++) { const rr = R * ri, a = ai * Math.PI * 2 / 72; out.push(f(rr * Math.cos(a), rr * Math.sin(a), px)); } return out; };
     const at = (px, dx, dy, ch) => { const x = Math.round(s.cx * W + dx - 0.5), y = Math.round(H - 0.5 - (s.cy * H + dy)); return (x < 0 || y < 0 || x >= W || y >= H) ? 0 : px[(y * W + x) * 4 + ch]; };
-    const std = (px) => { const v = ring(px, (dx, dy, p) => at(p, dx, dy, 1)); const m = v.reduce((a, b) => a + b, 0) / v.length; return Math.sqrt(v.reduce((a, b) => a + (b - m) * (b - m), 0) / v.length); };
+    const std = (px) => { const v = ring(px, (dx, dy, p) => at(p, dx, dy, 1), [0.08, 0.16, 0.3, 0.5, 0.7]); const m = v.reduce((a, b) => a + b, 0) / v.length; return Math.sqrt(v.reduce((a, b) => a + (b - m) * (b - m), 0) / v.length); };
     const th = -k.turn, ct = Math.cos(th), st = Math.sin(th);
     const mirror = (px) => { const v = ring(px, (dx, dy, p) => { const u = dx * ct + dy * st, w = -dx * st + dy * ct; const mx = u * ct + w * st, my = u * st - w * ct; let d = 0; for (let ch = 0; ch < 3; ch++) d += Math.abs(at(p, dx, dy, ch) - at(p, mx, my, ch)); return d / 3; }); return v.reduce((a, b) => a + b, 0) / v.length; };
     const inside = (x, y) => Math.hypot(x + 0.5 - s.cx * W, (H - y - 0.5) - s.cy * H) < R * 0.8;

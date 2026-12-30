@@ -34,6 +34,7 @@
 // object kept for good: the river reads it through `ctx.lightRig().cue` for the water.
 
 import { hashStr, mulberry } from '../rng.js';
+import { frac as fr } from '../num.js';
 
 export const ACTIONS = Object.freeze([
   'sky', 'sun', 'fog', 'palette', 'laser', 'blackout', 'chase', 'sweep',
@@ -71,7 +72,6 @@ const TAU = Object.freeze({ full: 0.11, calm: 0.4, off: 0.8 });
 /** How far the fog is turned toward its colour. */
 const FOG_K = 0.7;
 
-const fr = (x) => x - Math.floor(x);
 const hx = (seed, index, salt) => mulberry(hashStr(`light:${seed}:${index}:${salt}`))();
 
 /**

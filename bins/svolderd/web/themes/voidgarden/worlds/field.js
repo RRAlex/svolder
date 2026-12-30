@@ -16,44 +16,21 @@
 //                             (billboard in units), `size` `[min, max]`, `wrapY` (false: y is a band `yBand` `[a, b]`
 //                             of world heights), `colour(h)` a node of a hash, `alpha`, `twinkle` (0 to 1: how far
 //                             the brightness swings), `near` `[a, b]` (world units: faded to nothing nearer
-//                             than `a`, whole from `b`), `additive`
-//   addBody(ctx, object), removeBody(ctx, object)
-//                             put a world's object in the scene's backdrop (drawn with the land at the budget's
-//                             share of the resolution), and take it out
+//                             than `a`, whole from `b`), `additive`, `play` (tsl/pattern-things.js `playedBy`: the instances play the
+//                             song's own loop in groups, or null)
 
-import { BACK_LAYER } from '../tsl/post.js';
-
-const clamp = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
+import { smooth } from '../num.js';
 
 export const wrapAt = (h, cam, box) => {
   const f = h - cam / box;
   return (f - Math.floor(f) - 0.5) * box;
 };
 
-export const edgeFade = (r, half) => {
-  const x = clamp((1 - Math.abs(r) / half) / 0.2);
-  return x * x * (3 - 2 * x);
-};
-
-export function addBody(ctx, object) {
-  object.traverse((o) => {
-    o.layers.set(BACK_LAYER);
-    o.frustumCulled = false;
-  });
-  ctx.scene.add(object);
-}
-
-export function removeBody(ctx, object) {
-  ctx.scene.remove(object);
-  object.traverse((o) => {
-    o.geometry?.dispose();
-    o.material?.dispose();
-  });
-}
+export const edgeFade = (r, half) => smooth((1 - Math.abs(r) / half) / 0.2);
 
 export function createField(ctx, {
   count, box, salt = 0, mode = 'px', size, wrapY = true, yBand = [0, 0], colour, alpha = 1, twinkle = 0,
-  near = null, additive = true,
+  near = null, additive = true, play = null,
 }) {
   const { T, S, lib, u } = ctx;
   const {
@@ -77,8 +54,12 @@ export function createField(ctx, {
   const tw = mix(float(1), sin(u.time.mul(hash(5).mul(2).add(1)).add(hash(5).mul(60))).mul(0.3).add(0.7), twinkle);
   let opacity = fade.mul(dim).mul(tw).mul(alpha);
   if (near) opacity = opacity.mul(smoothstep(near[0], near[1], length(rel)));
+  // (the group that is struck swells and burns in the pattern's colour, the others step back a little)
+  const struck = play ? S.varying(play(hash(7))) : null;
+  if (struck) opacity = opacity.mul(play.back).mul(struck.w.mul(play.light).add(1));
   const pitch = hash(4);
-  const width = hash(6).mul(hash(6)).mul(size[1] - size[0]).add(size[0]);
+  const still = hash(6).mul(hash(6)).mul(size[1] - size[0]).add(size[0]);
+  const width = struck ? still.mul(struck.w.mul(play.swell).add(1)) : still;
   const material = mode === 'px' ? new T.PointsNodeMaterial() : new T.SpriteNodeMaterial();
   material.positionNode = cameraPosition.add(rel);
   if (mode === 'px') {
@@ -87,7 +68,7 @@ export function createField(ctx, {
   } else {
     material.scaleNode = vec2(width);
   }
-  material.colorNode = vec4(colour(pitch), 1);
+  material.colorNode = vec4(struck ? mix(colour(pitch), struck.xyz.mul(1.6), struck.w.mul(0.85).min(1)) : colour(pitch), 1);
   material.opacityNode = opacity.mul(lib.spr());
   material.transparent = true;
   material.depthWrite = false;

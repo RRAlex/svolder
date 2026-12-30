@@ -17,16 +17,23 @@
 //   AIR                         the numbers the air starts from
 //   LIGHT                       the veil's ease on bright pixels (`from`, `to`: linear luminance)
 //   linearDepth(S, d, near, far)  the eye distance of a depth value `d` (0..1) of a perspective camera
-//   createAir({ T, S, depthTex, near, far })
+//   createAir({ T, S, depthTex, near, far, sound })
 //                               `{ uniforms, target, apply(c, uv), draw }`: the composite's air. `uniforms`: `level` (0..1, the
 //                               haze), `colour` (linear, the haze's colour), `density`, `cap`, `sky`, `band`, `horizon`, `ownFog`
 //                               (a land world's own fog, per unit: the haze leaves out what it gives), `shaftOn` (1 while the
-//                               shafts' target is drawn this frame); `target` the shafts' half-size target (1 x 1 while
+//                               shafts' target is drawn this frame), and the light that flashes in a place (proto/lights-answer.js)
+//                               or that the song's additions throw on it (proto/arc-ground.js); `sound(c)` what the light read from the target goes
+//                               through (tsl/post.js `soundColour`: nothing endless comes in past the scene's own guard);
+//                               `target` the shafts' half-size target (1 x 1 while
 //                               none is shown); `draw` set by layers/shafts.js: the post chain calls it after the scene's
 //                               pass, before the composite
 //   createShaftsMaterial(parts) `{ material, uniforms }`: `parts` are `T`, `S`, `lib`, `depth` (the scene pass's depth texture),
 //                               `near`, `far`; `uniforms` carries `level`, `colour` (linear), `aspect`, `light`, `beam`
 //                               (strength), `count` (the fan's streak scale), `decay`, `reach`, `phase` (the drift)
+
+import { createGround } from '../proto/arc-ground.js';
+import { createAirFlash } from '../proto/lights-answer.js';
+import { uprightOf } from './upright.js';
 
 /** The numbers the pass starts from (layers/shafts.js writes them per world). */
 export const AIR = Object.freeze({
@@ -109,10 +116,10 @@ export function pathOpen(M, depthAt, at, light, zAt, lit, clear, reach, start, t
 
 /** The air of the composite: its uniforms, the shafts' target and the node the composite applies to the scene's colour. */
 export function createAir({
-  T, S, depthTex, near, far,
+  T, S, depthTex, near, far, sound = (c) => c,
 }) {
   const {
-    vec3, float, uniform, exp, smoothstep, screenUV, mix, abs, If,
+    vec3, float, uniform, exp, smoothstep, mix, abs, If,
   } = S;
   const level = uniform(0);
   const colour = uniform(new T.Color(0, 0, 0));
@@ -122,37 +129,56 @@ export function createAir({
   // the sky's haze band: how fast it thins away from the horizon, per screen height (0: flat over the whole sky)
   const band = uniform(AIR.band);
   const horizon = uniform(0.5);
+  const turned = uniform(new T.Vector3(1, 0, 1.6)); // the camera's turn: `horizon` is the level picture's
+  const upright = uprightOf(S, turned);
   const ownFog = uniform(0);
   const shaftOn = uniform(0);
   // one texel of the shafts' target (uv): the composite's reads of it smooth its dither away
   const shaftPx = uniform(new T.Vector2(0, 0));
+  const flashed = createAirFlash(S, T);
+  const ground = createGround(S, T);
   const uniforms = {
-    level, colour, density, cap, sky, band, horizon, ownFog, shaftOn, shaftPx,
+    level, colour, density, cap, sky, band, horizon, ownFog, shaftOn, shaftPx, turned, ...flashed.uniforms, ...ground.uniforms,
   };
   const target = new T.RenderTarget(1, 1, { type: T.HalfFloatType, depthBuffer: false });
+  let held = false; // a compile runs
+  let next = null; // the size asked for meanwhile
   const air = {
     uniforms,
     target,
     draw: null,
+    /** The target's size. While a compile runs it waits: a new size frees the texture whose format the pipeline is made with. */
+    size(w, h) {
+      next = held ? [w, h] : null;
+      if (!held && (target.width !== w || target.height !== h)) target.setSize(w, h);
+    },
+    hold(on) {
+      held = on;
+      if (!on && next) air.size(...next);
+    },
     /** The scene's linear colour `c` read at `uv`, veiled by its depth and lit by the shafts. */
     apply(c, uv) {
       const out = c.toVar();
+      // (light on the place, so under its haze)
+      ground.add(out, uv, () => linearDepth(S, depthTex.sample(uv).level(0).x, near, far));
       If(level.greaterThan(0), () => {
         const d = depthTex.sample(uv).level(0).x;
         const z = linearDepth(S, d, near, far);
         const isSky = smoothstep(0.9999975, 0.9999995, d);
         // far geometry thickens toward the cap (less where the world's own fog already veils it); the sky keeps a band
         // of it about the horizon (flat where `band` is 0)
-        const skyBand = exp(abs(screenUV.y.sub(horizon)).mul(band).negate());
+        const skyBand = exp(abs(upright.uv.y.sub(horizon)).mul(band).negate());
         const ground = float(1).sub(exp(z.mul(density).negate())).mul(exp(z.mul(ownFog).negate()));
         const lit = S.dot(c, vec3(0.2126, 0.7152, 0.0722));
         const veil = mix(ground, skyBand.mul(sky), isSky).mul(cap).mul(level).mul(float(1).sub(smoothstep(LIGHT.from, LIGHT.to, lit)));
         out.assign(mix(out, vec3(colour), veil));
       });
+      // what flashes in the place lights the haze behind it, whatever veil the place has
+      flashed.add(out, uv, () => linearDepth(S, depthTex.sample(uv).level(0).x, near, far));
       If(shaftOn.greaterThan(0), () => {
         // four reads a texel apart: the pass's dither (four texels wide) goes, the streaks are far softer than that
         const read = (x, y) => S.texture(target.texture, uv.add(shaftPx.mul(S.vec2(x, y)))).level(0).rgb;
-        out.addAssign(read(-1, -1).add(read(1, -1)).add(read(-1, 1)).add(read(1, 1)).mul(0.25));
+        out.addAssign(sound(read(-1, -1).add(read(1, -1)).add(read(-1, 1)).add(read(1, 1)).mul(0.25)));
       });
       return out;
     },
@@ -177,8 +203,9 @@ export function createShaftsMaterial({
   const reach = uniform(AIR.reach);
   const phase = uniform(0);
   const clear = uniform(new T.Vector3(far * RAY.sky[0], far * RAY.sky[1], 1));
+  const turned = uniform(new T.Vector3(1, 0, 1.6)); // the rays turn with the picture
   const uniforms = {
-    level, colour, aspect, light, beam, count, decay, reach, phase, clear,
+    level, colour, aspect, light, beam, count, decay, reach, phase, clear, turned,
   };
   const drawn = S.Fn(() => {
     const z = linearDepth(S, S.texture(depth, screenUV).level(0).x, near, far).toVar();
@@ -192,7 +219,8 @@ export function createShaftsMaterial({
     const seen = lightOpen(S, depthAt, light, aspect, clear);
     const lit = S.varying(vec2(seen.open, seen.block));
     // streaks of an angular noise about the light
-    const p = screenUV.sub(light).mul(vec2(aspect, 1));
+    const flat = screenUV.sub(light).mul(vec2(aspect, 1));
+    const p = vec2(flat.x.mul(turned.x).add(flat.y.mul(turned.y)), flat.y.mul(turned.x).sub(flat.x.mul(turned.y)));
     const r = length(p);
     const dir = p.div(max(r, 1e-3));
     const streak = lib.vn(vec3(dir.mul(count), phase))

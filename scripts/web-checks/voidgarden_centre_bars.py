@@ -88,7 +88,8 @@ const out = { tier: gpu.tier, pics: {}, shots: {} };
 // the pictures of each kind (forced words), twice
 for (const [kind, world] of [['sphere', 'ground'], ['landbars', 'ground'], ['sphere', 'grid'], ['landbars', 'grid']]) {
   const layers = make(kind, world);
-  up(layers); layers.draw(); layers.draw();
+  // (a frame more than the build's own: the bars' light on the land's far edge is there from the second frame on)
+  up(layers); up(layers, 0); layers.draw(); layers.draw();
   const a = await pic(layers);
   up(layers, 0);
   const b = await pic(layers);

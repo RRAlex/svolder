@@ -28,7 +28,8 @@ import { ASKED } from '../debug.js';
 import { BODIES, SHADERS, createVeilMaterial } from '../tsl/veil.js';
 import { pickVeil as pickVeilName, veilSeed } from './veil-kinds.js';
 import { createBurst } from '../vj/cadence.js';
-import { createAhead } from './ahead.js';
+import { createAhead, overCanvas } from './ahead.js';
+import { clamp as clamp01, near } from '../num.js';
 
 /** Fade-in and fade-out of a veil at a section change, seconds. */
 export const IN_S = 1.2;
@@ -39,8 +40,6 @@ export const OUT_S = 0.5;
 export const DUCK_RATE = 4;
 export const DUCK_LEFT = 0.15;
 
-const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
-
 export const veilLayer = (ctx, {
   asked: askedWord = ASKED?.veil ?? null, bodies = BODIES, shaders = SHADERS, pick: pickVeil = pickVeilName,
 } = {}) => {
@@ -50,7 +49,7 @@ export const veilLayer = (ctx, {
   // the veils with a body: a pick is made among them
   const AVAILABLE = Object.freeze(bodies.slice());
   let seed = null;
-  // the track the passes belong to: the seed of world 0 of its set (the director's `worldSeed(0)`), read again at the first
+  // the track the passes belong to: the seed of the world it opened on (the director's `worldSeed(opened)`), read again at the first
   // update after every build and when the director's seed changes; null until then. The picks are keyed on it, so a world change keeps them.
   let trackKey = null;
   let dirSeed = null;
@@ -75,6 +74,7 @@ export const veilLayer = (ctx, {
   // the focus: a veil is an accent, so it gives way (`duck`, 0 to 1) to a hit, to an extra lens and, in a breakdown, to the
   // lens; and the scanlines (a CRT look) come only with the snare (`burst`). A frame with no VJ (a still) shows it whole.
   let duck = 0;
+  let away = false; // a drop's first beats: the scene has the picture (vj/drop-room.js)
   const burst = createBurst();
   const state = {
     name: null, k: 0, next: null, made: 0, warmed: 0, wanted: null, drawAmount: 0, duck: 0,
@@ -87,7 +87,7 @@ export const veilLayer = (ctx, {
 
   /** Make the pass of the veil `name`: a material and a quad. */
   function make(name) {
-    const pass = createVeilMaterial({ T, S, u: ctx.u, bloom: ctx.chainTextures?.bloom ?? null }, name, shaders);
+    const pass = createVeilMaterial({ T, S, u: ctx.u, lib: ctx.lib, bloom: ctx.chainTextures?.bloom ?? null }, name, shaders);
     made++;
     return {
       name, pass, quad: new T.QuadMesh(pass.material), k: 0, warmed: false, // `warmed`: drawn once, unseen
@@ -98,22 +98,14 @@ export const veilLayer = (ctx, {
     if (rec) waits.free(rec, () => rec.pass.material.dispose());
   }
 
-  /** Draw `rec` once on the canvas at strength `amount` (no tone mapping or colour conversion: the picture is already
-   * display values; no clear, so the canvas keeps what the chain drew). */
+  /** Draw `rec` once on the canvas at strength `amount`. */
   function drawAt(rec, amount) {
     const { renderer } = gpu;
     renderer.getDrawingBufferSize(size);
     rec.pass.uniforms.res.value.copy(size);
     rec.pass.uniforms.amount.value = amount;
     state.drawAmount = amount;
-    const { autoClear, toneMapping, outputColorSpace } = renderer;
-    renderer.autoClear = false;
-    renderer.toneMapping = T.NoToneMapping;
-    renderer.outputColorSpace = T.ColorManagement.workingColorSpace;
-    rec.quad.render(renderer);
-    renderer.autoClear = autoClear;
-    renderer.toneMapping = toneMapping;
-    renderer.outputColorSpace = outputColorSpace;
+    overCanvas(T, renderer, rec.quad);
   }
 
   const drawUnseen = (rec) => drawAt(rec, 0);
@@ -135,8 +127,9 @@ export const veilLayer = (ctx, {
     if (hidden) return;
     if (ahead) warm(ahead);
     if (!current || !warm(current)) return;
-    const amount = current.k * (1 - (1 - DUCK_LEFT) * duck) * (current.name === 'scanlines' && live ? burst.level * level : 1);
-    if (amount < 0.003) return;
+    const amount = current.k * (1 - (1 - DUCK_LEFT) * duck) * (current.name === 'scanlines' && live ? burst.level * level : 1)
+      * (1 - (ctx.zoomRest ?? 0)); // it makes way for the endless zoom
+    if (amount < 0.003 || away) return;
     drawAt(current, amount);
   }
 
@@ -171,6 +164,7 @@ export const veilLayer = (ctx, {
     }
     burst.step(dt, snare);
     let goal = 0;
+    away = live && vj.room?.clear === true;
     // no live VJ (a still, a frame of a seed): nothing is carried over from a live hit
     if (!live) duck = 0;
     else {
@@ -180,7 +174,7 @@ export const veilLayer = (ctx, {
       const lensOn = Boolean(ctx.lensState && (ctx.lensState.on || ctx.lensState.amt > 0.05));
       if (vj.hit?.kind || extra || (vj.part === 'break' && lensOn)) goal = 1;
     }
-    duck += (goal - duck) * (1 - Math.exp(-dt * DUCK_RATE));
+    duck = away ? 1 : duck + (goal - duck) * near(dt, DUCK_RATE);
     if (duck < 0.003 && goal === 0) duck = 0;
     state.duck = duck;
   }
@@ -245,7 +239,7 @@ export const veilLayer = (ctx, {
       const dir = frame.director;
       if (dir && (trackKey === null || !dir.worldSeed || dir.seed !== dirSeed)) {
         dirSeed = dir.seed;
-        const key = dir.worldSeed ? dir.worldSeed(0) : seed;
+        const key = dir.worldSeed ? dir.worldSeed(dir.opened ?? 0) : seed; // the world the track opened on
         if (trackKey !== null && key !== trackKey) {
           drop();
           if (ahead) {

@@ -12,9 +12,9 @@ import {
 import { createObjectPlan } from '../../../bins/svolderd/web/themes/voidgarden/layers/objects-plan.js';
 import { vOf, swap } from './fixtures/vj-parts.mjs';
 import { createFeed } from '../../../bins/svolderd/web/themes/voidgarden/scene-wire.js';
+import { cases, n } from './tally.mjs';
 
-let n = 0;
-const ok = (name, fn) => { fn(); n++; console.log('ok', name); };
+const { ok } = cases(process.argv[2]);
 
 const GROUNDED = ['fire', 'smoke', 'embers', 'fountains', 'geysers', 'torches', 'bike', 'tower', 'car', 'tvs', 'dancers',
   'speakers', 'monolith', 'mirrorball', 'ledwall', 'lasers', 'searchlights'];

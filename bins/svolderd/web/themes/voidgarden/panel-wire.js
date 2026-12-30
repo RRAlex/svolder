@@ -17,7 +17,8 @@ import { SECONDS } from './history.js';
 import { KEYS } from './features.js';
 import { FADE, PHONE_QUERY, featureWords, rateWords } from './hud.js';
 import { PANEL } from './words.js';
-import { spanOf } from './palette.js'; // 0.46.0 2.2 hook
+import { spanOf } from './palette.js';
+import { createSheet } from './hud-canvas.js';
 
 /** The modes, in the order `A` cycles them. */
 export const MODES = Object.freeze(['panel', 'spread', 'off']);
@@ -46,9 +47,7 @@ export function wirePanel(vg) {
   root.innerHTML = SKELETON;
   const canvas = root.querySelector('canvas');
   const box = root.querySelector('.vg-h-pbox');
-  let ctx;
-  /** The canvas's 2D context, asked for at the first draw (null where there is none). */
-  const context = () => { ctx ??= canvas.getContext?.('2d') ?? null; return ctx; };
+  const sheet = createSheet(win, root, canvas);
 
   // a phone's Panel keeps 9 s of history (the CSS lays it out the same way)
   const phone = win?.matchMedia?.(PHONE_QUERY) ?? null;
@@ -62,7 +61,6 @@ export function wirePanel(vg) {
   let clock = 0;
   let last = null;
   let ink = null;
-  let sized = '';
 
   const words = {};
 
@@ -107,21 +105,10 @@ export function wirePanel(vg) {
     return live;
   }
 
-  function fit(c) {
-    const rect = root.getBoundingClientRect();
-    const dpr = win?.devicePixelRatio ?? 1;
-    const key = `${rect.width}x${rect.height}@${dpr}`;
-    if (key === sized) return;
-    sized = key;
-    canvas.width = Math.max(1, Math.round(rect.width * dpr));
-    canvas.height = Math.max(1, Math.round(rect.height * dpr));
-    c.setTransform(dpr, 0, 0, dpr, 0, 0);
-  }
-
   function paint() {
-    const c = mode === 'off' || !last ? null : context();
+    const c = mode === 'off' || !last ? null : sheet.context();
     if (!c) return;
-    fit(c);
+    sheet.fit(c);
     const history = last.history;
     paintPanel(c, root, {
       values: last.features,
@@ -131,7 +118,7 @@ export function wirePanel(vg) {
       compact: false,
       window: phone?.matches ? WINDOWS.phone.seconds : WINDOWS.desk.seconds,
       ticks: phone?.matches ? WINDOWS.phone.ticks : WINDOWS.desk.ticks,
-      ink: inkOf(spanOf(last.palette)), // 0.46.0 2.2 hook
+      ink: inkOf(spanOf(last.palette)),
     });
   }
 
@@ -175,7 +162,7 @@ export function wirePanel(vg) {
     const changed = next !== mode;
     mode = next;
     if (changed) {
-      sized = '';
+      sheet.again();
       draw();
     }
     if (last) put(last);
@@ -193,7 +180,7 @@ export function wirePanel(vg) {
 
   vg.steps.addEventListener('step', onStep, { signal });
   // the dash's features chip opens and closes the panel on a phone; a tap on the panel closes it
-  vg.steps.addEventListener('feat', () => { sized = ''; paint(); }, { signal });
+  vg.steps.addEventListener('feat', () => { sheet.again(); paint(); }, { signal });
   root.addEventListener('click', () => {
     // a tap on a faded panel only wakes the chrome (as the dash's tap does): it closes nothing
     if (fades && vg.page.classList.contains('vg-dim')) return;
@@ -202,7 +189,7 @@ export function wirePanel(vg) {
     }
   }, { signal });
   phone?.addEventListener?.('change', () => {
-    sized = '';
+    sheet.again();
     draw();
     if (last) put(last);
     paint();

@@ -1,10 +1,13 @@
 /* SPDX-FileCopyrightText: 2026 the svolder authors */
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 // The centre kind `landbars`: no object over the river; the ground round the camera rises and falls in rings by
-// frequency band (the near rings the lows, the far ones the highs), each ring's crest glowing in its band's colour
-// (amber for the lows, magenta, teal for the highs, scaled by the bin), and the river carries the waveform as a bright
-// line along its course. The land's vertex stage takes the kind's hook, `(placed) => placed`; where the land is water
-// the hook lifts the waveform instead, along the flight, and the one line mesh the kind draws follows that surface.
+// frequency band (the near rings the lows, the far ones the highs), each as loud as its band is against what it has
+// been lately, so a sound that only stands lets the ground down again and a silent band lies flat. A
+// ring's crest glows by the same level in the scene's colours, from one end of its set to the other, and the river
+// carries the waveform as a line along its course that swings with it: as wide as the sound there is loud, and no line
+// where there is none. The land's vertex stage takes the kind's hook, `(placed) => placed`; under the water the hook
+// leaves the land where it is (a bed lifted over the water's sheet would hide it, up to a straight edge across the river),
+// and the waveform is the one line mesh the kind draws, over the water.
 // The ring stands 23 units ahead of the camera's anchor, so the camera reaches it only through the hero shots.
 //
 // The hook (`bars.make()`: a vertex hook and a colour hook, one pair per ring material) is wired into SPARE ring
@@ -13,13 +16,17 @@
 // show and a twin warmed beside it (a twin for the next world wires them with the next world's hooks): a twin compiles
 // them in its scratch scene, and the instance on show hands the set made for the hooks it finds to the live land
 // (`adoptBars`), which keeps its own ring materials and puts them back on leaving (`dropBars`), so a swap wires and
-// compiles nothing. The sets and the wave table are freed with the last holder (`free`).
+// compiles nothing. The sets are freed with the last holder (`free`).
 //
 //   landbarsKind(ctx)   the kind `{ name, group, object, build(ctx, seed), update(ctx, frame), dispose(ctx), free(), adopt(ctx), record(out) }`
-//   LANDBARS            the numbers: the rings, their width, the heights, the reach, the waveform's table
+//   LANDBARS            the numbers: the rings, their width, the heights, the reach, the waveform's line
 //   ringBin(ring)       the spectrum bin a ring reads (ring 0 the lows, the last ring the highs), pure
+//   colourOf(S, u, k)   the scene's colour `k` of the way from the lows' to the highs', 0 to 1, as a node
 
 import { hashStr, mulberry } from '../../rng.js';
+import { clamp, sst as smooth } from '../../num.js';
+import { geometryOf } from '../../shapes.js';
+import { recordAt } from './flight-spot.js';
 
 export const MOTION_AMP = 0.6;
 /** The scale of the spectrum's heights for the frame's uniforms `u`: full at Full, `MOTION_AMP` at Calm and Still. */
@@ -39,16 +46,24 @@ export const LANDBARS = Object.freeze({
   ahead: 23,
   lift: 1.5,
   size: 8,
-  // the crest's glow, and the river line's width and lift over the water
+  // the crest's glow, and the river line's width and least height over the water
   glow: 0.9,
-  line: 0.5,
+  line: 0.7,
   lineLift: 0.3,
+  // how far a full wave swings the line to a side (units), what the sound has to be for a line at all and for its whole width, and how soon it goes (seconds)
+  swing: 1.4,
+  heard: [0.03, 0.35],
+  fades: 0.25,
+  // a ring: how much of what its band usually has is no news, how much what is over that lifts it, and the seconds it takes to rise, to fall and to get used to a sound
+  known: 0.72,
+  lifts: 2.2,
+  moves: [0.03, 0.2, 3.5],
 });
 
-// the band colours, the lows to the highs
-const RAMP = Object.freeze([[1, 0.714, 0.282], [1, 0.361, 0.667], [0.373, 0.89, 1]]);
+/** A line narrower than this is none (units). */
+const HAIR = 0.01;
+export const colourOf = (S, u, k) => S.mix(S.mix(u.colA, u.colAccent, S.clamp(k.mul(2), 0, 1)), u.colB, S.clamp(k.mul(2).sub(1), 0, 1));
 
-const clamp = (v, a = 0, b = 1) => (v < a ? a : v > b ? b : v);
 /** The spectrum bins a ring step climbs: the nearest ring reads bin 0 (the lows), the farthest bin 63 (the highs). */
 export const BIN_PER_RING = 63 / (LANDBARS.rings - 1);
 /** The bin ring `ring` reads, as the hook's nodes compute it. */
@@ -59,14 +74,12 @@ const SHARED = new WeakMap();
 function acquire(ctx) {
   let sh = SHARED.get(ctx.audio);
   if (!sh) {
-    const { S, lib, u } = ctx;
+    const { S, u } = ctx;
     const {
-      float, vec2, vec3, vec4, floor, fract, pow, sin, smoothstep, length, mix, varying, clamp: sclamp,
+      float, vec2, vec3, vec4, floor, fract, pow, sin, smoothstep, length, varying, clamp: sclamp,
     } = S;
-    const wave = lib.table(LANDBARS.samples);
-    const uniforms = { ring: S.uniform(LANDBARS.ring), amp: S.uniform(1) };
+    const uniforms = { ring: S.uniform(LANDBARS.ring), amp: S.uniform(1), level: S.uniformArray(new Array(LANDBARS.rings).fill(0), 'float') };
     const reach = LANDBARS.rings;
-    const [lo, mid, hi] = RAMP.map((c) => vec3(...c));
     /** One pair of hooks for one ring material: the colour hook reads what its vertex hook wrote. */
     const make = () => {
       let band = null;
@@ -78,24 +91,16 @@ function acquire(ctx) {
         const rf = d.div(uniforms.ring);
         const ring = floor(rf);
         const ridge = pow(sin(fract(rf).mul(Math.PI)), 1.5);
-        const bin = S.int(sclamp(ring.mul(BIN_PER_RING), 0, 63).add(0.5));
-        const spec = ctx.audio.spectrum(bin);
+        const spec = uniforms.level.element(S.int(sclamp(ring, 0, reach - 1).add(0.5)));
         const fade = smoothstep(LANDBARS.near[0], LANDBARS.near[1], d)
           .mul(float(1).sub(smoothstep(reach * 0.7, reach, ring)));
         const gain = float(1).add(ring.div(reach).mul(LANDBARS.tilt));
-        const wet = float(1).sub(smoothstep(0, 0.3, p.y));
-        const dry = float(1).sub(wet);
+        const dry = smoothstep(0, 0.3, p.y);
         const rise = spec.mul(ridge).mul(fade).mul(gain).mul(LANDBARS.rise).mul(uniforms.amp);
-        // the waveform along the flight, newest nearest, only ahead of the camera
-        const along = cam.z.sub(p.z).div(LANDBARS.wave);
-        const inside = smoothstep(0, 0.08, along).mul(float(1).sub(smoothstep(0.85, 1, along)));
-        const w = wave.read(S.int(sclamp(along, 0, 1).mul(LANDBARS.samples - 1).add(0.5)));
-        const river = S.max(w, 0).mul(LANDBARS.river).mul(inside).mul(uniforms.amp);
-        const k = sclamp(ring.div(reach - 1), 0, 1);
-        band = varying(mix(mix(lo, mid, sclamp(k.mul(2), 0, 1)), hi, sclamp(k.mul(2).sub(1), 0, 1)), 'lbBand');
-        // only the crest glows (a thin line at the top of the ridge), by the bin, never past 1
+        band = varying(colourOf(S, u, sclamp(ring.div(reach - 1), 0, 1)), 'lbBand');
+        // only the crest glows (a thin line at the top of the ridge), by the level, never past 1
         glow = varying(sclamp(spec.mul(smoothstep(0.85, 1, ridge)).mul(fade).mul(uniforms.amp).mul(dry), 0, 1), 'lbGlow');
-        return vec3(p.x, p.y.add(rise.mul(dry)).add(river.mul(wet)), p.z);
+        return vec3(p.x, p.y.add(rise.mul(dry)), p.z);
       };
       const colour = (c) => (glow
         ? vec4(c.xyz.mul(float(1).sub(glow.mul(0.2)))
@@ -103,7 +108,7 @@ function acquire(ctx) {
         : c);
       return { vertex, colour };
     };
-    sh = { key: ctx.audio, wave, uniforms, bars: { make }, refs: 0, sets: [] };
+    sh = { key: ctx.audio, uniforms, bars: { make }, refs: 0, sets: [] };
     SHARED.set(ctx.audio, sh);
   }
   sh.refs++;
@@ -112,7 +117,6 @@ function acquire(ctx) {
 
 function release(sh) {
   if (--sh.refs > 0) return;
-  sh.wave.dispose();
   for (const set of sh.sets) for (const w of set.rings) w.material.dispose();
   sh.sets = [];
   if (SHARED.get(sh.key) === sh) SHARED.delete(sh.key);
@@ -125,6 +129,8 @@ export const landbarsKind = (ctx) => {
   const { T } = ctx;
   const object = new T.Group();
   const samples = new Float32Array(LANDBARS.samples);
+  const usual = new Float32Array(LANDBARS.rings);
+  const now = new Float32Array(LANDBARS.rings);
   const own = { seed: 0, ring: LANDBARS.ring, last: null };
   const place = { x: 0, y: 0, z: 0 };
   const pub = { t: 0, sdt: 0, px: 1, foc: 1 };
@@ -159,6 +165,16 @@ export const landbarsKind = (ctx) => {
     if (was) done.then(() => { for (const m of was.meshes) m.dispatchEvent({ type: 'dispose' }); });
   }
 
+  /** The set wired with a world's land `hooks`, made once for them. */
+  function setFor(land, hooks) {
+    let set = shared.sets.find((x) => x.vertex === hooks.vertex && x.colour === hooks.colour);
+    if (!set) {
+      set = land.warmBars(shared.bars, hooks);
+      shared.sets.push(set);
+    }
+    return set;
+  }
+
   return {
     name: 'landbars',
     group: 'base',
@@ -173,13 +189,8 @@ export const landbarsKind = (ctx) => {
       staged = c.live === true;
       const land = c.land;
       if (land) {
-        // the set wired with the world's land hooks (a twin for the next world: the next world's), made once for them
-        const hooks = land.hooks(staged && c.nextWorld === true);
-        let set = shared.sets.find((x) => x.vertex === hooks.vertex && x.colour === hooks.colour);
-        if (!set) {
-          set = land.warmBars(shared.bars, hooks);
-          shared.sets.push(set);
-        }
+        // (a twin for the next world: the next world's hooks)
+        const set = setFor(land, land.hooks(staged && c.nextWorld === true));
         if (staged) {
           // a scratch scene compiles them; the live land is untouched
           spares = land.placeBars(set);
@@ -199,13 +210,7 @@ export const landbarsKind = (ctx) => {
       spares = [];
       const land = c.land;
       if (!land) return;
-      const hooks = land.hooks(false);
-      let set = shared.sets.find((x) => x.vertex === hooks.vertex && x.colour === hooks.colour);
-      if (!set) {
-        set = land.warmBars(shared.bars, hooks);
-        shared.sets.push(set);
-      }
-      land.adoptBars(shared.bars, set);
+      land.adoptBars(shared.bars, setFor(land, land.hooks(false)));
     },
     update(_c, frame) {
       const { cam } = frame;
@@ -219,15 +224,23 @@ export const landbarsKind = (ctx) => {
       if (shared) {
         shared.uniforms.ring.value = own.ring;
         shared.uniforms.amp.value = motionAmp(uu);
+        const heard = frame.live?.bins ?? null;
+        const [up, down, learns] = LANDBARS.moves.map((s) => 1 - Math.exp(-sdt / s));
+        for (let i = 0; i < LANDBARS.rings; i++) {
+          const raw = heard?.[ringBin(i)] ?? 0;
+          const goal = clamp((raw - LANDBARS.known * usual[i]) * LANDBARS.lifts);
+          usual[i] += (raw - usual[i]) * learns;
+          now[i] += (goal - now[i]) * (goal > now[i] ? up : down);
+          shared.uniforms.level.array[i] = now[i] < 1e-3 ? 0 : now[i];
+        }
         const sc = frame.scope;
         const trace = sc?.traces?.[0]?.l;
         const gain = sc?.gain ?? 1;
         const step = trace ? Math.floor(trace.length / LANDBARS.samples) : 0;
         for (let i = 0; i < LANDBARS.samples; i++) samples[i] = trace ? clamp(trace[i * step] * gain, -1, 1) : 0;
-        shared.wave.write(samples);
       }
       const terrain = ctx.terrain;
-      if (shared) line.update(terrain, cam, samples, shared.uniforms.amp.value);
+      if (shared) line.update(terrain, cam, samples, shared.uniforms.amp.value, sdt);
       const z = (cam.anchorZ ?? cam.z) - LANDBARS.ahead;
       const x = terrain ? (terrain.flightX ?? terrain.riverX)(z) : 0;
       const ground = terrain?.height ? Math.max(terrain.height(x, z, 3), 0) : 0;
@@ -241,20 +254,7 @@ export const landbarsKind = (ctx) => {
       pub.foc = height / (2 * Math.tan((cam.fov * Math.PI) / 360));
     },
     record(out) {
-      out.t = pub.t;
-      out.sdt = pub.sdt;
-      out.at.x = place.x;
-      out.at.y = place.y;
-      out.at.z = place.z;
-      out.at.size = LANDBARS.size;
-      out.pos[0] = place.x;
-      out.pos[1] = place.y;
-      out.pos[2] = place.z;
-      out.hs = LANDBARS.size;
-      out.form = 0;
-      out.swarm = 0;
-      out.kick = 0;
-      out.lift = 0;
+      recordAt(out, pub, LANDBARS.size, place);
       out.px = pub.px;
       out.foc = pub.foc;
     },
@@ -273,47 +273,51 @@ export const landbarsKind = (ctx) => {
   };
 };
 
-const smooth = (a, b, x) => {
-  const t = clamp((x - a) / (b - a));
-  return t * t * (3 - 2 * t);
-};
-
-/** The waveform as a bright line on the river: one strip of quads along the river's course, over the surface the hook
- * lifts the water to, written on the CPU from the same samples as the table. */
+/** The waveform as a line over the river: one strip of quads along the river's course, the newest sample nearest, only
+ * ahead of the camera, written on the CPU. Each place of it is as wide as the sound there has been loud. */
 function riverLine(ctx) {
   const { T, S, lib, u } = ctx;
   const n = LANDBARS.samples;
   const position = new Float32Array(n * 2 * 3);
   const index = new Uint16Array((n - 1) * 6);
   for (let i = 0; i < n - 1; i++) index.set([2 * i, 2 * i + 1, 2 * i + 2, 2 * i + 1, 2 * i + 3, 2 * i + 2], i * 6);
-  const geometry = new T.BufferGeometry();
-  geometry.setAttribute('position', new T.BufferAttribute(position, 3));
-  geometry.setIndex(new T.BufferAttribute(index, 1));
+  const geometry = geometryOf(T, { position }, index);
   const material = new T.MeshBasicNodeMaterial();
   material.side = T.DoubleSide;
   const dist = S.length(S.positionWorld.sub(S.cameraPosition));
-  const colour = S.vec3(0.55, 1, 0.95).mul(1.3).mul(S.exp(dist.mul(-0.004)));
+  const colour = colourOf(S, u, S.clamp(dist.div(LANDBARS.wave), 0, 1)).mul(1.3).mul(S.exp(dist.mul(-0.004)));
   material.colorNode = S.vec4(lib.finish(colour, u), 1);
   const mesh = new T.Mesh(geometry, material);
   mesh.frustumCulled = false;
+  mesh.visible = false;
+  const loud = new Float32Array(n);
   return {
     mesh,
     position,
-    update(terrain, cam, samples, amp) {
+    update(terrain, cam, samples, amp, dt) {
       const x = terrain?.riverX;
-      mesh.visible = !!x;
-      if (!x) return;
+      const kept = Math.exp(-dt / LANDBARS.fades);
+      let widest = 0;
+      for (let i = 0; i < n; i++) {
+        // (a wave goes through nought all the time: what counts is how far it goes beside there)
+        const here = Math.max(Math.abs(samples[i]), Math.abs(samples[i - 1] ?? 0), Math.abs(samples[i + 1] ?? 0));
+        loud[i] = Math.max(here, loud[i] * kept);
+        widest = Math.max(widest, smooth(...LANDBARS.heard, loud[i]) * LANDBARS.line);
+      }
+      mesh.visible = !!x && widest > HAIR;
+      if (!mesh.visible) return;
       for (let i = 0; i < n; i++) {
         const along = i / (n - 1);
         const z = cam.z - along * LANDBARS.wave;
-        const cx = x(z);
+        const half = (smooth(...LANDBARS.heard, loud[i]) * LANDBARS.line) / 2;
         const inside = smooth(0, 0.08, along) * (1 - smooth(0.85, 1, along));
+        const cx = x(z) + samples[i] * LANDBARS.swing * inside * amp;
         const y = Math.max(samples[i], 0) * LANDBARS.river * inside * amp + LANDBARS.lineLift;
         const k = i * 6;
-        position[k] = cx - LANDBARS.line / 2;
+        position[k] = cx - half;
         position[k + 1] = y;
         position[k + 2] = z;
-        position[k + 3] = cx + LANDBARS.line / 2;
+        position[k + 3] = cx + half;
         position[k + 4] = y;
         position[k + 5] = z;
       }

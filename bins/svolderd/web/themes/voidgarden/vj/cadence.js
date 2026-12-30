@@ -22,7 +22,7 @@
 //                                   kind comes instead); `barcode(t, dur)` whether a hat may show the strips at `t`;
 //                                   `reset(seed)`
 
-import { hashStr, mulberry } from '../rng.js';
+import { drawOf } from '../rng.js';
 
 export const GLITCH_ACCENTS = Object.freeze(['mosh', 'vhs', 'sort']);
 export const GLITCH_STYLES = Object.freeze(['crt', 'vhs', 'datamosh', 'tear', 'sort']);
@@ -49,8 +49,6 @@ export const TUNING = {
 
 const STYLE_SET = new Set(GLITCH_STYLES);
 export const isGlitchStyle = (name) => STYLE_SET.has(name);
-
-const unit = (text) => mulberry(hashStr(text))();
 
 const isGlitchAccent = (kind) => GLITCH_ACCENTS.includes(kind);
 
@@ -83,16 +81,19 @@ export function createCadence({ seed = 0 } = {}) {
   function roll(section) {
     const chance = TUNING.openChance[section] ?? 0;
     if (chance <= 0) return;
-    if (unit(`glitch:open:${w.seed}:${w.absBar}`) >= chance) return;
+    if (drawOf(`glitch:open:${w.seed}:${w.absBar}`) >= chance) return;
     const [lo, hi] = TUNING.windowBars;
     w.open = true;
-    w.endBar = w.gridBar + lo + Math.floor(unit(`glitch:len:${w.seed}:${w.absBar}`) * (hi - lo + 1));
+    w.endBar = w.gridBar + lo + Math.floor(drawOf(`glitch:len:${w.seed}:${w.absBar}`) * (hi - lo + 1));
   }
 
   /** The step's events: the loudest snare of the step, 0 for none. The bars count from the section's entry, as the
    * lenses' do: a window closes when its bars are over or the section leaves the build and the drop, and the bar start
-   * on the grid (every `gridBars`th, the first after the entry included) rolls the next. */
-  function step(events, section) {
+   * on the grid (every `gridBars`th, the first after the entry included) rolls the next. In a drop's first bars (`room`,
+   * vj/drop-room.js) no window is open, and the grid begins on the first bar after them. */
+  function step(events, section, room = null) {
+    const kept = room?.alone === true;
+    if (kept) w.open = false;
     let snare = 0;
     for (let i = 0; i < events.length; i++) {
       const e = events[i];
@@ -104,7 +105,8 @@ export function createCadence({ seed = 0 } = {}) {
         w.gridBar++;
         w.absBar = Math.floor((e.beat ?? 0) / 4);
         if (w.open && w.gridBar >= w.endBar) w.open = false;
-        if (!w.open && w.gridBar % TUNING.gridBars === 0) roll(section);
+        if (kept) w.gridBar = -1;
+        else if (!w.open && w.gridBar % TUNING.gridBars === 0) roll(section);
       }
     }
     if (w.open && section !== 'build' && section !== 'drop') w.open = false;
@@ -127,7 +129,7 @@ export function createCadence({ seed = 0 } = {}) {
     /** One step's director events: the windows roll, and a snare in an open window fires the section's next glitch accent,
      * a burst of a third of a second or so. `options` are the accents' (`t`, `calm`, `mute`). */
     onEvents(events, section, bpm, options) {
-      const snare = step(events, section);
+      const snare = step(events, section, options.room);
       if (snare <= 0 || !w.open || options.calm || options.mute) return;
       const family = glitchFamilies[section] ?? glitchFamilies.build;
       if (family.length === 0) return;
@@ -150,7 +152,7 @@ export function createCadence({ seed = 0 } = {}) {
     barcode(t, dur) {
       if (t < w.barcodeAt) return false;
       const [lo, hi] = TUNING.barcodeGap;
-      w.barcodeAt = t + dur * (lo + (hi - lo) * unit(`barcode:${w.seed}:${w.barcodes++}`));
+      w.barcodeAt = t + dur * (lo + (hi - lo) * drawOf(`barcode:${w.seed}:${w.barcodes++}`));
       return true;
     },
   };

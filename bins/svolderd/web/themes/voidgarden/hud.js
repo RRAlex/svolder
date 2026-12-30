@@ -29,14 +29,13 @@ import { TITLE, statusOf } from '../../core/title.js';
 import { Lamp, byteAmplitude, peakAmplitude } from '../../core/vu-model.js';
 import { dbmOf, weakOf } from './cues.js';
 import { HUD } from './words.js';
+import { clamp, near } from './num.js';
 
 /** What the theme calls a phone: a window the core's phone width or narrower, or a touch screen
  * turned sideways (a coarse pointer under 500 px of height; an upright phone is the width's, a touch
  * laptop or a tablet keeps the desktop layout). style.css's phone blocks say the same in their
  * `@media` lines. */
 export const PHONE_QUERY = `(max-width: ${PHONE_MAX_PX}px), (pointer: coarse) and (max-height: 500px)`;
-
-const clamp = (v, a = 0, b = 1) => (v < a ? a : v > b ? b : v);
 
 /** The sparkline's width, in values, and the gain at its top and bottom (the curve is shown from
  * -12 to +12 dB: the computer EQ's hand range is -12 .. +12). */
@@ -138,7 +137,7 @@ export class Levels {
     const out = {};
     ['L', 'R'].forEach((name, i) => {
       const rate = this.target[i] > this.rms[i] ? VU_EASE.up : VU_EASE.down;
-      this.rms[i] += (this.target[i] - this.rms[i]) * (1 - Math.exp(-dt * rate));
+      this.rms[i] += (this.target[i] - this.rms[i]) * near(dt, rate);
       const db = dbOf(this.rms[i]);
       const bar = vuBar(db);
       if ((this.held[i] -= dt) < 0) {
@@ -543,7 +542,7 @@ export class Moments {
       if (e.type === 'section') {
         this.on('host', MOMENT_S.section, narrow);
         if (e.section === 'drop' && has.includes('amp')) this.on('amp', MOMENT_S.section, narrow);
-      } else if (e.type === 'reseed' && !e.jump && has.includes('dac')) this.on('dac', MOMENT_S.track, narrow); // 0.43.0 1.2 hook
+      } else if (e.type === 'reseed' && !e.jump && has.includes('dac')) this.on('dac', MOMENT_S.track, narrow);
     }
     if (this.changed !== null && changed !== this.changed) {
       this.on('host', MOMENT_S.changed, narrow);

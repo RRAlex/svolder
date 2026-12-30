@@ -24,6 +24,8 @@
 //                                first colour (0) to its second (1), one draw per section
 
 import { hashStr, mulberry } from '../rng.js';
+import { clamp } from '../num.js';
+import { askedWords } from '../address.js';
 
 /** The words of the land types, by id (land.js `LANDS`; `?vg-debug=land:<word>` keeps one). */
 export const LAND_WORDS = Object.freeze([
@@ -58,24 +60,19 @@ export const isLandWord = (word) => word === 'morph:1' || rippleAge(word) !== nu
 
 /** The archetype's word the address asks (`arch:<name>`), or null. */
 export function askedArch(search) {
-  const words = (new URLSearchParams(search ?? '').get('vg-debug') ?? '').split(',')
-    .map((w) => w.trim().toLowerCase());
-  const w = words.find((x) => x.startsWith('arch:') && isLandWord(x));
+  const w = askedWords(search).find((x) => x.startsWith('arch:') && isLandWord(x));
   return w ? w.slice(5) : null;
 }
 
 /** The ground form's word the address asks (`ground:<form>`), or null. */
 export function askedGround(search) {
-  const words = (new URLSearchParams(search ?? '').get('vg-debug') ?? '').split(',')
-    .map((w) => w.trim().toLowerCase());
-  const w = words.find((x) => x.startsWith('ground:') && isLandWord(x));
+  const w = askedWords(search).find((x) => x.startsWith('ground:') && isLandWord(x));
   return w ? w.slice(7) : null;
 }
 
 /** What the address asks of the land: `{ land: a type's word or null, morph: bool }`. */
 export function askedLand(search) {
-  const words = (new URLSearchParams(search ?? '').get('vg-debug') ?? '').split(',')
-    .map((w) => w.trim().toLowerCase());
+  const words = askedWords(search);
   const land = words.find((w) => w.startsWith('land:') && isLandWord(w));
   return { land: land ? land.slice(5) : null, morph: words.includes('morph:1') };
 }
@@ -83,9 +80,7 @@ export function askedLand(search) {
 /** The age of the kick's ripple the address asks (`ripple:<seconds>`), or null: the land holds a band of that age
  * in front of the camera, so a still shows it. */
 export function askedRipple(search) {
-  const words = (new URLSearchParams(search ?? '').get('vg-debug') ?? '').split(',')
-    .map((w) => w.trim().toLowerCase());
-  for (const w of words) {
+  for (const w of askedWords(search)) {
     const age = rippleAge(w);
     if (age !== null) return age;
   }
@@ -106,7 +101,6 @@ export const MORPH_GAP_S = 1.2;
 export const MORPH_STEP_QUANTA = 4;
 
 const NO_EVENTS = Object.freeze([]);
-const clamp = (v, a = 0, b = 1) => (v < a ? a : v > b ? b : v);
 
 /** What each section asks of the four knobs. */
 const SECTION_LEAN = Object.freeze({

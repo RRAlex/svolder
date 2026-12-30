@@ -17,6 +17,10 @@
 //                                    read from `tex`, plus a wider ring for the glow; with `tex` null, the derivatives of
 //                                    the colour's); `parts` is `{ amount, beat, lamps, inks: { main, second, accent, dark } }`
 //                                    (uniform nodes, the numbers 0 to 1, the colours linear)
+//   blacklightAhead(ctx, parts)   -> `(colour, rise) => node`: what that picture makes of a (linear) colour seen `rise` above the horizon
+//                                    (radians), linear too, for a scene that is seen before it is on show; `parts` is `{ amount, inks }`
+
+import { uprightOf } from '../upright.js';
 
 /** The luminance weights of a colour (the display's). */
 const LUMA = [0.2126, 0.7152, 0.0722];
@@ -60,56 +64,92 @@ export function haloMesh(ctx) {
   };
 }
 
+/** The inks as the display shows them, and what a thing glows in: `far` how much of the far ink its place has, `up` how far it is up in the
+ * picture, `lamps` 0 to 1 and `lamp(light)` the ink the lamps give a surface of that brightness. */
+function inksAt(S, inks, { far, up, lamps, lamp }) {
+  const { vec3, float, dot, mix, smoothstep, max, min, pow, normalize } = S;
+  const weights = vec3(...LUMA);
+  const shown = (ink) => pow(max(ink, vec3(0)), vec3(1 / 2.2));
+  // the two on the wide areas at full strength: most of what is grey in them taken out
+  const strong = (c) => {
+    const high = max(c.r, max(c.g, c.b));
+    const grey = min(c.r, min(c.g, c.b)).mul(0.8);
+    return c.sub(grey).div(max(high.sub(grey), 0.02)).mul(high);
+  };
+  const main = strong(shown(inks.main));
+  const second = strong(shown(inks.second));
+  const accent = shown(inks.accent);
+  const pureOf = (c) => {
+    const low = min(c.r, min(c.g, c.b)).mul(0.92);
+    return c.sub(low).div(max(max(c.r, max(c.g, c.b)).sub(low), 0.02));
+  };
+  // one light can lie over the sky and the land alike: up in the picture what wears the near ink takes the far one, and down
+  // in it the other way round (not under the lamps)
+  const like = (a, b) => smoothstep(0.85, 0.95, dot(normalize(a.add(1e-3)), normalize(b.add(1e-3))));
+  const nearHue = pureOf(main);
+  const farHue = pureOf(second);
+  const placed = (c) => float(1).sub(mix(like(pureOf(c), farHue), like(pureOf(c), nearHue), up).mul(float(1).sub(lamps)));
+  /** What `c` glows in: its own hue at full strength (less so far away, and `own` of it), or the ink of its place. */
+  const glowOf = (c, own) => {
+    const high = max(c.r, max(c.g, c.b));
+    const low = min(c.r, min(c.g, c.b));
+    const pure = pureOf(c);
+    const hued = smoothstep(0.1, 0.34, high.sub(low).div(max(high, 0.04)));
+    const light = dot(c, weights);
+    const ink = mix(mix(mix(main, second, far), lamp(light, main, second), lamps), accent, smoothstep(lamps.mul(-0.2).add(0.75), lamps.mul(-0.1).add(0.95), light).mul(0.8));
+    return mix(ink, pure, hued.mul(float(0.9).sub(far.mul(0.4))).mul(own).mul(placed(c)));
+  };
+  return { shown, placed, glowOf };
+}
+
+/** The blacklight's picture for a colour that is seen ahead (see the header): the hook's, without its lamps and its wider ring. */
+export function blacklightAhead(ctx, { amount, inks }) {
+  const { S } = ctx;
+  const { vec3, float, dot, mix, smoothstep, max, min, abs, pow, sqrt, dFdx, dFdy } = S;
+  return (colour, rise) => {
+    const none = float(0);
+    // (the places of the hook, for a view that looks at the horizon)
+    const { shown, placed, glowOf } = inksAt(S, inks, { far: smoothstep(-0.14, 0.24, rise), up: smoothstep(-0.07, 0.14, rise), lamps: none, lamp: (light, main) => main });
+    const seen = shown(min(colour, vec3(1))).toVar();
+    const luma = dot(seen, vec3(...LUMA)).toVar();
+    const high = max(seen.r, max(seen.g, seen.b));
+    const vivid = smoothstep(0.1, 0.32, high.sub(min(seen.r, min(seen.g, seen.b)))).mul(smoothstep(0.1, 0.4, luma));
+    const stays = placed(seen).toVar();
+    const ink = glowOf(seen, float(1)).toVar();
+    const level = min(pow(luma, 1.1).mul(1.1), 1.1);
+    const turned = vivid.mul(float(1).sub(stays)).mul(smoothstep(0.14, -0.07, rise));
+    const kept = mix(shown(inks.dark).mul(0.6).add(ink.mul(mix(level, high, turned))), seen.mul(1.12), vivid.mul(stays).mul(0.92));
+    const light = sqrt(luma.add(1e-4)).toVar();
+    const edge = smoothstep(0.1, 0.38, abs(dFdx(light)).add(abs(dFdy(light))).mul(8));
+    const lit = kept.mul(float(1).sub(edge.mul(0.85))).add(ink.mul(edge).mul(0.95)).toVar();
+    const held = mix(lit, lit.div(max(max(lit.r, max(lit.g, lit.b)), 1)), 0.85);
+    return mix(colour, pow(max(held, vec3(0)), vec3(2.2)), amount);
+  };
+}
+
 /** The blacklight's picture (see the header). `screenSize` is the target's size in pixels. */
 export function blacklightHook(ctx, { amount, beat, lamps, inks }) {
   const { S } = ctx;
   const {
-    vec2, vec3, vec4, float, dot, mix, smoothstep, clamp, max, min, sqrt, abs, pow, normalize, dFdx, dFdy, screenUV, screenSize,
+    vec2, vec3, vec4, float, dot, mix, smoothstep, clamp, max, min, sqrt, abs, pow, dFdx, dFdy, screenUV, screenSize,
   } = S;
   const weights = vec3(...LUMA);
-  const shown = (ink) => pow(max(ink, vec3(0)), vec3(1 / 2.2));
   return (colour, full, tex) => {
     const seen = colour.rgb;
     const luma = dot(seen, weights);
-    // the two on the wide areas at full strength: most of what is grey in them taken out
-    const strong = (c) => {
-      const high = max(c.r, max(c.g, c.b));
-      const grey = min(c.r, min(c.g, c.b)).mul(0.8);
-      return c.sub(grey).div(max(high.sub(grey), 0.02)).mul(high);
-    };
-    const main = strong(shown(inks.main));
-    const second = strong(shown(inks.second));
-    const accent = shown(inks.accent);
+    // the place in the picture turned back level: the sky's side stays the sky's however the camera is turned
+    const place = uprightOf(S, ctx.u?.turned).uv;
     // how far up the picture (y down): near things glow in one ink, the far and high ones in the other
-    const far = float(1).sub(smoothstep(0.3, 0.62, screenUV.y));
+    const far = float(1).sub(smoothstep(0.3, 0.62, place.y));
     // the lamps: one ink from one side of the picture, another from the other, dark where they meet, the brighter parts of a
     // surface turned more to the second
-    const side = (light) => smoothstep(0.36, 0.64, screenUV.x.sub(0.5).mul(0.75).add(screenUV.y.sub(0.5).mul(-0.55)).add(0.32).add(light.mul(0.5)));
-    const lamp = (light) => {
+    const side = (light) => smoothstep(0.36, 0.64, place.x.sub(0.5).mul(0.75).add(place.y.sub(0.5).mul(-0.55)).add(0.32).add(light.mul(0.5)));
+    const lamp = (light, main, second) => {
       const s = side(light);
       return mix(main, second, s).mul(float(1).sub(s.mul(float(1).sub(s)).mul(1.8)));
     };
-    const pureOf = (c) => {
-      const low = min(c.r, min(c.g, c.b)).mul(0.92);
-      return c.sub(low).div(max(max(c.r, max(c.g, c.b)).sub(low), 0.02));
-    };
-    // one light can lie over the sky and the land alike: up in the picture what wears the near ink takes the far one, and down
-    // in it the other way round (not under the lamps)
-    const like = (a, b) => smoothstep(0.85, 0.95, dot(normalize(a.add(1e-3)), normalize(b.add(1e-3))));
-    const up = float(1).sub(smoothstep(0.38, 0.56, screenUV.y));
-    const nearHue = pureOf(main);
-    const farHue = pureOf(second);
-    const placed = (c) => float(1).sub(mix(like(pureOf(c), farHue), like(pureOf(c), nearHue), up).mul(float(1).sub(lamps)));
-    /** What `c` glows in: its own hue at full strength (less so far away, and `own` of it), or the ink of its place. */
-    const glowOf = (c, own) => {
-      const high = max(c.r, max(c.g, c.b));
-      const low = min(c.r, min(c.g, c.b));
-      const pure = pureOf(c);
-      const hued = smoothstep(0.1, 0.34, high.sub(low).div(max(high, 0.04)));
-      const light = dot(c, weights);
-      const ink = mix(mix(mix(main, second, far), lamp(light), lamps), accent, smoothstep(mix(0.75, 0.55, lamps), mix(0.95, 0.85, lamps), light).mul(0.8));
-      return mix(ink, pure, hued.mul(float(0.9).sub(far.mul(0.4))).mul(own).mul(placed(c)));
-    };
+    const up = float(1).sub(smoothstep(0.38, 0.56, place.y));
+    const { shown, placed, glowOf } = inksAt(S, inks, { far, up, lamps, lamp });
     let edge;
     let halo = float(0);
     let ink;

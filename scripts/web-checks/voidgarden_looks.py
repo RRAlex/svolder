@@ -1,11 +1,11 @@
 # SPDX-FileCopyrightText: 2026 the svolder authors
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The retuned looks of Void Garden's abstract worlds and journeys in a browser (0.43.0 task L2.3). A cell is one engine at
+"""The retuned looks of Void Garden's abstract worlds and journeys in a browser. A cell is one engine at
 one tier (`webgl2`: the stock browser; `webgpu`: the engine's WebGPU switches); every cell is the software renderer.
   the_underwater_moods_each_draw   `world:underwater,underwater:<mood>` for the six moods: a lit frame no other mood shares
                                and not the ground's; the water's own sprites (the jellyfish and the flecks) are in the scene
   the_tunnel_styles_each_draw      `world:tunnel,tunnel:<style>` for the four styles: a lit frame, none shared
-  the_grid_schemes_and_horizons    `world:grid,grid:<scheme>` for the six schemes and `horizon:<name>` for the four horizons:
+  the_grid_schemes_and_horizons    `world:grid,grid:<scheme>` for the eight schemes and `horizon:<name>` for the four horizons:
                                each frame differs from the others; the horizon's quad is in the scene for a look and gone
                                for `none`
   the_data_world_has_glass_cubes   `world:data`: a lit frame, the cubes' one draw in the scene
@@ -16,10 +16,14 @@ one tier (`webgl2`: the stock browser; `webgpu`: the engine's WebGPU switches); 
                                switch, the new one): the frame before and after the switch differ no more than two neighbouring
                                frames mid-way, the mean luminance stays between the two scenes' own through the journey, and
                                both ends are the plain scene exactly
-The drone show's browser case is voidgarden_fire_flyers.py (its stills: VG_SHOTS). Stills for looking: /tmp/svolder/L2.3/stills.
+  the_windows_open_on_the_new_scene  the windows warp forced (`ctx.journeyCover.force`) over two seeds' scenes: the first held frame
+                               is the frame before it, the windows mid-way are a third picture, and the end of the dive is the
+                               plain new scene
+The drone show's browser case is voidgarden_fire_flyers.py (its stills: VG_SHOTS). Stills for looking: target/web-checks/stills/looks.
 Usage: python3 voidgarden_looks.py chromium|firefox [webgl2,webgpu] [--only=<check function>]"""
 import base64
 import io
+import json
 import os
 import sys
 
@@ -30,16 +34,16 @@ from voidgarden_base import DRIVER, check, load, poll
 
 CELLS = ([a for a in sys.argv[2:] if not a.startswith('--')] or ['webgl2,webgpu'])[0].split(',')
 ONLY = next((a.split('=', 1)[1] for a in sys.argv if a.startswith('--only=')), None)
-OUT = '/tmp/svolder/L2.3/stills'
+OUT = common.stills('looks')
 
-MOODS = ['teal', 'violet', 'amber', 'midnight', 'kelp', 'red']
+MOODS = ['layers', 'shafts', 'bloom', 'milk', 'ink', 'lagoon']
 TUNNEL = ['rings', 'hex', 'veins', 'data']
-SCHEMES = ['synthwave', 'green', 'amber', 'ice', 'ultraviolet', 'palette']
+SCHEMES = ['split', 'duo', 'run', 'patch', 'glow', 'pale', 'single', 'synthwave']
 HORIZONS = ['sun', 'planet', 'mountains', 'none']
 
 ONE_FRAME = f"""(async () => {{ const d = {DRIVER}; d.freeze(); d.hold(0, 60); const f = await d.frame(7, 20);
   return {{ mean: f.mean, luma: f.luma, lit: f.lit }}; }})()"""
-# 0.44.0 4.5 hook: the fill's root is not counted among the world's objects
+# the fill's root is not counted among the world's objects
 SCENE = f"""(() => {{ const c = {DRIVER}.layerCtx(); return {{ objects: c.scene.children.filter((o) => o.name !== 'fill').length,
   meshes: c.scene.children.filter((o) => o.isMesh).length, sprites: c.scene.children.filter((o) => o.isSprite).length,
   back: c.scene.children.filter((o) => o.isMesh && o.layers.mask === 2).length }}; }})()"""
@@ -69,8 +73,8 @@ FORCE = f"""(async (J) => {{ const d = {DRIVER}; d.freeze(); d.hold(0, 60); cons
 
 def start(b, d, words, cell):
     load(b, d, f'?theme=voidgarden&vg-debug={words}')
-    tier = poll(lambda: b.page(f'{DRIVER}.tier()'), 40.0, 0.3)
-    return tier == cell and poll(lambda: b.page(f'{DRIVER}.perf().draws') > 2, 90.0)
+    tier = poll(lambda: b.page(f'{DRIVER}.tier()'), vb.START_S, 0.3)
+    return tier == cell and poll(lambda: b.page(f'{DRIVER}.perf().draws') > 2, vb.START_S)
 
 
 def differ(a, c):
@@ -140,7 +144,7 @@ def the_underwater_moods_each_draw(b, d, cell):
 
 
 def the_tunnel_styles_each_draw(b, d, cell):
-    every_look(b, d, cell, 'tunnel', lambda s: f'world:tunnel,tunnel:{s},tube:land', TUNNEL, 'tunnel')  # 0.46.0 4.1 hook
+    every_look(b, d, cell, 'tunnel', lambda s: f'world:tunnel,tunnel:{s},tube:land', TUNNEL, 'tunnel')
     found = vb.logs(b)
     check(f'[{cell}] no console error or warning, no CSP violation, no page error', found == [], found[:4])
 
@@ -255,12 +259,59 @@ def the_dissolve_carries_the_two_scenes(b, d, cell):
     check(f'[{cell}] no console error or warning, no CSP violation, no page error', found == [], found[:4])
 
 
+# one still under a forced windows warp (or none), kept in the page as `SHOT` keeps one
+PANE = f"""(async (name, J, seed) => {{ const d = {DRIVER}; d.freeze(); d.hold(0, 60);
+  d.layerCtx().journeyCover.force(J); await d.still(seed, 4); await new Promise((r) => setTimeout(r, 0)); d.post().render();
+  const W = 160, H = 100, o = document.createElement('canvas'); o.width = W; o.height = H; const g = o.getContext('2d');
+  g.drawImage(document.querySelector('#vg-scene'), 0, 0, W, H); (window.__shots ??= {{}})[name] = g.getImageData(0, 0, W, H).data;
+  return d.layerCtx().journeyCover.probe().windows; }})"""
+
+
+def the_windows_open_on_the_new_scene(b, d, cell):
+    check(f'[{cell}] vj:off: the scene is on the {cell} tier and drew', start(b, d, 'vj:off,atmo:none', cell))
+    beat, warp_seed = 0.5, 2
+
+    def shot(name, age, seed, switched=True):
+        J = None if age is None else {'kind': 'windows', 'seed': warp_seed, 'age': age, 'dur': 9.5 * beat, 'switchAt': 0.5 * beat,
+                                      'switched': switched, 'k': 1}
+        return b.page(f'{PANE}({name!r}, {json.dumps(J)}, {seed})')
+
+    def apart(x, y):
+        return b.page(f'{APART}({x!r}, {y!r})')
+
+    ready = poll(lambda: shot('warm', 0.0, 7, False), 90.0, 1.0)
+    check(f'[{cell}] the pass compiles while the warp runs', ready)
+    b.page(f'{DRIVER}.layerCtx().journeyCover.force(null)')
+    shot('old', None, 7)
+    shot('new', None, 31)
+    shot('lead', 0.1, 7, False)
+    shot('first', 0.5 * beat, 31)
+    shot('mid', 6.5 * beat, 31)
+    shot('end', 9.45 * beat, 31)
+    first, lead = apart('old', 'first'), apart('old', 'lead')
+    mid_old, mid_new, end = apart('old', 'mid'), apart('new', 'mid'), apart('new', 'end')
+    print(f'[{cell}] windows: lead max {lead["max"]}, first held frame max {first["max"]}, mid from the old {mid_old["mean"]:.2f} and '
+          f'from the new {mid_new["mean"]:.2f}, end against the new max {end["max"]} mean {end["mean"]:.3f} (of 255)')
+    check(f'[{cell}] the two scenes are apart (the case is not vacuous)', apart('old', 'new')['mean'] > 3, apart('old', 'new'))
+    check(f'[{cell}] the pass at rest before the switch is the plain scene', lead['max'] <= 1, lead)
+    check(f'[{cell}] the first held frame is the frame before the start', first['max'] <= 1, first)
+    check(f'[{cell}] mid-way is neither scene', mid_old['mean'] > 3 and mid_new['mean'] > 3, [mid_old, mid_new])
+    check(f'[{cell}] the end of the dive is the plain new scene', end['max'] <= 2, end)
+    b.page(f'{DRIVER}.layerCtx().journeyCover.force(null)')
+    shot('after', None, 31)
+    gone = apart('new', 'after')
+    check(f'[{cell}] without the warp the scene is plain again', gone['max'] == 0, gone)
+    found = vb.logs(b)
+    check(f'[{cell}] no console error or warning, no CSP violation, no page error', found == [], found[:4])
+
+
 def one_cell(cell):
     d = common.Daemon('gungnir2-v2', host='fake')
     b = vb.make(cell)
     try:
         for step in (the_underwater_moods_each_draw, the_tunnel_styles_each_draw, the_grid_schemes_and_horizons,
-                     the_data_world_has_glass_cubes, the_journey_covers_are_not_flat, the_dissolve_carries_the_two_scenes):
+                     the_data_world_has_glass_cubes, the_journey_covers_are_not_flat, the_dissolve_carries_the_two_scenes,
+                     the_windows_open_on_the_new_scene):
             if ONLY is None or ONLY == step.__name__:
                 step(b, d, cell)
     finally:

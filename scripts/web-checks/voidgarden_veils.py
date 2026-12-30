@@ -159,7 +159,7 @@ CASES = vb.page_js("""(async (withShots, mode, target) => {
   const { T, S } = layers.ctx;
   const over = (name, { bloom = null, time = 0, res = null } = {}) => {
     const { renderer } = gpu;
-    const pass = createVeilMaterial({ T, S, u: layers.ctx.u, bloom }, name);
+    const pass = createVeilMaterial({ T, S, u: layers.ctx.u, lib: layers.ctx.lib, bloom }, name);
     const size = new T.Vector2();
     renderer.getDrawingBufferSize(size);
     pass.uniforms.res.value.copy(size);

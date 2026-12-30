@@ -309,20 +309,23 @@ async fn while_https_opens_the_page_is_there_for_everybody() {
         network: false,
     };
     let answered = web_in(op(&daemon, on).await);
+    // A busy machine may not have come as far as the door within the wait: the answer then is the
+    // page as it was.
+    if !matches!(answered, WebStatus::Listening { https: None, .. }) {
+        still_opening(&answered);
+    }
+    let opening = || {
+        !matches!(
+            daemon.web.status(),
+            WebStatus::Listening { https: None, .. }
+        )
+    };
+    until("https is opening", opening).await;
     let version = daemon.handle_from(Origin::Socket, Request::Version).await;
     let Response::Version(version) = version else {
         panic!("no version: {version:?}");
     };
-    assert_eq!(version.web.as_ref(), Some(&answered));
-    let WebStatus::Listening {
-        listen,
-        https: Some(HttpsStatus::Failed { error, .. }),
-        ..
-    } = answered
-    else {
-        panic!("not the page, with https opening: {answered:?}");
-    };
-    assert_eq!(error, "it is still opening");
+    let listen = still_opening(version.web.as_ref().expect("a page"));
     assert!(TcpStream::connect(listen).await.is_ok());
     let code = daemon.handle_from(Origin::Socket, Request::WebPair).await;
     assert!(matches!(code, Response::WebPair { .. }), "{code:?}");
@@ -502,6 +505,20 @@ fn daemon_waiting(tag: &str, text: &str, wait: Duration) -> (PathBuf, PathBuf, A
         daemon_over(path.clone(), dir.join("profiles")).with_state_dir(dir.join("state"));
     daemon.reload_wait = wait;
     (dir, path, daemon.shared())
+}
+
+/// The address of the page in `web`, which serves over http while https is still opening.
+fn still_opening(web: &WebStatus) -> SocketAddr {
+    let WebStatus::Listening {
+        listen,
+        https: Some(HttpsStatus::Failed { error, .. }),
+        ..
+    } = web
+    else {
+        panic!("not the page, with https opening: {web:?}");
+    };
+    assert_eq!(error, "it is still opening");
+    *listen
 }
 
 /// Whether `daemon` serves the page over http alone.

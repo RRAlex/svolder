@@ -3,9 +3,9 @@
 """The underwater and mirror worlds in a browser. A cell is one engine at one tier (`webgl2`: the
 stock browser; `webgpu`: the engine's WebGPU switches); every cell is the software renderer.
   the_underwater_world_is_the_sea   `world:underwater`: the driver says the world and that it hides the sky, the river
-                               and the flora; the teal sea with no look over it (any other visit wears its own
-                               colours) is water-coloured (green and blue over red) and is not the ground's; no
-                               console error
+                               and the flora; the lagoon with no look over it (any other visit wears the scene's own
+                               colours) is water-coloured (green and blue over red) in the picture's upper third, over
+                               the bed, whose growth is warm; it is not the ground's; no console error
   the_post_is_off_on_its_rung       with the budget's `wfx` rung given up (`hold` at its step) the world's post hook is the
                                identity and the picture is the plain composite (the same picture as the chain draws
                                with the hook set to the identity by hand); with the rung it is a hook of its own and
@@ -27,7 +27,7 @@ stock browser; `webgpu`: the engine's WebGPU switches); every cell is the softwa
   dive_and_flip_are_continuous      `journey:dive` and `journey:flip`: the camera's place and orientation, step to step
                                of the page's frames, never jump (position steps within the flight's own speed and
                                turns within the flip's), and the journey ends by itself
-Stills for looking: /tmp/svolder/2.6/stills.
+Stills for looking: $WEB_CHECK_SHOTS or target/web-checks/stills/worlds_water.
 Usage: python3 voidgarden_worlds_water.py chromium|firefox [webgl2,webgpu] [--only=<check function>]"""
 import math
 import os
@@ -39,7 +39,7 @@ from voidgarden_base import DRIVER, check, load, longer, poll
 
 CELLS = ([a for a in sys.argv[2:] if not a.startswith('--')] or ['webgl2,webgpu'])[0].split(',')
 ONLY = next((a.split('=', 1)[1] for a in sys.argv if a.startswith('--only=')), None)
-OUT = os.environ.get('VG_STILLS', '/tmp/svolder/2.6/stills')
+OUT = common.stills('worlds_water')
 # the rung that has given up `wfx`: its step is read from the budget's ladder by name (`start` resolves it)
 SHED = 'wfx'
 WAIT = 400.0
@@ -68,6 +68,23 @@ POST = f"""(async () => {{
   const plain = draw();
   ctx.world.post = own; ctx.chain.applyWorld();
   return {{ identity: own === IDENTITY, hook: diff(withHook, plain), mean: mean(withHook) }}; }})()"""
+
+# the picture of the sea as it is shown: the mean of the water over the bed, and how much of the bed's lit half is warm
+SEA = f"""(async () => {{
+  const d = {DRIVER};
+  d.freeze(); await d.still(7, 20); await new Promise((r) => setTimeout(r, 0));
+  const P = d.post();
+  {SHOT}
+  P.render();
+  const a = shot();
+  const water = mean(a.subarray(0, W * 35 * 4));
+  let lit = 0, warm = 0;
+  for (let i = W * 50 * 4; i < a.length; i += 4) {{
+    if (Math.max(a[i], a[i + 1], a[i + 2]) <= 24) continue;
+    lit++;
+    if (a[i] > a[i + 1] * 1.05 && a[i] > a[i + 2] * 0.95) warm++;
+  }}
+  return {{ water, lit, warm: warm / Math.max(1, lit) }}; }})()"""
 
 # how far the picture is from its reflection about the horizon (the lower rows against the upper ones)
 SYMMETRY = f"""(async () => {{
@@ -110,23 +127,27 @@ def start(b, d, words, cell, step=None):
         if isinstance(step, str):
             step = vb.rung(b, step)
         b.page(f'{DRIVER}.hold({step}, 60)')
-    tier = poll(lambda: b.page(f'{DRIVER}.tier()'), 40.0, 0.3)
-    return tier == cell and poll(lambda: b.page(f'{DRIVER}.perf().draws') > 2, 30.0)
+    tier = poll(lambda: b.page(f'{DRIVER}.tier()'), vb.START_S, 0.3)
+    return tier == cell and poll(lambda: b.page(f'{DRIVER}.perf().draws') > 2, vb.START_S)
 
 
 def the_underwater_world_is_the_sea(b, d, cell):
     os.makedirs(OUT, exist_ok=True)
-    check(f'[{cell}] world:underwater: the scene is on the {cell} tier and drew', start(b, d, 'world:underwater,underwater:teal,atmo:none', cell))
+    # the lagoon: the one look of the sea with the colours everyone knows (worlds/looks.js); the others take the scene's
+    check(f'[{cell}] world:underwater: the scene is on the {cell} tier and drew', start(b, d, 'world:underwater,underwater:lagoon,atmo:none', cell))
     world = b.page(f'{DRIVER}.perf().world')
     check(f'[{cell}] world:underwater shows the underwater world hiding the sky, the river and the flora',
           bool(world) and world['kind'] == 'underwater' and sorted(world['off']) == ['flora', 'river', 'sky'], world)
     sea = b.page(f"(async () => {{ const f = await {DRIVER}.frame(7, 20); return {{ mean: f.mean, lit: f.lit }}; }})()")
+    seen = b.page(SEA)
     with open(f'{OUT}/underwater-{vb.engine}-{cell}.png', 'wb') as f:
         f.write(b.shot())
     start(b, d, 'world:ground', cell)
     ground = b.page(f"(async () => {{ const f = await {DRIVER}.frame(7, 20); return {{ mean: f.mean, lit: f.lit }}; }})()")
-    r, g, bl = sea['mean']
-    check(f'[{cell}] the picture is water-coloured (green and blue over red)', g > r * 1.2 and bl > r * 1.2, sea)
+    r, g, bl = seen['water']
+    check(f'[{cell}] the lagoon is water-coloured (green and blue over red)', g > r * 1.2 and bl > r * 1.2, seen)
+    # (with a pale growth on the rock 2 in 100 of it were, and the bed looked grey; 11 now)
+    check(f'[{cell}] its bed has a warm colour of its own beside the water\'s ({seen["warm"]:.3f} of it, over 0.05)', seen['warm'] > 0.05, seen)
     check(f'[{cell}] it is not the ground\'s picture', abs(sea['mean'][1] - ground['mean'][1]) > 1.0 or sea['lit'] != ground['lit'], [sea, ground])
     found = vb.logs(b)
     check(f'[{cell}] no console error or warning, no CSP violation, no page error', found == [], found[:4])
@@ -138,8 +159,7 @@ def the_post_is_off_on_its_rung(b, d, cell):
     shed = b.page(POST)
     check(f'[{cell}] wfx shed: the world\'s post hook is the identity and the picture is the plain composite',
           shed['identity'] and shed['hook'] < 1.0, shed)
-    # the underwater world has six colour moods by design (teal, violet, amber, midnight, kelp, red; seed 7 picks violet) and
-    # the six were kept as they are, so no colour bound: with the rung given up the picture is still the underwater
+    # the sea takes the scene's own colours, so no colour bound: with the rung given up the picture is still the underwater
     # world (the driver's world kind and its hidden parts, as the first case reads them), not the ground's
     world = b.page(f'{DRIVER}.perf().world')
     check(f'[{cell}] with the rung given up the world is still the sea: the underwater world hiding the sky, the river and the flora',
@@ -344,19 +364,20 @@ def dive_and_flip_are_continuous(b, d, cell):
         # the camera is read from the last render and the step events come at their own pace, so one pair of records
         # can be two steps apart in the camera and one in the clock: the rates are taken over pairs at least a tenth of
         # a second apart in the page's own clock
-        worst, turn_worst = 0.0, 0.0
+        ahead, across, turn_worst = 0.0, 0.0, 0.0
         timed = [r for r in span if isinstance(r.get('t'), (int, float))]
         for n, a in enumerate(timed):
             c = next((r for r in timed[n + 1:] if r['t'] - a['t'] >= 0.1), None)
             if c is None:
                 break
             span_s = c['t'] - a['t']
-            dist = sum((x - y) ** 2 for x, y in zip(a['p'], c['p'])) ** 0.5
-            worst = max(worst, dist / (span_s * 30))
+            ahead = max(ahead, abs(c['p'][2] - a['p'][2]) / (span_s * 30))
+            across = max(across, math.hypot(c['p'][0] - a['p'][0], c['p'][1] - a['p'][1]) / (span_s * 30))
             dots = [min(1.0, max(-1.0, sum(x * y for x, y in zip(a[key], c[key])))) for key in ('up', 'f')]
             turn_worst = max(turn_worst, max(math.acos(v) / (span_s * 30) for v in dots))
         check(f'[{cell}] journey:{word}: the rates read real camera records ({len(timed)} timed)', len(timed) > 3, len(timed))
-        check(f'[{cell}] journey:{word}: the camera moves at most 2 units a 30th of a second ({worst:.2f})', worst < 2.0, worst)
+        check(f'[{cell}] journey:{word}: the camera never jumps: at most {vb.AHEAD} units a 30th of a second along the flight ({ahead:.2f}) '
+              f'and {vb.ACROSS} across it ({across:.2f})', ahead < vb.AHEAD and across < vb.ACROSS, (ahead, across))
         check(f'[{cell}] journey:{word}: it turns at most {"0.25" if turn else "0.1"} rad a 30th of a second ({turn_worst:.3f})',
               turn_worst < (0.25 if turn else 0.1), turn_worst)
     found = vb.logs(b)

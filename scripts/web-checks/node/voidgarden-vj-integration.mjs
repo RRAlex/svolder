@@ -8,12 +8,12 @@
 import assert from 'node:assert/strict';
 import { runInNewContext } from 'node:vm';
 import v8 from 'node:v8';
+import { cases, n } from './tally.mjs';
 
 const THEME = '../../../bins/svolderd/web/themes/voidgarden';
 const load = (path) => import(`${THEME}/${path}`);
 
-let n = 0;
-const ok = async (name, fn) => { await fn(); n++; console.log('ok', name); };
+const { okLater: ok } = cases(process.argv[2]);
 
 const { createVj } = await load('vj/conductor.js');
 const { createMemory } = await load('vj/memory.js');
@@ -69,14 +69,38 @@ await ok('hit_lengths_come_from_hit_spec', async () => {
         const stretch = level < 1 ? 1.5 : 1;
         let want;
         if (kind === 'plug') {
-          const toNext = ((Math.floor(s.d.beat / 4) + 1) * 4 - s.d.beat) * spb;
-          want = toNext < 0.4 ? toNext + 4 * spb : toNext;
+          want = (4 - (s.d.beat % 4)) * spb;
+          assert.ok(want <= Math.min(spb, 0.5) + 1e-9 && want > Math.min(spb, 0.5) - 1 / 60 - 1e-9, `a plug at ${bpm} begins ${want.toFixed(3)} s before the downbeat`);
         } else if (kind === 'freeze') {
           want = Math.max(FREEZE.spanMinS, HIT_SPEC.freeze.beats * spb * stretch);
         } else {
           want = HIT_SPEC[kind].beats * spb * stretch;
         }
         assert.ok(Math.abs(s.V.hit.dur - want) < 1e-9, `${kind} at ${bpm} bpm level ${level}: ${s.V.hit.dur} vs ${want}`);
+      }
+    }
+  }
+});
+
+await ok('a_plug_is_a_pull_on_the_last_beat_and_the_picture_is_back_on_the_downbeat', async () => {
+  for (const bpm of [60, 96, 128, 174, 210]) {
+    for (const rate of [20, 60, 144]) {
+      const s = synth({ bpm, force: { hit: 'plug' } });
+      const runs = [];
+      for (let i = 0; i < 40 * rate; i++) {
+        const was = s.V.hit.kind;
+        s.step(1 / rate);
+        if (s.V.hit.kind && !was) runs.push({ from: s.d.beat, s: 0 });
+        if (s.V.hit.kind) runs.at(-1).s += 1 / rate;
+        if (!s.V.hit.kind && was) runs.at(-1).to = s.d.beat;
+      }
+      const whole = runs.filter(({ to }) => to !== undefined);
+      assert.ok(whole.length >= 2, `${bpm} bpm, ${rate} a second: ${whole.length} plugs`);
+      for (const { from, to, s: long } of whole) {
+        const where = `${bpm} bpm, ${rate} a second, from beat ${from.toFixed(2)} to ${to.toFixed(2)}`;
+        assert.ok(from % 4 >= 3 - 1e-9, `${where}: it begins on the bar's last beat`);
+        assert.ok(long <= 0.5 + 1e-9, `${where}: ${long.toFixed(2)} s`);
+        assert.ok(to % 4 < (bpm / 60 / rate) + 1e-9, `${where}: the picture is back on the downbeat's own step`);
       }
     }
   }

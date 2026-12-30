@@ -17,20 +17,15 @@ import { frameLevel, sdfOf, sdfOfScaled } from '../../../bins/svolderd/web/theme
 import { createLayers, ORDER } from '../../../bins/svolderd/web/themes/voidgarden/layers.js';
 import { debugOf } from '../../../bins/svolderd/web/themes/voidgarden/debug.js';
 import { createRig } from '../../../bins/svolderd/web/themes/voidgarden/motion.js';
+import { bareGpu } from './fixtures/bare-gpu.mjs';
+import { flyPlan, LAND as WORLD, linesOf } from './fixtures/plan-flight.mjs';
+import { cases, n } from './tally.mjs';
 
 const WEB = '../../../bins/svolderd/web/themes/voidgarden/';
 const T = await import(`${WEB}vendor/three.webgpu.js`);
 const S = await import(`${WEB}vendor/three.tsl.js`);
 
-let n = 0;
-const ok = (name, fn) => { fn(); n++; console.log('ok', name); };
-
-/** A bending river on gently rolling ground. */
-const WORLD = {
-  riverX: (z) => 8 * Math.sin(z / 60),
-  half: () => 6,
-  ground: (x, z) => (Math.abs(x - 8 * Math.sin(z / 60)) < 6 ? 0 : 3 + 0.4 * Math.sin(x / 9) + 0.3 * Math.sin(z / 13)),
-};
+const { ok } = cases(process.argv[2]);
 
 /** The bands of a chord: 1 on the notes' bands (`hz`), the rest silent (the feed's bands are 0 to 1). */
 function chord(hzList) {
@@ -57,40 +52,19 @@ const live = (over = {}) => ({
  * (dense: snares and hats too), `script` the sections `[time, name]`, the camera flying at `speed`;
  * `onFrame(out, t, cam)` after each step. Returns the cam at the end.
  */
-function sim(plan, {
-  seconds, bpm = 124, script = [], lv = live(), speed = 10, dense = false, q = 1, calm = false,
-  world = WORLD, onFrame = null, hits = true,
-}) {
-  const dt = 1 / 30;
-  const cam = { x: 0, y: 7, z: 0 };
-  let nextBeat = 0;
-  let beats = 0;
-  const todo = [...script];
-  for (let t = dt; t <= seconds + 1e-9; t += dt) {
-    cam.z -= speed * dt;
-    const events = [];
-    if (t >= nextBeat) {
-      events.push({ type: 'beat', beat: ++beats, bpm });
-      if (hits) events.push({ type: 'kick', amp: 1 });
-      if (dense) events.push({ type: 'snare', amp: 1 }, { type: 'hat', amp: 1 }, { type: 'hat', amp: 1 });
-      nextBeat += 60 / bpm / (dense ? 0.25 : 1);
-    }
-    while (todo.length && todo[0][0] <= t) events.push({ type: 'section', section: todo.shift()[1] });
-    plan.step({
-      t, dt, cam, events, director: { beat: (t * bpm) / 60 }, live: typeof lv === 'function' ? lv(t) : lv, track: (typeof lv === 'function' ? lv(t) : lv)?.track ?? null, world, q, calm,
-    });
-    onFrame?.(plan.out, t, cam);
-  }
-  return cam;
-}
+const sim = (plan, {
+  lv = live(), dense = false, hits = true, q = 1, calm = false, world = WORLD, ...flight
+}) => flyPlan(plan, {
+  ...flight,
+  often: dense ? 0.25 : 1,
+  hits: [...(hits ? [{ type: 'kick', amp: 1 }] : []), ...(dense ? [{ type: 'snare', amp: 1 }, { type: 'hat', amp: 1 }, { type: 'hat', amp: 1 }] : [])],
+  said: (t) => {
+    const now = typeof lv === 'function' ? lv(t) : lv;
+    return { live: now, track: now?.track ?? null, world, q, calm };
+  },
+});
 
-const copy = (out) => JSON.stringify([
-  Array.from(out.lights.pos.subarray(0, out.lights.n * 4)),
-  Array.from(out.lights.size.subarray(0, out.lights.n)),
-  Array.from(out.lights.lit.subarray(0, out.lights.n)),
-  Array.from(out.glyphs.g0.subarray(0, out.glyphs.n * 4)),
-  Array.from(out.glyphs.g2.subarray(0, out.glyphs.n * 4)),
-]);
+const copy = (out) => linesOf(out, { lights: { pos: 4, size: 1, lit: 1 }, glyphs: { g0: 4, g2: 4 } });
 
 /** The pieces' kinds in a run: which moments were alive, how many at most, and the frames each. */
 function watch(seed, opts) {
@@ -612,10 +586,7 @@ ok('the sdf taken from a 4x raster follows a circle\'s true distance, the 1x ras
   assert.ok(sdfOfScaled(new Uint8Array(w * w * 16), w, w, 4, 6).every((v) => v <= 1), 'an empty cell is all outside');
 });
 
-function fakeGpu(tier) {
-  const caps = { tier, compute: true, neighbours: tier === 'webgpu', timestamps: false, maxParticles: 40000 };
-  return { T, S, tier, caps, renderer: { compute() {}, getDrawingBufferSize: (v) => v.set(1280, 800) }, render() {} };
-}
+const fakeGpu = (tier) => bareGpu(T, S, tier, { caps: { neighbours: tier === 'webgpu' } });
 
 for (const tier of ['webgl2', 'webgpu']) {
   ok(`the layer builds on ${tier}, draws its pieces and sheds whole at the effects rung`, () => {

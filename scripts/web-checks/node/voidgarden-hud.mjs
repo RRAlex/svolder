@@ -25,9 +25,9 @@ import { PALETTES, spanOf } from '../../../bins/svolderd/web/themes/voidgarden/p
 import { DRIFT, TONE, panelInk, panelMarkup, paintPanel } from '../../../bins/svolderd/web/themes/voidgarden/draw/panel.js';
 import { wireHud } from '../../../bins/svolderd/web/themes/voidgarden/hud-wire.js';
 import { MODES, wirePanel } from '../../../bins/svolderd/web/themes/voidgarden/panel-wire.js';
+import { cases, n } from './tally.mjs';
 
-let n = 0;
-const ok = async (name, fn) => { await fn(); n++; console.log('ok', name); };
+const { okLater: ok } = cases(process.argv[2]);
 
 // ------------------------------------------------------------------ the pages
 const DAC = { name: 'Bifrost 3', url: 'Bifrost%203', family: 'dac' };

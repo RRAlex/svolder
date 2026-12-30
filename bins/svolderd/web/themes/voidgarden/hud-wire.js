@@ -22,6 +22,7 @@ import {
   Levels, LinkHistory, Moments, PHONE_QUERY, ampOf, modulesOf, topLine,
 } from './hud.js';
 import { HUD } from './words.js';
+import { createSheet } from './hud-canvas.js';
 
 /** The model events that change what the modules say; an amp's `meters` and the volume have their
  * own way. */
@@ -48,9 +49,7 @@ export function wireHud(vg) {
   const canvas = root.querySelector('canvas');
   const top = root.querySelector('.vg-h-top');
   const box = root.querySelector('.vg-h-mods');
-  let ctx;
-  /** The canvas's 2D context, asked for at the first draw (null where there is none). */
-  const context = () => { ctx ??= canvas.getContext?.('2d') ?? null; return ctx; };
+  const sheet = createSheet(win, root, canvas);
   const phone = win?.matchMedia?.(PHONE_QUERY) ?? null;
   const narrow = () => Boolean(phone?.matches);
 
@@ -63,7 +62,6 @@ export function wireHud(vg) {
   let spread = false;
   let holding = null;
   let ink = null;
-  let sized = '';
   let blank = false;
 
   /** The computer EQ's curve the core works out (the viewer's own edits laid over the model's). */
@@ -147,27 +145,15 @@ export function wireHud(vg) {
     return ink;
   }
 
-  /** The canvas's backing store for the HUD's size and the screen's density. */
-  function fit(c) {
-    const rect = root.getBoundingClientRect();
-    const dpr = win?.devicePixelRatio ?? 1;
-    const key = `${rect.width}x${rect.height}@${dpr}`;
-    if (key === sized) return;
-    sized = key;
-    canvas.width = Math.max(1, Math.round(rect.width * dpr));
-    canvas.height = Math.max(1, Math.round(rect.height * dpr));
-    c.setTransform(dpr, 0, 0, dpr, 0, 0);
-  }
-
   /** Draw the bars and lines into the slots of the rows; nothing is drawn (the canvas is cleared
    * once) while every module is out. */
   function paint() {
     const alpha = Object.fromEntries(modules.map((m) => [m.id, alphaOf(m.id)]));
     const out = Object.values(alpha).every((a) => a <= OUT);
     if (out && blank) return;
-    const c = context();
+    const c = sheet.context();
     if (!c) return;
-    fit(c);
+    sheet.fit(c);
     blank = out;
     const eq = modules.find((m) => m.id === 'host')?.rows.find((r) => r.id === 'eq')?.slot;
     const link = modules.find((m) => m.id === 'dac')?.rows.find((r) => r.id === 'link')?.slot;

@@ -5,50 +5,25 @@
 // pulse and the hero's pulse read `calm`. A system that asks for reduced motion changes neither: a visualizer moves, and
 // the menu's Motion is where a person says how much. Run: node voidgarden-motion-gate.mjs
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { page as domPage } from './dom.mjs';
-import { wireScene } from '../../../bins/svolderd/web/themes/voidgarden/scene-wire.js';
+import { PAGES, fakes, rig } from './fixtures/wired-scene.mjs';
 import { createAccents } from '../../../bins/svolderd/web/themes/voidgarden/layers/post.js';
 import { createCadence } from '../../../bins/svolderd/web/themes/voidgarden/vj/cadence.js';
 import { createSurge } from '../../../bins/svolderd/web/themes/voidgarden/tsl/post.js';
+import { cases as casesOf, n } from './tally.mjs';
 
-let n = 0;
-const ok = (name, fn) => { fn(); n++; console.log('ok', name); };
-
-const doc = JSON.parse(readFileSync(new URL('./fixtures/voidgarden-pages.json', import.meta.url)));
+const { ok } = casesOf(process.argv[2]);
 
 /** The frames the layers get from a wire whose motion preference is `motion` on a page that does (or does
  * not) ask for reduced motion. */
 async function framesOf(motion, reduced) {
-  const p = domPage('<div id="voidgarden"><canvas id="vg-scene"></canvas></div>');
-  p.window.matchMedia = (q) => ({ matches: reduced && q.includes('reduced-motion') });
-  p.window.WebGL2RenderingContext = function WebGL2RenderingContext() {};
-  const control = new p.window.AbortController();
-  let loop = null;
-  const core = {
-    prefs: { get: (k, d) => (k === 'motion' ? motion : d), set() {} },
-    model: { page: () => doc.pages.base },
-    computer: { side: () => 'device' },
-    lifecycle: {
-      canvasLoop: (o) => { loop = o; return { start() {}, stop() {}, running: false, reduced }; },
-      watchVisible: () => ({ stop() {} }),
-    },
-    analysis: { open: () => ({ close() {} }) },
-  };
-  const vg = {
-    page: p.document.getElementById('voidgarden'), core, signal: control.signal, prefs: core.prefs, steps: new EventTarget(),
-  };
-  const updates = [];
-  const layers = {
-    seed: 0, ctx: { audio: { set() {} } }, update: (f) => updates.push({ light: f.u.light, calm: f.u.calm }), draw() {}, build() {}, readStats: async () => ({}), dispose() {},
-  };
-  const gpu = { tier: 'webgl2', caps: { tier: 'webgl2' }, size() {}, target: () => ({}), dispose() {} };
-  wireScene(vg, { createGpu: async () => gpu, makeLayers: () => layers });
+  const { log, seams } = fakes();
+  const r = rig(() => PAGES.base, { prefs: { motion }, reduced });
+  r.wire(seams);
   await new Promise((resolve) => setTimeout(resolve, 0));
-  loop.pace();
-  for (let i = 1; i <= 8; i++) loop.draw(0.1, i);
-  control.abort();
-  return updates.at(-1);
+  r.seen.loop.pace();
+  for (let i = 1; i <= 8; i++) r.draw(0.1, i);
+  r.control.abort();
+  return log.updates.at(-1).u;
 }
 
 const cases = [

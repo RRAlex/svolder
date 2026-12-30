@@ -24,11 +24,12 @@
 //! the channels does not cancel), the RMS of what comes through for every frame, and the rise of
 //! that RMS from frame to frame as the onset curve. A transform of [`WINDOW`] samples smears an
 //! onset over about 170 ms, so its flux would put every beat late; this one lands within a frame. A
-//! frame is a beat when the rise stands out from the last second's (`Onsets::detect`); the tempo is
-//! the strongest period, from 60 to 180 BPM, of the autocorrelation of the last 8 s of the onset
-//! curve (the double tempo when its period's peak stands close to it), the phase is the time since
-//! the last beat over the beat period (0 before a first beat), and after a second of silence in the
-//! range the tempo and the phase are cleared.
+//! frame is a beat when the rise stands out from the last second's (`Onsets::detect`).
+//!
+//! The tempo and the phase are the beat grid's (`grid.rs`): from what rises in the bottom, the middle and the top it holds a
+//! tempo from 60 to 180 BPM and where the beat is, so a kick between two beats or a bar without one moves neither. The phase
+//! counts from the hit itself, not from the frame that flags it, and is 0 before a first beat. After a second of silence in
+//! the low range neither is given; the grid goes on counting for what plays next.
 //!
 //! A [`Frame`] can be turned back into the TUI's [`Block`] ([`Frame::block`]) so a TUI joined to
 //! a daemon draws daemon frames with the code that draws its own captures.
@@ -39,6 +40,7 @@ use std::sync::OnceLock;
 
 use crate::capture::{Block, Levels};
 use crate::fft::{self, fft};
+use crate::grid::{Grid, SLICE_RATE, TOP_HZ};
 
 /// How many bands a channel has.
 pub const BANDS: usize = 240;
@@ -70,18 +72,16 @@ pub const MIN_BPM: f32 = 60.0;
 /// The fastest tempo [`Frame::bpm`] gives.
 pub const MAX_BPM: f32 = 180.0;
 
-/// The longest time, in seconds, the tempo is worked out over.
-const TEMPO_SECONDS: usize = 8;
-
-/// The shortest time, in seconds, of onsets before a tempo is given.
-const TEMPO_MIN_SECONDS: usize = 3;
-
 /// The frames the beat threshold looks back over: one second.
 const THRESHOLD_FRAMES: usize = FRAME_RATE as usize;
 
 /// The fewest frames between two beats: 8, about 0.27 s, which keeps one kick that takes two
 /// frames to rise from counting twice and is faster than [`MAX_BPM`].
 const REFRACTORY_FRAMES: u32 = 8;
+
+/// The most a sample counts for, full scale being 1: an over is heard as one, and a broken driver's wild number does not
+/// drown the seconds after it.
+const WILD: f32 = 8.0;
 
 /// The RMS of the 20–150 Hz range (amplitude, 1.0 = full scale) below which the range counts as
 /// silent: about 66 dB under full scale.
@@ -101,17 +101,6 @@ const SETTLING_FRAMES: u32 = 3;
 
 /// How many standard deviations above the last second's mean a rise has to stand.
 const RISE_DEVIATIONS: f32 = 1.2;
-
-/// The autocorrelation peak, over the curve's own energy, below which there is no tempo.
-const MIN_PERIODICITY: f32 = 0.15;
-
-/// How close, as a share of the strongest peak's, the autocorrelation at half that lag has to
-/// stand for the double tempo to be the one given: the integer lags of the onset curve can put
-/// a fast tempo's own peak a little under its half's.
-const OCTAVE_SHARE: f32 = 0.8;
-
-/// A change of tempo smaller than this many BPM is not reported, so the figure holds still.
-const BPM_HOLD: f32 = 2.0;
 
 /// The power of a Hann window's bins that a sine spreads over, in units of the one at its peak:
 /// its equivalent noise bandwidth of 1.5 bins.
@@ -345,12 +334,18 @@ impl Analyser {
 
     /// Take `interleaved` samples (left, right, left, …) and give the frames they complete,
     /// [`FRAME_RATE`] a second whatever the size of the pieces they come in. A sample that is
-    /// not a number counts as silence; a trailing half frame is dropped.
+    /// not a number counts as silence, one far over full scale as an over; a trailing half frame is dropped.
     pub fn push(&mut self, interleaved: &[f32]) -> Vec<Frame> {
         let mut frames = Vec::new();
         let (pairs, _) = interleaved.as_chunks::<2>();
         for pair in pairs {
-            let sample = |s: f32| if s.is_finite() { s } else { 0.0 };
+            let sample = |s: f32| {
+                if s.is_finite() {
+                    s.clamp(-WILD, WILD)
+                } else {
+                    0.0
+                }
+            };
             let (l, r) = (sample(pair[0]), sample(pair[1]));
             self.ring[0][self.at] = l;
             self.ring[1][self.at] = r;
@@ -512,6 +507,15 @@ impl Range {
 struct Onsets {
     /// The filters of the left and the right channel.
     range: [Range; 2],
+    /// The high-pass of the top of each, for the grid.
+    top: [Biquad; 2],
+    /// The energy of the bottom, of all and of the top since the last slice, how many samples, and [`SLICE_RATE`] a sample.
+    slice: [f64; 3],
+    slice_count: u32,
+    slice_due: u32,
+    rate: u32,
+    /// The tempo and where the beat is.
+    grid: Grid,
     /// The sum of squares of what came through both since the last frame, and how many samples.
     sum: f64,
     count: u32,
@@ -521,12 +525,8 @@ struct Onsets {
     curve: VecDeque<f32>,
     /// Frames since the last beat; `None` before the first one, and again after silence.
     since_beat: Option<u32>,
-    /// The scratch the tempo's mean-free copy of the curve is made in.
-    centred: Vec<f32>,
     /// How many frames in a row the range has been silent.
     quiet: u32,
-    /// The tempo given so far.
-    bpm: Option<f32>,
     /// Frames still to go before the filters have settled and a rise means something.
     settling: u32,
 }
@@ -535,14 +535,18 @@ impl Onsets {
     fn new(rate: u32) -> Self {
         Self {
             range: [Range::new(rate); 2],
+            top: [Biquad::new(rate, TOP_HZ, true); 2],
+            slice: [0.0; 3],
+            slice_count: 0,
+            slice_due: 0,
+            rate,
+            grid: Grid::new(),
             sum: 0.0,
             count: 0,
             previous: 0.0,
-            curve: VecDeque::with_capacity(TEMPO_SECONDS * FRAME_RATE as usize + 1),
+            curve: VecDeque::with_capacity(THRESHOLD_FRAMES + 1),
             since_beat: None,
-            centred: Vec::with_capacity(TEMPO_SECONDS * FRAME_RATE as usize),
             quiet: 0,
-            bpm: None,
             settling: SETTLING_FRAMES,
         }
     }
@@ -552,8 +556,28 @@ impl Onsets {
     fn sample(&mut self, left: f32, right: f32) {
         let [l, r] = &mut self.range;
         let (l, r) = (l.run(f64::from(left)), r.run(f64::from(right)));
-        self.sum += (l * l + r * r) / 2.0;
+        let low = (l * l + r * r) / 2.0;
+        self.sum += low;
         self.count += 1;
+        let [l, r] = &mut self.top;
+        let (l, r) = (l.run(f64::from(left)), r.run(f64::from(right)));
+        self.slice[0] += low;
+        self.slice[1] += f64::from(left * left + right * right) / 2.0;
+        self.slice[2] += (l * l + r * r) / 2.0;
+        self.slice_count += 1;
+        self.slice_due += SLICE_RATE;
+        if self.slice_due >= self.rate {
+            self.slice_due -= self.rate;
+            let count = f64::from(self.slice_count);
+            let [low, all, top] = self.slice;
+            let levels = [low, (all - low - top).max(0.0), top];
+            self.grid.slice(
+                levels.map(|sum| (sum / count).sqrt() as f32),
+                self.settling == 0,
+            );
+            self.slice = [0.0; 3];
+            self.slice_count = 0;
+        }
     }
 
     /// End a frame: whether it holds a beat, the tempo and the phase.
@@ -575,14 +599,14 @@ impl Onsets {
             0
         };
         if self.quiet >= SILENCE_FRAMES {
-            // Nothing to follow: forget the tempo, so a new one is found from what plays next.
+            // Nothing to follow: no tempo is given. The grid keeps the count for what plays next.
             self.curve.clear();
-            self.bpm = None;
             self.since_beat = None;
+            self.grid.rest();
             return (false, None, 0);
         }
         self.curve.push_back(rise);
-        if self.curve.len() > TEMPO_SECONDS * FRAME_RATE as usize {
+        if self.curve.len() > THRESHOLD_FRAMES {
             self.curve.pop_front();
         }
         self.since_beat = if beat {
@@ -590,22 +614,10 @@ impl Onsets {
         } else {
             self.since_beat.map(|frames| frames.saturating_add(1))
         };
-        if let Some(found) = tempo(&self.curve, &mut self.centred) {
-            if self.bpm.is_none_or(|held| (held - found).abs() >= BPM_HOLD) {
-                self.bpm = Some(found);
-            }
-        } else {
-            self.bpm = None;
-        }
-        // Without a beat seen yet there is nothing to count from: the phase is 0.
-        let phase = match (self.bpm, self.since_beat) {
-            (Some(bpm), Some(frames)) => {
-                let period = FRAME_RATE as f32 * 60.0 / bpm;
-                ((frames as f32 / period).fract() * 255.0) as u8
-            }
-            _ => 0,
+        let Some((bpm, place)) = self.grid.frame() else {
+            return (beat, None, 0);
         };
-        (beat, self.bpm.map(|bpm| bpm.round() as u16), phase)
+        (beat, Some(bpm), (place * 255.0) as u8)
     }
 
     /// Whether `rise` is a beat: more than [`MIN_RISE`], more than the last second's mean by
@@ -626,61 +638,12 @@ impl Onsets {
     }
 }
 
-/// The tempo, in BPM, of the onset curve: its autocorrelation's strongest lag between
-/// [`MAX_BPM`] and [`MIN_BPM`], with the double tempo preferred when its peak stands within
-/// [`OCTAVE_SHARE`] of that one's, refined by the parabola through the peak and its
-/// neighbours; `None` for a curve too short or too flat to have one.
-fn tempo(curve: &VecDeque<f32>, centred: &mut Vec<f32>) -> Option<f32> {
-    let frames = curve.len();
-    if frames < TEMPO_MIN_SECONDS * FRAME_RATE as usize {
-        return None;
-    }
-    let mean = curve.iter().sum::<f32>() / frames as f32;
-    centred.clear();
-    centred.extend(curve.iter().map(|v| v - mean));
-    let energy: f32 = centred.iter().map(|v| v * v).sum();
-    if energy <= f32::EPSILON {
-        return None;
-    }
-    let rate = FRAME_RATE as f32 * 60.0;
-    let (shortest, longest) = ((rate / MAX_BPM).ceil() as usize, (rate / MIN_BPM) as usize);
-    let correlation =
-        |lag: usize| -> f32 { (lag..frames).map(|i| centred[i] * centred[i - lag]).sum() };
-    let (mut lag, mut best) = (shortest..=longest)
-        .map(|lag| (lag, correlation(lag)))
-        .max_by(|a, b| a.1.total_cmp(&b.1))?;
-    if best < MIN_PERIODICITY * energy {
-        return None;
-    }
-    // The octave check: a fast tempo's peak can fall a little under its half's, so the half lag
-    // (the double tempo) is taken when its peak stands close to the strongest.
-    let half = lag / 2;
-    let doubled = (half.saturating_sub(1).max(shortest)..=(half + 1).min(longest))
-        .filter(|&near| near * 2 > lag.saturating_sub(2) && near < lag)
-        .map(|near| (near, correlation(near)))
-        .max_by(|a, b| a.1.total_cmp(&b.1));
-    if let Some((near, peak)) = doubled
-        && peak >= OCTAVE_SHARE * best
-    {
-        (lag, best) = (near, peak);
-    }
-    let mut found = lag as f32;
-    // The neighbours may lie outside the range: at its edge the peak is still bent by them.
-    if lag > 1 && lag + 1 < frames {
-        let (before, after) = (correlation(lag - 1), correlation(lag + 1));
-        let bend = before - 2.0 * best + after;
-        if bend < 0.0 {
-            found += 0.5 * (before - after) / bend;
-        }
-    }
-    Some((rate / found).clamp(MIN_BPM, MAX_BPM))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::fft::{self, scale};
     use std::f32::consts::PI;
+    use std::f64::consts::PI as PI64;
 
     const RATE: u32 = 48_000;
 
@@ -852,10 +815,189 @@ mod tests {
         for pair in at.windows(2) {
             assert!((14..=16).contains(&(pair[1] - pair[0])), "{at:?}");
         }
-        // The phase is 0 on a beat and grows towards the next.
+        // The phase is 0 where the kick is (the frame that flags it ends up to a frame and a half later) and grows towards
+        // the next.
         let last = *at.last().unwrap();
-        assert_eq!(all[last].phase, 0);
-        assert!(all[last + 7].phase > 100 && all[last + 7].phase < 140);
+        assert!(all[last].phase < 26, "{}", all[last].phase);
+        assert!(all[last + 7].phase > 100 && all[last + 7].phase < 150);
+    }
+
+    /// Mono drums as they are played: from beat `from` to beat `to`, a kick at each of `kicks` (beats of a bar of four), a
+    /// snare on the second and the fourth beat, a hat on every eighth, all over a soft bass note. No `kicks`: the note alone.
+    fn drums(bpm: f64, from: f64, to: f64, kicks: &[f64]) -> Vec<f32> {
+        let rate = f64::from(RATE);
+        let mut noise = 1u32;
+        ((from * 60.0 / bpm * rate) as usize..(to * 60.0 / bpm * rate) as usize)
+            .flat_map(|n| {
+                let (t, second) = (n as f64 / rate, 60.0 / bpm);
+                let beat = (t / second) % 4.0;
+                let since = |at: f64| (beat - at).rem_euclid(4.0) * second;
+                noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let hiss = f64::from(noise) / f64::from(u32::MAX) * 2.0 - 1.0;
+                let mut s = 0.04 * (2.0 * PI64 * 55.0 * t).sin();
+                if !kicks.is_empty() {
+                    for &at in kicks {
+                        s +=
+                            0.6 * (2.0 * PI64 * 55.0 * since(at)).sin() * (-since(at) / 0.06).exp();
+                    }
+                    for at in [1.0, 3.0] {
+                        let t = since(at);
+                        s += (0.25 * hiss + 0.2 * (2.0 * PI64 * 190.0 * t).sin())
+                            * (-t / 0.05).exp();
+                    }
+                    s += 0.05 * hiss * (-((beat * 2.0).fract() / 2.0 * second) / 0.015).exp();
+                }
+                [s as f32; 2]
+            })
+            .collect()
+    }
+
+    /// How far, in beats, the phase of frame `i` is from a beat that lies at `beat` when the frame ends.
+    fn off(frame: &Frame, beat: f64) -> f64 {
+        let off = f64::from(frame.phase) / 256.0 - beat;
+        off - off.round()
+    }
+
+    /// Kicks between the beats, and none on the third: the tempo is the one that is counted (neither half of it nor two
+    /// thirds), to one BPM, and the phase is the beat's and stays there.
+    #[test]
+    fn a_broken_beat_keeps_its_tempo_and_its_phase() {
+        for (bpm, kicks) in [
+            (172.0, &[0.0, 2.5][..]),
+            (131.5, &[0.0, 1.5, 2.75]),
+            (124.0, &[0.0, 1.0, 2.0, 3.0]),
+            (91.4, &[0.0, 0.75, 2.5]),
+        ] {
+            let all = frames(&drums(bpm, 0.0, bpm / 3.0, kicks));
+            for (i, frame) in all.iter().enumerate().skip(8 * 30) {
+                let found = frame
+                    .bpm
+                    .unwrap_or_else(|| panic!("{bpm}: no tempo in frame {i}"));
+                assert!(
+                    (f64::from(found) - bpm).abs() <= 1.0,
+                    "{bpm}: {found} in frame {i}"
+                );
+                let beat = (i + 1) as f64 / 30.0 * bpm / 60.0;
+                assert!(
+                    off(frame, beat).abs() < 0.125,
+                    "{bpm}: {} off in frame {i}",
+                    off(frame, beat)
+                );
+            }
+        }
+    }
+
+    /// Eight bars with no drums at all: the beat that comes back is where it was, and is so from its first hit on.
+    #[test]
+    fn the_beat_after_a_break_is_where_it_was() {
+        let bpm = 124.0;
+        let mut samples = drums(bpm, 0.0, 32.0, &[0.0, 1.0, 2.0, 3.0]);
+        samples.extend(drums(bpm, 32.0, 64.0, &[]));
+        samples.extend(drums(bpm, 64.0, 80.0, &[0.0, 1.0, 2.0, 3.0]));
+        let all = frames(&samples);
+        let back = (64.0 * 60.0 / bpm * 30.0) as usize;
+        for (i, frame) in all.iter().enumerate().skip(back + 15) {
+            assert!(
+                frame.bpm.is_none_or(|found| found.abs_diff(124) <= 1),
+                "{:?} in frame {i}",
+                frame.bpm
+            );
+            if frame.bpm.is_some() {
+                let beat = (i + 1) as f64 / 30.0 * bpm / 60.0;
+                assert!(
+                    off(frame, beat).abs() < 0.125,
+                    "{} off in frame {i}",
+                    off(frame, beat)
+                );
+            }
+        }
+        assert!(all.last().unwrap().bpm.is_some());
+    }
+
+    /// Another song, or another place in the same one: the tempo and the place of the beat are the new ones within eight
+    /// bars, for a tempo close by too.
+    #[test]
+    fn another_song_is_followed_within_eight_bars() {
+        for (before, bpm) in [
+            (127.0, 174.0),
+            (174.0, 92.0),
+            (127.0, 124.0),
+            (124.0, 124.0),
+        ] {
+            let mut samples = drums(before, 0.0, 48.0, &[0.0, 1.0, 2.0, 3.0]);
+            let start = samples.len() / 2;
+            samples.extend(drums(bpm, 1.6, 1.6 + 60.0, &[0.0, 1.0, 2.0, 3.0]));
+            let all = frames(&samples);
+            let at =
+                |i: usize| ((i + 1) as f64 * 1600.0 - start as f64) / f64::from(RATE) * bpm / 60.0;
+            for (i, frame) in all.iter().enumerate().filter(|&(i, _)| at(i) > 32.0) {
+                let found = frame
+                    .bpm
+                    .unwrap_or_else(|| panic!("{before} to {bpm}: no tempo in frame {i}"));
+                assert!(
+                    (f64::from(found) - bpm).abs() <= 1.0,
+                    "{before} to {bpm}: {found}"
+                );
+                let off = off(frame, at(i) + 1.6);
+                assert!(off.abs() < 0.125, "{before} to {bpm}: {off} off");
+            }
+        }
+    }
+
+    /// Kicks that come when they like are hits, and flagged as such, but hardly ever a tempo.
+    #[test]
+    fn hits_at_random_are_no_tempo() {
+        let mut random = 7u32;
+        let mut samples = Vec::new();
+        while samples.len() < RATE as usize * 2 * 60 {
+            random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let gap = 0.15 + 0.9 * (random >> 8) as f32 / (1 << 24) as f32;
+            samples.extend((0..(gap * RATE as f32) as usize).flat_map(|n| {
+                let t = n as f32 / RATE as f32;
+                [0.8 * (2.0 * PI * 60.0 * t).sin() * (-t / 0.05).exp(); 2]
+            }));
+        }
+        let all = frames(&samples);
+        let given = all.iter().filter(|f| f.bpm.is_some()).count();
+        assert!(all.iter().filter(|f| f.beat).count() > 60);
+        assert!(
+            given * 10 < all.len(),
+            "a tempo in {given} of {} frames",
+            all.len()
+        );
+    }
+
+    /// A steady tone or chord ripples from one slice to the next, a little: that is no beat. (One below about 300 Hz reaches
+    /// the bottom band, and is still taken for one.)
+    #[test]
+    fn a_steady_sound_has_no_tempo() {
+        let mut with_one = Vec::new();
+        for tones in [
+            &[330.0][..],
+            &[440.0],
+            &[1_700.0],
+            &[440.0, 554.4, 659.3, 2_093.0],
+        ] {
+            // from the start, and after a silence
+            let samples: Vec<f32> = (0..RATE * 14)
+                .flat_map(|n| {
+                    let t = f64::from(n) / f64::from(RATE);
+                    if (4.0..6.0).contains(&t) {
+                        return [0.0; 2];
+                    }
+                    let sum: f64 = tones
+                        .iter()
+                        .map(|hz| (std::f64::consts::TAU * hz * t).sin())
+                        .sum();
+                    [(0.1 * sum) as f32; 2]
+                })
+                .collect();
+            let all = frames(&samples);
+            if let Some(first) = all.iter().position(|f| f.bpm.is_some()) {
+                with_one.push((tones, first, all[first].bpm));
+            }
+        }
+        assert!(with_one.is_empty(), "a tempo in some frames: {with_one:?}");
     }
 
     #[test]
@@ -900,18 +1042,36 @@ mod tests {
         assert!(bpm.abs_diff(90) <= 2, "{bpm}");
     }
 
-    /// A tempo with no beat flagged (every kick under the rise floor) has no beat to count from:
-    /// the phase is 0.
+    /// Drums too quiet for a beat to be flagged still have their tempo, and the phase is theirs: a page that counts from it
+    /// pulses on the beat, not in every frame.
     #[test]
-    fn the_phase_is_zero_until_a_beat_has_been_seen() {
-        let quiet: Vec<f32> = kicks(120.0, 6.0).iter().map(|s| s * 0.004).collect();
+    fn a_quiet_song_has_its_phase_without_a_flagged_beat() {
+        let quiet: Vec<f32> = drums(124.0, 0.0, 32.0, &[0.0, 1.0, 2.0, 3.0])
+            .iter()
+            .map(|s| s * 0.006)
+            .collect();
         let all = frames(&quiet);
         assert!(all.iter().all(|f| !f.beat), "a beat under the floor");
-        assert!(
-            all.last().unwrap().bpm.is_some(),
-            "the quiet kicks still give a tempo"
-        );
-        assert!(all.iter().all(|f| f.phase == 0));
+        let told: Vec<usize> = (0..all.len()).filter(|&i| all[i].bpm.is_some()).collect();
+        assert!(told.len() > all.len() / 2, "{} frames", told.len());
+        for i in told {
+            let beat = f64::from(i as u32 + 1) / f64::from(FRAME_RATE) * 124.0 / 60.0;
+            let off = off(&all[i], beat);
+            assert!(off.abs() < 0.12, "frame {i}: {off:.2} of a beat");
+        }
+    }
+
+    /// A sample far over full scale (a broken driver's) is an over like any other: the tempo stays.
+    #[test]
+    fn one_wild_sample_costs_no_tempo() {
+        for wild in [4.0, 1e6, 1e20, f32::MAX, f32::MIN] {
+            let mut samples = drums(124.0, 0.0, 48.0, &[0.0, 1.0, 2.0, 3.0]);
+            let at = samples.len() / 2;
+            samples[at] = wild;
+            let all = frames(&samples);
+            let missing = all[all.len() / 2..].iter().filter(|f| f.bpm.is_none());
+            assert_eq!(missing.count(), 0, "after {wild:e}");
+        }
     }
 
     /// Wide bass, the two channels in opposite phase, still beats: it is the energy of each

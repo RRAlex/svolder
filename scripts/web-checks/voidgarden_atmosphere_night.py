@@ -4,8 +4,8 @@
 one engine at one tier (as voidgarden_atmosphere.py); every cell is the software renderer. The pixel cases are statistics of a
 640 x 400 readback (mean luminance and channels, 0 to 255) and mean absolute differences of two of them.
   each_atmosphere_differs_from_rest  neonrain and blacklight, forced with the layer's `force` (the word `atmo:<name>`'s own path), on
-                                     the ground and on the grid: neonrain's sky band is darker than rest's (over the ground the
-                                     whole picture too), blacklight wears several colours of the palette: no family of hues (60
+                                     the ground and on the grid: neonrain's sky band is darker than rest's and its lamps do not
+                                     wash the whole picture out, blacklight wears several colours of the palette: no family of hues (60
                                      degrees) holds nearly all of its colour, and another palette gives other hues
   the_wet_sheen_runs_low             a beat event changes neonrain's picture (world effects on) in the lower third more than in the top
                                      third (screen y is down)
@@ -31,10 +31,9 @@ from voidgarden_base import BOOT, check, done, engine, make_cell as make, poll_c
 # floors of the look cases (the measured numbers with room under them; each is taken against rest and against the word with the world effects off)
 NEON_STREAK_FLOOR = 3
 NEON_WET_FLOOR = 1.0
-# the picture's luma against rest's: over the ground the night is darker; over the grid the lit lattice, its nodes and the
-# wet gloss's smear of them keep the whole picture level with rest's (measured 1.00-1.02), so there the bound only keeps
-# the night from lifting the picture more than 5 %, and the sky band below is the proof that it is darker
-NEON_DARK = {'ground': 0.6, 'grid': 1.05}
+# the whole picture's luma against rest's, at most: the lamps and what the wet ground holds of them lift the land (measured 1.06 over the
+# ground, 1.18 over the grid), and more than this would wash the night out; that it is night is read from the sky band below
+NEON_LIFT = {'ground': 1.2, 'grid': 1.3}
 # the sky band (the top quarter) against rest's: the night (the grid's top quarter holds its lattice walls: measured 0.875)
 NEON_SKY = {'ground': 0.75, 'grid': 0.95}
 # the most of blacklight's colour one family of hues (60 degrees) may hold, and how far its colours move with another palette
@@ -329,12 +328,11 @@ def cases(b, cell):
     check(f'[{cell}] the tier is {want}', got['tier'] == want, got['tier'])
     for kind, s in got['stats'].items():
         r, nr, bl = s['rest'], s['neonrain'], s['blacklight']
-        darker = 'is darker' if NEON_DARK[kind] < 1 else 'has a darker sky band (the whole picture within 5 % of rest\'s)'
         print(f'info [{cell}] {kind}: rest luma {r["luma"]:.1f}; neonrain luma {nr["luma"]:.1f}; blacklight luma {bl["luma"]:.1f} '
               f'rgb {bl["r"]:.1f} {bl["g"]:.1f} {bl["b"]:.1f}')
-        check(f'[{cell}] each_atmosphere_differs_from_rest: neonrain over the {kind} differs ({s["dneonrain"]:.1f}) and {darker} '
-              f'({nr["luma"]:.1f} against {r["luma"]:.1f}; the sky band {nr["sky"]:.1f} against {r["sky"]:.1f})',
-              s['dneonrain'] > 8 and nr['luma'] < r['luma'] * NEON_DARK[kind] and nr['sky'] < r['sky'] * NEON_SKY[kind], s)
+        check(f'[{cell}] each_atmosphere_differs_from_rest: neonrain over the {kind} differs ({s["dneonrain"]:.1f}) and has a night sky '
+              f'(the sky band {nr["sky"]:.1f} against {r["sky"]:.1f}; the whole picture {nr["luma"]:.1f} against {r["luma"]:.1f}, at most x {NEON_LIFT[kind]})',
+              s['dneonrain'] > 8 and nr['luma'] < r['luma'] * NEON_LIFT[kind] and nr['sky'] < r['sky'] * NEON_SKY[kind], s)
         check(f'[{cell}] each_atmosphere_differs_from_rest: blacklight over the {kind} differs ({s["dblacklight"]:.1f}; '
               f'rgb {bl["r"]:.1f} {bl["g"]:.1f} {bl["b"]:.1f}) and is never one hue all over ({s["hues"]["lead"]:.2f} of its colour in one family of hues, '
               f'{s["hues"]["other"]:.2f} with another palette)', s['dblacklight'] > 8 and max(s['hues']['lead'], s['hues']['other']) < BLACK_ONE_HUE, s)

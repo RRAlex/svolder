@@ -10,11 +10,13 @@
 // colours are in range. Run: node voidgarden-terrain.mjs
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { quiet } from './fixtures/stand-ins.mjs';
+import { flight, recordedCache } from './fixtures/land-rigs.mjs';
 import {
   FORMS, createTerrain, formOf, formOfWord, latticeHash, hash2, noise2, SEGMENT, WATER_LEVEL,
 } from '../../../bins/svolderd/web/themes/voidgarden/layers/land.js';
 import {
-  GRIDS, LATHE, SINK, lathe, ribbons, spireShape, treesAround,
+  GRIDS, LATHE, LEAFY, SINK, crown, lathe, ribbons, spireShape, treesAround,
 } from '../../../bins/svolderd/web/themes/voidgarden/layers/flora.js';
 import { FALL_CELL, lakeIn, waterfallsOf, waterReach } from '../../../bins/svolderd/web/themes/voidgarden/layers/river.js';
 import {
@@ -32,11 +34,11 @@ import {
   CACHE, FILL_MAX, FILL_PER_FRAME, PREFILL_PER_FRAME, RES, cacheBytes, cacheTexel, createLandCache, levelOct, levelStep, levelTexel,
   levelTile, slotOf, slotRects, tileWorld, windowOf,
 } from '../../../bins/svolderd/web/themes/voidgarden/layers/land-cache.js';
+import { cases, n } from './tally.mjs';
 
 const ref = JSON.parse(readFileSync(new URL('./fixtures/voidgarden-terrain.json', import.meta.url)));
 
-let n = 0;
-const ok = (name, fn) => { fn(); n++; console.log('ok', name); };
+const { ok } = cases(process.argv[2]);
 const near = (a, b, eps, what) => assert.ok(Math.abs(a - b) <= eps, `${what}: ${a} vs ${b}`);
 
 ok('the rng matches the reference stream', () => {
@@ -183,14 +185,9 @@ ok('the land is continuous across a world flip: no step beyond the land\'s own',
 // ---------------------------------------------------------------- the seam
 /** A stand-in for the vendored namespaces: every property is the stand-in, every call returns it,
  * so a layer's factory runs and builds with no GPU. */
-const stand = () => new Proxy(function standIn() {}, {
-  get: (_, key) => (key === 'then' ? undefined : stand()),
-  apply: () => stand(),
-  construct: () => stand(),
-});
 
 ok('a terrain a holder put on the context is the land layer\'s to replace at each build', () => {
-  const ctx = { T: stand(), S: stand(), lib: stand(), u: stand(), sprites: stand() };
+  const ctx = { T: quiet(), S: quiet(), lib: quiet(), u: quiet(), sprites: quiet() };
   const layer = landLayer(ctx);
   const mine = { height: () => 3, riverX: () => 0 };
   ctx.terrain = mine;
@@ -200,7 +197,7 @@ ok('a terrain a holder put on the context is the land layer\'s to replace at eac
 });
 
 ok('ctx.terrain is the mirror of the seed built last: it follows build and survives a reseed', () => {
-  const ctx = { T: stand(), S: stand(), lib: stand(), u: stand(), sprites: stand() };
+  const ctx = { T: quiet(), S: quiet(), lib: quiet(), u: quiet(), sprites: quiet() };
   const layer = landLayer(ctx);
   layer.build(4242);
   const held = ctx.terrain;
@@ -314,13 +311,16 @@ ok('the kinds follow the world\'s tree pair, the shore kind taking over near the
 });
 
 ok('every shape is finite, closed and indexed in range', () => {
-  for (const kind of [0, 1, 2, 5, 6]) {
-    const s = lathe(kind);
-    assert.equal(s.position.length, LATHE.rings * LATHE.around * 3);
-    assert.ok(s.position.every(Number.isFinite));
-    assert.equal(s.bark.length, LATHE.rings * LATHE.around);
+  const crystal = lathe(5);
+  assert.equal(crystal.position.length, LATHE.rings * LATHE.around * 3);
+  assert.ok(crystal.position.every(Number.isFinite));
+  assert.equal(crystal.bark.length, LATHE.rings * LATHE.around);
+  for (const kind of LEAFY) {
+    const s = crown(kind);
+    assert.ok(s.position.length > 600 && s.position.every(Number.isFinite), `crown ${kind}`);
+    assert.ok(Math.max(...s.index) < s.position.length / 3 && s.bark.length === s.position.length / 3);
   }
-  for (const kind of [3, 4, 6]) {
+  for (const kind of [3, 4]) {
     const s = ribbons(kind);
     assert.ok(s.position.length > 60 && s.position.every(Number.isFinite), `ribbons ${kind}`);
     assert.ok(Math.max(...s.index) < s.position.length / 3 && s.bark.length === s.position.length / 3);
@@ -701,31 +701,6 @@ const S = await import('../../../bins/svolderd/web/themes/voidgarden/vendor/thre
 const { terrainNodes } = await import('../../../bins/svolderd/web/themes/voidgarden/layers/land.js');
 const { shading } = await import('../../../bins/svolderd/web/themes/voidgarden/layers/sky.js');
 
-/** A cache on a recording renderer of `tier`: each pass is `pass <width>x<height>`, each flush
- * `flush`. */
-function recordedCache(tier, write = null) {
-  const order = [];
-  let target = null;
-  const renderer = {
-    autoClear: true,
-    backend: tier === 'webgl2' ? { gl: { flush: () => order.push('flush') } } : {},
-    getRenderTarget: () => target,
-    setRenderTarget: (rt) => { target = rt; },
-    render: () => {
-      assert.equal(renderer.autoClear, false, 'a tile never clears its target');
-      order.push(`pass ${target.viewport.z}x${target.viewport.w}`);
-    },
-  };
-  const ctx = { T, S, gpu: { renderer }, caps: { tier, floatTargets: true } };
-  ctx.lib = { uniformBlock: () => ({}) };
-  ctx.u = {};
-  const sh = shading(ctx);
-  const nodes = terrainNodes(ctx);
-  return { cache: createLandCache(ctx, nodes, sh, write), order, renderer };
-}
-const flight = (t, z, yaw = 0) => ({
-  cam: { x: t.riverX(z), y: 9, z, lookX: t.riverX(z) + Math.sin(yaw) * 34, lookY: 4, lookZ: z - Math.cos(yaw) * 34 },
-});
 
 ok('a seek or a new seed draws what is shown at once; the flight then draws a few tiles a frame', () => {
   for (const tier of ['webgl2', 'webgpu']) {
@@ -1154,9 +1129,10 @@ ok('groundY: the ground level under the flight line, 0 where the river is under 
 
 ok('the seam, marks, objects and beacons place by the flight line where the ground has one', () => {
   const root = new URL('../../../bins/svolderd/web/themes/voidgarden/layers/', import.meta.url);
-  for (const f of ['marks.js', 'objects.js']) {
-    const src = readFileSync(new URL(f, root), 'utf8');
-    assert.ok(/riverX: \(z\) => \(terrain \? \(terrain\.flightX \?\? terrain\.riverX\)\(z\) : 0\), \/\/ 0\.43\.0 2\.2a hook/.test(src), `${f} reads the flight line`);
+  for (const f of ['objects.js', 'marks.js']) assert.ok(/\bgroundOf\(ctx\)/.test(readFileSync(new URL(f, root), 'utf8')), `${f} takes the ground from marks.js`);
+  {
+    const src = readFileSync(new URL('marks.js', root), 'utf8');
+    assert.ok(/riverX: \(z\) => \(terrain \? \(terrain\.flightX \?\? terrain\.riverX\)\(z\) : 0\),/.test(src), 'and that reads the flight line');
   }
 });
 
@@ -1190,10 +1166,10 @@ ok('a prefilled second set is swapped in at the new seed: no level is drawn at o
     const t = createTerrain(7);
     const u = createTerrain(8);
     cache.update(flight(t, -100), t);
-    const liveRts = cache.levels.map((L) => L.rts);
+    const live = cache.target;
     // the shading's nodes exist before the swap (the rings' materials are built long before)
-    const nodes = cache.levels.map((L, k) => [0, 1, 2].map((i) => cache.tex(k, i)));
-    nodes.forEach((row, k) => row.forEach((node, i) => assert.equal(node.value, liveRts[k][i].texture)));
+    const nodes = [0, 1, 2].map((i) => cache.tex(i));
+    nodes.forEach((node, i) => assert.equal(node.value, live.textures[i]));
     const bytes = cache.stats().bytes;
     assert.equal(cache.prefilled(), null);
     cache.prefill(u);
@@ -1210,7 +1186,7 @@ ok('a prefilled second set is swapped in at the new seed: no level is drawn at o
     }
     assert.ok(prev >= CACHE.levels * CACHE.shown * CACHE.shown, `the set holds the shown squares (${prev})`);
     assert.equal(cache.stats().bytes, 2 * bytes, 'the second set is counted');
-    assert.deepEqual(cache.levels.map((L) => L.rts), liveRts, 'the live targets stay while the set fills');
+    assert.equal(cache.target, live, 'the live target stays while the set fills');
     const syncs = cache.stats().sync;
     const tiles = cache.stats().tiles;
     cache.update(groundFlight(u, -100 - 39 * 0.5), u);
@@ -1219,14 +1195,10 @@ ok('a prefilled second set is swapped in at the new seed: no level is drawn at o
     assert.ok(cache.stats().tiles - tiles <= FILL_MAX, 'the step draws the flight\'s few at most');
     assert.equal(cache.prefilled(), null, 'the set is the live one now');
     assert.equal(cache.stats().bytes, bytes, 'and its memory is the one set\'s again');
-    cache.levels.forEach((L, k) => {
-      assert.notEqual(L.rts, liveRts[k], `level ${k}: the other targets are on show`);
-      assert.ok(L.shown && L.kon.some((v) => v === 1), `level ${k} holds its tiles`);
-      for (let i = 0; i < 3; i++) {
-        assert.equal(nodes[k][i].value, L.rts[i].texture, `level ${k} target ${i}: the node the shading holds follows the swap`);
-        assert.ok(disposed.includes(liveRts[k][i]), `level ${k} target ${i}: the old target is freed`);
-      }
-    });
+    assert.notEqual(cache.target, live, 'the other target is on show');
+    nodes.forEach((node, i) => assert.equal(node.value, cache.target.textures[i], `texture ${i}: the node the shading holds follows the swap`));
+    assert.ok(disposed.includes(live), 'the old target is freed');
+    cache.levels.forEach((L, k) => assert.ok(L.shown && L.kon.some((v) => v === 1), `level ${k} holds its tiles`));
   });
 });
 
@@ -1339,14 +1311,14 @@ ok('a set for another seed than the one built falls back to the clear, and a dro
     cache.update(flight(w, -100), w);
     assert.equal(cache.stats().sync, syncs + CACHE.levels, 'the seed that came is drawn at once, as without a set');
     assert.equal(cache.prefilled(), null);
-    assert.equal(disposed.length, CACHE.levels * 3, 'the set\'s 15 targets are freed');
+    assert.equal(disposed.length, 1, 'the set\'s target is freed');
     const x = createTerrain(10);
     cache.prefill(x);
     for (let f = 0; f < 5; f++) frameOf(cache, flight(w, -100), w);
     assert.equal(cache.prefilled().made, true);
     disposed.length = 0;
     cache.prefill(null);
-    assert.equal(disposed.length, CACHE.levels * 3, 'a dropped set frees its targets');
+    assert.equal(disposed.length, 1, 'a dropped set frees its target');
     assert.equal(cache.prefilled(), null);
     const tiles = cache.stats().tiles;
     frameOf(cache, flight(w, -100), w);
@@ -1355,7 +1327,7 @@ ok('a set for another seed than the one built falls back to the clear, and a dro
     for (let f = 0; f < 3; f++) frameOf(cache, flight(w, -100), w);
     disposed.length = 0;
     cache.reset();
-    assert.equal(disposed.length >= CACHE.levels * 3, true);
+    assert.equal(disposed.length, 2, 'a reset frees both sets');
     assert.equal(cache.prefilled(), null);
     cache.update(flight(w, -100), w);
     cache.prefill(w);
@@ -1370,7 +1342,7 @@ ok('a throw while the second set fills puts the live levels and the uniforms bac
   const t = createTerrain(7);
   const u = createTerrain(8);
   cache.update(flight(t, -100), t);
-  const liveRts = cache.levels.map((L) => L.rts);
+  const live = cache.target;
   const liveShown = cache.levels.map((L) => L.shown);
   cache.prefill(u);
   frameOf(cache, flight(t, -100), t);
@@ -1381,7 +1353,7 @@ ok('a throw while the second set fills puts the live levels and the uniforms bac
   assert.throws(() => cache.fillAhead(flight(t, -100)), /a draw failed/);
   renderer.render = render;
   assert.equal(writes[writes.length - 1], t, 'the live terrain\'s numbers are back on the uniforms');
-  assert.deepEqual(cache.levels.map((L) => L.rts), liveRts, 'the live targets are the levels\'');
+  assert.equal(cache.target, live, 'the live target is on show');
   assert.deepEqual(cache.levels.map((L) => L.shown), liveShown);
   assert.ok(renderer.autoClear, 'the renderer\'s own state is back');
   frameOf(cache, flight(t, -100), t);
@@ -1392,7 +1364,7 @@ ok('the land makes the seed\'s terrain ahead for the cache set and builds with i
   const rest = { vertex: (node) => node, colour: (node) => node };
   const hooks = { vertex: (node) => node, colour: (node) => node };
   const ctx = {
-    T: stand(), S: stand(), lib: stand(), u: stand(), sprites: stand(), world: rest,
+    T: quiet(), S: quiet(), lib: quiet(), u: quiet(), sprites: quiet(), world: rest,
   };
   const layer = landLayer(ctx);
   layer.build(1);

@@ -23,9 +23,13 @@
 
 import { hashStr, mulberry } from '../rng.js';
 import { bump } from './sky.js';
-import { addBody, createField, removeBody } from './field.js';
-import fill from './fill/space.js'; // 0.44.0 4.7 hook
-import { askedWord } from './looks.js'; // 0.44.0 4.7 hook
+import { createField } from './field.js';
+import fill from './fill/space.js';
+import { askedWord } from './looks.js';
+import { gasTones } from '../tsl/space.js';
+import { gasPlay, playedBy } from '../tsl/pattern-things.js';
+import { patternShare, plays } from '../tsl/pattern.js';
+import { addBody, domeMaterial, removeBody } from '../backdrop.js';
 
 export const STARS = Object.freeze([
   Object.freeze({ box: 56, count: 600, size: 5 }),
@@ -53,9 +57,8 @@ export const MOOD_EASE = 1.2;
 /** A weight this close to its target lands on it, so a left mood's branch stops running. */
 export const MOOD_EPS = 0.002;
 
-/** The dome and the far depth of the sky layer's own (sky.js): the dome is drawn at the far plane. */
+/** The dome, the sky layer's own (sky.js). */
 const DOME = Object.freeze({ radius: 300, width: 40, height: 20 });
-const SKY_DEPTH = 0.9999999;
 
 export const createSpace = () => {
   let bodies = [];
@@ -65,6 +68,8 @@ export const createSpace = () => {
   let look = null;
   let domes = [];
   let nebulaOf = null;
+  // the colours of each mood on this visit (tsl/space.js `gasTones`)
+  let gas = null;
   // the domes, the stars and the dust of the twin made ahead, for the build that follows
   let kept = null;
   // the moods' weights: the uniform the dome reads, the weights now and wanted, the visit's first pair, whether the first update has run
@@ -121,7 +126,7 @@ export const createSpace = () => {
     name: 'space',
     off: Object.freeze(['sky', 'land', 'river', 'flora']),
     journey: Object.freeze({ from: 'sky', kind: 'climb-further' }),
-    fill, // 0.44.0 4.7 hook
+    fill,
     // a slow wander of its own, seeded by the terrain it is handed (the phases come from the river's places)
     flight: (terrain) => {
       const a = terrain.riverX(-137.3) * 0.31 + 1.7;
@@ -139,7 +144,8 @@ export const createSpace = () => {
     mood: () => have,
 
     build(ctx, seed) {
-      const { T, S, lib, u } = ctx;
+      const { T, S, lib } = ctx;
+      const u = ctx.u.to?.world ?? ctx.u; // its cable's levels (layers.js)
       const { env } = ctx.shading;
       const rng = mulberry(hashStr(`space:${seed}`));
       const axis = [rng() - 0.5, rng() * 0.7 - 0.2, rng() - 0.5];
@@ -149,7 +155,7 @@ export const createSpace = () => {
         axis: axis.map((v) => v / norm), off: [rng() * 40, rng() * 40, rng() * 40],
       };
       const {
-        Fn, float, vec3, vec4, normalize, dot, exp, uniform, positionLocal, cameraProjectionMatrix, modelViewMatrix,
+        Fn, float, vec3, vec4, normalize, dot, exp, uniform, positionLocal,
         cameraPosition,
       } = S;
       const uAxis = uniform(new T.Vector3(...look.axis));
@@ -164,12 +170,13 @@ export const createSpace = () => {
       read = false;
       if (kept) {
         ({
-          bodies, fields, extras, domes, weights, nebulaOf,
+          bodies, fields, extras, domes, weights, nebulaOf, gas,
         } = kept);
         kept = null;
         for (const b of [...bodies, ...extras]) addBody(ctx, b);
         return;
       }
+      gas = gasTones(ctx, seed);
       weights = uniform(new T.Vector4());
       const wU = weights;
       const surfaceFns = Object.values(fill.surfaces);
@@ -189,18 +196,13 @@ export const createSpace = () => {
       };
       /** A nebula dome: `layer` the sample's scale, `par` how far the camera moves the sample, `octaves`, `strength`. */
       const nebula = ({ scale, par, octaves, strength, shift, additive }) => {
-        // the shader is built at the compile, which may come after the next visit's build: it reads the look of its own
-        const own = look;
-        const material = new T.MeshBasicNodeMaterial();
-        material.side = T.BackSide;
-        material.depthTest = true;
-        material.depthWrite = false;
+        // the shader is built at the compile, which may come after the world is let go: it reads the run's own look and colours
+        const [own, tones] = [look, gas];
+        const material = domeMaterial(T, S);
         if (additive) {
           material.transparent = true;
           material.blending = T.AdditiveBlending;
         }
-        const clip = cameraProjectionMatrix.mul(modelViewMatrix.mul(vec4(positionLocal, 1)));
-        material.vertexNode = vec4(clip.x, clip.y, clip.w.mul(SKY_DEPTH), clip.w);
         material.colorNode = Fn(() => {
           const d = normalize(positionLocal).toVar();
           const drift = vec3(0, 0, u.time.mul(0.004));
@@ -208,13 +210,16 @@ export const createSpace = () => {
           const n = fbm(q, octaves).toVar();
           const patch = sst(0.3, 0.7, lib.vn(d.mul(1.3).add(vec3(own.off[1], own.off[2], own.off[0]).mul(shift)))).toVar();
           const dens = sst(0.46, 0.9, n).mul(patch.mul(0.7).add(0.3)).toVar();
-          const hue = sst(0.3, 0.7, lib.vn(d.mul(2.1).add(vec3(own.off[2], own.off[0], 3).mul(shift)))).toVar();
-          const band = exp(dot(d, uAxis).pow(2).negate().div(0.02)).toVar();
+          // the field that parts the gas's colours drifts on its own, so they pass through each other
+          const flow = vec3(u.time.mul(0.011), u.time.mul(-0.007), u.time.mul(0.009));
+          const torn = vec3(n, patch.negate(), n.negate()).mul(0.8);
+          const hue = sst(0.12, 0.88, lib.vn(d.mul(1.9).add(vec3(own.off[2], own.off[0], 3).mul(shift)).add(flow).add(torn))).toVar();
+          const band = exp(dot(d, uAxis).pow2().negate().div(0.02)).toVar();
           const bandN = lib.vn(d.mul(5).add(vec3(...own.off).mul(shift))).toVar();
           const music = u.loud.mul(0.4).add(u.bass.mul(0.6)).add(1);
           // the moods the weights ask for (each is evaluated only where its weight is above zero)
           const uvw = {
-            d, n, dens, patch, hue, band, bandN, hueBias: own.hue * 0.2,
+            d, n, dens, patch, hue, band, bandN, hueBias: own.hue * 0.2 - 0.1, tones,
           };
           const mood = vec3(0).toVar();
           surfaceFns.forEach((surface, m) => {
@@ -223,6 +228,8 @@ export const createSpace = () => {
           });
           let col = mood.mul(own.glow * strength).mul(music);
           if (!additive) col = col.add(env.zenC.mul(0.16)).add(vec3(0.004, 0.005, 0.011));
+          // (the first dome's gas plays the song's own loop, the nearer one thins out before it)
+          if (plays('space')) col = additive ? col.mul(float(1).sub(patternShare(ctx).on.mul(0.7))) : gasPlay(ctx)(col, d, uvw);
           return vec4(lib.frost(col, u.frost).mul(u.fade), 1);
         })();
         const geometry = new T.SphereGeometry(DOME.radius, DOME.width, DOME.height);
@@ -234,7 +241,7 @@ export const createSpace = () => {
       domes = [nebula({ scale: 1.6, par: 0.0007, octaves: 4, strength: 0.42, shift: 1, additive: false })];
       fields = STARS.map((layer, i) => createField(ctx, {
         count: layer.count, box: [layer.box, layer.box, layer.box], salt: i, mode: 'px', size: [layer.size * 0.55, layer.size],
-        colour: starColour, alpha: 1.6 + 0.5 * (STARS.length - 1 - i), twinkle: 0.6, near: null, additive: true,
+        colour: starColour, alpha: 1.6 + 0.5 * (STARS.length - 1 - i), twinkle: 0.6, near: null, additive: true, play: playedBy(ctx, 'space'),
       }));
       for (const [i, f] of fields.entries()) f.seed(look.hue * 10 + i);
       bodies = [...domes, ...fields.map((f) => f.object)];
@@ -247,18 +254,19 @@ export const createSpace = () => {
     handOver(stage) {
       if (!bodies.length) return;
       kept = {
-        bodies, fields, extras, domes, weights, nebulaOf,
+        bodies, fields, extras, domes, weights, nebulaOf, gas,
       };
       for (const b of [...bodies, ...extras]) stage.scene.remove(b);
       bodies = [];
       extras = [];
+      gas = null;
     },
 
     update(ctx, f) {
       ctx.shading.sync(f);
       const c = f.cam;
       for (let i = 0; i < domes.length; i++) domes[i].position.set(c.x, c.y, c.z);
-      easeMoods(ctx, f); // 0.44.0 4.7 hook
+      easeMoods(ctx, f);
       if (read) return;
       read = true;
       if (!f.wfx) dropExtras(ctx);
@@ -272,6 +280,8 @@ export const createSpace = () => {
       extras = [];
       domes = [];
       weights = null;
+      for (const name in gas) gas[name].drop();
+      gas = null;
     },
   });
 };

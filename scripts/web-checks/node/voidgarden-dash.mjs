@@ -28,13 +28,13 @@ import {
   CHOICES, fadeAfter, slowStartOn, nextPanel, panelFades, withMemory,
 } from '../../../bins/svolderd/web/themes/voidgarden/states.js';
 import { menuRows, theme, wireVolumeKeys } from '../../../bins/svolderd/web/themes/voidgarden/voidgarden.js';
+import { cases, n } from './tally.mjs';
 
 const drawCard = (held, how) => cardOf('vg', 'vg-cardbox', held, how);
 
 const createDashFade = (how) => createIdleFade({ cls: 'vg-dim', ...how });
 
-let n = 0;
-const ok = async (name, fn) => { await fn(); n++; console.log('ok', name); };
+const { okLater: ok } = cases(process.argv[2]);
 
 // A clock the test moves by hand: timers and Date.now are the fake's.
 let now = 0;
@@ -660,7 +660,7 @@ await ok('the_renderer_row_restarts_the_scene_at_once_and_only_on_a_change', () 
   assert.deepEqual(restarts, ['webgl2', 'webgpu'], 'once per change, after the pref is kept; the other rows do not restart');
 });
 
-await ok('the_slow_start_row_sits_under_motion_is_off_by_default_and_keeps_its_flip', () => { // 0.46.0 5.2
+await ok('the_slow_start_row_sits_under_motion_is_off_by_default_and_keeps_its_flip', () => {
   const storage = store();
   const a = rowsOf(withMemory(createPrefs('voidgarden', storage)));
   const at = a.rows.findIndex((r) => r.id === 'vg-slow-start');
@@ -918,6 +918,49 @@ await ok('the_debug_wiring_marks_the_parts_turned_off_puts_its_box_before_the_sl
   assert.equal(got.off.size, 0);
 });
 
+await ok('the_word_fps_shows_one_line_and_no_readout_alone_or_with_other_words_drawn_once_a_second', () => {
+  const alone = debugOf('?vg-debug=fps');
+  const { fps, ...rest } = alone;
+  const { fps: none, ...bare } = debugOf('?vg-debug');
+  assert.deepEqual([fps, none], [true, false]);
+  assert.deepEqual(rest, bare, 'it asks nothing of the scene');
+  assert.deepEqual(debugOf('?vg-debug=land:pipes,FPS').unknown, []);
+  const p = domPage(HTML);
+  const { document } = p;
+  const page = document.getElementById('voidgarden');
+  const began = now;
+  let perf = { words: 'WebGPU · amd', draws: 100, ms: 4.26, gpuMs: 9.14, step: 3, rungs: 41 };
+  const canvas = { width: 2560, height: 1440 };
+  const box = wireDebug({
+    page, asked: debugOf('?vg-debug=fps,land:pipes,nodash'), perf: () => perf, canvas, clock: () => now,
+  });
+  const line = document.getElementById('vg-debug');
+  assert.equal(line.className, 'vg-debug-fps', 'its own look, not the readout\'s box');
+  assert.equal(page.classList.contains('vg-no-dash'), true, 'the other words stand');
+  assert.equal(line.textContent, '- fps · gpu 9.1 ms · step 3/41 · 2560×1440', 'no rate before a second has been counted');
+  perf = { ...perf, draws: 158 };
+  advance(500);
+  assert.match(line.textContent, /^- fps/);
+  advance(500);
+  assert.equal(line.textContent, '58 fps · gpu 9.1 ms · step 3/41 · 2560×1440');
+  perf = { ...perf, draws: 188, gpuMs: null, step: 4 };
+  Object.assign(canvas, { width: 1721, height: 968 });
+  advance(1000);
+  assert.equal(line.textContent, '30 fps · draw 4.3 ms · step 4/41 · 1721×968', 'the draw\'s own time where the browser tells no GPU time, and the size drawn now');
+  perf = { ...perf, draws: 200, step: 0, detail: 'high' };
+  advance(1000);
+  assert.equal(line.textContent, '12 fps · draw 4.3 ms · step 0/41 · 1721×968 · Detail High', 'a Detail that is not Auto says why the steps stand still');
+  perf = { ...perf, detail: 'auto' };
+  perf = null;
+  advance(1000);
+  assert.equal(line.textContent, '- fps', 'no scene, no numbers');
+  box.stop();
+  assert.equal(document.getElementById('vg-debug'), null);
+  assert.equal(now - began, 4000);
+  const css = readFileSync(new URL('../../../bins/svolderd/web/themes/voidgarden/style.css', import.meta.url), 'utf8');
+  assert.match(css, /\.vg-debug-fps \{[^}]*pointer-events: none/, 'a press goes through it');
+});
+
 await ok('the_page_carries_the_dashs_height_and_follows_a_wrap_and_a_resize', () => {
   const s = stage();
   let top = 700;
@@ -956,8 +999,8 @@ const sheet = readFileSync(new URL('../../../bins/svolderd/web/themes/voidgarden
 await ok('the_explore_keys_have_two_line_tooltips_on_hover_and_focus_and_their_keys_are_listed_and_free', () => {
   const html = drawDash(pageOf(device()), null);
   for (const [kind, name, key, words] of [
-    ['seed', 'New seed', 'S', 'A new world for this track'],
-    ['scene', 'Next scene', 'N', 'Another world on the same track'],
+    ['seed', 'New look', 'S', 'The same place, drawn anew'],
+    ['scene', 'Next scene', 'N', 'Another kind of scene'],
     ['effect', 'Effect', 'E', 'Fire one of the scene’s effects'],
   ]) {
     const tip = new RegExp(`<span class="vg-tip" role="tooltip" id="vg-tip-${kind}"><b>${name} <kbd>${key}</kbd></b><span>${words}</span></span>`);
@@ -1015,8 +1058,8 @@ await ok('a_phone_has_the_features_chip_one_capsule_and_a_sheet_with_four_lines_
   assert.match(rows[1], /vg-cover/);
   assert.match(rows[1], /Song/, 'line 2: the cover and the title');
   assert.deepEqual([...rows[2].matchAll(/data-act="([\w-]+)"/g)].map((m) => m[1]), ['prev', 'play', 'next', 'mute'], 'line 3: transport and mute');
-  assert.deepEqual([...rows[3].matchAll(/<span class="vg-xn" aria-hidden="true">([^<]*)</g)].map((m) => m[1]), ['\u23e9\ufe0e Seed', '\u23e9\ufe0e Scene', 'Effect'], 'line 4: the three explore actions, one line each with the fast-forward glyph');
-  assert.deepEqual([...rows[3].matchAll(/aria-label="([^"]*)"/g)].map((m) => m[1]), ['New seed (S)', 'Next scene (N)', 'Effect (E)'], 'line 4: their accessible names stay whole');
+  assert.deepEqual([...rows[3].matchAll(/<span class="vg-xn" aria-hidden="true">([^<]*)</g)].map((m) => m[1]), ['\u23e9\ufe0e Look', '\u23e9\ufe0e Scene', 'Effect'], 'line 4: the three explore actions, one line each with the fast-forward glyph');
+  assert.deepEqual([...rows[3].matchAll(/aria-label="([^"]*)"/g)].map((m) => m[1]), ['New look (S)', 'Next scene (N)', 'Effect (E)'], 'line 4: their accessible names stay whole');
   // the whole title wraps and is never cut; the desktop and the phone's capsule cut theirs
   assert.match(sheet, /#vg-dash \.vg-sheet \.vg-title \{ white-space: normal; overflow: visible; text-overflow: clip;/);
   // 44 px targets

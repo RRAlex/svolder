@@ -15,17 +15,19 @@ import {
   GRID, GRID_STYLES, askedGrid, createGrid, dissolveMix, gridHeight, gridLine, gridOf, isGridWord, moveDissolve, pulseOf,
 } from '../../../bins/svolderd/web/themes/voidgarden/worlds/grid.js';
 import {
-  COLUMNS, DATA_STYLES, TERRACE, askedData, latticeHash, cellUV, columnSlot, createData, dataHeight, dataLine, dataOf, isDataWord,
+  COLUMNS, DATA_STYLES, TERRACE, askedData, cellUV, columnSlot, createData, dataHeight, dataLine, dataOf, isDataWord,
   moveGlyphRise, riseOf,
 } from '../../../bins/svolderd/web/themes/voidgarden/worlds/data.js';
 import { IDENTITY, createWorldRuntime, journeyBetween } from '../../../bins/svolderd/web/themes/voidgarden/worlds/index.js';
 import { MOVES, coverOf, createJourney, createJourneyCam, journeyPose } from '../../../bins/svolderd/web/themes/voidgarden/vj/journey.js';
-import { createTerrain, latticeHash as landHash, terrainNodes } from '../../../bins/svolderd/web/themes/voidgarden/layers/land.js';
+import { createTerrain } from '../../../bins/svolderd/web/themes/voidgarden/layers/land.js';
 import { shading } from '../../../bins/svolderd/web/themes/voidgarden/layers/sky.js';
 import { ATLAS, CHARS } from '../../../bins/svolderd/web/themes/voidgarden/layers/marks-plan.js';
 import { createRig } from '../../../bins/svolderd/web/themes/voidgarden/motion.js';
 import { debugOf } from '../../../bins/svolderd/web/themes/voidgarden/debug.js';
+import { overLand } from './fixtures/over-land.mjs';
 import { cases, n } from './tally.mjs';
+import { blockOf } from './fixtures/alloc-scan.mjs';
 
 const WEB = '../../../bins/svolderd/web/themes/voidgarden/';
 const T = await import(`${WEB}vendor/three.webgpu.js`);
@@ -36,16 +38,7 @@ const src = (f) => readFileSync(new URL(`${WEB}worlds/${f}`, import.meta.url), '
 
 /** A context the modules build in: real three nodes, a spy scene, the land's own nodes (its lattice), a mirror. */
 function fakeCtx(seed = 7) {
-  const ctx = { T, S, caps: { tier: 'webgl2' } };
-  ctx.u = {};
-  for (const k of ['bass', 'mid', 'high', 'frost', 'fade', 'time']) ctx.u[k] = S.uniform(0);
-  ctx.u.colA = S.uniform(new T.Color('#7fe0ff'));
-  ctx.u.colB = S.uniform(new T.Color('#ff7a4d'));
-  ctx.lib = { frost: (c) => c, finish: (c) => c };
-  ctx.land = { nodes: terrainNodes(Object.assign(ctx, { gpu: {}, lib: { ...ctx.lib, uniformBlock: () => ({}) } })), mirror: createTerrain(seed) };
-  ctx.lib = { frost: (c) => c, finish: (c) => c };
-  ctx.atlas = new T.DataTexture(new Uint8Array(4), 1, 1);
-  ctx.scene = new T.Scene();
+  const ctx = overLand(T, S, seed);
   ctx.world = { kind: 'ground', vertex: IDENTITY, colour: IDENTITY, post: IDENTITY };
   ctx.terrain = { riverX: (z) => ctx.land.mirror.riverX(z) };
   return ctx;
@@ -526,7 +519,6 @@ ok('the_columns_stand_ahead_off_the_flight_line_and_recycle_out_of_sight', () =>
       }
     }
   }
-  for (let i = -40; i < 40; i += 3) for (let k = -9; k < 9; k++) assert.equal(latticeHash(i, k), landHash(i, k), 'the land\'s hash, bit for bit');
 });
 
 ok('the_marks_atlas_is_reused_and_no_second_atlas_is_made', () => {
@@ -584,21 +576,9 @@ ok('the_words_are_known_and_force_a_style', () => {
 });
 
 ok('nothing_in_a_step_allocates_and_nothing_drawn_is_random', () => {
-  const body = (text, head) => {
-    const at = text.indexOf(head);
-    assert.ok(at > 0, head);
-    let depth = 0;
-    let started = false;
-    for (let i = text.indexOf('{', at); i < text.length; i++) {
-      if (text[i] === '{') { depth++; started = true; }
-      if (text[i] === '}') depth--;
-      if (started && depth === 0) return text.slice(at, i + 1);
-    }
-    return '';
-  };
   for (const f of ['grid.js', 'data.js']) {
     const text = src(f);
-    const step = body(text, '    update(ctx, frame) {');
+    const step = blockOf(text, '    update(ctx, frame) {');
     assert.ok(step.length > 100);
     assert.ok(!/\bnew\b|=>|[=(,]\s*\[|[=(,]\s*\{|function\b/.test(step), `${f}: the step allocates:\n${step}`);
     assert.ok(!/Math\.random|Date\.now|performance\.now/.test(text), `${f}: nothing random or timed`);

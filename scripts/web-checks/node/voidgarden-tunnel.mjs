@@ -5,7 +5,7 @@
 // (`bendOf`) closes the tube and is the flight's floor, the flight over 60 s of every shot stays inside the tube's
 // clearance on a real rig over real terrain, the approach journey hands the camera through continuously (rig, journey
 // camera and the terrain swap), the world installs its flight line and height and puts them back, and nothing per
-// frame allocates. The shader's twin of the bend is read back in the browser (voidgarden_worlds_tunnel.py).
+// frame allocates. The shader's twin of the bend is worked out on plain numbers beside it, and read back in the browser (voidgarden_worlds_tunnel.py).
 // Run: node voidgarden-tunnel.mjs [part of a case's name]
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -27,11 +27,23 @@ import { createRig } from '../../../bins/svolderd/web/themes/voidgarden/motion.j
 import { createTimewarp } from '../../../bins/svolderd/web/themes/voidgarden/vj/timewarp.js';
 import { createTerrain } from '../../../bins/svolderd/web/themes/voidgarden/layers/land.js';
 import { cases, n } from './tally.mjs';
+import { blockOf } from './fixtures/alloc-scan.mjs';
 
 const { ok } = cases(process.argv[2]);
 
 const ph = tubePhases(7);
 const out = [0, 0, 0];
+
+ok('the_two_halves_of_the_wall_meet_at_the_roof_whatever_land_lies_under_them', () => {
+  const ph = tubePhases(5);
+  const left = [0, 0, 0];
+  const right = [0, 0, 0];
+  for (let z = -10; z > -400; z -= 17) {
+    bendOf(left, tubePath(z, ph) - Math.PI * TUBE.arc, 0, z, 20, ph);
+    bendOf(right, tubePath(z, ph) + Math.PI * TUBE.arc, 25, z, 20, ph);
+    assert.ok(Math.hypot(left[0] - right[0], left[1] - right[1]) < 1e-6, `z ${z}: ${Math.hypot(left[0] - right[0], left[1] - right[1]).toFixed(2)} units apart`);
+  }
+});
 
 ok('the_bend_closes_the_tube_round_the_axis', () => {
   const axis = 40;
@@ -209,25 +221,34 @@ ok('the_approach_move_is_still_at_both_ends_and_in_the_table', () => {
   assert.ok(worst < 0.4, `the move's own step in 1/30 s: ${worst.toFixed(3)}`);
 });
 
+/** A flight from the ground of `seed` into a tunnel, or out of it (`reverse`), over `dur` seconds: what flies, the two lands and the journey. */
+function approachOf(seed, reverse, dur, shot = null) {
+  const gt = createTerrain(seed);
+  const ground = { height: gt.height, riverX: gt.riverX, flightX: gt.riverX, flightY: () => 0 };
+  const tube = tubeRun(seed + 1);
+  const ends = [ground, tube.ctx.terrain];
+  const [from, to] = reverse ? ends.reverse() : ends;
+  return {
+    rig: createRig({ seed, force: shot ? { shot } : null }), gt, tube, from, to, cam: createJourneyCam(),
+    J: { kind: 'approach', from: 'ground', to: 'tunnel', reverse, age: 0, dur, k: 0, switched: false },
+  };
+}
+
 ok('the_approach_journey_is_continuous_through_the_rig_and_the_terrain_swap', () => {
   assert.deepEqual(journeyBetween('ground', 'tunnel'), { kind: 'approach', reverse: false });
   assert.deepEqual(journeyBetween('tunnel', 'ground'), { kind: 'approach', reverse: true });
   for (const seed of [7, 8, 12.34]) {
     for (const reverse of [false, true]) {
       for (const dur of [8, 12]) {
-        const rig = createRig({ seed });
-        const gt = createTerrain(seed);
-        const ground = { height: gt.height, riverX: gt.riverX, flightX: gt.riverX, flightY: () => 0 };
-        const tube = tubeRun(seed + 1);
-        const from = reverse ? tube.ctx.terrain : ground;
-        const to = reverse ? ground : tube.ctx.terrain;
-        const cam = createJourneyCam();
-        const J = { kind: 'approach', from: 'ground', to: 'tunnel', reverse, age: 0, dur, k: 0, switched: false };
+        const {
+          rig, tube, from, to, cam, J,
+        } = approachOf(seed, reverse, dur);
         let terrain = from;
         let epoch = 0;
         let swap = false;
         let prev = null;
         let worst = 0;
+        let cut = false; // (flying out the picture is cut at the change, and the camera with it: that one step is not counted)
         const follow = (rt) => rt.update({ cam: rig.cam, dt: 1 / 30, u: { light: 1 }, budget: {} });
         for (let i = 0; i < 90; i++) {
           step(rig, terrain, i, 'build');
@@ -235,6 +256,7 @@ ok('the_approach_journey_is_continuous_through_the_rig_and_the_terrain_swap', ()
         }
         const steps = Math.round(dur * 30) + 60;
         for (let i = 0; i < steps; i++) {
+          cut = swap && reverse;
           if (swap) { terrain = to; epoch++; swap = false; }
           J.age = i / 30;
           J.k = Math.min(1, J.age / dur);
@@ -242,7 +264,8 @@ ok('the_approach_journey_is_continuous_through_the_rig_and_the_terrain_swap', ()
           if (terrain === tube.ctx.terrain) follow(tube.rt);
           const o = cam.pose(rig.cam, J.k < 1 ? J : { kind: null }, i / 30, epoch);
           if (J.k >= 0.5 && terrain === from) swap = true;
-          if (prev) {
+          if (cut) assert.ok(Math.abs(o.x - rig.cam.x) < 1e-6 && Math.abs(o.z - rig.cam.z) < 13, 'outside from the first frame on');
+          if (prev && !cut) {
             worst = Math.max(worst, Math.hypot(o.x - prev.x, o.y - prev.y, o.z - prev.z),
               Math.hypot(o.lookX - prev.lookX, o.lookY - prev.lookY, o.lookZ - prev.lookZ));
           }
@@ -271,14 +294,9 @@ const approachRuns = (look, shot = null) => {
       for (const reverse of [false, true]) {
         runs++;
         const seed = s * 2.71;
-        const rig = createRig({ seed, force: shot ? { shot } : null });
-        const gt = createTerrain(seed);
-        const ground = { height: gt.height, riverX: gt.riverX, flightX: gt.riverX, flightY: () => 0 };
-        const tube = tubeRun(seed + 1);
-        const from = reverse ? tube.ctx.terrain : ground;
-        const to = reverse ? ground : tube.ctx.terrain;
-        const cam = createJourneyCam();
-        const J = { kind: 'approach', from: 'ground', to: 'tunnel', reverse, age: 0, dur, k: 0, switched: false };
+        const {
+          rig, gt, tube, from, to, cam, J,
+        } = approachOf(seed, reverse, dur, shot);
         let terrain = from;
         let epoch = 0;
         let swap = false;
@@ -476,22 +494,12 @@ ok('the_tube_is_pure_and_nothing_per_frame_allocates', () => {
     assert.ok(!/Math\.random|Date\.now|performance\.now|new Date/.test(code), `${name} is pure`);
   }
   // the bodies that run each frame: `update`, `createAxis().step`, `bendOf`, `tubeFloor`, `approachMove`
-  const body = (src, head) => {
-    const at = src.indexOf(head);
-    assert.ok(at >= 0, head);
-    let depth = 0;
-    for (let i = src.indexOf('{', at); i < src.length; i++) {
-      if (src[i] === '{') depth++;
-      if (src[i] === '}' && --depth === 0) return src.slice(at, i + 1).replace(/\/\/.*$/gm, '');
-    }
-    return '';
-  };
   const heads = ['update(ctx, frame)', 'step(dt, camY, relX = 0)', 'export function bendOf', 'export function tubeFloor',
     'export function approachMove'];
   for (const head of heads) {
-    const b = body(world, head);
+    const b = blockOf(world, head);
     // a literal object or array, `new`, a closure: each allocates
-    assert.ok(!/(\bnew\b|=>|\[[^\]]*\]\s*[,;)]|[=(:,]\s*\{)/.test(b.replace(/^[^{]*\{/, '')), `${head} allocates: ${b}`);
+    assert.ok(!/(\bnew\b|=>|\[[^\]]*\]\s*[,;)]|[=(:,]\s*\{)/.test(b.slice(1)), `${head} allocates: ${b}`);
   }
   // the heap does not grow either: 200k steps of the update and the bend
   const rt = tubeRun(7);
@@ -623,6 +631,52 @@ ok('every_section_form_bends_inside_the_ellipse_and_round_is_todays_output_exact
     const a = [...out];
     bendOf(out, tubePath(-300, ph) - Math.PI * TUBE.arc, 0, -300, 0, ph, 0, sh);
     assert.ok(Math.hypot(out[0] - a[0], out[1] - a[1]) < 1e-9, `${form}: the roof closes`);
+  }
+});
+
+// the wall's vertex function on plain numbers: the shader's own words, worked out here (what only a colour reads is a stand-in that does nothing)
+const { read, words } = await import('./fixtures/tsl-numbers.mjs');
+const { createTunnelNodes } = await import('../../../bins/svolderd/web/themes/voidgarden/tsl/tunnel.js');
+const THREE = await import('../../../bins/svolderd/web/themes/voidgarden/vendor/three.webgpu.js');
+/** `(x, h, z) => [x, y, z]`: where the shader puts a point of the land, in the phases `ph`, round an axis `axis` high, `off` to the side, in the shape `sh`. */
+function shaderWall(ph, axis, off, sh) {
+  const { float } = words;
+  Object.getPrototypeOf(float(0)).oneMinus ??= function oneMinus() { return float(1).sub(this); };
+  const none = new Proxy(function none() {}, { get: (_, key) => (key === Symbol.toPrimitive ? () => 0 : key === 'then' ? undefined : none), apply: () => none });
+  const S = new Proxy({
+    ...words, clamp: (x, a, b) => float(x).clamp(a, b), mod: (a, b) => a.mod(b),
+    smoothstep: (a, b, x) => { const t = float(x).sub(a).div(float(b).sub(a)).clamp(0, 1); return t.mul(t).mul(float(3).sub(t.mul(2))); },
+  }, { get: (known, key) => known[key] ?? none });
+  const nodes = createTunnelNodes({ S, T: THREE, u: new Proxy({}, { get: () => none }) }, TUBE);
+  nodes.setPhases(ph);
+  nodes.setShape(sh);
+  nodes.axisY.value = axis;
+  nodes.axisX.value = off;
+  return (x, h, z) => read(nodes.vertex(words.vec3(x, h, z)));
+}
+
+ok('the_shader_bends_the_wall_as_the_script_does_and_its_two_halves_meet_at_the_roof', () => {
+  for (const [i, form] of FORMS.entries()) {
+    const phases = tubePhases(5 + i);
+    const sh = shapeOf(7, form);
+    // a tube that turns twice, with three rings running through it
+    Object.assign(sh, { bend0: 0.3, rampN: 2 });
+    sh.rampZ.set([-60, -190]);
+    sh.rampD.set([0.5, -0.6]);
+    sh.ringZ.set([-40, -160, -300]);
+    sh.ringE.set([1, 0.6, 0.3]);
+    const at = shaderWall(phases, 24, 1.7, sh);
+    const line = (z) => tubePath(z, phases, sh.bendAt(z)) + 1.7;
+    for (let k = 0; k < 600; k++) {
+      const z = -k * 0.71;
+      const h = 14 * Math.abs(Math.sin(k * 7.7));
+      const x = line(z) + Math.sin(k * 12.9) * Math.PI * 1.1 * TUBE.arc;
+      const got = at(x, h, z);
+      bendOf(out, x, h, z, 24, phases, 1.7, sh);
+      assert.ok(Math.hypot(got[0] - out[0], got[1] - out[1], got[2] - out[2]) < 1e-6, `${form}: the point ${x.toFixed(1)}, ${h.toFixed(1)}, ${z.toFixed(1)} is at ${got.map((v) => v.toFixed(2))} in the shader, at ${[...out].map((v) => v.toFixed(2))} in the script`);
+      const [left, right] = [at(line(z) - Math.PI * TUBE.arc, 0, z), at(line(z) + Math.PI * TUBE.arc, h, z)];
+      assert.ok(Math.hypot(left[0] - right[0], left[1] - right[1]) < 1e-6, `${form}, z ${z.toFixed(1)}: ${Math.hypot(left[0] - right[0], left[1] - right[1]).toFixed(2)} units apart at the roof`);
+    }
   }
 });
 
@@ -1039,15 +1093,7 @@ ok('the_shape_is_pure_deterministic_and_allocates_nothing_per_step', () => {
   assert.ok(!/Math\.random|Date\.now|performance\.now|new Date/.test(src), 'the shape is pure');
   // `step` and what it calls: no literal object or array, `new`, closure
   for (const head of ['step(dt, inp)', 'function launchRing', 'function launchStreaks', 'function onPhrase', 'function advance', 'function setWeights']) {
-    const at = src.indexOf(head);
-    assert.ok(at >= 0, head);
-    let depth = 0;
-    let body = '';
-    for (let i = src.indexOf('{', at); i < src.length; i++) {
-      if (src[i] === '{') depth++;
-      if (src[i] === '}' && --depth === 0) { body = src.slice(at, i + 1); break; }
-    }
-    assert.ok(!/(\bnew\b|=>|[=(,]\s*\[|[=(:,]\s*\{)/.test(body.replace(/^[^{]*\{/, '')), `${head} allocates`);
+    assert.ok(!/(\bnew\b|=>|[=(,]\s*\[|[=(:,]\s*\{)/.test(blockOf(src, head).slice(1)), `${head} allocates`);
   }
   const run = () => {
     const sh = shapeOf(9);

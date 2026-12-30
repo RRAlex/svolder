@@ -79,6 +79,29 @@ two seconds, off-beat hats from a fixed noise seed and a pad that pans slowly fr
 the same every run. `SVOLDER_FAKE_CAPTURE=off` gives the fake no capture, so a check can see the
 unavailable card.
 
+### The test songs
+
+`SVOLDER_FAKE_SONG=club` (or `broken`) puts songs with parts in the loop's place, for judging the
+visualizer where no real music plays. They are samples for the `Analyser` like the loop, and
+nothing is played.
+
+- `club`: 124 BPM, 100 bars (3 min 14 s). A quiet opening, the beat piece by piece, a groove, a
+  hush, a build of 8 bars, one beat of nothing, a drop of 16; a break with no kick, a build of 12,
+  a louder drop with another figure, an end.
+- `broken`: 172 BPM, 108 bars (2 min 31 s). Half time, a breakbeat, a sudden stop, a drop with no
+  build, a slow part, the breakbeat, a second drop.
+
+The one named begins and then the two take turns, each with its own title, cover (drawn for it, in
+several colours) and length, as a player's tracks do; next and previous change the song too. The
+samples follow the fake player (`host/song.rs`, `Tape`): they are those of its position, silence
+while it is paused, and a frame's time is the moment its last sample is due. A song
+(`host/song/songs.rs`) is a list of notes on a few tables made once (`voices.rs`), and a sample is
+a function of its place in the song alone, so a page that opens in the middle hears the middle.
+
+`make song-parts` runs both through the real analyser and then through Void Garden's own feed, and
+prints the parts the page finds beside the parts as written, and every link of the beat by itself: the analyser's tempo and
+phase, the beats the director counts, and how many bar lines its count has on the music's own one.
+
 ## Over the web
 
 `GET api/v1/host/frames` is described in [web-ui.md](web-ui.md#now-playing): server-sent `hello`,

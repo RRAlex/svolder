@@ -6,7 +6,8 @@
 // kind and 20 seed pairs; the camera stays over the floor's clearance line (eased like the floor) all through a
 // journey while keeping that step cap. Run: node voidgarden-journey-floor.mjs [part of a case's name]
 import assert from 'node:assert/strict';
-import { createRig } from '../../../bins/svolderd/web/themes/voidgarden/motion.js';
+import { JOURNEY_V, createRig } from '../../../bins/svolderd/web/themes/voidgarden/motion.js';
+import { createV } from '../../../bins/svolderd/web/themes/voidgarden/vj/state.js';
 import { createTerrain } from '../../../bins/svolderd/web/themes/voidgarden/layers/land.js';
 import { createModules } from '../../../bins/svolderd/web/themes/voidgarden/worlds/index.js';
 import {
@@ -126,6 +127,8 @@ const lineOf = (seam, x, z) => {
 const DRIVES = {
   usual: { loud: 0.45, energy: 0.4, warm: (s) => 30 * (20 + (s % 7) * 9) },
   loud: { loud: 0.5, energy: 0.5, warm: (s) => Math.round(30 * (15 + (s % 5) * 7)) },
+  // (a drop at 128 bpm: the flight rushes until the journey takes it down to the journey's own pace)
+  rush: { loud: 0.6, energy: 0.8, warm: (s) => 30 * (12 + (s % 4) * 3), rush: true },
 };
 const WALL = [74.91, 303.6];
 
@@ -143,7 +146,14 @@ function floorRun(kind, mod, reverse, sa, sb, drive = DRIVES.usual) {
   const dur = JOURNEYS[mod.journey.kind].dur;
   const J = { kind: mod.journey.kind, from, to: kind, reverse, age: 0, dur, k: 0, switched: false };
   const none = { kind: null };
-  const step1 = (i) => rig.step(1 / 30, {
+  const V = drive.rush ? Object.assign(createV(), { part: 'drop', partAge: 9, level: 1 }) : null;
+  const beatOf = (i) => (i / 30) * (128 / 60);
+  const step1 = drive.rush ? (i) => rig.step(1 / 30, {
+    motion: 'full', features: { loud: drive.loud, bass: 0.7, flux: 0.4 }, cues: {},
+    director: { section: 'drop', sections: 1, bpm: 128, groove: { energy: drive.energy, bar: (beatOf(i) / 4) % 1, kick: 0 }, beat: beatOf(i) },
+    events: Math.floor(beatOf(i)) !== Math.floor(beatOf(i - 1)) ? [{ type: 'beat', beat: Math.floor(beatOf(i)), bpm: 128 }, { type: 'kick', amp: 1 }] : [],
+    aspect: 1.6, terrain, vj: V,
+  }) : (i) => rig.step(1 / 30, {
     motion: 'full', features: { loud: drive.loud }, cues: {},
     director: { section: 'build', groove: { energy: drive.energy, bar: (i / 30) % 1, kick: 0 }, beat: i / 15 },
     events: [], aspect: 1.6, terrain,
@@ -160,12 +170,17 @@ function floorRun(kind, mod, reverse, sa, sb, drive = DRIVES.usual) {
   let stepAt = 0;
   let stalls = 0;
   let stallAt = 0;
+  let over = 0;
+  let own = null;
+  let pace = Infinity;
   const c = {};
   for (let i = 0; i < Math.round(dur * 30) + 60; i++) {
     J.k = Math.min(1, i / 30 / dur);
     if (J.k >= 0.5 && terrain === first) { terrain = second; epoch++; }
+    if (V) V.journey.kind = J.k < 1 ? J.kind : null;
     step1(warm + i);
     const now = J.k < 1 ? J : none;
+    if (V && J.k > 0.3 && J.k < 0.9) pace = Math.min(pace, rig.flightV());
     const f = free.pose(rig.cam, now, i / 30, epoch, null);
     const fp = { x: f.x, y: f.y, z: f.z };
     const o = cam.pose(rig.cam, now, i / 30, epoch, terrain);
@@ -180,13 +195,16 @@ function floorRun(kind, mod, reverse, sa, sb, drive = DRIVES.usual) {
     if (prev && c.strength < 0.5) {
       const d = Math.hypot(p.x - prev.x, p.y - prev.y, p.z - prev.z);
       if (d > step) { step = d; stepAt = J.k; }
+      // (the flight's own move, with its kicks, its climbs and its weave)
+      over = Math.max(over, d - Math.max((1.35 * rig.flightV()) / 30, 1.05 * Math.hypot(rig.cam.x - own.x, rig.cam.y - own.y, rig.cam.z - own.z)));
       const moved = Math.hypot(fp.x - prevFree.x, fp.y - prevFree.y, fp.z - prevFree.z);
       if (now.kind && moved > 0.05 && d < 1e-3) { stalls++; stallAt = J.k; }
     }
     prev = p;
     prevFree = fp;
+    own = { x: rig.cam.x, y: rig.cam.y, z: rig.cam.z };
   }
-  return { room, roomAt, step, stepAt, stalls, stallAt };
+  return { room, roomAt, step, stepAt, stalls, stallAt, over, pace };
 }
 
 ok('the_camera_keeps_its_clearance_and_the_2_u_step_cap_together_and_never_stalls_over_every_kind_both_ways', () => {
@@ -213,6 +231,29 @@ ok('the_camera_keeps_its_clearance_and_the_2_u_step_cap_together_and_never_stall
   }
   assert.ok(runs >= 100, `ran ${runs} journeys`);
   console.log(`  ${runs} runs, least room over the line ${room.toFixed(3)} u, worst low-cover step ${step.toFixed(2)} u`);
+});
+
+ok('a_rush_goes_into_a_journey_at_its_pace_with_the_clearance_and_no_step_far_over_the_flights_own', () => {
+  let runs = 0;
+  let room = Infinity;
+  let pace = Infinity;
+  for (const [kind, mod] of Object.entries(mods)) {
+    if (!mod.journey) continue;
+    for (const reverse of [false, true]) {
+      for (let s = 1; s <= 8; s++) {
+        runs++;
+        const r = floorRun(kind, mod, reverse, s, s * 7.31 + 0.5, DRIVES.rush);
+        const label = `${kind}${reverse ? ' reversed' : ''} seed ${s}`;
+        assert.ok(r.room >= -1e-6, `${label} k ${r.roomAt.toFixed(2)}: ${(-r.room).toFixed(2)} u under the clearance line`);
+        assert.ok(r.step <= 2 || r.over <= 0, `${label} k ${r.stepAt.toFixed(2)}: stepped ${r.step.toFixed(2)} u, ${r.over.toFixed(2)} over what the flight's own speed gives`);
+        assert.equal(r.stalls, 0, `${label} k ${r.stallAt.toFixed(2)}: the camera stood still ${r.stalls} frames in view`);
+        room = Math.min(room, r.room);
+        pace = Math.min(pace, r.pace);
+      }
+    }
+  }
+  assert.ok(runs >= 40, `ran ${runs} journeys`);
+  console.log(`  ${runs} runs into a journey from a rush, least room over the line ${room.toFixed(3)} u, slowest in it ${pace.toFixed(1)} units a second of ${JOURNEY_V}`);
 });
 
 console.log(`${n} ok`);

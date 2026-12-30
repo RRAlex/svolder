@@ -1,0 +1,84 @@
+<!--
+SPDX-FileCopyrightText: 2026 the svolder authors
+SPDX-License-Identifier: GPL-3.0-or-later
+-->
+# Void Garden: what a song builds
+
+A song begins with the scene as it is, at full strength; nothing is held back for later. Then every new part of the song puts one thing on top, and it stays.
+Each thing plays one voice of the music that nothing else on top plays, so the longer a song goes on the more of it can be seen. `layers/arc.js` draws,
+`proto/arc-parts.js` hears where the parts begin, `proto/arc-known.js` knows them when the song was heard before, `proto/arc-plan.js` decides what comes, `proto/arc-tune.js` follows the melody, `proto/arc-build.js` lays the arches, the
+columns and the stones, `proto/arc-pieces.js` and `proto/arc-threads.js` draw what is solid and what is long, and `proto/arc-ground.js` throws the light.
+
+## The parts
+
+The director calls a section when it is sure, some bars late, and the song's memory (`vj/song.js`) is slower still. A thing that comes with a part has to come
+within its first bar, so the parts are heard apart from both: each beat is kept as 24 bands, 12 notes, 4 kinds of hit and a loudness, and after every beat the last
+2, 4 and 8 are held against the 16 before them (`PARTS.sure`: a very big change is believed after two beats, a clear one after a bar, a smaller one after two bars).
+A part begins on a bar line and is 16 beats long at least; a change that falls 8 bars after the last is likelier to be one, most of all while it is young (`soon`). A drop is a part on its first beat. What a song begins with is
+part 1. A part heard before is known by the same measures (`same`, `nearer`), after 12 beats once more, and by the song's memory.
+
+## A song heard before
+
+A part is heard only once it has begun, so at a first play most things come later than its first beat. The browser therefore keeps where the parts of a song are, and
+at a second play what comes with one comes on its first beat, and a drop's big hit on the drop itself. A title can lie (another version, a mix, a paused player whose
+title stays), so `proto/arc-known.js` believes the record only while the music agrees:
+
+1. **The place.** The player's place is late and rough; `songPlace` counts it by the daemon's clock as soon as the frames have told it (counted from when the page first saw
+   the track it is late by the whole load of the page, many seconds on a busy machine). How loud the song was is kept for every tenth of a second in 15 steps; the last seconds that are heard are held
+   against that line within 1.5 s of the told place, until one place fits and no other (`KNOWN.ahead`, `KNOWN.alike`). From then on the page's own clock leads.
+2. **The first change.** The first remembered change has to be heard there, a beat more or less, by the same beat and about as big. It may be believed after two beats,
+   as it is expected. Until then what is heard counts, as at a first play.
+3. **The lead.** From then on each part and drop is told on its beat. Each has to be heard within the eight beats after it, and the song has to go on sounding like the
+   line. **One miss** and what is heard counts for the rest of the song, and replaces the record.
+
+A change is written down where it is biggest when one looks back at it, not where it was told (`settle`): a drop is often told up to two bars late. After a jump the
+place is sought again and then leads at once; the count of things there is the one of the last play, also for a page opened in the middle, before the place is found.
+What was not heard before is heard as at a first play and added; a short listen takes nothing away. No place, no length, a length over 20 minutes or another speed: no record.
+
+**What is kept** (`vj/songs.js`): per song the places of its parts, which one comes back, what each brings, its drops, the beat there, the seconds heard, and the line. Only
+numbers, about 3500 characters a song, 200 songs, the one not heard for longest goes first. The key is a 32-bit hash of title, artist and length; neither name is stored and no
+time of a play is. A hash hides a name from who looks, not from who tries a list of names against it. Nothing leaves the browser. It lives beside the VJ's memory: `memory:off`
+turns off both, and where `vg-memory-v1` is gone from the storage the songs go too.
+
+## What comes
+
+| Thing | Plays | What it is | The music that calls it |
+|---|---|---|---|
+| `waves` | the kick | light that runs over whatever the ground is made of, in rings, across the way or tile by tile; hoops of sparks or burning gas that come down the way where there is no ground | bass, dense |
+| `rows` | the snare | columns on both sides of the way, stacks, clusters and ribs of single pieces, or two tall blades with a slit between them: each snare throws the pieces off each other one after another or drives the blades apart, the light is in the joints, in the slit and along the inner side of a rib, and it passes from side to side and down the row; in its second form each pair is joined by a tube of gas | fast, loud, minor |
+| `sparks` | the hats | small lights on every surface, all of them for the first bar, then others with each hat; in a room and where there is no ground splinters hang in the air (crystal in the visits whose crystals are the song's, else chips of stone or metal) | bright, dense |
+| `bows` | the bass | arches over the way, one behind the other, that the flight goes through: the bass runs up them from the feet and on to the next one, lifts the stones off each other and lets the light out between them | hum, bass |
+| `tune` | the melody | a tube of burning gas in the sky with a cloth of light under it that draws the melody of the last two bars; more lines in its later forms | melody |
+| `moons` | the bar | great stones with a train of chips that step round the centre piece on every one, more of them in the second form; their ring leans to the eye, under the centre piece before it and over it behind it, so none covers it; while the centre piece is away, behind the view, far off or in the ground, they circle a point of the air ahead (`middleOf`), and the greatest is about a seventh of the picture high, however far off they are, up to 4 m | the rest |
+
+- **Which comes** is what rose with the part, then how much of the voice there is, then the song's mood; the seed only breaks ties (`ARC.weigh`).
+- **Five are there at most** (`ARC.full`); one voice is always left out. A new part then gives one of them its next form.
+- **A part that comes back** adds nothing: its own thing steps to the front at once (a fifth brighter). In a break what plays is as quiet as the music, since every
+  thing follows its voice, and it is there again with the first beat after it.
+- **A drop before anything is there** brings the first thing on its beat, however early it falls.
+- **A drop** has all of them on the beat at once for 4 beats, 8 at the biggest drop yet, and then they take turns beat by beat for 16.
+- **Length.** The player's place and the song's length (`songPlace` in `scene-wire.js`, `frame.place`) say how much belongs where: all five by 62 % of the song (`ARC.by`).
+  A song behind that adds with a returning part too, and two with a new one. A page opened in the middle, or a player that jumps on (`ARC.jump`), begins with what
+  belongs there (a song heard before: with as many as it had); a jump back takes nothing away. A stream has no length and goes by the parts alone. Where nothing new has come for 96 beats the next phrase counts as
+  a part; for 48 or 32 when the song is behind, for 192 when it is ahead.
+- **A change of scene** keeps the count and which voices play; the next place draws them its own way (`BUILDS`, `AIRY`).
+
+## Drawing
+
+Everything is made with the page's first build and never again. **Threads** are bands through up to 48 points, 80 at most, placed by a data texture and turned to the eye;
+each is a line, a cloth, a glass tube with burning gas in it, a jet of water or a stream of sparks. **Pieces** are one body of 24 corners and 11 rings, 460 at most, in one
+interleaved buffer: its numbers cut it to a block, a drum, a prism, a book, a rock or half a ball, and say what it is made of (`KIND`: stone, crystal, metal, book, drop, rock).
+The scene's sun, sky and fog light it; the music's light comes out of its joints, cracks and seams and falls on the faces beside them. **Great pieces**, 16 at most, are the same
+with a finer body, for the stones that are looked at closely; what is small or far off has a coarser one. An edge is worn at least two and a half pixels wide and mirrors evenly, so it never crawls. They are drawn before the place, which then costs nothing where they stand in front of it.
+
+`BUILDS` gives every place three builds of each of the three: stone, metal, books, crystal, gas, water or sparks for its arches, stacks, clusters, ribs or forks of stone, metal,
+crystal or books for its columns, rock, crystal or metal for its stones. The one that fits the music best comes first (`FITS` in the layer), the next form of the thing is the next build. In a visit whose crystals are not the song's (`themes/voidgarden/crystals.js`), a crystal build is replaced by one without crystal that the thing has not (the stones, which have no third, take the other of rock and metal).
+An arch stands at its place of the way; the bass is kept for a second (`PAST`), and each block hears it as much later as it is higher up and farther off.
+
+**Light on the place** is
+added by the post composite from the depth before the haze (`tsl/shafts.js`), so it falls on every place without a change to any of them: three waves, a field of small
+lights, four lamps and the shade round eight feet. The waves lie in one vector and so do the lamps (`setLamp`), each worked out in one go. A lamp has no face term: the picture may be read bent there, and the slope that two pixels tell is then wrong. The uniforms are loose
+`Vector4`s, since the ground's own material has no uniform buffer left on WebGPU. The colours are the scene's three voices (`voicesOf`).
+
+At Motion Calm everything is at 55 %, at Still nothing is on top. `?vg-debug=arc:off` leaves it out, `arc:on` is the page as it is, `arc:all` and `arc:<thing>`
+stand there from the start, `-<n>` in its form `n`: `arc:rows-1`. `node/voidgarden-arc.mjs` holds the rules, `node/voidgarden-parts.mjs` those of a song heard before.

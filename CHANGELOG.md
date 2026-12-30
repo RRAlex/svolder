@@ -8,6 +8,66 @@ SPDX-License-Identifier: GPL-3.0-or-later
 Each version below becomes the top of its release notes. 0.25.4 is the first version with
 downloads; the versions before it were source only.
 
+## 0.51.0
+
+Void Garden plays the song. Thirteen new places, lights that flash on the beat, and scenes that build
+up as a song goes on.
+
+- **Thirteen new places.** Eight new lands: stone arches over black water, a sea of clouds, a stone
+  organ, a giant record, frozen waves, a whirlpool, falls of stairs and a giant garden. Five new
+  scenes: an endless library, the inside of a great lute, a cave of light, a clock tower and a sea
+  seen from inside. Each has several builds, and the song picks them: a loud, full song gets the
+  arches whole, a quiet one in a minor key a ruin under the open sky.
+- **They play the song.** A kick is a gust, a ring on the water or a step of the clockwork; a snare
+  turns books or strikes lightning; a build draws things together, and the drop lets them go. In loud
+  music a drop's figures change every 4 beats, in calm music every 8, and the song picks which one
+  comes: a rising melody the one that climbs, a heavy bare kick the big slow one. Nothing is laid over the
+  picture for a drop's first four beats.
+- **Light on the beat.** Bars, frames and panels of light stand in the scene and flash on the kick
+  and the snare, in the scene's colours, in every song with a beat.
+- **A song builds its scene.** With a new part of a song, another thing comes on top, such as arches,
+  columns or a melody drawn across the sky, plays one voice of the music and stays. The browser
+  remembers where a song's parts are, so the next time they come on the first beat.
+- **One rhythm for the whole picture.** Now and then, for 16 to 32 bars, everything plays one short
+  loop of the song's drums.
+- **More happens at the big moments.** A city at night stands on the banks and in the clouds, the
+  ground folds up through a build, the view falls into itself, ink carries one scene into the next,
+  the city's lights become the album cover, and the cover rises as a land of glass.
+- **Scenes mix.** Beams of light, towers, fire, weather, lanterns, birds and black and white come
+  into the new places when the song calls for them.
+- **The camera flies by the music**: it glides in calm parts and rushes when the song does, now and
+  then turns over, and rolls slowly where you fly through something. A flight out of a tunnel ends in
+  the next scene.
+- **The song picks more of what you see.** How bright it is, how full its drums are, how much bass it
+  holds, whether tune, bass or drums lead and which side is louder choose the sun's way, the mood of
+  the sea, the grid, the lenses, the middle and the camera's turns.
+- **Colours.** Every scene has colours of its own, most of them taken from the cover in many ways,
+  and no scene leads with the colour of the one before.
+- **`S` keeps the place and draws it anew**, in another sky, other colours and other shapes; `N` goes
+  somewhere else. Each page load and each turn of a song opens on another scene.
+- **The tunnel** can be lined with books, and what stands on its walls plays the song in rows.
+- **The middle dances.** The glass monolith is now a body of glass strips that bends, twists and
+  splits on the drums, the ribbon dances too, and the sphere can open into glass plates.
+- **No effect leaves the screen white or black.** The negative, the flash and the clouds between two
+  scenes keep the scene's colours, and the way into the tunnel has lamps.
+- **The scenes from before look better too.** Trees have leaves, near and far, and move with the bass;
+  a flight goes through real cloud with torn edges, and the sky's towers and sea are cloud. Lamps hang
+  in the carved corridor, and the deep sea's floor glows. Where the picture is half under water, the
+  sea rises round the middle and holds it in a drop.
+- **Lenses.** The liquid lens is a thick drop of glass, and the strips at the sides are threads of light
+  that play the bass, the mids and the highs.
+- **Smoother.** More of the next scene is made ahead, and it is looked for a little at a time, so it
+  comes with fewer stutters.
+- **Faster on a large screen.** Where the card cannot keep up at 1440p or 4K, Void Garden now lowers the
+  picture's resolution within seconds, before it gives up detail. It used to do that last.
+- **The tempo and the beat hold steady** in every visualizer: a kick between two beats or a bar
+  without one moves neither.
+- **Fixed:** with a player turned far down, or in a song that opens without bass, the pages pulsed at
+  random; they pulse on the beat. On WebGL2 a Void Garden scene that you left while it was still being
+  made kept its memory and could hold up the next one for seconds.
+- **A frame counter**: `?theme=voidgarden&vg-debug=fps` shows one short line with the frames a second.
+- **Night drive** no longer loses its wet road for three minutes because the page started slowly.
+
 ## 0.50.2
 
 Every theme lands on the beat, and a page that stays open for days stays right.

@@ -1,13 +1,15 @@
 /* SPDX-FileCopyrightText: 2026 the svolder authors */
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-// The storm atmosphere: a low ceiling of dark cloud, rain falling through the view, the sky and the land gone dim and
-// grey, and lightning on loud hits: a fork of light from the cloud to the ground, and a white flash over the land. The
+// The storm atmosphere: a low ceiling of dark cloud in the scene's colours with an open strip of light over the horizon, rain
+// falling through the view, dark shade and raking light on the land, and lightning on loud hits: a fork of light from the cloud to the ground, and a white flash over the land. The
 // rain is one instanced draw, the cloud deck one dome; the flash (a screen quad) runs only with the world effects
 // (`ctx.atmo.wfx`). A hit is a `peak` the director marks as a flash or a kick of amplitude 0.75 or more, a second or
 // more after the last bolt, while the music is loud; none at Motion Still (`frame.u.light` and the
 // VJ's level are 0), half as bright in Calm. A still carries no events: it shows the cloud and the rain.
 //
 //   createStorm()   the module `{ name, build(ctx, seed), update(ctx, frame, k), dispose(ctx), warm(ctx, on), extras }`
+//   CLOUD, gradeStorm(env, cloud, k, low)   the storm's colours of the scene's set, and its light over the sky's (`low` the least
+//                               light in the open strip under the cloud)
 //   boltDue(events, level, loud, since, k)
 //                   whether a bolt falls this step
 //   flashAt(age)    the flash's envelope (0 to 1) `age` seconds after a bolt: a bright start, a gap, a second glow
@@ -15,12 +17,45 @@
 //                   write one fork's segments into the table `out` (Float32Array, 8 floats a segment: two ends, each
 //                   `x, y, z, width`); `at` is `{ x, z, groundY, topY }`; returns the segments written
 
-import { BACK_LAYER } from '../../tsl/post.js';
+import { BACK_LAYER } from '../../backdrop.js';
 import {
   cloudDeck, flashQuad, forkMesh, rainMesh,
 } from '../../tsl/atmosphere.js';
 import { hashStr, mulberry } from '../../rng.js';
 import { RAIN_MAX, rainAmount } from '../atmosphere-kinds.js';
+import {
+  GRADE, airTo, lean, lift, lowOf, release,
+} from './drift.js';
+import { frameLevel } from '../marks.js';
+
+/** The storm's colours, as `tones` asks for them: the cloud's folds, the shade, the light under the cloud and the cloud's dark. */
+export const CLOUD = Object.freeze({
+  natural: Object.freeze({ main: [0.58, 0.05, 250], second: [0.4, 0.07, 265], accent: [0.86, 0.11, 75], dark: [0.17, 0.03, 262] }),
+  share: 0.3,
+  levels: Object.freeze({ main: [0.58, 0.12], second: [0.42, 0.12], accent: [0.86, 0.13], dark: [0.17, 0.05] }),
+  vivid: 0.5,
+});
+
+/** The storm's light over what the sky wrote this frame, for the roll-in `k`: dark overhead and in the shade, and a bright strip
+ * under the cloud, whose light rakes over the land. */
+export function gradeStorm(env, cloud, k, low = 0.13) {
+  const a = GRADE * k;
+  lean(env.horC.value, cloud.accent, a, 1 + 0.15 * k);
+  lean(env.midC.value, cloud.main, a, 1 - 0.35 * k);
+  lean(env.zenC.value, cloud.second, a, 1 - 0.5 * k);
+  lean(env.skyB.value, cloud.second, a, 1 - 0.3 * k);
+  lean(env.ambC.value, cloud.second, a, 1 - 0.15 * k);
+  lean(env.sunC.value, cloud.accent, a);
+  lift(env.horC.value, cloud.accent, low * k);
+  lift(env.ambC.value, cloud.second, 0.04 * k);
+  airTo(env, cloud.second, cloud.accent, cloud.main, k);
+  env.fogK.value = Math.max(env.fogK.value, 0.5 * k);
+  env.midK.value += (0.4 - env.midK.value) * k;
+  env.farK.value += (0.55 - env.farK.value) * k;
+  env.stars.value *= 1 - k;
+  env.sunI.value += (Math.max(0.7 + 0.5 * env.rake.value, env.sunI.value * 0.8) - env.sunI.value) * k;
+  env.fogD.value *= 1 + 0.7 * k;
+}
 
 /** The segments of the fork's table: the trunk's, and three branches'. */
 export const SEGMENTS = 40;
@@ -51,9 +86,6 @@ export function boltDue(events, level, loud, since, k) {
   }
   return false;
 }
-
-/** The Motion level a frame asks (the VJ's and the rig's, the lower). */
-const levelOf = (frame) => Math.min(frame.vj?.level ?? 1, frame.u?.light ?? 1);
 
 /**
  * One fork's segments written into `out`: a trunk of `TRUNK` segments from the cloud to the ground that wanders by up to
@@ -106,6 +138,9 @@ export function strikeFork(out, seed, index, at) {
   return n;
 }
 
+/** The visit's own colours, which `set(key, spec)` makes, and how low its light is, for the atmosphere on show and for the sight of it out of the passage before (./ahead.js). */
+export const stormOf = (set, seed) => ({ tones: set(`storm:${seed}`, CLOUD), low: lowOf('storm', seed, 0.08, 0.2) });
+
 export function createStorm() {
   let parts = null;
   const table = new Float32Array(SEGMENTS * 8);
@@ -117,7 +152,9 @@ export function createStorm() {
       const { atmo } = ctx;
       const count = ctx.gpu?.tier === 'webgl2' ? 720 : 1100;
       const rain = rainMesh(ctx, { count, fullAt: RAIN_MAX });
-      const deck = cloudDeck(ctx, { backLayer: BACK_LAYER });
+      const { tones, low } = stormOf(ctx.lib.tones, seed);
+      const deck = cloudDeck(ctx, { backLayer: BACK_LAYER, colours: tones });
+      deck.mesh.material.addEventListener?.('dispose', tones.drop);
       const fork = forkMesh(ctx, SEGMENTS);
       const flash = atmo.wfx ? flashQuad(ctx) : null;
       fork.mesh.visible = atmo.warm === true;
@@ -127,7 +164,7 @@ export function createStorm() {
       atmo.root.add(deck.mesh, rain.mesh, fork.mesh);
       if (flash) atmo.root.add(flash.mesh);
       parts = {
-        rain, deck, fork, flash, seed, strikes: 0, age: 9, since: 9,
+        rain, deck, fork, flash, seed, strikes: 0, age: 9, since: 9, low, colours: { main: tones.main.value, second: tones.second.value, accent: tones.accent.value },
       };
     },
 
@@ -142,7 +179,7 @@ export function createStorm() {
       if (!parts) return;
       const { env, u, atmo } = ctx;
       const dt = frame.dt ?? 0;
-      const level = levelOf(frame);
+      const level = frameLevel(frame);
       const loud = frame.u?.loud ?? 0;
       parts.since += dt;
       parts.age += dt;
@@ -162,7 +199,7 @@ export function createStorm() {
         parts.fork.points.write(table);
         parts.strikes++;
       }
-      // 0.46.0 5.18 hook: a held time (stutter, dt 0) shows no lightning; a flash frozen there held the picture white
+      // a held time (stutter, dt 0) shows no lightning; a flash frozen there held the picture white
       const flash = level > 0 && dt > 0 ? flashAt(parts.age) * Math.min(1, level) : 0;
       parts.fork.level.value = flash;
       parts.fork.mesh.visible = flash > 0.01;
@@ -176,35 +213,19 @@ export function createStorm() {
       parts.deck.uniforms.dark.value = 1 - 0.4 * k;
       parts.deck.mesh.position.set(frame.cam.x, frame.cam.y, frame.cam.z);
       if (env) {
-        // the sky goes overcast, dim and grey; a flash lights it all
-        env.cloud.value = Math.max(env.cloud.value, k);
-        env.stars.value *= 1 - k;
-        env.sunI.value *= 1 - 0.65 * k;
-        env.fogD.value *= 1 + 0.9 * k;
-        env.fogT.value.setRGB(0.62, 0.68, 0.78);
-        env.fogK.value = Math.max(env.fogK.value, 0.65 * k);
+        // the sky's own cloud under the deck; a flash lights it all
+        env.cloud.value = Math.max(env.cloud.value, 0.6 * k);
+        gradeStorm(env, parts.colours, k, parts.low);
       }
-      if (u?.dim) u.dim.value = Math.max(u.dim.value, 0.34 * k) * (1 - 0.95 * flash);
+      if (u?.dim) u.dim.value = Math.max(u.dim.value, 0.12 * k) * (1 - 0.95 * flash);
       atmo.k = k;
     },
 
     dispose(ctx) {
       if (!parts) return;
       const { atmo } = ctx;
-      // a build made ahead (`atmo.held`) hands its frees to the world runtime, which defers them until the compile that
-      // reads them has settled; freeing a render object or the fork's table at once frees the programs in flight
-      const held = atmo.held ?? null;
-      for (const mesh of [parts.deck.mesh, parts.rain.mesh, parts.fork.mesh, parts.flash?.mesh]) {
-        if (!mesh) continue;
-        atmo.root.remove(mesh);
-        if (held) held.push(mesh.geometry, mesh.material, mesh);
-        else {
-          mesh.geometry.dispose();
-          mesh.material.dispose();
-          mesh.dispose?.();
-        }
-      }
-      if (held) held.push(parts.fork.points);
+      release(atmo, [parts.deck.mesh, parts.rain.mesh, parts.fork.mesh, parts.flash?.mesh]);
+      if (atmo.held) atmo.held.push(parts.fork.points);
       else parts.fork.points.dispose();
       parts = null;
     },

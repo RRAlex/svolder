@@ -1,15 +1,15 @@
 # SPDX-FileCopyrightText: 2026 the svolder authors
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The tunnel's cave mouth in a browser: the `approach` journey flies into an opening in a hillside, the cover is the dark
-inside the mouth, and the tube's first metres are lit by daylight from behind. A cell is one engine at one tier (`webgl2`: the
+"""The tunnel's cave mouth in a browser: the `approach` journey flies into an opening in a hillside, the cover is the lamps
+of the bore, streaming past in its dark, and the tube's first metres are lit by daylight from behind. A cell is one engine at one tier (`webgl2`: the
 stock browser; `webgpu`: the engine's WebGPU switches); every cell is the software renderer. The pictures are a 640 x 400
 readback (mean absolute difference of two of them); the atmosphere is pinned off (`atmo.force('none')`: the blacklight lights the tube
 on most visits).
   a_still_mid_approach_shows_the_hillside
                                the approach at k 0.3 differs from the same frame with the hillside hidden (its own pixels) and from
                                today's approach at the same k (the old rush, no mouth)
-  the_cover_is_the_dark_inside_the_mouth
-                               at the cover's peak (k 0.5) the view is dark; a little before it (k 0.34) the picture is not a flat
+  the_cover_is_the_lamps_inside_the_mouth
+                               at the cover's peak (k 0.5) the view is dark with bright lamps in it, never black all over; a little before it (k 0.34) the picture is not a flat
                                fade: the rock and the opening are in it
   the_first_metres_are_lit_by_daylight
                                in the tunnel 1 s after the switch the walls are brighter and warmer (the added light warm) with the
@@ -34,9 +34,9 @@ from voidgarden_base import BOOT, check, done, engine, make_cell as make, poll_c
 
 CELLS = (sys.argv[2] if len(sys.argv) > 2 else 'webgl2,webgpu').split(',')
 SHOTS = os.environ.get('WEB_CHECK_SHOTS')
-# the daylight's warmth (red minus blue) is at least this share of the brightness it adds to the walls (measured 0.38 on the led
-# wall to 1.7 on the metal vents)
-DAY_WARM_SHARE = 0.25
+# the daylight is coloured (tones.js `stone`: warm on one visit in three): the most and the least a channel gains stand at least this
+# share of the brightness it adds apart
+DAY_COLOUR_SHARE = 0.12
 
 
 SETUP = vb.page_js("""
@@ -63,8 +63,8 @@ SETUP = vb.page_js("""
   const director = { groove: { kick: 0.5, snare: 0.2, hat: 0.1, energy: 0.7, bar: 0.2, down: 0.1 }, beat: 9, bpm: 120, hits: [3, 1, 0], section: 'build', sections: 1 };
   const VJ = createV(); VJ.level = 1;
   const J = VJ.journey;
-  const setJ = (k, reverse = false) => { J.kind = 'approach'; J.k = k; J.reverse = reverse; J.from = 'ground'; J.to = 'tunnel'; J.dur = 8; };
-  const noJ = () => { J.kind = null; J.k = 0; J.reverse = false; };
+  const setJ = (k, reverse = false) => { J.kind = 'approach'; J.k = k; J.reverse = reverse; J.from = 'ground'; J.to = 'tunnel'; J.dur = 8; J.out = k > 0.5 ? (k - 0.5) * J.dur * 2 : -1; }; // (`out`: the beats since the change, at 120 bpm)
+  const noJ = () => { J.kind = null; J.k = 0; J.reverse = false; J.out = -1; };
   // the rig's camera at journey progress k: flying on at 14 units a second, looking down the flight
   const rig = (k) => { const z = -20 - 14 * 8 * k; return { x: 0, y: 7, z, lookX: 0, lookY: 6, lookZ: z - 34, fov: 55, roll: 0, aspect: W / H, dist: 1 }; };
   const PAL = { v: ['#7fe0ff', '#ff7a4d'] };
@@ -73,7 +73,7 @@ SETUP = vb.page_js("""
   const tick = () => new Promise((r) => setTimeout(r, 0));
   __DIFF__
   const moved = (a, b, lim = 30) => { let n = 0; for (let i = 0; i < W * H * 4; i += 4) if (Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]) > lim) n++; return n / (W * H); };
-  const warm = (d) => { let s = 0; for (let i = 0; i < W * H * 4; i += 4) s += d[i] - d[i + 2]; return s / (W * H); };
+  const mean3 = (d) => { const s = [0, 0, 0]; for (let i = 0; i < W * H * 4; i += 4) for (let k = 0; k < 3; k++) s[k] += d[i + k]; return s.map((x) => x / (W * H)); };
   const stat = (d) => { let s = 0, q = 0; const n = W * H; for (let i = 0; i < W * H * 4; i += 4) { const l = 0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2]; s += l; q += l * l; } const m = s / n; return { mean: m, sd: Math.sqrt(Math.max(0, q / n - m * m)) }; };
   const draw = async () => { layers.draw(); layers.draw(); const g = grab(); await tick(); return g; };
   // the page's journey camera: flies the ground's approach up to progress k (steps of 0.05), the layers updated on each
@@ -123,7 +123,7 @@ CASES = """(async (withShots) => {""" + SETUP + """
     out.today = diff(stills[0.3].g[1], g[1]); out.todayDrawn = mesh.count; out.todayFov = o.fov; }
   out.drawn = [stills[0.2].drawn, stills[0.3].drawn, stills[0.4].drawn];
   out.planted = stills[0.3].plant;
-  // the cover: dark at its peak, not a flat fade a little before
+  // the cover: the bore's lamps at its peak, not a flat fade a little before
   out.peak = stat(stills[0.5].g[1]);
   out.before = stat(stills[0.3].g[1]);
   cave.resetMouth();
@@ -151,16 +151,23 @@ CASES = """(async (withShots) => {""" + SETUP + """
     let g = null;
     for (let i = 0; i < 14; i++) {
       layers.update(frame({ cam: o, t: 3, dt: 0 }));
+      // the light on the walls alone: the wall of the way in, which flies open over the picture in these seconds, comes in when its
+      // compile ends and eases on a held clock
+      layers.ctx.chain.wayOut(null);
       const next = await draw();
       const same = g && diff(g[1], next[1]) < 0.3;
       g = next;
       if (same && i >= 3) break;
     }
     M.z = z0;
-    return { g, stat: stat(g[1]), warm: warm(g[1]) };
+    return { g, stat: stat(g[1]), rgb: mean3(g[1]) };
   };
   // the cover clears over k 0.52 to 0.64: the light is judged 1 s after the switch (the cover gone), eased 3.5 s after it
   let M = build(false);
+  // the first view asks for the light of the beats round the picture's edge, which comes in when its compile ends: read from then on
+  await view(M, 1, 'near');
+  const { afterCompiles } = await import(base + 'gpu.js');
+  await new Promise((r) => afterCompiles(gpu.renderer, r));
   const near = await view(M, 1, 'near');
   const far = await view(M, 1, 'far');
   const again = await view(M, 1, 'near');
@@ -169,7 +176,7 @@ CASES = """(async (withShots) => {""" + SETUP + """
   M = build(true);
   const dark = await view(M, 1, 'none');
   out.light = {
-    near: near.stat.mean, far: far.stat.mean, nearWarm: near.warm, farWarm: far.warm, late: late.stat.mean, lateFar: lateFar.stat.mean,
+    near: near.stat.mean, far: far.stat.mean, lift: near.rgb.map((x, k) => x - far.rgb[k]), late: late.stat.mean, lateFar: lateFar.stat.mean,
     dark: dark.stat.mean, repeat: diff(near.g[1], again.g[1]), nearVsFar: diff(near.g[1], far.g[1]), lateVsFar: diff(late.g[1], lateFar.g[1]),
   };
   out.lightMoved = moved(near.g[1], far.g[1], 24);
@@ -259,15 +266,14 @@ def cases(b, cell):
     check(f'[{cell}] a_still_mid_approach_shows_the_hillside: hidden, {got["own"] * 100:.1f} % of the picture changes (mean {got["hiddenDiff"]:.1f}); today\'s approach at the same k differs by {got["today"]:.1f}, draws {got["todayDrawn"]}',
           got['own'] > 0.08 and got['today'] > 6 and got['todayDrawn'] == 0, got)
     pk, bf, m34 = got['peak'], got['before'], got['mid34']
-    check(f'[{cell}] the_cover_is_the_dark_inside_the_mouth: at the cover\'s peak the view is dark (k 0.5 mean {pk["mean"]:.1f}, k 0.46 {got["peak46"]["mean"]:.1f}, of 255)',
-          pk['mean'] < 14 and got['peak46']['mean'] < 20, got)
-    check(f'[{cell}] the_cover_is_the_dark_inside_the_mouth: a little before it the picture is the rock and the opening, not a flat fade (k 0.34 sd {m34["sd"]:.1f} over mean {m34["mean"]:.1f}; k 0.3 sd {bf["sd"]:.1f})',
+    check(f'[{cell}] the_cover_is_the_lamps_inside_the_mouth: at the cover\'s peak lamps stream past in the dark (k 0.5 mean {pk["mean"]:.1f} of 255, sd {pk["sd"]:.1f}, k 0.46 mean {got["peak46"]["mean"]:.1f})',
+          15 < pk['mean'] < 110 and pk['sd'] > 20 and got['peak46']['mean'] < 120, got)
+    check(f'[{cell}] the_cover_is_the_lamps_inside_the_mouth: a little before it the picture is the rock and the opening, not a flat fade (k 0.34 sd {m34["sd"]:.1f} over mean {m34["mean"]:.1f}; k 0.3 sd {bf["sd"]:.1f})',
           m34['sd'] > 4 and bf['sd'] > 6, got)
     lt = got['light']
-    # the light the daylight adds is warm: its red over blue is a share of the brightness it adds (a white light adds none), so the
-    # bound holds on every surface the schedule can put there (the led wall, warm itself, gains the least: 0.38 of its lift)
-    check(f'[{cell}] the_first_metres_are_lit_by_daylight: 1 s after the switch the walls are {lt["near"]:.1f} bright and {lt["nearWarm"]:.1f} warm (red minus blue), {lt["far"]:.1f} and {lt["farWarm"]:.1f} with the entry moved so far back that the view is past its reach (a repeat differs by {lt["repeat"]:.2f})',
-          lt['repeat'] < 0.5 and lt['near'] > lt['far'] + 3 and lt['nearWarm'] - lt['farWarm'] > DAY_WARM_SHARE * (lt['near'] - lt['far']), got)
+    # the light the daylight adds has a colour: a channel gains more than another (a white light on a grey wall lifts all alike)
+    check(f'[{cell}] the_first_metres_are_lit_by_daylight: 1 s after the switch the walls are {lt["near"]:.1f} bright, {lt["far"]:.1f} (red, green and blue gain {", ".join(f"{x:.1f}" for x in lt["lift"])}) with the entry moved so far back that the view is past its reach (a repeat differs by {lt["repeat"]:.2f})',
+          lt['repeat'] < 0.5 and lt['near'] > lt['far'] + 3 and max(lt['lift']) - min(lt['lift']) > DAY_COLOUR_SHARE * (lt['near'] - lt['far']), got)
     check(f'[{cell}] the_first_metres_are_lit_by_daylight: the daylight changes {got["lightMoved"] * 100:.1f} % of the pixels, by {lt["nearVsFar"]:.1f} on average',
           got['lightMoved'] > 0.1 and lt['nearVsFar'] > 3, got)
     check(f'[{cell}] the_first_metres_are_lit_by_daylight: brighter than the tunnel without the fill and the mouth, the old dark start ({lt["dark"]:.1f})',

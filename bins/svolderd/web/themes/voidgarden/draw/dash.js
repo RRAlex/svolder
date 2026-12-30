@@ -3,7 +3,7 @@
 // The dash's markup. On a desktop two small glass capsules in the bottom corners: the left one holds
 // the side switch (the device's chip and `This computer`), `−` the volume figure `+`, the mute key
 // and the input as one chip that opens a list; the right one the cover and the track, the transport
-// and, in amber, the explore group (New seed, Next scene, Effect, each with a two-line tooltip). On
+// and, in amber, the explore group (New look, Next scene, Effect, each with a two-line tooltip). On
 // a phone (the theme's PHONE_QUERY) the features chip, one capsule (`−` figure `+`, play or pause,
 // `⋯`) and the sheet `⋯` opens: the device, the computer and the input; the cover and the whole
 // title; the transport and mute; the three explore actions named, on one line. A viewer who may not
@@ -214,8 +214,8 @@ function transport(status, inert, ids) {
 
 /** The explore keys: what each does, its key and its words (the tooltip's two lines). */
 export const EXPLORE = Object.freeze([
-  { kind: 'seed', name: 'New seed', short: '\u23e9\ufe0e Seed', key: 'S', words: 'A new world for this track' },
-  { kind: 'scene', name: 'Next scene', short: '\u23e9\ufe0e Scene', key: 'N', words: 'Another world on the same track' },
+  { kind: 'seed', name: 'New look', short: '\u23e9\ufe0e Look', key: 'S', words: 'The same place, drawn anew' },
+  { kind: 'scene', name: 'Next scene', short: '\u23e9\ufe0e Scene', key: 'N', words: 'Another kind of scene' },
   { kind: 'effect', name: 'Effect', short: 'Effect', key: 'E', words: 'Fire one of the scene’s effects' },
 ]);
 

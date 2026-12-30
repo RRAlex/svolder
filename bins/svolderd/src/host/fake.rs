@@ -22,7 +22,7 @@ use svolder_ipc::host::SCHIIT_VENDOR_ID;
 
 #[cfg(test)]
 use super::HostService;
-use super::{Computer, Frames, Parts, Routes, fake_speakers, found, synthetic};
+use super::{Computer, Frames, Parts, Routes, fake_speakers, found, song, synthetic};
 #[cfg(test)]
 use crate::locks::locked;
 
@@ -82,6 +82,8 @@ pub(crate) struct FakeKnobs {
     /// no media player sounds: its stream's name as PipeWire has it, which ends in ` - ` and the
     /// program's name, mpv where it does not.
     pub(crate) sounding: Option<String>,
+    /// The test song the fake player begins with, in place of the one track and its loop.
+    pub(crate) song: Option<song::FakeSong>,
     /// How the fake computer EQ behaves.
     pub(crate) eq: FakeEq,
     /// The fake computer's volume at the start, in percent.
@@ -115,6 +117,7 @@ impl Default for FakeKnobs {
             capture_off: false,
             title: None,
             sounding: None,
+            song: None,
             eq: FakeEq::Live,
             computer_volume: 42,
         }
@@ -137,10 +140,11 @@ impl FakeKnobs {
     /// filter lines,
     /// `SVOLDER_FAKE_CAPTURE=off` for a host with no capture, `SVOLDER_FAKE_TITLE` for the
     /// fake track's title (unset when empty), `SVOLDER_FAKE_SOUNDING` for the name of the stream
-    /// that sounds while the fake player is paused (unset when empty), `SVOLDER_FAKE_HOST_EQ` as
-    /// `release` for an EQ whose live changes never read back or `off` for a computer with no
-    /// `pw-cli`, and the display name of the profile `SVOLDER_FAKE_PROFILE` names for the fake
-    /// device.
+    /// that sounds while the fake player is paused (unset when empty), `SVOLDER_FAKE_SONG` as
+    /// `club` or `broken` for the test song to begin with (which has its own title),
+    /// `SVOLDER_FAKE_HOST_EQ` as `release` for an EQ whose live changes never read back or `off`
+    /// for a computer with no `pw-cli`, and the display name of the profile
+    /// `SVOLDER_FAKE_PROFILE` names for the fake device.
     pub(crate) fn from_knobs(knob: impl Fn(&str) -> Option<String>) -> Self {
         let millis = |name: &str| {
             knob(name)
@@ -170,6 +174,7 @@ impl FakeKnobs {
                 .map(|title| title.trim().to_string())
                 .filter(|title| !title.is_empty()),
             sounding: knob("SVOLDER_FAKE_SOUNDING").filter(|name| !name.trim().is_empty()),
+            song: knob("SVOLDER_FAKE_SONG").and_then(|name| song::FakeSong::named(&name)),
             computer_volume: knob("SVOLDER_FAKE_COMPUTER_VOLUME")
                 .and_then(|pct| pct.trim().parse::<u8>().ok())
                 .map_or(42, |pct| pct.min(100)),
@@ -214,7 +219,10 @@ impl Parts {
     /// from `speakers`, the daemon's one store, when there is one, with two synthetic sets put in
     /// it (see `fake_speakers`).
     pub(crate) fn fake_with(knobs: FakeKnobs, speakers: Option<Arc<SpeakersStore>>) -> Parts {
-        let players = fake_players(knobs.title.as_deref());
+        let players = match knobs.song {
+            Some(song) => FakePlayers::new(Some(song.playing())).answering(),
+            None => fake_players(knobs.title.as_deref()),
+        };
         if let (Some(_), Some(now)) = (&knobs.sounding, players.now_playing()) {
             players.set(Some(NowPlaying {
                 status: Status::Paused,
@@ -222,6 +230,9 @@ impl Parts {
             }));
         }
         let mut helpers = Vec::new();
+        if knobs.song.is_some() {
+            helpers.push(tokio::spawn(song::take_turns(players.clone())));
+        }
         let drop_cover = {
             let players = players.clone();
             move || {
@@ -277,7 +288,12 @@ impl Parts {
         let frames = match knobs.capture_off {
             true => Err("capture is switched off (SVOLDER_FAKE_CAPTURE=off)".to_string()),
             false => Ok(Frames {
-                capture: Box::new(synthetic::SyntheticFrames::new()),
+                capture: Box::new(match knobs.song {
+                    Some(_) => {
+                        synthetic::SyntheticFrames::of_songs(song::Tape::new(players.clone()))
+                    }
+                    None => synthetic::SyntheticFrames::new(),
+                }),
                 sink: Arc::new(FakeSink::new(Some(SinkState {
                     volume: 1.0,
                     muted: false,
@@ -292,8 +308,12 @@ impl Parts {
             knobs.computer_volume,
             speakers,
         ));
+        let connect = match knobs.song {
+            Some(_) => found(Arc::new(song::SongPlayer(players))),
+            None => found(Arc::new(players)),
+        };
         Parts {
-            connect: found(Arc::new(players)),
+            connect,
             routes: Some(Arc::new(FakeRoute {
                 display: knobs.display,
                 changed: knobs.route_changed,
@@ -306,7 +326,7 @@ impl Parts {
                 let bytes = match url {
                     FAKE_ART_URL => BUNDLED_COVER,
                     FAKE_NEXT_ART_URL => NEXT_COVER,
-                    _ => return None,
+                    _ => song::FakeSong::cover(url)?,
                 };
                 Some(Cover {
                     bytes: bytes.to_vec(),

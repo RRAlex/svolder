@@ -55,6 +55,8 @@ import {
   CELL, BLEND, BAR_Z, densityOf, fillCell, fillOf, pieceNames, runAt, surfaceNames,
 } from './fill.js';
 import { askedWord } from './looks.js';
+import { fillOff } from '../address.js';
+import { mod, smooth } from '../num.js';
 
 /** The cells the pools hold. */
 export const SLOTS = 16;
@@ -73,9 +75,6 @@ export const CUT_SPEED = 80;
 const ZEROS = Object.freeze([]);
 const HOOKS_KEPT = 6;
 const SENTINEL = 0x7fffffff;
-
-/** Whether the address switches the fill off. */
-const switchedOff = () => /(^|[,=])fill:off(,|&|$)/.test(new URLSearchParams(globalThis.location?.search ?? '').get('vg-debug') ?? '');
 
 /** The colour of the pair `pair` ({ a, b }: indices into the spec's surfaces, constants of the graph): surface `a` before the
  * run's end `edge` (`ctx.fill.uniforms()`), `b` after it, blended per pixel over `BLEND` units by the pixel's distance along
@@ -123,7 +122,7 @@ export function createFillKit(ctx) {
   /** One build of a world's fill: the pools, the slots of the window, the life modules. */
   function make(c, module, seed, wfxOff = false) {
     const spec = module?.fill;
-    if (!spec || switchedOff()) return null;
+    if (!spec || fillOff()) return null;
     const { T } = c;
     const world = module.name;
     const forced = askedWord(globalThis.location?.search, 'piece:', pieceNames(world));
@@ -212,7 +211,7 @@ export function createFillKit(ctx) {
         rec.meshes.push(null);
         continue;
       }
-      const mesh = meshOf(c, T, name, p);
+      const mesh = meshOf(c, T, name, p, seed);
       rec.root.add(mesh);
       rec.meshes.push(mesh);
     }
@@ -248,8 +247,8 @@ export function createFillKit(ctx) {
 
   /** One piece kind's instanced mesh: empty (`count` 0, never hidden by `visible`: a compile skips hidden objects) and never
    * culled (its instances spread past the geometry's bounds). */
-  function meshOf(c, T, name, p) {
-    const mesh = new T.InstancedMesh(p.geometry(T), p.material(c), SLOTS);
+  function meshOf(c, T, name, p, seed) { // a piece's material may take the visit's own colours
+    const mesh = new T.InstancedMesh(p.geometry(T), p.material(c, seed), SLOTS);
     mesh.count = 0;
     mesh.frustumCulled = false;
     mesh.name = `fill-${name}`;
@@ -263,7 +262,7 @@ export function createFillKit(ctx) {
     const { T } = rec.c;
     const made = [];
     for (let k = 0; k < rec.specs.length; k++) {
-      if (rec.specs[k].extras === true && !rec.meshes[k]) made.push([k, meshOf(rec.c, T, rec.names[k], rec.specs[k])]);
+      if (rec.specs[k].extras === true && !rec.meshes[k]) made.push([k, meshOf(rec.c, T, rec.names[k], rec.specs[k], rec.seed)]);
     }
     const lives = rec.late.splice(0);
     rec.extrasBuilt = true;
@@ -392,7 +391,7 @@ export function createFillKit(ctx) {
     rec.kit.view.lo = lo;
     rec.kit.view.hi = hi;
     for (let c = lo; c <= hi; c++) {
-      const s = ((c % SLOTS) + SLOTS) % SLOTS;
+      const s = mod(c, SLOTS);
       if (rec.cell[s] === c) continue;
       rec.cell[s] = c;
       rec.kind[s] = -1;
@@ -504,8 +503,7 @@ export function createFillKit(ctx) {
       const edge = run.end - rec.skipShown + rec.d0;
       surface.edge = edge;
       surface.edge2 = rec.nEnd - rec.skipShown + rec.d0;
-      const m = Math.min(Math.max((d - (edge - BLEND / 2)) / BLEND, 0), 1);
-      surface.mix = surface.a === surface.b ? 0 : m * m * (3 - 2 * m);
+      surface.mix = surface.a === surface.b ? 0 : smooth((d - (edge - BLEND / 2)) / BLEND);
     }
     if (tsl) {
       tsl.a.value = surface.a;

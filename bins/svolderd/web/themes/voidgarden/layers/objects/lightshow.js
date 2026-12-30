@@ -29,6 +29,8 @@
 import { hx } from '../marks-plan.js';
 import { lightCueOf } from '../light-cue.js';
 import { airReading, hazeOf } from '../beacon-kinds.js';
+import { clamp as clamp01 } from '../../num.js';
+import { drawKinds, pumpStep } from './pump.js';
 
 export const KINDS = Object.freeze(['lasers', 'searchlights', 'mirrorball', 'ledwall']);
 export const READY = Object.freeze([...KINDS]);
@@ -43,12 +45,7 @@ export const TRAITS = Object.freeze({
 });
 
 const TAU = Math.PI * 2;
-function clamp01(v) {
-  return v < 0 ? 0 : v > 1 ? 1 : v;
-}
 
-/** The beat kick's decay rate, per second: a beat's push is gone in about half a second. */
-export const KICK_RATE = 8;
 /** How fast the LED wall's columns ease toward the bins at Full motion, per second (Calm half, Still holds). */
 export const WALL_RATE = 12;
 
@@ -58,8 +55,9 @@ export const WALL = Object.freeze({ cols: 16, rows: 10, dx: 1.9, dy: 1.6 });
 export const SPOT_LIFT = 1.2;
 
 /** The land's height at (x, z) as the objects layer reads it (water is 0), 0 without a terrain. */
-export function groundOf(terrain, x, z) {
-  return terrain ? Math.max(0, terrain.height(x, z, 5)) : 0;
+export function groundOf(terrain, x, z, melt = null) {
+  const h = terrain ? Math.max(0, terrain.height(x, z, 5)) : 0;
+  return melt?.lift(x, z, h) ?? h;
 }
 
 /** The wall's column levels (0 to 1) from the spectrum's bins: each column the mean of its share of the bins. */
@@ -118,7 +116,8 @@ function searchlights(put, m, v, st, cnt) {
   const n = cnt(30, 12);
   for (let i = 0; i < 3; i++) {
     const bx = m.x + (i - 1) * 13;
-    const by = Math.max(m.y, groundOf(st.terrain, bx, m.z));
+    const foot = Math.max(m.foot ?? m.y, groundOf(st.terrain, bx, m.z)); // each lamp rides on its own ground
+    const by = st.melt?.lift(bx, m.z, foot) ?? foot;
     const ph = st.clock * (0.32 + 0.1 * i) * (i === 1 ? -1 : 1) + hx(7, m.k, 20 + i) * TAU;
     const tilt = 0.28 + 0.22 * Math.sin(st.clock * 0.27 + i * 2);
     beam(put, bx, by + 0.4, m.z, Math.sin(tilt) * Math.cos(ph), Math.cos(tilt), Math.sin(tilt) * Math.sin(ph), 80, n,
@@ -146,7 +145,7 @@ function mirrorball(put, m, v, st, cnt) {
     const r = 6 + 42 * Math.sqrt((j + 0.5) / S);
     const x = m.x + r * Math.cos(az);
     const z = m.z + r * Math.sin(az);
-    put.light(x, groundOf(st.terrain, x, z) + SPOT_LIFT, z, (j % 3) * 0.45 + 0.1, 1.1,
+    put.light(x, groundOf(st.terrain, x, z, st.melt) + SPOT_LIFT, z, (j % 3) * 0.45 + 0.1, 1.1,
       v * (0.35 + 0.35 * Math.max(0, Math.sin(st.clock * 3 + j * 1.7)) + 0.25 * st.pump));
   }
 }
@@ -197,37 +196,25 @@ export const createLightshow = () => {
     build(c) { ctx = c; return null; },
     /** The clock, the budget and the terrain: what needs no other layer's number of this frame. */
     step(frame, out) {
-      st.level = clamp01(frame.u?.light ?? 1);
-      st.clock += Math.min(0.1, frame.dt ?? 0) * st.level;
+      pumpStep(st, frame);
       st.qsHalf = out.qs < 0.6;
       st.terrain = ctx?.land?.mirror ?? null;
-      // the pump is the beat EVENTS' kick (none in silence, pause or mute) and the live bass
-      st.kick *= Math.exp(-Math.min(0.1, frame.dt ?? 0) * KICK_RATE);
-      const ev = frame.events;
-      if (ev) for (let i = 0; i < ev.length; i++) if (ev[i].type === 'beat') st.kick = 1;
-      st.pump = st.level * clamp01(0.6 * st.kick + 0.4 * clamp01(frame.u?.bass ?? 0));
+      st.melt = ctx?.melt ?? null;
     },
     /** After every layer's update (the air's layer comes later in the order and sets its level in its own update): the beams open
      * by the air as this frame left it, never the last frame's, so a still of a seed draws the same beams each time. */
     late(frame, out) {
       // the beams open as the world's air is thick (its fog, mist and haze), never by the frame's status cue
       st.haze = 0.35 + 0.65 * clamp01((hazeOf(airReading(ctx, air)) - 0.2) / 1.3);
-      for (let i = 0; i < KINDS.length; i++) {
-        const k = KINDS[i];
-        const m = out.moment(k);
-        const v = out.vis(k);
-        if (!m.on || v < 0.01) continue;
-        out.size(k);
-        DRAWS[k](out.put, m, v, st, out.cnt, frame);
-      }
+      drawKinds(KINDS, DRAWS, st, out, frame);
       // the light rig's laser cue fans the lasers by itself, on the far horizon ahead on the flight line
       const cue = ctx ? lightCueOf(ctx) : null;
       if (cue && st.level > 0 && cue.kind === 'laser' && cue.amp > 0.01 && !out.moment('lasers').on) {
         const z = out.cam.z - 190;
         const mirror = ctx.land?.mirror;
-        const x = mirror ? (mirror.flightX ?? mirror.riverX)(z) : 0; // 0.43.0 3.11 hook
+        const x = mirror ? (mirror.flightX ?? mirror.riverX)(z) : 0;
         out.size('lasers');
-        fan(out.put, x, groundOf(st.terrain, x, z) + 0.5, z, cue.amp, st, out.cnt, hx(7, ctx.seed ?? 0, 31) * TAU);
+        fan(out.put, x, groundOf(st.terrain, x, z, st.melt) + 0.5, z, cue.amp, st, out.cnt, hx(7, ctx.seed ?? 0, 31) * TAU);
       }
       out.size(null);
     },

@@ -79,8 +79,8 @@ def start(b, d, words, cell):
     # waited for its tier and its draws first would join after it, at a step that already shows the word
     poll(lambda: b.page('!!window.__vgSteps'), 30.0, 0.1)
     b.page(REC)
-    tier = poll(lambda: b.page(f'{DRIVER}.tier()'), 40.0, 0.3)
-    ok = tier == cell and poll(lambda: b.page(f'{DRIVER}.perf().draws') > 2, 30.0)
+    tier = poll(lambda: b.page(f'{DRIVER}.tier()'), vb.START_S, 0.3)
+    ok = tier == cell and poll(lambda: b.page(f'{DRIVER}.perf().draws') > 2, vb.START_S)
     b.page(f'{DRIVER}.hold(0, 60)')
     return ok
 
@@ -147,12 +147,17 @@ def judge(cell, words, records, want):
         check(f'[{cell}] {words}: {slot} {kind} fires', i is not None, [r[slot] for r in records[-3:]])
         if i is None:
             continue
-        check(f'[{cell}] {words}: {slot} {kind} fires on a downbeat (the bar changed on its first step)',
-              records[i]['down'], records[max(0, i - 1):i + 1])
+        # a pulled plug begins before the downbeat, so that the picture is back on it
+        if kind != 'plug':
+            check(f'[{cell}] {words}: {slot} {kind} fires on a downbeat (the bar changed on its first step)',
+                  records[i]['down'], records[max(0, i - 1):i + 1])
         j = clearing(records, slot, kind, i)
         check(f'[{cell}] {words}: {slot} {kind} ends', j is not None, len(records) - i)
         if j is None:
             continue
+        if kind == 'plug':
+            check(f'[{cell}] {words}: {slot} {kind} ends on a downbeat (the picture is back on the bar\'s first step)',
+                  records[j]['down'], records[j - 1:j + 1])
         # a step over 1 s after the one before ends every effect by a gap: not the word's own end
         check(f'[{cell}] {words}: {slot} {kind} ends by itself (the clearing step came {round(records[j]["gap"])} ms after the one before)',
               records[j]['gap'] < 1000, records[j - 1:j + 1])

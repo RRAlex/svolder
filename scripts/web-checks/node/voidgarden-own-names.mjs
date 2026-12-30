@@ -7,6 +7,7 @@
 // Run: node voidgarden-own-names.mjs
 import assert from 'node:assert/strict';
 import { stubCanvas, stubDocument } from './fixtures/stub-gl.mjs';
+import { cases, n } from './tally.mjs';
 
 const VG = '../../../bins/svolderd/web/themes/voidgarden/';
 globalThis.document = stubDocument();
@@ -15,8 +16,7 @@ const { createGpu } = await import(`${VG}gpu.js`);
 
 const ROUNDS = 30;
 const N = 8;
-let n = 0;
-const ok = async (name, fn) => { await fn(); n++; console.log('ok', name); };
+const { okLater: ok } = cases(process.argv[2]);
 
 const gpu = await createGpu({ canvas: stubCanvas(64, 64), forceWebGL: true });
 const { T, S } = gpu;

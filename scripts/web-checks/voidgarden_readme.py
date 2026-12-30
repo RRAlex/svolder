@@ -22,12 +22,12 @@ CANDIDATES = {
     'sky-high': ('world:sky', 7, 20),
     'space-orbit': ('world:space', 11, 20),
     'space-deep': ('world:space', 4, 35),
-    'underwater-teal': ('world:underwater,underwater:teal', 7, 20),
-    'underwater-violet': ('world:underwater,underwater:violet', 5, 30),
+    'underwater-lagoon': ('world:underwater,underwater:lagoon', 7, 20),
+    'underwater-layers': ('world:underwater,underwater:layers', 5, 30),
     'tunnel-rings': ('world:tunnel,tunnel:rings', 7, 20),
     'tunnel-veins': ('world:tunnel,tunnel:veins', 9, 25),
     'grid-synthwave': ('world:grid,grid:synthwave', 7, 20),
-    'grid-ice': ('world:grid,grid:ice', 2, 30),
+    'grid-split': ('world:grid,grid:split', 2, 30),
     'mirror-glass': ('world:mirror', 7, 20),
     'data-cubes': ('world:data', 7, 20),
     'space-rings': ('world:space,atmo:none', 5, 25),
@@ -36,12 +36,12 @@ CANDIDATES = {
     'data-circuit': ('world:data,atmo:none', 3, 30),
     'space-seven-a': ('world:space', 7, 20),
     'space-seven-b': ('world:space', 7, 40),
-    'underwater-seven': ('world:underwater,underwater:teal', 7, 40),
+    'underwater-seven': ('world:underwater,underwater:lagoon', 7, 40),
     'sky-three': ('world:sky', 3, 20),
     'ground-three': ('world:ground', 3, 20),
     'tunnel-seven': ('world:tunnel,tunnel:rings', 7, 40),
     'grid-three': ('world:grid,grid:synthwave', 3, 20),
-    'underwater-eleven': ('world:underwater,underwater:teal', 11, 20),
+    'underwater-eleven': ('world:underwater,underwater:lagoon', 11, 20),
 }
 SIZE = (1600, 900)
 LOOK = f"""(async () => {{ const d = {DRIVER}; d.freeze(); d.hold(0, 60);
@@ -62,8 +62,8 @@ def shoot(out, names):
             if not b.page("!!document.createElement('canvas').getContext('webgl2')"):
                 raise RuntimeError('this Chromium gives no WebGL2 in headless (no GPU, and no software '
                                    'fallback): the Void Garden stills need one')
-            poll(lambda: b.page(f'{DRIVER}.tier()') == 'webgl2', 40.0, 0.3)
-            poll(lambda: b.page(f'{DRIVER}.perf().draws') > 2, 90.0)
+            poll(lambda: b.page(f'{DRIVER}.tier()') == 'webgl2', vb.START_S, 0.3)
+            poll(lambda: b.page(f'{DRIVER}.perf().draws') > 2, vb.START_S)
             b.page(LOOK % (seed, t))
             time.sleep(0.5)
             with open(f'{out}/{name}.png', 'wb') as f:

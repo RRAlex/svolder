@@ -128,16 +128,22 @@ export function swarmStart(n, seed) {
     const y = rng() * 2 - 1;
     const r = Math.sqrt(1 - y * y);
     const shell = SWARM.shell + (rng() - 0.5) * SWARM.spread;
-    const at = [Math.cos(a) * r * shell, y * shell, Math.sin(a) * r * shell];
-    pos.set([...at, rng()], i * 4);
-    vel.set([-at[2] * 0.6, 0, at[0] * 0.6, 0], i * 4);
+    const x = Math.cos(a) * r * shell;
+    const z = Math.sin(a) * r * shell;
+    pos[i * 4] = x;
+    pos[i * 4 + 1] = y * shell;
+    pos[i * 4 + 2] = z;
+    pos[i * 4 + 3] = rng();
+    vel[i * 4] = -z * 0.6;
+    vel[i * 4 + 2] = x * 0.6;
   }
   return { pos, vel };
 }
 
 /** The factory of the layer. */
 export const particlesLayer = (ctx) => {
-  const { T, S, lib, sprites, caps, u } = ctx;
+  const { T, S, lib, sprites, caps } = ctx;
+  const u = ctx.u.to?.hero ?? ctx.u; // its cable's levels (layers.js)
   const object = new T.Group();
   const flock = Boolean(caps?.neighbours);
   const sized = particleCounts({
@@ -158,6 +164,7 @@ export const particlesLayer = (ctx) => {
     px: S.uniform(1),
   };
   let started = null;
+  let made = null; // what `ahead` made
   let state = null;
   let first = true;
   let last = null;
@@ -281,6 +288,7 @@ export const particlesLayer = (ctx) => {
   const heads = swarmSprite(own.pos, 1.0, 1.0);
   const trails = own.trail.map((buffer, n) => swarmSprite(buffer, 0.8 - n * 0.15, 0.55 - n * 0.14));
   for (const s of [heads, ...trails]) object.add(s);
+  (ctx.standing ??= []).push({ group: object }); // the folding ground carries it
   object.visible = true;
 
   const setCount = (n) => {
@@ -296,8 +304,15 @@ export const particlesLayer = (ctx) => {
     group: 'base',
     object,
     probe,
+    /** What `build(seed)` will need of the processor (layers.js runs it in a frame before). */
+    ahead(seed) {
+      made = { seed, start: null };
+      const next = made;
+      return [() => { next.start = swarmStart(MAX, seed); }];
+    },
     build(seed) {
-      started = swarmStart(MAX, seed);
+      started = (made?.seed === seed ? made.start : null) ?? swarmStart(MAX, seed);
+      made = null;
       lib.upload(own.start, started.pos);
       state = { seed, shift: 0, due: 0 };
       first = true;

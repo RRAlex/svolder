@@ -21,12 +21,16 @@
 //   inLine(renderer, run)       run a compile once the ones queued before it settled (one at a time: the renderer keeps its
 //                               compile state in one slot)
 //   ownBufferNames(renderer)    a program written with pauses keeps its own names for the buffers it reads (WebGL2)
+//   deleteWhenLinked(renderer)  a program let go while the browser still links it is deleted once it is linked (WebGL2)
 //   afterCompiles(renderer, free)  run `free` (the dispose of a target or pass a queued compile reads, or of the renderer)
 //                               at once when no compile is queued, else after the queued compiles settled
+//   isCompiling(renderer)       whether a compile is queued or running (a frame drawn then may lack what it makes)
 //   compileOwnFormats(renderer)  each step of a compile reads its formats from the target the compile was started on (WebGPU)
 //   keepPolled(renderer)        Firefox's WebGPU device polled (empty submits) while it draws, until
 //                               the device is lost: its frames otherwise wait for its 100 ms poll
 //   disposeAfterFrames(gpu, win)  let `gpu` go three display frames from now (polling kept meanwhile)
+//   timeWholePasses(renderer)   a pass that is cut for a copy of the picture is timed whole (WebGPU)
+//   keyCountsAlike(renderer)    a mesh's programs are found whatever `count` it was compiled with and is drawn with
 //   createQueryTimer(gl)        the WebGL2 tier's GPU time: `{ begin(), end(), read() }` or null
 //   tierReason({ forced, hasApi, secure })   why the WebGL2 tier: 'chosen', 'not a secure context',
 //                               'no adapter'
@@ -258,7 +262,7 @@ export function createQueryTimer(gl) {
 
 /** The compiles of a renderer, one at a time: `compileAsync` keeps its state in one slot of the renderer, so two running
  * at once corrupt each other (a node build then throws). */
-const lines = new WeakMap(); // 0.44.0 1.4 hook
+const lines = new WeakMap();
 
 /** The compiles queued or running on a renderer: what `afterCompiles` waits for. */
 const waiting = new WeakMap();
@@ -279,6 +283,9 @@ export function afterCompiles(renderer, free) {
   };
   lines.get(renderer).then(idle);
 }
+
+/** Whether a compile of `renderer` is queued or running. */
+export const isCompiling = (renderer) => waiting.get(renderer) > 0;
 
 /**
  * Make each step of a compile read the formats of the target it was started on. The renderer keeps one context for all the
@@ -302,12 +309,12 @@ export function compileOwnFormats(renderer) {
 }
 
 /** The longest a compile may hold the line, ms: one that never settles (a device lost mid-link) lets the next go. */
-const LINE_CAP_MS = 15000; // 0.44.0 1.4 hook
+const LINE_CAP_MS = 15000;
 let warned = false;
 
 /** Run `run` (which starts a compile and returns its promise) once the compiles queued before it have settled (or held
  * the line `LINE_CAP_MS`); a promise of its result. */
-export function inLine(renderer, run, capMs = LINE_CAP_MS) { // 0.44.0 1.4 hook
+export function inLine(renderer, run, capMs = LINE_CAP_MS) {
   const last = lines.get(renderer) ?? Promise.resolve();
   let release = null;
   lines.set(renderer, new Promise((resolve) => { release = resolve; }));
@@ -362,12 +369,72 @@ export function ownBufferNames(renderer) {
   };
 }
 
+/**
+ * Keep a program the browser still links until it is linked (WebGL2, where `KHR_parallel_shader_compile` links beside the page). A compile ahead asks
+ * every frame whether its program is done, and of a deleted one that is never said: when the last material that used it is let go meanwhile (a world
+ * that was left at once), the compile would not end, what it made of that world would stay for good, and the compiles queued behind it would wait
+ * until the line's cap. Its delete comes right after the link instead.
+ */
+export function deleteWhenLinked(renderer) {
+  const { backend } = renderer;
+  if (!backend?.parallel) return;
+  const linking = new Map(); // `pipeline -> whether it was let go meanwhile`
+  const destroy = backend.destroyPipeline.bind(backend);
+  const watch = (pipeline, promises, make) => {
+    const before = promises?.length ?? 0;
+    make();
+    if (!(promises?.length > before)) return;
+    linking.set(pipeline, false);
+    promises.at(-1).then(() => {
+      const left = linking.get(pipeline);
+      linking.delete(pipeline);
+      if (left) destroy(pipeline);
+    });
+  };
+  const render = backend.createRenderPipeline.bind(backend);
+  backend.createRenderPipeline = (object, promises) => watch(object.pipeline, promises, () => render(object, promises));
+  const compute = backend.createComputePipeline.bind(backend);
+  backend.createComputePipeline = (pipeline, bindings, promises = null) => watch(pipeline, promises, () => compute(pipeline, bindings, promises));
+  backend.destroyPipeline = (pipeline) => {
+    if (linking.has(pipeline)) linking.set(pipeline, true);
+    else destroy(pipeline);
+  };
+}
+
+/** The geometries and materials of `scene` that are freed from now on: the function returned stops looking and frees them again. A
+ * compile lists the scene's objects as it starts and makes the buffers and the program of each when it comes to it, those of an
+ * object freed since then too, and their owner frees them only once. */
+function watchFreed(scene) {
+  const held = new Set();
+  const freed = new Set();
+  const note = ({ target }) => freed.add(target);
+  scene.traverse?.((o) => {
+    for (const r of [o.geometry, ...[o.material].flat()]) {
+      if (!r?.addEventListener || held.has(r)) continue;
+      held.add(r);
+      r.addEventListener('dispose', note);
+    }
+  });
+  return () => {
+    for (const r of held) r.removeEventListener('dispose', note);
+    for (const r of freed) r.dispose();
+  };
+}
+
 /** Start a compile of `scene` with what `show(true)` shows, hidden again (`show(false)`) before this returns: a compile reads the
- * scene as it starts, so an object hidden till then is compiled and no draw meets it while its programs are still being made. */
+ * scene as it starts, so an object hidden till then is compiled and no draw meets it while its programs are still being made. What
+ * is freed while it runs is freed again when it ends. */
 function compileShown(renderer, scene, camera, show) {
   show?.(true);
+  let ended = null;
   try {
-    return renderer.compileAsync(scene, camera);
+    ended = watchFreed(scene);
+    const running = Promise.resolve(renderer.compileAsync(scene, camera));
+    running.then(ended, ended);
+    return running;
+  } catch (error) {
+    ended?.();
+    throw error;
   } finally {
     show?.(false);
   }
@@ -408,6 +475,48 @@ function compileOnCanvas(renderer, scene, camera, show) {
   } finally {
     renderer.setRenderTarget(previous);
   }
+}
+
+/**
+ * Let a mesh's `count` say how often it is drawn and nothing else. The renderer finds what it has written for a mesh by a key, and puts the mesh's own
+ * id in it as long as `count` is over one: a mesh compiled while none of its pieces shows and drawn with many (or the other way round, or by a twin
+ * made for the compile) is another one to it, and its programs are written again in the middle of a frame. What differs between two meshes of one
+ * material here is in their uniforms and attributes, never in their programs, so the key is made as for a mesh drawn once. (An `InstancedMesh` has a
+ * key of its own, without its count.)
+ */
+export function keyCountsAlike(renderer) {
+  const objects = renderer._objects;
+  const get = objects?.get?.bind(objects);
+  if (!get) return;
+  objects.get = (object, material, scene, camera, lightsNode, renderContext, clippingContext, passId) => {
+    const { count } = object;
+    if (!(count > 1) || object.isInstancedMesh === true) return get(object, material, scene, camera, lightsNode, renderContext, clippingContext, passId);
+    object.count = 1;
+    try {
+      return get(object, material, scene, camera, lightsNode, renderContext, clippingContext, passId);
+    } finally {
+      object.count = count;
+    }
+  };
+}
+
+/**
+ * Time the whole of a pass that is cut. A draw that copies the picture made so far (glass, a lens over the scene) ends its
+ * pass for the copy and goes on in a second one, and the engine hands that one the first one's two timer slots: what came
+ * before the copy is no longer in the frame's time. The second part gets slots of its own here, in the same frame. (WebGPU;
+ * the WebGL2 tier's one query spans the frame.)
+ */
+export function timeWholePasses(renderer) {
+  const { backend } = renderer;
+  const copy = backend?.copyFramebufferToTexture?.bind(backend);
+  if (!copy) return;
+  let cuts = 0;
+  backend.copyFramebufferToTexture = (texture, context, rectangle) => {
+    const { currentPass, descriptor } = backend.get(context);
+    // (the engine reads the frame's number at the end of a slot's name, and a name used twice loses the first)
+    if (currentPass && descriptor?.timestampWrites) backend.initTimestampQuery('render', `cut${++cuts} ${backend.getTimestampUID(context)}`, descriptor);
+    return copy(texture, context, rectangle);
+  };
 }
 
 /** What names the GPU: the WebGPU adapter's vendor, architecture and device, or the GL renderer's
@@ -472,7 +581,10 @@ export async function createGpu({
   if (tier === 'webgl2') {
     flushAfterCompute(renderer);
     ownBufferNames(renderer);
+    deleteWhenLinked(renderer);
   } else compileOwnFormats(renderer);
+  if (timestamps) timeWholePasses(renderer);
+  keyCountsAlike(renderer);
   // Firefox's alone: Chromium notices finished work without it (and a phone pays for the submits)
   const unpoll = tier === 'webgpu' && firefox ? keepPolled(renderer, { timers }) : () => {};
   renderer.setPixelRatio(1);
@@ -518,7 +630,7 @@ export async function createGpu({
      * `show(true)` is called before the compile reads the scene and `show(false)` right after, in the same task: what it shows
      * is compiled and never drawn before its programs are made. */
     compile(scene, camera, show = null) {
-      return inLine(renderer, () => { // 0.44.0 1.4 hook
+      return inLine(renderer, () => {
         const targets = tier === 'webgpu' ? (gpu.drawTargets?.() ?? []).filter((t) => t?.target) : [];
         if (targets.length === 0) return compileOnCanvas(renderer, scene, camera, show);
         return compileInto(renderer, scene, camera, targets, () => gpu.drawTargets?.() ?? [], show);

@@ -11,16 +11,17 @@
 // random, no GPU: a fake renderer takes the compute calls. Run: node voidgarden-hero.mjs
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { cases, n } from './tally.mjs';
 
 const WEB = '../../../bins/svolderd/web/themes/voidgarden/';
 const hero = await import(`${WEB}layers/hero.js`);
+const { read, words } = await import('./fixtures/tsl-numbers.mjs');
 const swarm = await import(`${WEB}layers/particles.js`);
 const { createDirector } = await import(`${WEB}director.js`);
 const { createRig } = await import(`${WEB}motion.js`);
 const { BUDGET, createBudget } = await import(`${WEB}budget.js`);
 
-let n = 0;
-const ok = async (name, fn) => { await fn(); n++; console.log('ok', name); };
+const { okLater: ok } = cases(process.argv[2]);
 const near = (got, want, eps, what) =>
   assert.ok(Math.abs(got - want) <= eps, `${what}: ${got} is not within ${eps} of ${want}`);
 
@@ -222,6 +223,27 @@ await ok('every_sphere_form_and_every_sculpture_can_be_forced_and_the_bags_hold_
     bag.push(p3.state.shA);
   }
   assert.equal(new Set(bag).size, 15, `sculptures ${bag}`);
+});
+
+await ok('the_eq_tables_are_written_in_place_without_a_small_array_for_each_particle', () => {
+  const kept = {};
+  let small = 0;
+  for (const name of ['set', 'subarray']) {
+    kept[name] = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Float32Array.prototype), name);
+    Object.defineProperty(Float32Array.prototype, name, { configurable: true, value(...a) { small++; return kept[name].value.apply(this, a); } });
+  }
+  try { hero.eqTables(1000, 11); } finally { for (const name of ['set', 'subarray']) delete Float32Array.prototype[name]; }
+  assert.ok(small < 10, `${small} small arrays for 1000 particles`);
+  // each particle once: the first key is its place among the others, the angle and the parity are of the same place
+  const { q } = hero.eqTables(1000, 11);
+  const places = new Set();
+  for (let k = 0; k < 1000; k++) {
+    const i = Math.round(q[k * 4] * 1000 - 0.5);
+    places.add(i);
+    assert.equal(q[k * 4 + 2], i % 2);
+    near(q[k * 4 + 3], (i * 2.399963) % (Math.PI * 2), 1e-5, 'the angle');
+  }
+  assert.equal(places.size, 1000);
 });
 
 await ok('the_new_eq_shapes_are_on_their_formulas', () => {
@@ -457,6 +479,7 @@ await ok('the_swarm_starts_on_a_shell_and_is_the_same_for_a_seed', () => {
 const T = await import(`${WEB}vendor/three.webgpu.js`);
 const S = await import(`${WEB}vendor/three.tsl.js`);
 const { createLayers } = await import(`${WEB}layers.js`);
+const { fixtureView } = await import(`${WEB}scope-fixture.js`);
 
 /** A fake gpu of `tier` that records the compute passes it is handed. */
 function fakeGpu(tier) {
@@ -518,7 +541,7 @@ function stack(tier, { seed = 5, drawingHeight = 800 } = {}) {
         events: [], aspect: 1.6, terrain: layers.ctx.terrain ?? undefined });
       layers.update({ t: api.t, dt, cam: rig.cam, u: { ...rig.u, ...(over.u ?? {}) },
         budget: { q: over.q ?? 1 }, palette: null, seed, director: director.state,
-        events: over.events ?? [], viewH: over.viewH, flash: over.flash, looping: over.live });
+        events: over.events ?? [], viewH: over.viewH, flash: over.flash, looping: over.live, scope: over.scope });
     },
   };
   return api;
@@ -656,6 +679,85 @@ await ok('the_instrument_is_128_bars_three_curves_a_disc_and_a_scope_ribbon', ()
   assert.equal(hero.heroScreen([0, 0, 20], view).on, 0, 'behind the camera it is off');
 });
 
+await ok('the_sounds_trace_has_its_spheres_hues_and_is_not_white_by_itself', () => {
+  // two of the lights that a palette gives: both pale, and nearly white at the light a stroke has
+  const pale = [[1, 0.88, 0.74], [0.72, 0.8, 1]];
+  let tone = 0;
+  const { vec2, vec3, vec4, float, max, min } = words;
+  const S = {
+    ...words,
+    attribute: (name) => ({ aR: () => vec4(0, 0, 0, 0), aP: () => vec2(0, 0), aC: () => vec3(tone, 1, 0) })[name](),
+    clamp: (x, a, b) => max(min(x, b), a),
+    smoothstep: (a, b, x) => words.saturate(float(x).sub(a).div(float(b).sub(a))),
+    modelViewMatrix: { mul: (x) => x },
+  };
+  const u = { loud: float(1), cent: float(0.5), fade: float(1) };
+  const h = { sw: float(1), rw: float(1), rcw: float(1), disc: float(0.8), scope: vec3(0, 0, 1) };
+  const stroke = (x) => {
+    tone = x;
+    const { scope } = hero.heroInstrument({ T, S, lib: { finish: (c) => c }, u, h,
+      bandC: (k) => words.mix(vec3(...pale[0]), vec3(...pale[1]), k).mul(1.5), spec: () => float(0.5), fog: () => float(1) });
+    return read(scope.material.colorNode).slice(0, 3);
+  };
+  for (const x of [0, 0.25, 0.5, 0.75, 1]) {
+    const c = stroke(x);
+    const [low, high] = [Math.min(...c), Math.max(...c)];
+    assert.ok(high > 0.5, `tone ${x}: ${c.map((v) => v.toFixed(2))} is seen`);
+    assert.ok(low < high * 0.5, `tone ${x}: ${c.map((v) => v.toFixed(2))} is a colour`);
+  }
+  assert.ok(stroke(0)[0] > stroke(0)[2] && stroke(1)[2] > stroke(1)[0], 'the first hue at one end, the second at the other');
+});
+
+await ok('the_ring_the_curves_and_the_disc_have_the_spheres_hues_and_none_is_white_by_itself', () => {
+  const pale = [[1, 0.88, 0.74], [0.72, 0.8, 1]];
+  let r = [0, 0, 1, 1];
+  let loud = 0;
+  const { vec2, vec3, vec4, float, max, min } = words;
+  const S = {
+    ...words,
+    attribute: (name) => ({ aR: () => vec4(...r), aP: () => vec2(0, 0), aC: () => vec3(0, 1, 0) })[name](),
+    clamp: (x, a, b) => max(min(x, b), a),
+    smoothstep: (a, b, x) => words.saturate(float(x).sub(a).div(float(b).sub(a))),
+    modelViewMatrix: { mul: (x) => x },
+  };
+  const u = { loud: float(1), cent: float(0.5), fade: float(1) };
+  const h = { sw: float(1), rw: float(1), rcw: float(1), disc: float(0.8), scope: vec3(0, 0, 1) };
+  const bright = [0.9, 0.8, 0.75];
+  let over = null;
+  const light = (type, along, e, level) => {
+    r = [type, along, type === 2 ? 0 : 1, e];
+    loud = level;
+    const { ring } = hero.heroInstrument({ T, S, lib: { finish: (c) => c }, u, h,
+      bandC: (k) => words.mix(vec3(...pale[0]), vec3(...pale[1]), k).mul(1.5), spec: () => float(loud), fog: () => float(1) });
+    const [x, y, z, a] = read(ring.material.colorNode);
+    over = [x, y, z].map((c, i) => c * a + bright[i] * (1 - (ring.material.blending === T.NormalBlending ? a : 0)));
+    return [x * a, y * a, z * a];
+  };
+  const text = (c) => c.map((v) => v.toFixed(2));
+  for (const [what, type, e] of [['bar', 0, 1], ['curve', 1, 0], ['curve', 1, 1], ['curve', 1, 2]]) {
+    for (const along of [0.02, 0.12, 0.25, 0.38, 0.49]) {
+      for (const level of [0.1, 0.5, 1]) {
+        const c = light(type, along, e, level);
+        const [low, high] = [Math.min(...c), Math.max(...c)];
+        assert.ok(low < high * 0.5, `${what} ${e} at ${along}, level ${level}: ${text(c)} is a colour`);
+        // (more light than that in one stroke burns white on the screen)
+        assert.ok(high <= 1.35, `${what} ${e} at ${along}, level ${level}: ${text(c)} keeps it`);
+      }
+      const [soft, full] = [light(type, along, e, 0.1), light(type, along, e, 1)].map((c) => Math.max(...c));
+      assert.ok(full > 0.9 && full > soft * 2, `${what} ${e} at ${along}: ${soft} to ${full}, it shows its band`);
+    }
+  }
+  const [first, last] = [light(0, 0.02, 1, 1), light(0, 0.49, 1, 1)];
+  assert.ok(first[0] > first[2] && last[2] > last[0], 'the lows in the first hue, the highs in the second');
+  // over a bright sky a stroke is still its colour: it covers what is behind it, as the wires do
+  for (const along of [0.1, 0.4]) {
+    light(0, along, 1, 0.8);
+    assert.ok(Math.min(...over) < Math.max(...over) * 0.75 && Math.max(...over) <= 1.35, `over a bright sky: ${text(over)}`);
+  }
+  const disc = light(2, 0.95, 0, 0.5);
+  assert.ok(Math.min(...disc) < Math.max(...disc) * 0.5, `the disc: ${text(disc)}`);
+});
+
 for (const tier of ['webgl2', 'webgpu']) {
   await ok(`the_hero_and_the_beacons_blend_after_the_river_and_the_hero_has_its_instrument_on_${tier}`, () => {
     const s = stack(tier);
@@ -668,8 +770,10 @@ for (const tier of ['webgl2', 'webgpu']) {
     };
     const river = Math.max(...order(s.layers.list.find((l) => l.name === 'river')));
     const heroOrders = s.heroLayer.object.children[0].children.map((o) => o.renderOrder);
-    assert.equal(heroOrders.length, 8, 'lattice, icosphere, halo, the children, two sprites, the ring, the scope');
+    assert.equal(heroOrders.length, 9, 'lattice, icosphere, halo, the light in the middle, the children, two sprites, the ring, the scope');
     assert.ok(heroOrders.every((o) => o > river), `the hero's ${heroOrders} come after the river's ${river}`);
+    const { lattice, ico, core } = s.heroLayer.probe();
+    for (const o of [lattice, ico, core]) assert.equal(o.material.blending, T.NormalBlending, 'never added up');
     const beacons = s.layers.list.find((l) => l.name === 'beacons');
     const lights = beacons.object.children.filter((o) => o.material.transparent
       || o.material.blending === T.AdditiveBlending);
@@ -719,7 +823,14 @@ await ok('the_sections_stage_the_ring_the_curves_and_the_scope_and_they_ease_in_
   if (!state.plan.state.curves) assert.ok(h.rcw.value < 0.01, 'curves off: the curve weight eased to 0');
   else assert.ok(h.rcw.value > 0.99, 'curves on: the curve weight is up');
   assert.equal(ring.visible, h.rw.value + h.rcw.value > 0.01, 'the ring shows while a weight does');
+  assert.equal(scope.visible, false, 'a frame without a sound has no trace');
+  s.step({ scope: fixtureView() });
   assert.equal(scope.visible, h.sw.value > 0.01);
+  state.plan.state.scope = true;
+  for (let i = 0; i < 60; i++) s.step({ scope: fixtureView() });
+  assert.equal(scope.visible, true, 'one with a sound, and the part on, has');
+  s.step({ scope: { ...fixtureView(), shown: 0 } });
+  assert.equal(scope.visible, false);
 });
 
 await ok('a_morph_may_toggle_the_parts_and_the_parts_use_a_stream_of_their_own', () => {
@@ -922,6 +1033,209 @@ await ok('the_sphere_is_away_for_about_half_of_the_sections_fades_in_and_out_and
     return p / t;
   };
   assert.ok(calmShare(1) > calmShare(0) + 0.15, `Calm: ${calmShare(1)} against ${calmShare(0)}`);
+});
+
+await ok('a_wide_lens_does_not_make_the_sphere_small_and_a_zoom_is_still_a_zoom', () => {
+  const run = (from, fov) => {
+    const state = hero.createHeroState(1);
+    const step = (f, dt) => state.step({
+      dt, sdt: dt, u: { ...LOUD, light: 1 }, cam: { ...CAM, fov: f }, director: dirOf('build', 1, 8), events: [], snap: dt === 0,
+    }).hs / Math.tan((f * Math.PI) / 360);
+    const before = step(from, 0);
+    const early = step(fov, 1 / 30);
+    let on = 0;
+    for (let i = 0; i < 180; i++) on = step(fov, 1 / 30);
+    return { early: early / before, on: on / before };
+  };
+  const wide = run(68, 92);
+  assert.ok(wide.early < 0.7, `at first the lens opens as it does: ${wide.early}`);
+  assert.ok(wide.on > 0.9 && wide.on < 1.2, `then the sphere is as large on the picture, or a little larger: ${wide.on}`);
+  const plain = Math.tan((55 * Math.PI) / 360) / Math.tan((66 * Math.PI) / 360);
+  const flight = run(55, 66).on;
+  assert.ok(flight > plain - 0.03 && flight < 0.93, `in the lenses of the flight it is mostly the lens: ${flight}`);
+  assert.ok(run(55, 35).on > 1.3, 'a long lens still brings it near');
+});
+
+await ok('a_drop_brings_the_sphere_near_and_to_its_full_size_at_once', () => {
+  const run = (drop, calm = 0) => {
+    const state = hero.createHeroState(3);
+    const seen = [];
+    const step = (dt, at) => {
+      const out = state.step({
+        dt, sdt: dt, u: { ...LOUD, light: 1, calm }, cam: CAM, director: dirOf('build', 1, 8), events: [], snap: dt === 0, drop: at,
+      });
+      seen.push(out.hs / Math.hypot(...['x', 'y', 'z'].map((k, i) => out.pos[i] - CAM[k])));
+    };
+    step(0, false);
+    state.own.tf = 2; // a far composition
+    for (let i = 0; i < 240; i++) step(1 / 30, false);
+    step(1 / 30, drop);
+    for (let i = 0; i < 300; i++) step(1 / 30, false);
+    return seen;
+  };
+  const [on, off, calm, calmOff] = [run(true), run(false), run(true, 1), run(false, 1)];
+  const large = (a, b, i) => a[i] / b[i];
+  assert.ok(large(on, off, 241 + 15) > 1.7, `half a second later: ${large(on, off, 256)}`);
+  assert.ok(large(on, off, 241) < 1.25, `it comes, it does not jump: ${large(on, off, 241)}`);
+  assert.ok(large(on, off, 241 + 90) > 1.4, `it stays a bar or more: ${large(on, off, 331)}`);
+  assert.ok(large(calm, calmOff, 256) < 1.02, `not in Calm: ${large(calm, calmOff, 256)}`);
+  for (let seed = 1; seed <= 40; seed++) {
+    const state = hero.createHeroState(seed);
+    state.step({ dt: 1 / 30, sdt: 1 / 30, u: { ...LOUD, light: 1 }, cam: CAM, director: dirOf('drop', 3, 8), events: [] });
+    assert.equal(state.own.tf, 1, `the drop of seed ${seed} stands far off`);
+  }
+});
+
+await ok('what_the_next_scene_needs_is_made_ahead_a_piece_a_frame_and_its_build_only_hands_it_over', () => {
+  const pieces = (s) => s.layers.list.flatMap((l) => l.ahead?.(9.25) ?? []).length;
+  const buffers = (s) => {
+    const [h, p] = [s.heroLayer.probe(), s.swarmLayer.probe()];
+    return [h.eqBufs.q, h.scBufs.keys, p.own.start].map((buffer) => buffer.value.array.slice());
+  };
+  const plain = stack('webgpu');
+  const early = stack('webgpu');
+  const count = pieces(stack('webgpu'));
+  assert.ok(count >= 3, `${count} pieces`);
+  for (const s of [plain, early]) for (let i = 0; i < 5; i++) s.step({ live: true });
+  early.layers.prepare('ground', 9.25);
+  early.layers.prepare('ground', 9.25); // (asked again on every bar)
+  // the random draws of the tables are what costs: none is left for the build
+  const { imul } = Math;
+  let draws = 0;
+  const counted = (f) => { draws = 0; Math.imul = (a, c) => { draws++; return imul(a, c); }; try { f(); } finally { Math.imul = imul; } return draws; };
+  const frames = [];
+  for (let i = 0; i < count + 3; i++) frames.push(counted(() => early.step({ live: true })));
+  // (the first of them prepares the world and makes no piece)
+  const big = frames.slice(1).filter((n) => n > 20000).length;
+  assert.equal(big, count, `${big} of the frames made a piece each: ${frames.join(' ')}`);
+  const after = counted(() => early.layers.build(9.25, 'ground'));
+  const without = counted(() => plain.layers.build(9.25, 'ground'));
+  assert.ok(after < without * 0.25, `${after} draws in the build against ${without}`);
+  assert.deepEqual(buffers(early), buffers(plain), 'and the scene is the same');
+  // a scene that never came leaves nothing behind for another
+  early.layers.prepare('ground', 3.5);
+  early.step({ live: true });
+  early.layers.build(4.5, 'ground');
+  plain.layers.build(4.5, 'ground');
+  assert.deepEqual(buffers(early), buffers(plain));
+});
+
+await ok('between_drops_too_the_sphere_is_at_arms_length_whole_and_with_room_left_for_the_drop', () => {
+  const lands = {
+    flat: { height: () => 0, riverX: () => 0 },
+    hills: { height: (x, z) => Math.max(0, 3 * Math.sin(x * 0.2) + 2 * Math.sin(z * 0.15)), riverX: (z) => 5 * Math.sin(z * 0.04) },
+    'a tube': { height: () => 0, riverX: () => 0, flightX: () => 0, tube: { r: 12 } },
+  };
+  // the globe's share of the picture's height, second by second, in a flight of `fov` at a height of `y`
+  const shares = (land, section, { fov = 60, y = 7, loud = 0.5, seed = 3 } = {}) => {
+    const state = hero.createHeroState(seed);
+    const out = [];
+    for (let i = 0; i < 360; i++) {
+      state.own.pu = 1; // (a section that shows it)
+      const cam = {
+        ...CAM, fov, y, z: -i * 0.2, x: land.riverX(-i * 0.2),
+      };
+      const o = state.step({
+        dt: 1 / 30, sdt: 1 / 30, u: { ...LOUD, loud, light: 1 }, cam, director: dirOf(section, 1, i / 15), events: [], terrain: land, drop: section === 'drop' && i === 0,
+      });
+      const depth = cam.z - o.pos[2];
+      if (i < 150 || i % 30) continue;
+      out.push((1.25 * o.hs) / (depth * Math.tan((fov * Math.PI) / 360)));
+      if (!land.tube) assert.ok(o.pos[1] - o.hs > land.height(o.pos[0], o.pos[2]) - 0.1, 'in the ground');
+      assert.ok(o.fit > 0.95, `cut to ${o.fit} at the frame's edge`);
+    }
+    return out.sort((a, b) => a - b);
+  };
+  for (const [name, land] of Object.entries(lands)) {
+    const of = (section, more) => { const s = shares(land, section, more); return s[Math.floor(s.length / 2)]; };
+    const build = of('build');
+    for (const [section, least] of [['intro', 0.25], ['break', 0.27], ['build', 0.34]]) {
+      const share = of(section);
+      assert.ok(share > least && share < 0.6, `${name}, ${section}: ${share.toFixed(2)} of the height`);
+      assert.ok(of(section, { fov: 92 }) > least * 0.8, `${name}, ${section}, in a wide lens: ${of(section, { fov: 92 }).toFixed(2)}`);
+    }
+    assert.ok(of('build', { loud: 0.9 }) > build * 1.05, `${name}: it grows with the loudness`);
+    assert.ok(of('drop') > build * 1.25, `${name}: the drop is larger, ${of('drop').toFixed(2)} against ${build.toFixed(2)}`);
+  }
+});
+
+await ok('the_sphere_never_sinks_into_the_ground_wherever_the_view_sets_it', () => {
+  const down = 0.3;
+  const cam = { ...CAM, up: [0, Math.cos(down), -Math.sin(down)], forward: [0, -Math.sin(down), -Math.cos(down)] };
+  for (const height of [() => 0, (x, z) => 1.5 + Math.sin(z * 0.2)]) {
+    const state = hero.createHeroState(4);
+    state.own.tf = 2;
+    let least = 9;
+    for (let i = 0; i < 600; i++) {
+      const out = state.step({
+        dt: 1 / 30, sdt: 1 / 30, u: { ...LOUD, light: 1 }, cam, terrain: { height, riverX: () => 0 }, director: dirOf('build', 1, i / 15), events: [], snap: i === 0,
+      });
+      if (i === 0) state.own.tf = 2;
+      if (i > 120) least = Math.min(least, out.pos[1] - out.hs - height(out.pos[0], out.pos[2]));
+    }
+    assert.ok(state.own.of > 1.8, 'it stands far off');
+    assert.ok(least > 0, `its foot is ${least} over the ground`);
+  }
+});
+
+/** How far a ball of radius R round `d` (from the camera) reaches in the picture, 1 at the edge: a lens draws a ball
+ * beside its middle longer toward the edge, so the angles count, up and to the side. */
+const reaches = (d, R, cam) => {
+  const at = hero.heroScreen(d, { ...cam, size: 1 });
+  const th = Math.tan((cam.fov * Math.PI) / 360);
+  const z = 1 / (at.r * th);
+  const past = (share, half) => {
+    const flat = Math.hypot(z, share * half * z);
+    return Math.tan(Math.min(Math.atan(share * half) + Math.asin(Math.min(R / flat, 1)), 1.55)) / half;
+  };
+  return Math.max(past(Math.abs(at.y), th), past(Math.abs(at.x), th * cam.aspect));
+};
+
+await ok('an_open_shell_is_kept_inside_the_frame_with_all_its_plates', () => {
+  const run = (reach, fov) => {
+    const state = hero.createHeroState(2);
+    let out;
+    for (let i = 0; i < 90; i++) {
+      out = state.step({
+        dt: 1 / 30, sdt: 1 / 30, u: { ...LOUD, light: 1 }, cam: { ...CAM, fov }, director: dirOf('drop', 1, 8), events: [], snap: i === 0, reach,
+      });
+    }
+    // a ball of the plates' reach, as the lens sees it
+    const d = ['x', 'y', 'z'].map((k, i) => out.pos[i] - CAM[k]);
+    return { hs: out.hs, over: reaches(d, out.hs * reach, { ...CAM, fov }) };
+  };
+  for (const fov of [35, 55, 80]) assert.ok(run(2.8, fov).over < 1.02, `lens ${fov}: ${run(2.8, fov).over} of the frame`);
+  near(run(1.2, 55).hs, run(0, 55).hs, 1e-9, 'a shut shell is as large as it was');
+});
+
+await ok('an_open_shell_fills_most_of_the_frame_and_is_no_smaller_for_being_near', () => {
+  const run = (section, reach, fov, y) => {
+    const state = hero.createHeroState(2);
+    const shares = [];
+    for (let i = 0; i < 300; i++) {
+      state.own.pu = 1; // (a section that shows it)
+      const cam = { ...CAM, fov, y, z: -i * 0.4 };
+      const out = state.step({
+        dt: 1 / 30, sdt: 1 / 30, u: { ...LOUD, light: 1 }, cam, director: dirOf(section, 1, i / 15), events: [], drop: section === 'drop' && i === 0, reach,
+      });
+      if (i < 90) continue;
+      const d = [out.pos[0] - cam.x, out.pos[1] - cam.y, out.pos[2] - cam.z];
+      const R = out.hs * reach;
+      assert.ok(reaches(d, R, cam) < 1.02, `${section}, lens ${fov}: cut at ${reaches(d, R, cam).toFixed(2)}`);
+      const at = hero.heroScreen(d, { ...cam, size: 1 });
+      const th = Math.tan((fov * Math.PI) / 360);
+      const wide = Math.asin(Math.min(R * at.r * th / Math.hypot(1, at.y * th), 1));
+      const tall = Math.atan(at.y * th);
+      shares.push((Math.tan(tall + wide) - Math.tan(tall - wide)) / 2 / th);
+    }
+    return shares.sort((a, b) => a - b)[Math.floor(shares.length / 2)];
+  };
+  // (half the shell's height over half the picture's)
+  for (const reach of [1.8, 2.8]) for (const fov of [60, 78, 95]) for (const y of [5, 9]) {
+    const [drop, build] = [run('drop', reach, fov, y), run('build', reach, fov, y)];
+    assert.ok(drop > 0.6, `drop, open ${reach}, lens ${fov}, at ${y}: ${drop.toFixed(2)}`);
+    assert.ok(build > 0.45, `build, open ${reach}, lens ${fov}, at ${y}: ${build.toFixed(2)}`);
+  }
 });
 
 await ok('the_sphere_stands_off_centre_in_some_sections_and_sometimes_small_and_far', () => {

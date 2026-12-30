@@ -21,6 +21,8 @@
 //                         `{ pulse, loud }`, `out.t`, `out.cam`, `out.qs` the budget's share of the count)
 
 import { hx } from '../marks-plan.js';
+import { lerp as mixn, sst as smooth } from '../../num.js';
+import { drawAged } from './pump.js';
 
 export const KINDS = Object.freeze(['drones', 'fireflies', 'mantas', 'paperplanes', 'balloons']);
 export const READY = Object.freeze(['drones', 'fireflies', 'mantas', 'paperplanes', 'balloons']);
@@ -36,12 +38,6 @@ export const TRAITS = Object.freeze({
 });
 
 const TAU = Math.PI * 2;
-const clamp = (v, a = 0, b = 1) => (v < a ? a : v > b ? b : v);
-const smooth = (a, b, x) => {
-  const t = clamp((x - a) / (b - a));
-  return t * t * (3 - 2 * t);
-};
-const mixn = (a, b, w) => a + (b - a) * w;
 
 // ---- the drone show: the shapes a drone takes (unit coordinates, x right and y up, z toward the camera)
 
@@ -442,6 +438,9 @@ export const createFlyers = () => {
     }
   }
 
+  const DRAWS = {
+    drones, fireflies, mantas, paperplanes, balloons,
+  };
   return {
     kinds: KINDS,
     build() { return null; },
@@ -453,19 +452,7 @@ export const createFlyers = () => {
         birds(out.moment('flock'), out.t - out.moment('flock').born, f, out, calm);
         out.size(null);
       }
-      for (const kind of KINDS) {
-        const vis = out.vis(kind);
-        if (vis <= 0.001) continue;
-        const m = out.moment(kind);
-        const a = out.t - m.born;
-        out.size(kind);
-        if (kind === 'drones') drones(m, a, vis, out, calm, frame);
-        else if (kind === 'fireflies') fireflies(m, a, vis, out, calm);
-        else if (kind === 'mantas') mantas(m, a, vis, out, calm);
-        else if (kind === 'paperplanes') paperplanes(m, a, vis, out, calm);
-        else balloons(m, a, vis, out, calm);
-        out.size(null);
-      }
+      drawAged(KINDS, DRAWS, out, calm, frame);
     },
   };
 };

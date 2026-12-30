@@ -14,11 +14,10 @@
 
 import { BANDS, bandCentreHz } from '../../core/viz-model.js';
 import { byteAmplitude } from '../../core/vu-model.js';
+import { clamp } from './num.js';
 
 /** The ten features, in the order the panel lists them. */
 export const KEYS = Object.freeze(['bass', 'mid', 'high', 'l', 'r', 'width', 'loud', 'flux', 'cent', 'flat']);
-
-const clamp = (v, a = 0, b = 1) => (v < a ? a : v > b ? b : v);
 
 /** `cur` moved toward `tgt` over `dt` seconds with attack `att` and release `rel` per second. */
 const env = (cur, tgt, dt, att, rel) => cur + (tgt - cur) * (1 - Math.exp(-dt * (tgt > cur ? att : rel)));

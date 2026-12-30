@@ -7,6 +7,8 @@
 // `createStart` keeps the session: seconds of live music, and a new start after NEW_START_S without any.
 // The curve is never written by an override (Still, a forced word, a debug word), which only change the output.
 
+import { smooth } from '../num.js';
+
 export const START = Object.freeze({
   floor: 0.55,
   warmS: 1200,
@@ -15,11 +17,6 @@ export const START = Object.freeze({
 
 /** The words that pin the pace with the option on: `slowstart:warm|full` (and `off`, which gives 1). */
 export const WORDS = Object.freeze({ warm: START.floor, full: 1 });
-
-const smooth = (x) => {
-  const t = x <= 0 ? 0 : x >= 1 ? 1 : x;
-  return t * t * (3 - 2 * t);
-};
 
 /** The curve alone: `sessionS` seconds of live music. */
 function curve(sessionS) {

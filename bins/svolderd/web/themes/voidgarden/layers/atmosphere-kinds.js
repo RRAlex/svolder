@@ -6,8 +6,12 @@
 //
 //   ATMOS                 the names, in order
 //   FITS                  `{ [world]: names[] }`: the atmospheres a world takes (the underwater, tunnel and space
-//                         worlds take only noir and blacklight)
-//   CARRY                 the chance a visit carries one: the ground's, and any other world's
+//                         worlds take only noir and blacklight, so mostly none)
+//   REPAINT               the atmospheres that repaint the whole picture (noir, blacklight): rare, and never a roll-in
+//   CARRY                 the chance a visit carries one: `repaint` one of those, `ground` and `other` any other one on the ground and in any other world
+//   openTo(past, avail = ATMOS)
+//                         the names of `avail` a visit may take after the visits `past` (their names or null, the newest last): none
+//                         within `REST` visits of its own last, none that repaints right after another that does
 //   ROLL_CHANCE           the chance a section change rolls one into a visit that has none
 //   RAIN_WEIGHT           the rain atmospheres' kept share of their weight
 //   rainAmount(k, loud)   the rain's drawn amount: light when quiet, more drops with loudness, scaled by the roll-in `k`
@@ -22,7 +26,7 @@
 //   rollPick(seed, section, world, energy, avail = ATMOS)
 //                         -> the name a roll-in brings (null when the world has none to bring)
 
-import { hashStr, mulberry } from '../rng.js';
+import { drawOf } from '../rng.js';
 
 export const ATMOS = Object.freeze(['storm', 'snow', 'ash', 'neonrain', 'noir', 'blacklight', 'sandstorm']);
 
@@ -38,15 +42,20 @@ export const FITS = Object.freeze({
   data: Object.freeze(['storm', 'neonrain', 'noir', 'blacklight']),
 });
 
-/** The chance a visit carries an atmosphere: the ground's is the higher (the plain ground is the look to show least);
- * about 2 in 3 over the worlds of a session. */
-export const CARRY = Object.freeze({ ground: 0.8, other: 0.65 });
+/** The atmospheres that repaint the whole picture, whatever the scene's colours. */
+export const REPAINT = Object.freeze(['noir', 'blacklight']);
+/** How many visits an atmosphere rests after it was shown. */
+export const REST = 10;
+
+/** The chance a visit carries an atmosphere that repaints (about one scene in ten, as each rests), and any other one: with
+ * those that roll in, about four visits to the ground in ten. The scene's own light is the look to show most. */
+export const CARRY = Object.freeze({ repaint: 0.13, ground: 0.34, other: 0.3 });
 
 /** The chance a section change brings an atmosphere into a visit that has none. */
-export const ROLL_CHANCE = 0.3;
+export const ROLL_CHANCE = 0.05;
 
-/** The share of the rain atmospheres' weight that is kept: rain shows in about one world in seven shown. */
-export const RAIN_WEIGHT = 0.6;
+/** The share of the rain atmospheres' weight that is kept: rain shows in about one world in eleven shown. */
+export const RAIN_WEIGHT = 0.48;
 
 /** The rain's drawn amount (0 to 1) for the roll-in `k` and the loudness `loud`: a light fall when the music is quiet,
  * more drops as it gets louder, never above `RAIN_MAX`; it fades with `k` as the atmosphere rolls in and out. */
@@ -72,8 +81,6 @@ export const energyBand = (energy) => (energy < 0.3 ? 0 : energy < 0.6 ? 1 : 2);
 
 export const weightOf = (name, band) => WEIGHTS[name]?.[band] ?? 1;
 
-const unit = (text) => mulberry(hashStr(text))();
-
 /** The fits of `world` among `avail` (an unknown world is the ground). */
 const fitsOf = (world, avail) => {
   const list = Object.hasOwn(FITS, world) ? FITS[world] : FITS.ground;
@@ -92,18 +99,26 @@ function weighted(names, band, u) {
   return names[names.length - 1] ?? null;
 }
 
-export function pickAtmo(seed, visit, world, energy, prev = null, avail = ATMOS) {
-  const names = fitsOf(world, avail).filter((name) => name !== prev);
-  if (names.length === 0) return null;
-  const chance = world === 'ground' || !Object.hasOwn(FITS, world) ? CARRY.ground : CARRY.other;
-  if (unit(`atmo:carry:${seed}:${visit}:${world}`) >= chance) return null;
-  return weighted(names, energyBand(energy ?? 0.3), unit(`atmo:pick:${seed}:${visit}:${world}`));
+export function openTo(past, avail = ATMOS) {
+  const last = past[past.length - 1] ?? null;
+  const lately = past.slice(-REST);
+  return avail.filter((name) => !lately.includes(name) && !(REPAINT.includes(name) && REPAINT.includes(last)));
 }
 
-export const rollIn = (seed, section) => unit(`atmo:roll:${seed}:${section}`) < ROLL_CHANCE;
+export function pickAtmo(seed, visit, world, energy, prev = null, avail = ATMOS) {
+  const names = fitsOf(world, avail).filter((name) => name !== prev);
+  const repaints = names.filter((name) => REPAINT.includes(name));
+  const others = names.filter((name) => !REPAINT.includes(name));
+  const u = drawOf(`atmo:carry:${seed}:${visit}:${world}`);
+  const plain = world === 'ground' || !Object.hasOwn(FITS, world) ? CARRY.ground : CARRY.other;
+  const from = u < CARRY.repaint && repaints.length > 0 ? repaints : u < CARRY.repaint + plain ? others : [];
+  return weighted(from, energyBand(energy ?? 0.3), drawOf(`atmo:pick:${seed}:${visit}:${world}`));
+}
+
+export const rollIn = (seed, section) => drawOf(`atmo:roll:${seed}:${section}`) < ROLL_CHANCE;
 
 export function rollPick(seed, section, world, energy, avail = ATMOS) {
-  const names = fitsOf(world, avail);
+  const names = fitsOf(world, avail).filter((name) => !REPAINT.includes(name));
   if (names.length === 0) return null;
-  return weighted(names, energyBand(energy ?? 0.3), unit(`atmo:rollpick:${seed}:${section}:${world}`));
+  return weighted(names, energyBand(energy ?? 0.3), drawOf(`atmo:rollpick:${seed}:${section}:${world}`));
 }

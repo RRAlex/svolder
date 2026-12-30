@@ -21,6 +21,7 @@
 //                         `{ pulse, loud }`, `out.t`, `out.cam`, `out.qs` the budget's share of the count)
 
 import { hx } from '../marks-plan.js';
+import { drawKinds, pumpStep } from './pump.js';
 
 export const KINDS = Object.freeze(['gyroscope', 'monolith', 'polyhedra', 'dancers', 'speakers']);
 export const READY = Object.freeze([...KINDS]);
@@ -37,12 +38,6 @@ export const TRAITS = Object.freeze({
 const TAU = Math.PI * 2;
 /** How big each kind's drawing is, as a factor on its units (they stand 150 to 200 units off): from the stills. */
 export const GROW = Object.freeze({ gyroscope: 2.2, monolith: 2.4, polyhedra: 2.4, dancers: 2.2, speakers: 2.4 });
-function clamp01(v) {
-  return v < 0 ? 0 : v > 1 ? 1 : v;
-}
-
-/** The beat kick's decay rate, per second: a beat's push is gone in about half a second. */
-export const KICK_RATE = 8;
 
 // ---- the wireframe solids: vertices (xyz) and edges (index pairs), unit radius, built once
 
@@ -239,23 +234,9 @@ export const createArt = () => {
     kinds: KINDS,
     build() { return null; },
     update(frame, out) {
-      st.level = clamp01(frame.u?.light ?? 1);
-      st.clock += Math.min(0.1, frame.dt ?? 0) * st.level;
       st.qs = out.qs;
-      // the pump is the beat EVENTS' kick (none in silence, pause or mute) and the live bass
-      const dt = Math.min(0.1, frame.dt ?? 0);
-      const ev = frame.events;
-      st.kick *= Math.exp(-dt * KICK_RATE);
-      if (ev) for (let i = 0; i < ev.length; i++) if (ev[i].type === 'beat') st.kick = 1;
-      st.pump = st.level * clamp01(0.6 * st.kick + 0.4 * clamp01(frame.u?.bass ?? 0));
-      for (let i = 0; i < KINDS.length; i++) {
-        const k = KINDS[i];
-        const m = out.moment(k);
-        const v = out.vis(k);
-        if (!m.on || v < 0.01) continue;
-        out.size(k);
-        DRAWS[k](out.put, m, v, st, out.cnt);
-      }
+      pumpStep(st, frame);
+      drawKinds(KINDS, DRAWS, st, out);
       out.size(null);
     },
   };

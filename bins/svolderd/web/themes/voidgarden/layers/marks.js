@@ -16,10 +16,35 @@
 //
 //   marksLayer(ctx)          the layer factory
 //   frameLevel(frame)   the Motion level of a frame (the VJ's and the rig's, the lower)
+//   heardIn(input, frame)   puts into `input` what a layer's plan reads of a frame: the time, the camera, the events, the director, the feed, the budget's rung, calm
+//   groundOf(ctx)       what a layer's plan reads of the ground, over the land's mirror when there is one: `{ world, read }`, `world` `{ riverX(z), half(z),
+//                       ground(x, z), lift(x, z, h) }`; `read()` once a frame takes the mirror, or keeps the last, `read(true)` at a build only the one of now
 //   sdfOf(alpha, w, h, spread)   the signed-distance bytes of an alpha image (0.5 = the edge)
 //   sdfOfScaled(alpha, w, h, scale, spread)   the same from an image `scale` times larger each way (a w by h result)
 
 import { createMarkPlan, ATLAS, CHARS, MARKS } from './marks-plan.js';
+
+export function heardIn(input, frame) {
+  input.t = frame.t;
+  input.dt = frame.dt ?? 0;
+  input.cam = frame.cam;
+  input.events = frame.events ?? null;
+  input.director = frame.director ?? null;
+  input.live = frame.live ?? null;
+  input.q = frame.budget?.q ?? 1;
+  input.calm = (frame.u?.calm ?? 0) > 0.5;
+}
+
+export function groundOf(ctx) {
+  let terrain = null;
+  const world = {
+    riverX: (z) => (terrain ? (terrain.flightX ?? terrain.riverX)(z) : 0), // the flight line
+    half: (z) => (terrain ? terrain.riverS(z) + terrain.params.ter[3] * 1.05 : 6),
+    ground: (x, z) => (terrain ? Math.max(0, terrain.height(x, z, 5)) : 0),
+    lift: (x, z, h) => ctx.melt?.lift(x, z, h) ?? h, // a molten ground, what stands on it rides
+  };
+  return { world, read: (anew = false) => { terrain = ctx.land?.mirror ?? (anew ? null : terrain); } };
+}
 
 /** The Motion level a frame asks of the marks: the lower of the VJ's and the rig's. */
 export const frameLevel = (frame) => Math.min(frame.vj?.level ?? 1, frame.u?.light ?? 1);
@@ -247,7 +272,7 @@ export const marksLayer = (ctx) => {
   atlas.magFilter = T.LinearFilter;
   atlas.generateMipmaps = false;
   atlas.needsUpdate = true;
-  ctx.atlas = atlas; // 0.41.0 3.4 fix 1 hook (the objects layer's tower text reads it)
+  ctx.atlas = atlas; // the objects layer's tower text reads it
   let atlasMade = false;
   let disposed = false;
   const material = new T.MeshBasicNodeMaterial();
@@ -293,14 +318,9 @@ export const marksLayer = (ctx) => {
   quads.frustumCulled = false;
   quads.count = 0;
   object.add(quads);
+  (ctx.standing ??= []).push({ mesh: dots }, { mesh: quads, at: () => g0.element(instanceIndex).xyz });
 
-  // what the layer reads of the terrain: the plan's functions, over the mirror when there is one
-  let terrain = null;
-  const world = {
-    riverX: (z) => (terrain ? (terrain.flightX ?? terrain.riverX)(z) : 0), // 0.43.0 2.2a hook: the flight line
-    half: (z) => (terrain ? terrain.riverS(z) + terrain.params.ter[3] * 1.05 : 6),
-    ground: (x, z) => (terrain ? Math.max(0, terrain.height(x, z, 5)) : 0),
-  };
+  const { world, read } = groundOf(ctx);
   const input = {
     t: 0, dt: 0, cam: null, events: null, director: null, live: null, track: null, world, q: 1,
     calm: false, level: 1, towerTitle: false,
@@ -339,7 +359,7 @@ export const marksLayer = (ctx) => {
     build(seed) {
       plan.reset(seed);
       ensureAtlas();
-      terrain = ctx.land?.mirror ?? null;
+      read(true);
       dots.count = 0;
       quads.count = 0;
     },
@@ -355,18 +375,11 @@ export const marksLayer = (ctx) => {
         quads.count = 0;
         return;
       }
-      terrain = ctx.land?.mirror ?? terrain;
-      input.t = frame.t;
-      input.dt = frame.dt ?? 0;
-      input.cam = frame.cam;
-      input.events = frame.events ?? null;
-      input.director = frame.director ?? null;
-      input.live = frame.live ?? null;
+      read();
+      heardIn(input, frame);
       input.track = frame.track ?? null;
-      input.q = frame.budget?.q ?? 1;
-      input.calm = (frame.u?.calm ?? 0) > 0.5;
       input.level = frameLevel(frame);
-      input.towerTitle = ctx.towerTitle === true; // 0.43.0 3.5 hook (the film tower shows the title)
+      input.towerTitle = ctx.towerTitle === true; // the film tower shows the title
       plan.step(input);
       if (lights.n > 0 || shown.lights > 0) {
         lib.upload(lightPos, lights.pos);

@@ -6,7 +6,9 @@
 // the stubs before the task. Run: node voidgarden-objects-fire-flyers.mjs
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { scanModule, stepBodies, helperBody, allocations } from './fixtures/alloc-scan.mjs';
+import {
+  allocations, helperBody, madeIn, scanModule, stepBodies,
+} from './fixtures/alloc-scan.mjs';
 import { cases, n, failed } from './tally.mjs';
 
 const WEB = '../../../bins/svolderd/web/themes/voidgarden/';
@@ -465,6 +467,7 @@ ok('the_allocation_scan_sees_each_kind_of_allocation_in_a_step_and_in_a_helper',
   assert.equal(helperBody(wrap('const q = 1;'), 'clamp').trim(), '( (v < 0 ? 0 : v);');
   assert.equal(helperBody(wrap('const q = 1;'), 'nothing'), null);
   assert.deepEqual(scanModule(wrap('const q = 1;'), ['helper', 'clamp']).filter((l) => !/step functions found/.test(l)), []);
+  assert.deepEqual(madeIn("import { clamp, sst as smooth } from '../../num.js';", ['clamp', 'smooth', 'sst']), ['sst not found'], 'a sum of num.js by the name it has here');
   assert.deepEqual(scanModule(wrap('const q = 1;'), ['gone']).filter((l) => /gone not found/.test(l)).length, 1, 'a missing helper fails');
   const cases = {
     'out.put.light(1, 2, [1, 2][0], 1, 1, 1);': 'an array literal',
@@ -503,8 +506,8 @@ ok('the_allocation_scan_sees_each_kind_of_allocation_in_a_step_and_in_a_helper',
 
 ok('nothing_is_allocated_in_a_step_or_a_helper_of_either_module', () => {
   const helpers = {
-    'fire.js': ['freeSlot', 'smooth', 'clamp', 'fract'],
-    'flyers.js': ['shapeAt', 'smooth', 'clamp', 'mixn'],
+    'fire.js': ['freeSlot', 'smooth', 'fract'],
+    'flyers.js': ['shapeAt', 'smooth', 'mixn'],
   };
   for (const [f, hs] of Object.entries(helpers)) {
     const src = readFileSync(new URL(`${WEB}layers/objects/${f}`, import.meta.url), 'utf8');

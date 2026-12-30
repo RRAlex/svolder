@@ -5,8 +5,9 @@
 // angle, mixed into the surface's colour by a fresnel weight and roughened by noise. The mix is a plain uniform, 0 when the
 // effect is not shown, behind a branch that is skipped then.
 //
-// The cover is not a texture of the surface's material (the land tube's material is at WebGPU's 16 sampled textures): it is
-// IMG_W x IMG_H colours in linear light, one `uniformArray` of vec4 (a uniform buffer of 8 KB), read with a few taps.
+// The cover is not a texture of the surface's material: every ring of the land and every wall wears the reflection, so it would
+// take one of the 16 textures a shader stage is sure of from all of them (the land reads three, the walls up to three more:
+// node/voidgarden-textures.mjs counts them). It is IMG_W x IMG_H colours in linear light, one `uniformArray` of vec4 (a uniform buffer of 8 KB), read with a few taps.
 //
 //   reflectOf(ctx)                          `{ amt, rough, ph, off, img, group }`: the uniforms every surface shares (made once per
 //                                           context); `img` the array node (`img.array` its Vector4s, row by row from the top),

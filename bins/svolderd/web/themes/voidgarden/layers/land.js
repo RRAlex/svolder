@@ -20,18 +20,27 @@
 //                          `ctx.land` (the mirror, the terrain's nodes, `sync(frame)` which
 //                          writes the world's uniforms, the rings' placement)
 
-import { hashStr, mulberry } from '../rng.js';
+import { hashStr, mulberry, shuffle } from '../rng.js';
 import { grooveOf } from '../tsl/post.js';
 import { CLASSIC, LAND_ROWS, NEW_SHARE } from './flora-kinds.js';
-import { createLandCache } from './land-cache.js';
-import { CELL_CLEAR, cellNodes, cellShapes } from './land-types.js'; // 0.43.0 2.2b hook
+import { createLandCache, headingOf } from './land-cache.js';
+import { CELL_CLEAR, cellNodes, cellShapes } from './land-types.js';
+import { leadOf } from '../flight-drive.js';
 import {
   ARCH_WORDS, FORM_WORDS, LAND_WORDS, MORPH_AMOUNT, MORPH_Q, askedArch, askedLand, askedGround, askedRipple, createMorph, createWall,
 } from './land-morph.js';
 import { shading } from './sky.js';
 import { drawMix, maskNode } from './ground-mix.js';
-import { reflectRgb } from '../tsl/cover-blend.js'; // 0.46.0 5.1 hook
+import { reflectRgb } from '../tsl/cover-blend.js';
+import { faceNormal, noiseOf } from '../tsl/lib.js';
+import { answerRgb } from '../proto/lights-answer.js';
+import { patternShare, placeRings, plays, runs } from '../tsl/pattern.js';
 import { afterCompiles } from '../gpu.js';
+import { clamp, frac as fr, lerp, sst } from '../num.js';
+import { hash2 as latticeHash, noise2 } from '../proto/noise.js';
+import { gridOf } from '../shapes.js';
+
+export { latticeHash, noise2 };
 
 /** The water's height: land under it is river bed. */
 export const WATER_LEVEL = 0;
@@ -43,11 +52,6 @@ export const RIPPLE = Object.freeze({
   height: 0.5, speed: 38, grow: 4.4, width: 1.8, decay: 2.2, fade: Object.freeze([115, 30]),
 });
 
-const sstep = (a, b, x) => {
-  const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
-  return t * t * (3 - 2 * t);
-};
-
 /**
  * The ripple band's strength (the shader's `band`, before the colour) at distance `kd` from the kick's place, `age`
  * seconds after the kick, for a ripple of `strength` (its `rip.w`) and a point `dist` from the camera, with the
@@ -55,7 +59,7 @@ const sstep = (a, b, x) => {
  */
 export function rippleBand(kd, age, strength, dist, K = RIPPLE) {
   const x = (kd - age * K.speed) / (age * K.grow + K.width);
-  return Math.exp(-x * x) * strength * Math.exp(-age * K.decay) * sstep(K.fade[0], K.fade[1], dist);
+  return Math.exp(-x * x) * strength * Math.exp(-age * K.decay) * sst(K.fade[0], K.fade[1], dist);
 }
 
 /** The energy the debug word `ripple:<age>` lights the band with, and the band's place (z) and strength it holds: a
@@ -71,14 +75,6 @@ export const SEGMENT = 1800;
 const FLIP = 50;
 
 const TAU = Math.PI * 2;
-const clamp = (v, a = 0, b = 1) => (v < a ? a : v > b ? b : v);
-const lerp = (a, b, t) => a + (b - a) * t;
-const fr = (x) => x - Math.floor(x);
-/** Smoothstep from `a` to `b` (either way round) at `x`. */
-const sst = (a, b, x) => {
-  const t = clamp((x - a) / (b - a));
-  return t * t * (3 - 2 * t);
-};
 
 /** The worlds: `a` fork amount, basin width, mesa terraces, islets; `b` canyon steepness, coast
  * side (0 none, else set to -1 or 1 by the seed), plateau lift, fork frequency; `c` rift, spires,
@@ -190,7 +186,7 @@ export function wetLine(seed) {
 }
 
 /** The form id the sea's seabed takes for `seed` (`force` as `formOf`'s): a river-less form stays, one with a river is plains. */
-export const dryForm = (seed, force = -1) => (formOf(seed, force).none ? force : FORMS.findIndex((f) => f.name === 'plains')); // 0.46.0 4.5 hook
+export const dryForm = (seed, force = -1) => (formOf(seed, force).none ? force : FORMS.findIndex((f) => f.name === 'plains'));
 
 /** The ground forms' numbers: the `away` swing's spatial frequency, the lakes' noise frequency, the half-width,
  * ridge height and floor height of the dry valley or ridge under the flight line, the cut of the relief at
@@ -261,11 +257,7 @@ export function formOf(seed, force = -1) {
  * it. */
 function bagNext(bag, list, rng, avoid) {
   if (!bag.length) {
-    const a = list.slice();
-    for (let i = a.length - 1; i > 0; i--) {
-      const j = Math.floor(rng() * (i + 1));
-      [a[i], a[j]] = [a[j], a[i]];
-    }
+    const a = shuffle(list.slice(), rng);
     if (a[0] === avoid && a.length > 1) a.push(a.shift());
     bag.push(...a);
   }
@@ -292,39 +284,6 @@ export function hash2(x, y) {
   a += d;
   b += d;
   return fr((a + b) * (c + d));
-}
-
-/** The integer lattice hash of two integers, in [0, 1) with 24 bits: all in 32-bit integer
- * arithmetic, so a GPU computes the same bits (`terrainNodes`), on every tier and device. The
- * terrain's noise reads it. */
-export function latticeHash(ix, iy) {
-  let h = (Math.imul(ix | 0, 0x1f3d5b79) + Math.imul(iy | 0, 0x2a6e4c0b) + 0x6b43a9b5) | 0;
-  h ^= h >>> 15;
-  h = Math.imul(h, 0x2c1b3c6d);
-  h ^= h >>> 12;
-  h = Math.imul(h, 0x297a2d39);
-  h ^= h >>> 15;
-  return (h >>> 8) / 16777216;
-}
-
-/** Derivative noise of (x, y) over the lattice `hash`: `out` gets [value, d/dx, d/dy]; returns the
- * value. */
-export function noise2(x, y, out = [0, 0, 0], hash = latticeHash) {
-  const ix = Math.floor(x);
-  const iy = Math.floor(y);
-  const fx = x - ix;
-  const fy = y - iy;
-  const ux = fx * fx * fx * (fx * (fx * 6 - 15) + 10);
-  const uy = fy * fy * fy * (fy * (fy * 6 - 15) + 10);
-  const a = hash(ix, iy);
-  const b = hash(ix + 1, iy);
-  const c = hash(ix, iy + 1);
-  const d = hash(ix + 1, iy + 1);
-  const k = a - b - c + d;
-  out[1] = 30 * fx * fx * (fx * (fx - 2) + 1) * (b - a + k * uy);
-  out[2] = 30 * fy * fy * (fy * (fy - 2) + 1) * (c - a + k * ux);
-  out[0] = a + (b - a) * ux + (c - a) * uy + k * ux * uy;
-  return out[0];
 }
 
 /** The river's lateral frequencies. */
@@ -487,14 +446,14 @@ export function createTerrain(seed, {
   const ar3 = [0, 0, 0, 0];
   const ar4 = [0, 0, 0, 0];
   const ar5 = [0, 0, 0, 0];
-  const ar6 = [0, 0, 0, 0]; // 0.43.0 2.2b hook
+  const ar6 = [0, 0, 0, 0];
   const ar7 = [0, 0, 0, 0];
   // the drift's knobs (land-morph.js), rounded to 1 / MORPH_Q: the land cache redraws on a change
   const mo = [0, 0, 0, 0];
   const morph = { v: mo, key: 0, n: 0 };
   const nz = [0, 0, 0];
   const lo = [0, 0, 0];
-  const cellNoise = (px, py) => noise2(px, py, lo, hash); // 0.43.0 2.2b hook
+  const cellNoise = (px, py) => noise2(px, py, lo, hash);
 
   function blend(ref, z) {
     const w = sst(ref.arZ + FLIP, ref.arZ - FLIP, z);
@@ -644,7 +603,7 @@ export function createTerrain(seed, {
       h = lerp(h, -3 + (top + 3) * mask, ar4[2] * wall);
     }
     if (ar4[3] > 0.01) h = lerp(h, Math.floor(h / BLOCK_H) * BLOCK_H, ar4[3]);
-    h = cellShapes(h, x, z, dg, wall, sz, ar6, ar7, hash, cellNoise); // 0.43.0 2.2b hook
+    h = cellShapes(h, x, z, dg, wall, sz, ar6, ar7, hash, cellNoise);
     if (mo[0] > 0) {
       const rn = Math.abs(noise2(x * 0.01 + mo[3] * 0.1 + sz + 140, z * 0.01 + mo[3] * 0.04 + sz + 150,
         lo, hash) - 0.5);
@@ -672,7 +631,7 @@ export function createTerrain(seed, {
     seed,
     /** The chain's key: the seed and the options that change its worlds or its ground form (the land
      * cache's tiles are a function of it). */
-    key: `${seed}/${forceLand}/${forceForm}/${forceArch}/${+lands}/${+newTypes}`, // 0.43.0 2.2b hook
+    key: `${seed}/${forceLand}/${forceForm}/${forceArch}/${+lands}/${+newTypes}`,
     params,
     entry,
     refAt,
@@ -740,30 +699,11 @@ export function fragmentNormal(terrain, x, z, dist, top) {
   return [nx / len, e / len, nz / len];
 }
 
-/** A square grid of `n` cells of `sp` units, centred on the origin, in the xz plane. */
+/** A square grid of `n` cells of `sp` units, centred on the origin, in the xz plane. Its rows nearest the camera are drawn first (it looks toward -z, the
+ * rows' high end), so the depth test turns away the land behind a near bank before its fragments run. */
 function gridGeometry(T, n, sp) {
-  const positions = new Float32Array((n + 1) * (n + 1) * 3);
-  const indices = new Uint32Array(n * n * 6);
-  for (let j = 0, k = 0; j <= n; j++) {
-    for (let i = 0; i <= n; i++, k += 3) {
-      positions[k] = (i - n / 2) * sp;
-      positions[k + 2] = (j - n / 2) * sp;
-    }
-  }
-  // the rows nearest the camera first (it looks toward -z, the rows' high end), so the depth test
-  // turns away the land behind a near bank before its fragments run
-  for (let j = n - 1, t = 0; j >= 0; j--) {
-    for (let i = 0; i < n; i++, t += 6) {
-      const a = j * (n + 1) + i;
-      const c = a + n + 1;
-      indices.set([a, c, a + 1, a + 1, c, c + 1], t);
-    }
-  }
-  const geometry = new T.BufferGeometry();
-  geometry.setAttribute('position', new T.BufferAttribute(positions, 3));
-  geometry.setIndex(new T.BufferAttribute(indices, 1));
-  geometry.boundingSphere = new T.Sphere(new T.Vector3(), 1e5);
-  return geometry;
+  const at = Array.from({ length: n + 1 }, (_, i) => (i - n / 2) * sp);
+  return gridOf(T, at, at, { lies: true, back: true });
 }
 
 /**
@@ -777,9 +717,7 @@ export function terrainNodes(ctx) {
   const { T, S } = ctx;
   const sh = shading(ctx);
   const { sst } = sh;
-  const {
-    Fn, float, vec2, vec3, floor, fract, uniform,
-  } = S;
+  const { Fn, float, uniform } = S;
   const word = (n) => S.uint(n);
   /** `latticeHash` in TSL: the same 32-bit integer arithmetic, so the same bits. */
   const lattice = Fn(([ix, iy]) => {
@@ -792,27 +730,13 @@ export function terrainNodes(ctx) {
     mixed.assign(mixed.bitXor(mixed.shiftRight(word(15))));
     return float(mixed.shiftRight(word(8))).div(16777216);
   });
-  /** `noise2` in TSL: `vec3(value, d/dx, d/dy)` over the lattice. */
-  const nd2 = Fn(([x]) => {
-    const i = floor(x).toVar();
-    const f = fract(x).toVar();
-    const q = f.mul(f).mul(f).mul(f.mul(f.mul(6).sub(15)).add(10)).toVar();
-    const dq = f.mul(f).mul(30).mul(f.mul(f.sub(2)).add(1)).toVar();
-    const a = lattice(i.x, i.y);
-    const b = lattice(i.x.add(1), i.y);
-    const c = lattice(i.x, i.y.add(1));
-    const d = lattice(i.x.add(1), i.y.add(1));
-    const k = a.sub(b).sub(c).add(d);
-    const value = a.add(b.sub(a).mul(q.x)).add(c.sub(a).mul(q.y)).add(k.mul(q.x).mul(q.y));
-    const grad = dq.mul(vec2(b.sub(a), c.sub(a)).add(k.mul(q.yx)));
-    return vec3(value, grad.x, grad.y);
-  });
+  const nd2 = noiseOf(S, lattice);
   const v4 = () => uniform(new T.Vector4());
   const W = {
     riv: v4(), ter: v4(), ter2: v4(), arA: v4(), arB: v4(), ar2A: v4(), ar2B: v4(), ar3A: v4(),
     ar3B: v4(), ar4A: v4(), ar4B: v4(), ar5A: v4(), ar5B: v4(), mo: v4(), arZ: uniform(0),
     fm: v4(), fm2: v4(), fm3: v4(),
-    ar6A: v4(), ar6B: v4(), ar7A: v4(), ar7B: v4(), // 0.43.0 2.2b hook
+    ar6A: v4(), ar6B: v4(), ar7A: v4(), ar7B: v4(),
     gmA: v4(), gmB: v4(),
   };
   const nodes = { W, lattice, nd2, forWorld: (world) => terrainFns(world, {
@@ -845,7 +769,7 @@ function terrainFns(W, {
     return {
       ar: mix(W.arA, W.arB, w), ar2: mix(W.ar2A, W.ar2B, w), ar3: mix(W.ar3A, W.ar3B, w),
       ar4: mix(W.ar4A, W.ar4B, w), ar5: mix(W.ar5A, W.ar5B, w),
-      ar6: mix(W.ar6A, W.ar6B, w), ar7: mix(W.ar7A, W.ar7B, w), // 0.43.0 2.2b hook
+      ar6: mix(W.ar6A, W.ar6B, w), ar7: mix(W.ar7A, W.ar7B, w),
     };
   };
   const riverSIn = (ar, ar2, z) => ar.x.mul(W.ter.w).mul(3.4)
@@ -863,7 +787,7 @@ function terrainFns(W, {
     const ar2 = b.ar2.toVar();
     const ar3 = b.ar3.toVar();
     const ar4 = b.ar4.toVar();
-    const ar6 = b.ar6.toVar(); // 0.43.0 2.2b hook
+    const ar6 = b.ar6.toVar();
     const ar7 = b.ar7.toVar();
     const g0 = groundX(z).toVar();
     const c = g0.add(W.fm.x).add(W.fm.y.mul(sin(z.mul(AWAY_F).add(W.fm2.x)))).toVar();
@@ -886,7 +810,7 @@ function terrainFns(W, {
   /** The height at (x, z) given the terms of z: `top` octaves of noise, or (with `oct` a float
    * node) the first `oct` of them, the rest skipped, so a far pixel pays for fewer. `cells` false
    * leaves the cell types' block out of the graph (a height that only needs the relief). */
-  const heightFrom = (x, z, zt, top, oct = null, cells = true) => { // 0.43.0 2.2b hook
+  const heightFrom = (x, z, zt, top, oct = null, cells = true) => {
     const sz = W.ter2.z;
     const {
       ar, ar2, ar3, ar4, ar6, ar7, mo, c, s, reg, amp, bw, wallTo, g0,
@@ -995,7 +919,7 @@ function terrainFns(W, {
     If(ar4.w.greaterThan(0.01), () => {
       h.assign(mix(h, floor(h.div(BLOCK_H)).mul(BLOCK_H), ar4.w));
     });
-    // the cell types (land-types.js), one gated block // 0.43.0 2.2b hook
+    // the cell types (land-types.js), one gated block
     if (cells) {
       If(ar6.x.add(ar6.y).add(ar6.z).add(ar6.w).add(ar7.x).add(ar7.y).add(ar7.z).add(ar7.w)
         .greaterThan(0.01), () => cellTypes(h, x, z, x.sub(g0), wall, sz, ar6, ar7));
@@ -1020,7 +944,7 @@ function terrainFns(W, {
   const heights = new Map();
   /** The terrain's height as a function `(x, z) => node` with `oct` octaves of noise (`cells`
    * false: without the cell types, see heightFrom). */
-  const height = (oct, { cells = true } = {}) => { // 0.43.0 2.2b hook
+  const height = (oct, { cells = true } = {}) => {
     const key = `${oct}${cells ? '' : ' relief'}`;
     if (heights.has(key)) return heights.get(key);
     const fn = Fn(([x, z]) => heightFrom(x, z, zTerms(z), oct, null, cells));
@@ -1049,7 +973,7 @@ function writeWorld(W, terrain, z) {
   W.ar4B.value.set(...ref.B.d);
   W.ar5A.value.set(...ref.A.m);
   W.ar5B.value.set(...ref.B.m);
-  W.ar6A.value.set(...ref.A.e); // 0.43.0 2.2b hook
+  W.ar6A.value.set(...ref.A.e);
   W.ar6B.value.set(...ref.B.e);
   W.ar7A.value.set(...ref.A.f);
   W.ar7B.value.set(...ref.B.f);
@@ -1078,29 +1002,33 @@ export const landLayer = (ctx) => {
     Fn, vec2, vec3, max, normalize, uniform, varying, positionLocal, positionGeometry,
   } = S;
   let terrain = createTerrain(0);
+  const facing = { x: 0, z: -1 };
   // the drift of the height field and the hue of the walls, per song (land-morph.js)
   const asked = {
     ...askedLand(globalThis.location?.search), form: askedGround(globalThis.location?.search),
     arch: askedArch(globalThis.location?.search),
     ripple: askedRipple(globalThis.location?.search),
   };
-  /** The seed's terrain with the page's asked land, form and arch. */ // 0.44.0 1.4b hook
-  const terrainOf = (seed, dry = false) => createTerrain(seed, { // 0.44.0 1.4b hook
-    forceLand: asked.land ? landOfWord(asked.land) : -1, // 0.44.0 1.4b hook
-    forceForm: dry ? dryForm(seed, asked.form ? formOfWord(asked.form) : -1) : asked.form ? formOfWord(asked.form) : -1, // 0.46.0 4.5 hook
-    forceArch: asked.arch ? archOfWord(asked.arch) : -1, // 0.44.0 1.4b hook
-  }); // 0.44.0 1.4b hook
-  // the terrain made ahead for the next world's seed (its cache set fills from it), until `build` takes it // 0.44.0 1.4b hook
-  let early = null; // 0.44.0 1.4b hook
+  /** The seed's terrain with the page's asked land, form and arch. */
+  const terrainOf = (seed, dry = false) => createTerrain(seed, {
+    forceLand: asked.land ? landOfWord(asked.land) : -1,
+    forceForm: dry ? dryForm(seed, asked.form ? formOfWord(asked.form) : -1) : asked.form ? formOfWord(asked.form) : -1,
+    forceArch: asked.arch ? archOfWord(asked.arch) : -1,
+  });
+  // the terrain made ahead for the next world's seed (its cache set fills from it), until `build` takes it
+  let early = null;
+  // the terrain of a next world that was asked for before one was made ahead with its materials; whoever makes that world's takes this one
+  let asking = null;
+  const nextTerrain = (seed, dry) => (!dry && asking?.seed === seed ? asking.terrain : terrainOf(seed, dry));
   const momentIn = { section: null, events: [], calm: false, settled: true };
   let drive = createMorph(0);
   let wall = createWall(0);
   let wallSection = null;
   let wallEase = wall.t;
   let lastTime = null;
-  const wallC = uniform(new T.Color());
+  const wallC = (ctx.lib?.waveColour?.(new T.Color()) ?? uniform(new T.Color()));
   // the terrain's height, normal and material noise, drawn into textures as the flight reaches them
-  const cache = createLandCache(ctx, nodes, sh, (t, z) => writeWorld(W, t, z)); // 0.44.0 1.4b hook
+  const cache = createLandCache(ctx, nodes, sh, (t, z) => writeWorld(W, t, z));
   // the seam the other layers place by: it delegates, so it survives a reseed
   const seam = {
     height: (x, z, oct) => terrain.height(x, z, oct),
@@ -1117,6 +1045,12 @@ export const landLayer = (ctx) => {
   ctx.land = {
     nodes,
     get mirror() { return terrain; },
+    /** The terrain of the next world, of the seed `seed`, which its `build` will take. */
+    coming(seed) {
+      if (early?.seed === seed) return early.terrain;
+      if (asking?.seed !== seed) asking = { seed, terrain: terrainOf(seed) };
+      return asking.terrain;
+    },
     /** For the checks: the groove's light uniforms (`rip` is the kick's ripple, x, z, age, strength) and the step
      * that sets them from a frame. */
     get groove() { return groove; },
@@ -1147,91 +1081,116 @@ export const landLayer = (ctx) => {
     applyWorld() {
       const hooks = hooksOf(ctx);
       if (hooks.vertex === wiredWith.vertex && hooks.colour === wiredWith.colour) return;
+      ctx.land.dropMelt();
       wiredWith.vertex = hooks.vertex;
       wiredWith.colour = hooks.colour;
       // the materials warmed for these hooks (`warmWorld`) take the rings' places: nothing is built or compiled now
       const warmed = ahead && ahead.vertex === hooks.vertex && ahead.colour === hooks.colour ? ahead : null;
-      for (let i = 0; i < rings.length; i++) { // 0.44.0 1.4 hook
-        const r = rings[i]; // 0.44.0 1.4 hook
-        if (warmed) { // 0.44.0 1.4 hook
-          r.take(warmed.rings[i]); // 0.44.0 1.4 hook
-        } else { // 0.44.0 1.4 hook
+      for (let i = 0; i < rings.length; i++) {
+        const r = rings[i];
+        if (warmed) {
+          r.take(warmed.rings[i]);
+        } else {
           r.wire();
         }
         r.direct?.dispose();
         r.direct = null;
       }
-      if (warmed) ahead = null; // 0.44.0 1.4 hook
-      else ctx.land.releaseWorld(); // 0.44.0 1.4 hook
+      if (warmed) ahead = null;
+      else ctx.land.releaseWorld();
     },
     /** Wire one material per ring with `hooks` (the next world's) for the meshes it returns, which a scratch scene
      * compiles while the world on show draws; the next `applyWorld` with the same hooks takes them. */
-    warmWorld(hooks, seed) { // 0.44.0 1.4 hook
+    warmWorld(hooks, seed) {
+      cache.ensure();
       ctx.land.releaseWorld();
-      if (seed !== undefined && seed !== null) { // 0.44.0 1.4b hook
-        early = { seed, dry: hooks.vertex?.dry === true, terrain: terrainOf(seed, hooks.vertex?.dry === true) }; // 0.46.0 4.5 hook
-        cache.prefill(early.terrain); // 0.44.0 1.4b hook
-      } // 0.44.0 1.4b hook
+      if (seed !== undefined && seed !== null) {
+        early = { seed, dry: hooks.vertex?.dry === true, terrain: nextTerrain(seed, hooks.vertex?.dry === true) };
+        cache.prefill(early.terrain);
+      }
       if (hooks.vertex === wiredWith.vertex && hooks.colour === wiredWith.colour) return [];
       ahead = { vertex: hooks.vertex, colour: hooks.colour, rings: rings.map((r) => r.warm(hooks)) };
       return ahead.rings.map((w) => w.mesh);
     },
     /** Free the materials warmed and not taken (`after`: a promise they are compiling for; freed once it settles). */
-    releaseWorld(after) { // 0.44.0 1.4 hook
-      if (early) { // 0.44.0 1.4b hook
-        early = null; // 0.44.0 1.4b hook
-        cache.prefill(null); // 0.44.0 1.4b hook
-      } // 0.44.0 1.4b hook
+    releaseWorld(after) {
+      if (early) {
+        early = null;
+        cache.prefill(null);
+      }
       if (!ahead) return;
       const rings = ahead.rings;
       ahead = null;
-      const free = () => { for (const w of rings) w.material.dispose(); }; // 0.44.0 1.4 hook
+      const free = () => { for (const w of rings) w.material.dispose(); };
       if (after) after.then(free, free);
       else free();
     },
     /** The land-as-bars hook on show (set by `adoptBars`, null: today's land). */
-    bars: null, // 0.44.0 3.2 hook
+    bars: null,
     /** The world's land hooks `{ vertex, colour }` the ring materials are wired with (`next`: the world made ahead's, when there is one). */
-    hooks: (next = false) => { // 0.44.0 3.2 hook
-      const h = next && ahead ? ahead : hooksOf(ctx); // 0.44.0 3.2 hook
-      return { vertex: h.vertex, colour: h.colour }; // 0.44.0 3.2 hook
-    }, // 0.44.0 3.2 hook
+    hooks: (next = false) => {
+      const h = next && ahead ? ahead : hooksOf(ctx);
+      return { vertex: h.vertex, colour: h.colour };
+    },
     /** Spare materials, one per ring, wired with `hooks` and the kind's `bars` (`make()` -> `{ vertex, colour }`, one pair per
      * ring; the colour hook runs after the world's): `{ vertex, colour, rings: [{ material }] }`, to be shown by `adoptBars`
      * once the hooks are the land's own. The caller disposes the materials. */
-    warmBars(bars, hooks) { // 0.44.0 3.2 hook
-      const set = rings.map((r) => { // 0.44.0 3.2 hook
-        const m = bars.make(); // 0.44.0 3.2 hook
-        return r.warm({ vertex: hooks.vertex, colour: (n) => m.colour(hooks.colour(n)), bars: m.vertex }); // 0.44.0 3.2 hook
-      }); // 0.44.0 3.2 hook
-      return { vertex: hooks.vertex, colour: hooks.colour, rings: set }; // 0.44.0 3.2 hook
-    }, // 0.44.0 3.2 hook
+    warmBars(bars, hooks) {
+      const set = rings.map((r) => {
+        const m = bars.make();
+        return r.warm({ vertex: hooks.vertex, colour: (n) => m.colour(hooks.colour(n)), bars: m.vertex });
+      });
+      return { vertex: hooks.vertex, colour: hooks.colour, rings: set };
+    },
     /** Meshes of the rings' current grids showing the set's materials, for a scratch scene to compile. */
-    placeBars: (set) => rings.map((r, i) => { // 0.44.0 3.2 hook
-      const m = new T.Mesh(r.mesh.geometry, set.rings[i].material); // 0.44.0 3.2 hook
-      m.frustumCulled = false; // 0.44.0 3.2 hook
-      return m; // 0.44.0 3.2 hook
-    }), // 0.44.0 3.2 hook
+    placeBars: (set) => rings.map((r, i) => {
+      const m = new T.Mesh(r.mesh.geometry, set.rings[i].material);
+      m.frustumCulled = false;
+      return m;
+    }),
+    /** Spare materials, one per ring, wired with the hooks on show and the liquid ground's `melt` (`{ vertex, colour }`):
+     * `{ vertex, colour, rings: [{ material }] }` for `adoptMelt`, to be compiled ahead (`placeBars`). */
+    warmMelt(melt) {
+      const hooks = { vertex: hooksOf(ctx).vertex, colour: hooksOf(ctx).colour };
+      return { ...hooks, rings: rings.map((r) => r.warm({ ...hooks, melt })) };
+    },
+    /** Whether a `warmMelt` set was made with the hooks the rings wear now. */
+    meltFits: (set) => set.vertex === wiredWith.vertex && set.colour === wiredWith.colour,
+    /** Show a `warmMelt` set, when the rings wear their own materials for the hooks it was made with: whether it did. */
+    adoptMelt(set) {
+      if (ctx.land.melting) return true;
+      if (ctx.land.bars || !ctx.land.meltFits(set)) return false;
+      rings.forEach((r, i) => r.keep(set.rings[i]));
+      ctx.land.melting = true;
+      return true;
+    },
+    dropMelt() {
+      if (!ctx.land.melting) return;
+      ctx.land.melting = false;
+      rings.forEach((r) => r.unkeep());
+    },
+    melting: false,
     /** Show the set's materials in place of the rings' own (kept, put back by `dropBars`): nothing is wired or compiled now. */
-    adoptBars(bars, set) { // 0.44.0 3.2 hook
-      rings.forEach((r, i) => r.keep(set.rings[i])); // 0.44.0 3.2 hook
-      ctx.land.bars = bars; // 0.44.0 3.2 hook
-    }, // 0.44.0 3.2 hook
+    adoptBars(bars, set) {
+      ctx.land.dropMelt(); // the two share the rings' one kept place
+      rings.forEach((r, i) => r.keep(set.rings[i]));
+      ctx.land.bars = bars;
+    },
     /** Meshes wearing the rings' own materials (the kept ones while a spare set is on show), in no scene: a compile of them warms the
      * pipelines the swap back to the own materials would otherwise make at its draw. */
-    parked: () => rings.map((r) => { // 0.46.0 4.3 hook
-      const m = new T.Mesh(r.mesh.geometry, (r.kept ?? r).material); // 0.46.0 4.3 hook
-      m.frustumCulled = false; // 0.46.0 4.3 hook
-      return m; // 0.46.0 4.3 hook
-    }), // 0.46.0 4.3 hook
-    ringGeometry: (i) => rings[i]?.mesh.geometry, // 0.46.0 4.3 hook (the grid ring `i` has now: a refit makes a new one)
+    parked: () => rings.map((r) => {
+      const m = new T.Mesh(r.mesh.geometry, (r.kept ?? r).material);
+      m.frustumCulled = false;
+      return m;
+    }),
+    ringGeometry: (i) => rings[i]?.mesh.geometry, // the grid ring `i` has now: a refit makes a new one
     /** Let the hook go: the rings' own materials come back as they were wired. */
-    dropBars() { // 0.44.0 3.2 hook
-      ctx.land.bars = null; // 0.44.0 3.2 hook
-      rings.forEach((r) => r.unkeep()); // 0.44.0 3.2 hook
-    }, // 0.44.0 3.2 hook
-    /** For the checks: the rings' share as the budget sets it (the rings' grids are made again at a new one). */ // 0.44.0 1.4b hook
-    fit: (share) => fit(share), // 0.44.0 1.4b hook
+    dropBars() {
+      ctx.land.bars = null;
+      rings.forEach((r) => r.unkeep());
+    },
+    /** For the checks: the rings' share as the budget sets it (the rings' grids are made again at a new one). */
+    fit: (share) => fit(share),
     /** Write the world's uniforms for the camera's depth (every layer that reads the terrain's
      * nodes calls it, so a hidden land leaves them current). */
     sync: (frame) => writeWorld(W, terrain, frame.cam.z),
@@ -1244,21 +1203,23 @@ export const landLayer = (ctx) => {
   };
 
   // the hero's light on the land: its place and strength (xyz, w) and colour, written each frame
-  const hero = { at: uniform(new T.Vector4()), colour: uniform(new T.Color()) };
+  const hero = { at: uniform(new T.Vector4()), colour: (ctx.lib?.waveColour?.(new T.Color()) ?? uniform(new T.Color())) };
   // the fragment's budget step: its most octaves, the share of the detail normals
   const frag = { top: uniform(8), det: uniform(1) };
   // the groove's light: the last kick's ripple (x, z, age, strength), the energy and the bar phase
   // (y, z), and the light's colour
   const groove = {
     rip: uniform(new T.Vector4(0, 0, 9, 0)), gr: uniform(new T.Vector4()),
-    colour: uniform(new T.Color()),
+    colour: (ctx.lib?.waveColour?.(new T.Color()) ?? uniform(new T.Color())),
   };
   const ripple = { kn: null };
   const object = new T.Group();
   // the world's land hooks (`ctx.world.vertex` / `.colour`: the identity at rest) the ring materials were wired with
   const wiredWith = { vertex: hooksOf(ctx).vertex, colour: hooksOf(ctx).colour };
-  // the materials warmed for the next world's hooks (0.44.0 1.4 hook)
+  // the materials warmed for the next world's hooks
   let ahead = null;
+  const pattern = plays('place') ? placeRings(ctx) : null;
+  const beside = pattern ? S.float(1).sub(patternShare(ctx).on) : null; // (what the lights throw on the land makes way for the pattern's light on it)
   const rings = RINGS.map((spec, i) => {
     const uRing = uniform(new T.Vector2());
     // the ring's centre less the camera's, in doubles: the cache is read by the place relative to
@@ -1266,7 +1227,7 @@ export const landLayer = (ctx) => {
     const uRel = uniform(new T.Vector2());
     const uInner = uniform(new T.Vector4(0, 0, 0, i ? 1 : 0));
     const hOf = nodes.height(spec.oct);
-    const hLow = nodes.height(3, { cells: false }); // 0.43.0 2.2b hook
+    const hLow = nodes.height(3, { cells: false });
     const material = new T.MeshBasicNodeMaterial();
     material.side = T.DoubleSide;
     const q = vec2(positionLocal.x.add(uRing.x), positionLocal.z.add(uRing.y));
@@ -1287,10 +1248,11 @@ export const landLayer = (ctx) => {
     // the position and the colour through the world's land hooks (the identity for the ground: the nodes
     // are the land's own)
     let colour;
-    const wire = (into, hooks = hooksOf(ctx)) => { // 0.44.0 1.4 hook
+    const wire = (into, hooks = hooksOf(ctx)) => {
       const base = hooks.vertex(world);
-      const placed = hooks.bars?.(base) ?? base; // 0.44.0 3.2 hook
-      into.positionNode = placed; // 0.44.0 1.4 hook
+      const molten = hooks.melt?.vertex(base); // the liquid ground's own materials
+      const placed = molten?.position ?? hooks.bars?.(base) ?? base;
+      into.positionNode = placed;
       const vW = varying(placed, 'vW');
       // the height mist summed at the vertex (its noise is tens of units across, a cell a few tenths)
       const toCam = placed.sub(S.cameraPosition);
@@ -1299,38 +1261,42 @@ export const landLayer = (ctx) => {
       const colourOf = (direct) => {
         const lit = hooks.colour(Fn(() => terrainColour({
           ctx, sh, nodes, cache, direct, frag, hero, groove, vW, vLo, vRel, uInner, vMist, wallC,
+          melt: molten && { colour: hooks.melt.colour, m: molten.weight },
         }))());
-        // 0.46.0 5.1 hook: the cover's reflection in the ground and the tube's walls (a branch skipped at 0)
+        // the cover's reflection in the ground and the tube's walls (a branch skipped at 0)
         const look = normalize(vW.sub(S.cameraPosition));
-        const flat = normalize(S.cross(S.dFdx(vE), S.dFdy(vE)));
-        return Fn(() => S.vec4(reflectRgb(ctx, lit.rgb, vW, flat, look), lit.a))();
+        const flat = faceNormal(S, vE);
+        // (and the light that stands in the place, on whatever the land is there: ground, wall or seabed)
+        const seen = pattern ? pattern(lit.rgb, vW) : lit.rgb;
+        const mirrored = reflectRgb(ctx, seen, vW, flat, look);
+        return Fn(() => S.vec4(answerRgb(ctx, mirrored, vW, flat, look, beside), lit.a))();
       };
-      into.colorNode = colourOf(false); // 0.44.0 1.4 hook
-      return colourOf; // 0.44.0 1.4 hook
+      into.colorNode = colourOf(false);
+      return colourOf;
     };
-    colour = wire(material); // 0.44.0 1.4 hook
+    colour = wire(material);
     // the checks' reference: the same material reading the terrain per fragment, made when asked
     const reference = () => {
-      const m = ring.material.clone(); // 0.44.0 1.4 hook
+      const m = ring.material.clone();
       m.colorNode = colour(true);
       return m;
     };
     const mesh = new T.Mesh(gridGeometry(T, 2, spec.sp), material);
     mesh.frustumCulled = false;
     object.add(mesh);
-    const ring = { // 0.44.0 1.4 hook
+    const ring = {
       spec, mesh, material, reference, direct: null, uRing, uRel, uInner, sp: spec.sp, half: 1,
-      cx: 0, cz: 0, share: -1, kept: null, // 0.44.0 3.2 hook
+      cx: 0, cz: 0, share: -1, kept: null,
       /** Wire the ring's own material with the world's hooks again (while a spare is on show, the kept own one: the spare stays as it is). */
-      wire() { // 0.44.0 1.4 hook
-        const own = ring.kept ?? { material: ring.material }; // 0.44.0 3.2 hook
-        const wired = wire(own.material); // 0.44.0 3.2 hook
-        own.material.needsUpdate = true; // 0.44.0 3.2 hook
-        if (ring.kept) ring.kept.colour = wired; // 0.44.0 3.2 hook
-        else colour = wired; // 0.44.0 3.2 hook
+      wire() {
+        const own = ring.kept ?? { material: ring.material };
+        const wired = wire(own.material);
+        own.material.needsUpdate = true;
+        if (ring.kept) ring.kept.colour = wired;
+        else colour = wired;
       },
       /** A material wired with `hooks` for a mesh of its own (not on show), and what takes it over later. */
-      warm(hooks) { // 0.44.0 1.4 hook
+      warm(hooks) {
         const spare = new T.MeshBasicNodeMaterial();
         spare.side = T.DoubleSide;
         const colourOf = wire(spare, hooks);
@@ -1339,39 +1305,39 @@ export const landLayer = (ctx) => {
         return { material: spare, colour: colourOf, mesh: place };
       },
       /** Show the warmed material in place of the ring's. */
-      take(warm) { // 0.44.0 1.4 hook
-        if (ring.kept) { // 0.44.0 3.2 hook (a spare is on show: the kept own material is the one that is replaced)
-          ring.kept.material.dispose(); // 0.44.0 3.2 hook
-          ring.kept.material = warm.material; // 0.44.0 3.2 hook
-          ring.kept.colour = warm.colour; // 0.44.0 3.2 hook
-          return; // 0.44.0 3.2 hook
-        } // 0.44.0 3.2 hook
+      take(warm) {
+        if (ring.kept) { // a spare is on show: the kept own material is the one that is replaced
+          ring.kept.material.dispose();
+          ring.kept.material = warm.material;
+          ring.kept.colour = warm.colour;
+          return;
+        }
         ring.material.dispose();
         ring.material = warm.material;
         colour = warm.colour;
       },
       /** Show the spare material, keeping the ring's own (and the colour it was wired with) to put back (`unkeep`). */
-      keep(warm) { // 0.44.0 3.2 hook
-        ring.kept = { material: ring.material, colour }; // 0.44.0 3.2 hook
-        show(warm.material, warm.colour); // 0.44.0 3.2 hook
-      }, // 0.44.0 3.2 hook
+      keep(warm) {
+        ring.kept = { material: ring.material, colour };
+        show(warm.material, warm.colour);
+      },
       /** Put the kept material back: it was wired with the hooks `wiredWith` holds, which `applyWorld` compares. */
-      unkeep() { // 0.44.0 3.2 hook
-        const kept = ring.kept; // 0.44.0 3.2 hook
-        if (!kept) return; // 0.44.0 3.2 hook
-        ring.kept = null; // 0.44.0 3.2 hook
-        show(kept.material, kept.colour); // 0.44.0 3.2 hook
-      }, // 0.44.0 3.2 hook
+      unkeep() {
+        const kept = ring.kept;
+        if (!kept) return;
+        ring.kept = null;
+        show(kept.material, kept.colour);
+      },
     };
     // the material the mesh draws now, so a swap inside a frame (after the land's update) never draws the one let go
-    const show = (material, wired) => { // 0.44.0 3.2 hook
-      ring.material = material; // 0.44.0 3.2 hook
-      colour = wired; // 0.44.0 3.2 hook
-      ring.direct?.dispose(); // 0.44.0 3.2 hook
-      ring.direct = null; // 0.44.0 3.2 hook
-      mesh.material = material; // 0.44.0 3.2 hook
-    }; // 0.44.0 3.2 hook
-    return ring; // 0.44.0 1.4 hook
+    const show = (material, wired) => {
+      ring.material = material;
+      colour = wired;
+      ring.direct?.dispose();
+      ring.direct = null;
+      mesh.material = material;
+    };
+    return ring;
   });
   /** The hero's light (the place it published last frame, the weight of the loudness and the bass,
    * the palette pair's colours mixed by the centroid) for the fragments. */
@@ -1401,8 +1367,8 @@ export const landLayer = (ctx) => {
       ripple.kn = g.kn;
     } else if (g.kn !== ripple.kn) {
       if (ripple.kn !== null) {
-        const z = cam.z - 16 - 10 * g.energy;
-        rip.value.set(terrain.groundX(z), z, 0, (0.4 + 0.8 * g.energy) * Math.max(g.kick, 0.5) * am * RIPPLE.height);
+        const z = cam.z - 16 - 10 * g.energy - leadOf(cam.v ?? 0) * 0.7; // the band opens in view of a fast flight
+        rip.value.set(terrain.groundX(z), z, 0, runs(ctx) && pattern ? 0 : (0.4 + 0.8 * g.energy) * Math.max(g.kick, 0.5) * am * RIPPLE.height * (frame.director?.groove?.gain ?? 1)); // (no band beside the pattern's rings)
       }
       ripple.kn = g.kn;
     }
@@ -1456,18 +1422,19 @@ export const landLayer = (ctx) => {
       hero.at.value.w = 0;
       groove.rip.value.set(0, 0, 9, 0);
       ripple.kn = null;
-      // the terrain made ahead for this seed is the land's now (its cache set swaps in at the next update) // 0.44.0 1.4b hook
-      const dry = ctx.world?.kind === 'underwater'; // 0.46.0 4.5 hook
-      if (early && early.seed === seed && early.dry === dry) { // 0.46.0 4.5 hook
-        terrain = early.terrain; // 0.44.0 1.4b hook
-        early = null; // 0.44.0 1.4b hook
-      } else { // 0.44.0 1.4b hook
-        terrain = terrainOf(seed, dry); // 0.46.0 4.5 hook
-        if (early) { // 0.44.0 1.4b hook
-          early = null; // 0.44.0 1.4b hook
-          cache.prefill(null); // 0.44.0 1.4b hook
-        } // 0.44.0 1.4b hook
-      } // 0.44.0 1.4b hook
+      // the terrain made ahead for this seed is the land's now (its cache set swaps in at the next update)
+      const dry = ctx.world?.kind === 'underwater';
+      if (early && early.seed === seed && early.dry === dry) {
+        terrain = early.terrain;
+        early = null;
+      } else {
+        terrain = nextTerrain(seed, dry);
+        if (early) {
+          early = null;
+          cache.prefill(null);
+        }
+      }
+      asking = null;
       drive = createMorph(seed, { forced: asked.morph });
       wall = createWall(seed);
       wallSection = null;
@@ -1475,12 +1442,12 @@ export const landLayer = (ctx) => {
       lastTime = null;
       ctx.terrain = seam;
       writeWorld(W, terrain, 0);
-      // the rings keep the budget's share across a build (the first one starts at the whole) // 0.44.0 1.4b hook
-      if (rings[0].share < 0) fit(1); // 0.44.0 1.4b hook
+      // the rings keep the budget's share across a build (the first one starts at the whole)
+      if (rings[0].share < 0) fit(1);
     },
     update(frame) {
       const { cam, budget } = frame;
-      cache.fillAhead(frame); // 0.44.0 1.4b hook
+      cache.fillAhead(frame);
       sh.sync(frame);
       moments(frame);
       ctx.land.sync(frame);
@@ -1498,20 +1465,11 @@ export const landLayer = (ctx) => {
         if (ctx.land.direct && !r.direct) r.direct = r.reference();
         r.mesh.material = ctx.land.direct ? r.direct : r.material;
       }
-      let fx = cam.lookX - cam.x;
-      let fz = cam.lookZ - cam.z;
-      const len = Math.hypot(fx, fz);
-      if (len < 1e-6) {
-        fx = 0;
-        fz = -1;
-      } else {
-        fx /= len;
-        fz /= len;
-      }
+      headingOf(cam, facing);
       rings.forEach((r, i) => {
         const step2 = r.sp * 2;
-        r.cx = Math.round((cam.x + fx * r.half * 0.6) / step2) * step2;
-        r.cz = Math.round((cam.z + fz * r.half * 0.6) / step2) * step2;
+        r.cx = Math.round((cam.x + facing.x * r.half * 0.6) / step2) * step2;
+        r.cz = Math.round((cam.z + facing.z * r.half * 0.6) / step2) * step2;
         r.uRing.value.x = r.cx;
         r.uRing.value.y = r.cz;
         r.uRel.value.set(r.cx - cam.x, r.cz - cam.z);
@@ -1521,17 +1479,20 @@ export const landLayer = (ctx) => {
         }
       });
     },
+    /** The land made ready while the world hides it (layers/unseen.js): the cache's drawings one by one; no tile counts as drawn. */
+    unseenDraws: () => cache.firstDraws(),
+    unseenDone: () => cache.forget(),
     /** The fragment's step this frame (for the checks). */
     fragment: () => ({ top: frag.top.value, det: frag.det.value }),
     dispose() {
       for (const r of rings) {
         r.mesh.geometry.dispose();
         // a spare on show is the kind's to free (`kept` holds the ring's own)
-        (r.kept ? r.kept.material : r.material).dispose(); // 0.44.0 3.2 hook
-        r.kept = null; // 0.44.0 3.2 hook
+        (r.kept ? r.kept.material : r.material).dispose();
+        r.kept = null;
         r.direct?.dispose();
       }
-      ctx.land.releaseWorld(); // 0.44.0 1.4 hook
+      ctx.land.releaseWorld();
       cache.dispose();
     },
   };
@@ -1576,7 +1537,7 @@ function artModes({
   S, sh, nodes, ctx, col, bz, vW, h, dist, n,
 }) {
   const { sst } = sh;
-  const { u } = ctx;
+  const u = ctx.u.to?.ground ?? ctx.u; // its cable's levels (layers.js)
   const {
     float, mix, abs, min, max, step, smoothstep, floor, fract,
   } = S;
@@ -1627,8 +1588,32 @@ function artModes({
 
 /** The terrain's colour at a point: rock, strata on steep faces, snow, grass on gentle ground, a
  * wet band at the shore, lit by the sun, the sky and the fill, then fogged. */
+/** What a weather has laid on the ground at `p` (`env.lay`): how light the ground is there (times its own colour) and how much more the sun
+ * lights it for the way it slopes. Ash lies in soft drifts with the bare ground dark between them; sand in ripples across the wind, which
+ * are lit on one side, and in wide bands. A level floor has a shape from it, which the light alone cannot give. The drifts and the bands
+ * are the ground's own noise (`c`, the terrain cache's sample). */
+function laidOn(S, env, sst, nd2, c, p, dist) {
+  const { vec2, mix, exp, sin, cos, dot, If } = S;
+  const laid = vec2(1, 0).toVar();
+  const wide = c.rs.mul(2).sub(1).toVar();
+  const small = c.r1.toVar();
+  If(env.lay.x.greaterThan(0.001), () => {
+    laid.assign(mix(laid, vec2(mix(0.42, 1.3, sst(0.3, 0.7, wide.mul(0.6).add(small.mul(0.4)))), 0), env.lay.x));
+  });
+  If(env.lay.y.greaterThan(0.001), () => {
+    const wind = env.lay.zw;
+    const along = dot(p.xz, wind).toVar();
+    const over = dot(p.xz, vec2(wind.y.negate(), wind.x)).toVar();
+    const at = along.mul(1.5).add(nd2(vec2(along.mul(0.16), over.mul(0.07))).x.mul(7)).toVar();
+    const seen = exp(dist.mul(-0.02)).toVar();
+    const light = mix(0.55, 1.28, sst(0.2, 0.8, wide)).mul(sin(at).mul(0.24).mul(seen).add(1));
+    laid.assign(mix(laid, vec2(light, cos(at).mul(0.3).mul(seen).mul(dot(wind, env.sunDir.xz)).negate()), env.lay.y));
+  });
+  return laid;
+}
+
 function terrainColour({
-  ctx, sh, nodes, cache, direct, frag, hero, groove, vW, vLo, vRel, uInner, vMist, wallC,
+  ctx, sh, nodes, cache, direct, frag, hero, groove, vW, vLo, vRel, uInner, vMist, wallC, melt = null,
 }) {
   const { S, lib, u } = ctx;
   const { env, sst, nd2, fogCol, fog } = sh;
@@ -1661,7 +1646,8 @@ function terrainColour({
   const n = normalize(
     gn.add(vec3(dn.x, 0, dn.y).mul(near).mul(gn.y.mul(-0.5).add(1)).mul(step(WATER_LEVEL, h))),
   );
-  const dif = max(dot(n, env.sunDir), 0);
+  const laid = laidOn(S, env, sst, nd2, c, vW, dist);
+  const dif = max(dot(n, env.sunDir).add(laid.y), 0);
   const fill = max(dot(n, normalize(vec3(env.sunDir.x.negate(), 0.6, env.sunDir.z.negate()))), 0);
   const rock = mix(vec3(0.045, 0.042, 0.04), vec3(0.11, 0.1, 0.092), c.r1).mul(c.rs);
   const snow = c.snow.mul(sst(0.6, 0.85, n.y));
@@ -1691,19 +1677,20 @@ function terrainColour({
   // the distances from the flight line and from the channel (the river's mist), the line's sines taken once
   const dxg = vW.x.sub(nodes.groundX(vW.z)).toVar();
   const dxr = dxg.sub(nodes.riverOff(vW.z));
-  const cellsOut = sst(CELL_CLEAR[0], CELL_CLEAR[1], abs(dxg)); // 0.43.0 2.2b hook
-  alb = mix(alb, vec3(0.85, 0.84, 0.8).mul(env.albT), bz.ar7.x.mul(cellsOut).mul(0.9));
+  const cellsOut = sst(CELL_CLEAR[0], CELL_CLEAR[1], abs(dxg));
+  alb = mix(alb, vec3(0.85, 0.84, 0.8).mul(env.albT), bz.ar7.x.mul(cellsOut).mul(0.9)).mul(mix(1, laid.x, sst(0.35, 0.8, n.y)));
   // the occlusion: the height over the smooth relief under it; in a cell type's world over its low
   // floor instead (the cells press the relief away), so its cones, blocks and columns stand lit and
   // its floor reads as level ground
   const cellW = clamp(dot(bz.ar6, vec4(1)).add(dot(bz.ar7, vec4(1))), 0, 1).mul(cellsOut);
-  const ao = clamp(h.sub(mix(vLo, float(1), cellW)).mul(0.12).add(0.45), 0.1, 1); // 0.43.0 2.2b hook
+  const ao = clamp(h.sub(mix(vLo, float(1), cellW)).mul(0.12).add(0.45), 0.1, 1);
   const sun = env.sunC.mul(env.sunI);
   const ambient = env.ambC.mul(n.y.mul(0.5).add(0.2).add(fill.mul(0.9))).mul(ao);
   const glare = pow(max(dot(vd, env.sunDir), 0), 5);
   let col = alb.mul(sun.mul(dif).mul(1.5).add(ambient))
     .add(alb.mul(sun).mul(glare).mul(float(1).sub(n.y)).mul(0.6));
-  const sky = env.zenC.mul(0.9).add(env.horC.mul(0.5));
+  // the open sky's light on the ground, most of it in the shade's hue, so the land keeps a colour of its own under the sky's
+  const sky = mix(env.zenC.mul(0.9).add(env.horC.mul(0.5)), env.ambC.mul(1.5), 0.65);
   const rim = pow(float(1).sub(max(dot(n, vd.negate()), 0)), 3);
   // the hero lights the land near it, by the cosine and 60 / (60 + d^2)
   const hv = hero.at.xyz.sub(vW);
@@ -1715,14 +1702,14 @@ function terrainColour({
   // lava fields glow in their cracks: the ground under the plates, by the height less a fifth of
   // the relief under it (the plates stand 1.6 to 2.7 over it, a crack under 1), above the water,
   // where the cells stand in full (not on the slope they fade in by)
-  const crack = sst(0.9, 0, h.sub(vLo.mul(0.2))).mul(sst(-0.4, 0.1, h)) // 0.43.0 2.2b hook
+  const crack = sst(0.9, 0, h.sub(vLo.mul(0.2))).mul(sst(-0.4, 0.1, h))
     .mul(sst(CELL_CLEAR[1], CELL_CLEAR[1] + 8, abs(dxg)));
-  col = col.add(vec3(1, 0.3, 0.06).mul(crack).mul(bz.ar6.w));
+  col = col.add(lib.own('heat').main.mul(1.3).mul(crack).mul(bz.ar6.w));
   // the land breathes with the groove: a light band runs out from each kick, a swell on the bar
   const { rip, gr: gv } = groove;
   const kd = length(vW.xz.sub(rip.xy));
   const kr = rip.z.mul(RIPPLE.speed);
-  const band = exp(kd.sub(kr).div(rip.z.mul(RIPPLE.grow).add(RIPPLE.width)).pow(2).negate()).mul(rip.w)
+  const band = exp(kd.sub(kr).div(rip.z.mul(RIPPLE.grow).add(RIPPLE.width)).pow2().negate()).mul(rip.w)
     .mul(exp(rip.z.mul(-RIPPLE.decay))).mul(gv.z).mul(smoothstep(RIPPLE.fade[0], RIPPLE.fade[1], dist));
   col = col.add(groove.colour.mul(0.04).add(alb.mul(groove.colour).mul(0.5)).mul(band));
   col = col.mul(gv.z.mul(0.07).mul(cos(gv.y.mul(6.2831853))).add(1));
@@ -1735,8 +1722,9 @@ function terrainColour({
   });
   col = lit;
   // crossfeed on: a mist of the two palette colours blended lies along the river, stereo meeting
-  const xmist = exp(dxr.div(18).pow(2).negate()).mul(u.cross).mul(smoothstep(160, 20, dist));
+  const xmist = exp(dxr.div(18).pow2().negate()).mul(u.cross).mul(smoothstep(160, 20, dist));
   col = col.add(mix(u.colA, u.colB, 0.5).mul(0.1).mul(xmist));
+  if (melt) col = melt.colour({ col, h, n: gn, p: vW, vd, dist, m: melt.m });
   col = fog(col, V, dist, vW.y, direct ? null : vMist);
-  return vec4(lib.frost(col, u.frost).mul(u.fade).mul(lib.dimLand(u)), 1); // 0.43.0 3.1 hook (the eclipse's dimming)
+  return vec4(lib.frost(col, u.frost).mul(u.fade).mul(lib.dimLand(u)), 1); // the eclipse's dimming
 }

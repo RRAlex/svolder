@@ -13,15 +13,9 @@ import { START, createStart, paceOf } from '../../../bins/svolderd/web/themes/vo
 import { createFeed } from '../../../bins/svolderd/web/themes/voidgarden/scene-wire.js';
 import { debugOf } from '../../../bins/svolderd/web/themes/voidgarden/debug.js';
 import { songOf } from './fixtures/vj-songs.mjs';
+import { cases, n } from './tally.mjs';
 
-let n = 0;
-const only = process.argv[2];
-const ok = (name, fn) => {
-  if (only && !name.includes(only)) return;
-  fn();
-  n++;
-  console.log('ok', name);
-};
+const { ok } = cases(process.argv[2]);
 const near = (a, b, why) => assert.ok(Math.abs(a - b) < 1e-9, `${why}: ${a} vs ${b}`);
 const ON = { on: true };
 
@@ -161,8 +155,10 @@ ok('the_conductor_in_the_start_has_fewer_moments_a_longer_gap_and_fewer_swaps', 
   assert.ok(count(warm, 'vj-moment', 1200) < count(base, 'vj-moment', 1200),
     `moments ${count(warm, 'vj-moment', 1200)} vs ${count(base, 'vj-moment', 1200)}`);
   assert.ok(meanGap(warm, 1200) > meanGap(base, 1200), `mean gap ${meanGap(warm, 1200)} vs ${meanGap(base, 1200)}`);
-  assert.ok(count(warm, 'vj-swap', 1200) < count(base, 'vj-swap', 1200),
-    `swaps ${count(warm, 'vj-swap', 1200)} vs ${count(base, 'vj-swap', 1200)}`);
+  // a drop's swing is not paced, so one show's count can tie: the swaps are summed over several shows
+  const swaps = (on) => [12.34, 2.5, 46.6].reduce((sum, show) => sum + count(start(on, { show }), 'vj-swap', 1200), 0);
+  const [slow, full] = [swaps({ on: true, word: 'warm' }), swaps({ on: false })];
+  assert.ok(slow < full, `swaps ${slow} vs ${full}`);
   // the option on without a word walks the real warm-up: the first ten minutes are calmer than without
   const live = start({ on: true });
   assert.ok(count(live, 'vj-moment', 600) + count(live, 'vj-swap', 600) < count(base, 'vj-moment', 600) + count(base, 'vj-swap', 600),

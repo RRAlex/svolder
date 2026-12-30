@@ -121,7 +121,8 @@ export const ascii = (ctx, uvw) => {
  * (a third of them zero, dim), then the bytes as letters; some rows are blank, a few bytes change, and one byte in a few
  * rows is lit. 76 character cells a line, tiled across the ground. */
 export const hexdump = (ctx, uvw) => {
-  const { S, u, atlas } = ctx;
+  const { S, atlas } = ctx;
+  const u = ctx.u.to?.world ?? ctx.u; // its cable's levels (layers.js)
   const { U, p, dist } = uvw;
   const {
     float, vec2, vec3, floor, fract, mix, mod, pow, select, step, abs,
@@ -169,7 +170,8 @@ export const hexdump = (ctx, uvw) => {
 /** Circuit traces: a lattice of cells, each edge a trace with the odds 0.52, a pad at some joints, a chip in some cells; lights
  * of its own speed run along the traces (louder with the bass). */
 export const circuits = (ctx, uvw) => {
-  const { S, u } = ctx;
+  const { S } = ctx;
+  const u = ctx.u.to?.world ?? ctx.u; // its cable's levels (layers.js)
   const { U, p } = uvw;
   const {
     float, vec2, floor, fract, step, smoothstep, exp, length,

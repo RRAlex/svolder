@@ -37,39 +37,32 @@
 // dark toward the bore, coming out of the haze over the journey's first fifth. A phone gets the same mesh.
 
 import { hashStr, mulberry } from '../rng.js';
-import { UPCOMING, noteFrame } from './tunnel-sponge.js'; // 0.46.0 4.1 hook (the sponge visit's first form cuts the opening, and the budget it reads)
+import { faceNormal } from '../tsl/lib.js';
+import { UPCOMING, noteFrame } from './tunnel-sponge.js'; // the sponge visit's first form cuts the opening, and the budget it reads
+import { hash2 as latticeHash } from '../proto/noise.js';
+import { clamp, ease, mod, near, sst as smooth } from '../num.js';
+import { geometryOf } from '../shapes.js';
 
 const TAU = Math.PI * 2;
-const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
-const smooth = (lo, hi, v) => {
-  const x = clamp((v - lo) / (hi - lo), 0, 1);
-  return x * x * (3 - 2 * x);
-};
-/** The integer lattice's hash in [0, 1) and the value noise over it (the CPU's own, so this module imports no layer). */
-const lat = (ix, iy) => {
-  let h = (Math.imul(ix | 0, 0x1f3d5b79) + Math.imul(iy | 0, 0x2a6e4c0b) + 0x6b43a9b5) | 0;
-  h = Math.imul(h ^ (h >>> 15), 0x2c1b3c6d);
-  h = Math.imul(h ^ (h >>> 12), 0x297a2d39);
-  return ((h ^ (h >>> 15)) >>> 8) / 16777216;
-};
+/** A softer noise over the land's lattice. */
 const noise2 = (x, y) => {
   const ix = Math.floor(x);
   const iy = Math.floor(y);
   const fx = x - ix;
   const fy = y - iy;
-  const ux = fx * fx * (3 - 2 * fx);
-  const uy = fy * fy * (3 - 2 * fy);
-  const a = lat(ix, iy);
-  const b = lat(ix + 1, iy);
-  const c = lat(ix, iy + 1);
-  const d = lat(ix + 1, iy + 1);
+  const ux = ease(fx);
+  const uy = ease(fy);
+  const a = latticeHash(ix, iy);
+  const b = latticeHash(ix + 1, iy);
+  const c = latticeHash(ix, iy + 1);
+  const d = latticeHash(ix + 1, iy + 1);
   return a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy;
 };
 
 /** The journey's numbers: where the world changes (a fraction of it), the `k` the camera is in the bore by and the
  * one it is lined up on the axis by, the `k` the mouth follows the rig until, the journey's nominal seconds. */
 export const SWITCH = 0.5;
-export const IN_AT = 0.46;
+export const IN_AT = 0.49;
 export const LINED_AT = 0.26;
 export const PLAN_UNTIL = 0.15;
 export const JOURNEY_S = 8;
@@ -139,7 +132,7 @@ const sectionAt = (form, theta) => {
   if (form === 1) return 0.9 / Math.max(Math.abs(Math.cos(theta)), Math.abs(Math.sin(theta)));
   if (form === 2) {
     const edge = Math.PI / 3;
-    const phi = ((theta % edge) + edge) % edge - edge / 2;
+    const phi = mod(theta, edge) - edge / 2;
     return 0.92 / Math.cos(phi);
   }
   return 0.82 + 0.18 * Math.cos(5 * theta);
@@ -264,10 +257,11 @@ export function planMouth(pose, k, t) {
   const seam = MOUTH.terrain;
   if (!seam) return false;
   if (MOUTH.lastT !== null && t > MOUTH.lastT + 1e-6) {
-    const inst = clamp((MOUTH.lastZ - pose.z) / (t - MOUTH.lastT), 10, 30);
-    MOUTH.speed += (inst - MOUTH.speed) * 0.3;
+    const dt = t - MOUTH.lastT;
+    const share = near(dt, 21.4);
+    MOUTH.speed += (clamp((MOUTH.lastZ - pose.z) / dt, 10, 30) - MOUTH.speed) * share;
     // the journey's own length (a Calm journey is longer): the page time one unit of `k` takes, measured the same way
-    if (k > MOUTH.lastK + 1e-6) MOUTH.span += (clamp((t - MOUTH.lastT) / (k - MOUTH.lastK), 6, 18) - MOUTH.span) * 0.3;
+    if (k > MOUTH.lastK + 1e-6) MOUTH.span += (clamp(dt / (k - MOUTH.lastK), 6, 18) - MOUTH.span) * share;
   }
   MOUTH.lastK = k;
   MOUTH.lastT = t;
@@ -319,18 +313,14 @@ export function caveMouthLayer(ctx) {
   const sh = ctx.shading; // the sky layer's shading nodes (the sky layer is built first)
   const { env, fog, fogCol, nd2, mistI } = sh;
   const {
-    float, vec2, vec3, vec4, mix, sin, max, normalize, dot, cross, length, pow, select, smoothstep, clamp: clampNode,
-    Fn, positionLocal, varying, dFdx, dFdy, cameraPosition, attribute, uniform, abs, fract, step,
+    float, vec2, vec3, vec4, mix, sin, max, normalize, dot, length, pow, select, smoothstep, clamp: clampNode,
+    Fn, positionLocal, varying, cameraPosition, attribute, uniform, abs, fract, step,
   } = S;
   const group = new T.Group();
   group.name = 'cave-mouth';
   const position = new Float32Array(ROWS * AROUND * 3);
   const cm = new Float32Array(ROWS * AROUND * 2);
-  const geometry = new T.BufferGeometry();
-  geometry.setAttribute('position', new T.BufferAttribute(position, 3));
-  geometry.setAttribute('cm', new T.BufferAttribute(cm, 2));
-  geometry.setIndex(new T.BufferAttribute(shapeIndex(), 1));
-  geometry.boundingSphere = new T.Sphere(new T.Vector3(), 1e5);
+  const geometry = geometryOf(T, { position, cm: [cm, 2] }, shapeIndex(), 1e5);
   const U = { at: uniform(new T.Vector3()), appear: uniform(0), cells: uniform(0) };
 
   const material = new T.MeshBasicNodeMaterial();
@@ -346,7 +336,7 @@ export function caveMouthLayer(ctx) {
     const V = vW.sub(cameraPosition);
     const dist = length(V);
     const vd = V.div(dist);
-    let n = normalize(cross(dFdx(vE), dFdy(vE)));
+    let n = faceNormal(S, vE);
     n = select(dot(n, vd).greaterThan(0), n.negate(), n);
     // the rock's grain: two scales of noise lean the face, and strata run along it
     const a = nd2(vec2(vW.x.add(vW.z.mul(0.37)).mul(0.21), vW.y.mul(0.21)));
@@ -354,12 +344,13 @@ export function caveMouthLayer(ctx) {
     n = normalize(n.add(vec3(a.y.mul(0.2).add(b.y.mul(0.08)), a.z.mul(0.2).add(b.z.mul(0.08)), 0)));
     const strata = sin(vW.y.mul(0.62).add(a.x.mul(5))).mul(0.5).add(0.5);
     const tint = mix(u.colA, u.colB, 0.4);
-    const rock = mix(vec3(0.2, 0.175, 0.145), vec3(0.42, 0.36, 0.29), strata.mul(0.55).add(b.x.mul(0.45)));
+    const own = ctx.lib.own('stone');
+    const rock = mix(own.second.mul(0.8), own.main, strata.mul(0.55).add(b.x.mul(0.45)));
     const alb = mix(rock, tint.mul(0.6), 0.45).mul(env.albT);
     // the face is lit from the camera's side whatever way the mood's sun lies (a sun behind the hill would leave it a silhouette)
     const key = normalize(vec3(env.sunDir.x.mul(-0.5).add(0.3), env.sunDir.y.abs().add(0.5), env.sunDir.z.abs()));
     const dif = max(dot(n, key), 0);
-    const lit = env.sunC.mul(env.sunI).mul(vec3(1.25, 0.95, 0.7));
+    const lit = env.sunC.mul(env.sunI).mul(own.accent.mul(1.4));
     let col = alb.mul(lit.mul(dif).mul(1.5).add(env.ambC.mul(n.y.mul(0.5).add(0.4)))
       .add(env.zenC.mul(0.9).add(env.horC.mul(0.5)).mul(n.y.mul(0.6).add(0.4))));
     col = col.add(fogCol(vd).mul(pow(float(1).sub(max(dot(n, vd.negate()), 0)), 3)).mul(0.25));
@@ -390,6 +381,17 @@ export function caveMouthLayer(ctx) {
     col = fog(col, V, dist, vW.y, vMist);
     // the hill comes out of the haze over the journey's first fifth
     col = mix(fogCol(vd).mul(1.1), col, U.appear);
+    // the corridor's own light falls out of the opening, and through the haze before the hill does: over the bore's walls, stronger where they are
+    // whole, in bands that run in on the bass, and round the rim over the hill's face; the end of the bore stays dark
+    const vivid = (c) => c.div(max(max(c.x, max(c.y, c.z)), 0.1));
+    const run = pow(sin(vCm.y.mul(30).sub(u.time.mul(3))).mul(0.5).add(0.5), 4);
+    const within = smoothstep(0, 0.02, vCm.y).mul(float(1).sub(smoothstep(0.1, 0.6, vCm.y)))
+      .mul(solid.mul(0.75).add(0.25)).mul(run.mul(0.9).add(0.3));
+    const round = pow(float(1).add(vCm.x.mul(13)), -2).mul(float(1).sub(step(0.0005, vCm.y)))
+      .mul(alb.mul(1.2).add(0.04)).mul(b.x.mul(0.8).add(0.5));
+    const inC = mix(mix(vivid(u.colAccent), vivid(u.colB), run.mul(0.6)), vivid(u.colA), smoothstep(0.02, 0.25, vCm.y));
+    const outC = mix(vivid(u.colAccent), vivid(u.colB), 0.3);
+    col = col.add(inC.mul(within).add(outC.mul(round)).mul(u.bass.mul(0.9).add(0.45)).mul(U.appear.mul(0.3).add(0.5)));
     return vec4(ctx.lib.frost(col, u.frost).mul(u.fade), 1);
   })();
   const mesh = new T.Mesh(geometry, material);
@@ -428,7 +430,7 @@ export function caveMouthLayer(ctx) {
       if (!MOUTH.planted) dress(seed);
     },
     update(frame) {
-      noteFrame(frame); // 0.46.0 4.1 hook (the budget the next tunnel visit's pick reads)
+      noteFrame(frame); // the budget the next tunnel visit's pick reads
       // the opening is cut for the next tunnel visit's first form while the hillside is not seen (hidden, or just appearing)
       if ((mesh.count === 0 || U.appear.value < 0.04) && made !== null && MOUTH.shape.form !== formNow()) dress(made);
       const J = frame.vj?.journey ?? null;

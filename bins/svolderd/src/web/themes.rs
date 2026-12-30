@@ -220,72 +220,118 @@ pub(crate) static THEMES: &[Theme] = &[
             css "style.css",
             js "voidgarden.js", js "key-table.js", js "preview.js", js "driver.js", js "gpu.js",
             js "scene-wire.js", js "layers.js", js "budget.js", js "motion.js", js "hud.js",
-            js "hud-wire.js", js "panel-wire.js", js "dash-wire.js", js "states.js", js "words.js",
+            js "hud-wire.js", js "hud-canvas.js", js "panel-wire.js", js "dash-wire.js", js "states.js", js "words.js",
             js "debug.js", js "debug-wire.js", js "tier-probe.js",
-            js "features.js", js "director.js", js "cues.js", js "history.js",
-            js "scope.js", js "scope-fixture.js", js "palette.js", js "rng.js", js "pointer.js",
-            js "layers/sky.js", js "layers/sky-kinds.js", js "layers/land.js", js "layers/land-cache.js", js "layers/river.js",
-            js "layers/land-morph.js", // 0.41.0 3.1 hook
-            js "layers/ground-mix.js", // 0.46.0 3.3 hook
-            js "layers/land-types.js", // 0.43.0 2.2b hook
-            js "layers/flora.js", js "layers/flora-kinds.js", js "layers/water-kinds.js", // 0.43.0 2.1 hook
+            js "by-ear.js", js "flight-drive.js",
+            js "flight-gait.js",
+            js "flight-acro.js",
+            js "flight-roll.js",
+            js "features.js", js "director.js", js "scene-pick.js", js "cues.js", js "history.js",
+            js "scope.js", js "scope-fixture.js", js "palette.js", js "wave.js", js "rng.js", js "num.js", js "shapes.js", js "backdrop.js", js "address.js", js "pointer.js",
+            js "colour-sets.js", js "tones.js",
+            js "layers/sky.js", js "layers/sky-kinds.js", js "layers/land.js", js "layers/land-cache.js", js "layers/river.js", js "layers/riders.js",
+            js "layers/land-morph.js",
+            js "layers/unseen.js",
+            js "layers/ground-mix.js",
+            js "layers/melt-plan.js",
+            js "layers/melt.js",
+            js "vj/zoom.js", js "layers/zoom.js", js "tsl/zoom.js",
+            js "layers/cover-land-plan.js", js "layers/cover-land-flight.js", js "layers/cover-land.js",
+            js "tsl/cover-land.js", js "tsl/cover-land-life.js",
+            js "tsl/melt.js",
+            js "layers/cover-lights-plan.js", js "layers/cover-lights.js", js "layers/stand-lights.js", js "layers/arc.js", js "tsl/cover-lights.js",
+            js "layers/cover-glass-plan.js", js "tsl/cover-glass.js", js "tsl/cover-glow.js",
+            js "layers/land-types.js",
+            js "layers/flora.js", js "layers/flora-kinds.js", js "layers/water-kinds.js",
             js "layers/beacons.js", js "layers/beacon-kinds.js", js "layers/hero.js", js "layers/particles.js",
-            js "layers/hero-life.js", // 0.41.0 2.2 hook
-            js "layers/centre.js", js "layers/centre-host.js", // 0.44.0 3.1 hook
-            js "layers/centre/landbars.js", // 0.44.0 3.2 hook; 0.46.0 1.2 hook (the centre kinds are landbars, ribbon, monolith)
-            js "layers/centre/flight-spot.js", js "layers/centre/ribbon.js", js "layers/centre/monolith.js", js "layers/centre/slab-plan.js", // 0.44.0 3.3 hook; 0.46.0 3.6 hook
+            js "layers/hero-life.js",
+            js "layers/centre.js", js "layers/centre-host.js",
+            js "layers/centre/landbars.js", // the centre kinds are landbars, ribbon, monolith
+            js "layers/centre/flight-spot.js", js "layers/centre/ribbon.js", js "layers/centre/monolith.js", js "layers/centre/slab-plan.js",
+            js "layers/centre/slab-shape.js", js "layers/centre/slab-dance.js",
+            js "layers/centre/music.js", js "layers/centre/voices.js", js "layers/centre/ribbon-shape.js", js "layers/centre/ribbon-dance.js",
+            js "layers/centre/shell.js", js "layers/centre/shell-dance.js",
             js "layers/marks.js", js "layers/marks-plan.js",
             js "layers/river-pulse.js",
-            js "layers/light-rig.js", // 0.41.0 4.2 hook
+            js "layers/light-rig.js",
             js "layers/objects.js", js "layers/objects-plan.js",
-            js "layers/objects/space.js", js "layers/objects/fire.js", js "layers/objects/flyers.js", // 0.43.0 3.1 hook
-            js "layers/objects/art.js", js "layers/objects/film.js", js "layers/objects/lightshow.js",
+            js "layers/objects/space.js", js "layers/objects/fire.js", js "layers/objects/flyers.js",
+            js "layers/objects/art.js", js "layers/objects/film.js", js "layers/objects/lightshow.js", js "layers/objects/pump.js",
             js "layers/light-cue.js",
-            js "layers/objects/space-physics.js", js "layers/objects/space-draw.js", js "tsl/blackhole.js", // 0.43.0 3.6 hook
+            js "layers/objects/space-physics.js", js "layers/objects/space-draw.js", js "tsl/blackhole.js",
             js "layers/post.js",
-            js "layers/lens.js", js "tsl/lens.js", js "tsl/lens-plans.js", // 0.41.0 2.4 hook; 0.44.0 1.2 hook
-            js "layers/lens-forms.js", js "tsl/lens-forms.js", // 0.46.0 3.1
-            js "layers/lens-looks.js", js "tsl/lens-looks.js", // 0.44.0 5.3 hook
-            js "tsl/lib.js", js "tsl/sprite.js", js "tsl/post.js",
-            js "tsl/drift.js", js "tsl/hits.js", js "tsl/moments.js", // 0.43.0 1.1 hook
-            js "vj/state.js", js "vj/categories.js", js "vj/grammar.js", js "vj/surprise.js", js "vj/memory.js",
-            js "vj/conductor.js", js "vj/timewarp.js", js "vj/journey.js", // 0.43.0 2.1 hook
-            js "vj/cadence.js", // 0.46.0 1.1 hook
-            js "vj/slowstart.js", // 0.46.0 5.2 hook
-            js "layers/fogwar.js", js "tsl/fogwar.js", // 0.46.0 3.5 hook
-            js "layers/bands.js", js "tsl/bands.js", // 0.46.0 3.4 hook
-            js "vj/scenes.js", // 0.46.0 2.6 hook
-            js "tsl/tunnel.js", // 0.43.0 2.7 hook
-            js "worlds/index.js", js "worlds/field.js", js "worlds/sky.js", js "worlds/space.js", js "worlds/underwater.js", js "worlds/tunnel.js", js "worlds/tunnel-sponge.js", js "tsl/sponge.js", // 0.46.0 4.1 hook
-            js "worlds/grid.js", js "worlds/mirror.js", js "worlds/data.js", // 0.43.0 2.1 hook
-            js "tsl/underwater.js", js "tsl/mirror.js", // 0.43.0 2.6 hook
-            js "worlds/looks.js", js "tsl/code-text.js", js "tsl/horizon.js", js "tsl/cover.js", // 0.43.0 L2.3 hook
-            js "tsl/crystal.js", // 0.46.0 4.3 hook
-            js "layers/journey-cover.js", // 0.43.0 L2.3 hook
-            js "layers/cover-lens.js", js "layers/cover-effects.js", js "tsl/cover-lens.js", js "tsl/cover-blend.js", // 0.44.0 1.5 hook, 0.46.0 5.1 hook
-            js "layers/atmosphere.js", js "layers/atmosphere-kinds.js", js "tsl/atmosphere.js", // 0.44.0 2.1 hook
-            js "layers/veil.js", js "layers/veil-kinds.js", js "tsl/veil.js", // 0.44.0 5.1 hook
-            js "layers/flash.js", js "tsl/flash.js", // 0.44.0 5.1 hook
+            js "layers/lens.js", js "tsl/lens.js", js "tsl/lens-plans.js",
+            js "layers/lens-forms.js", js "tsl/lens-forms.js",
+            js "layers/lens-looks.js", js "tsl/lens-looks.js",
+            js "layers/lens-print.js", js "tsl/lens-print.js",
+            js "tsl/lib.js", js "tsl/quads.js", js "tsl/held.js", js "tsl/sprite.js", js "tsl/post.js",
+            js "tsl/drift.js", js "tsl/hits.js", js "tsl/moments.js",
+            js "vj/state.js", js "vj/categories.js", js "vj/grammar.js", js "vj/surprise.js", js "vj/memory.js", js "vj/songs.js",
+            js "vj/conductor.js", js "vj/timewarp.js", js "vj/journey.js",
+            js "vj/cadence.js",
+            js "vj/drop-room.js",
+            js "vj/way-out.js", js "tsl/way-out.js", js "tsl/cloud-sheet.js",
+            js "layers/outside.js", js "tsl/outside.js", js "layers/atmo/ahead.js",
+            js "vj/rhythm.js", js "vj/downbeat.js", js "layers/lens-rhythm.js", js "layers/objects-rhythm.js",
+            js "vj/slowstart.js",
+            js "layers/fogwar.js", js "tsl/fogwar.js",
+            js "layers/bands.js", js "tsl/bands.js",
+            js "vj/scenes.js",
+            js "vj/patch.js", js "vj/patch-view.js", js "vj/harmony.js", js "vj/song.js",
+            js "vj/pattern.js", js "vj/pattern-when.js", js "tsl/pattern.js", js "tsl/pattern-things.js", // (one short loop of the song that everything in the picture plays)
+            js "tsl/tunnel.js",
+            js "worlds/index.js", js "worlds/field.js", js "worlds/sky.js", js "worlds/space.js", js "worlds/underwater.js", js "worlds/tunnel.js", js "worlds/tunnel-sponge.js", js "tsl/sponge.js",
+            js "worlds/grid.js", js "worlds/mirror.js", js "worlds/data.js",
+            js "tsl/underwater.js", js "tsl/mirror.js",
+            js "worlds/looks.js", js "worlds/stance.js", js "tsl/code-text.js", js "tsl/horizon.js", js "tsl/cover.js", js "tsl/windows.js",
+            js "tsl/crystal.js",
+            js "layers/journey-cover.js",
+            js "layers/ink.js", js "layers/ink-plan.js", js "tsl/ink.js",
+            js "layers/cover-lens.js", js "layers/cover-effects.js", js "tsl/cover-lens.js", js "tsl/cover-blend.js",
+            js "layers/atmosphere.js", js "layers/atmosphere-kinds.js", js "tsl/atmosphere.js",
+            js "layers/veil.js", js "layers/veil-kinds.js", js "tsl/veil.js",
+            js "layers/city.js", js "layers/city-plan.js", js "tsl/city.js",
+            js "layers/fold.js", js "layers/fold-plan.js", js "tsl/fold.js",
+            js "layers/flash.js", js "tsl/flash.js",
+            js "tsl/seam.js",
             js "layers/ahead.js",
-            js "layers/shafts.js", js "tsl/shafts.js", // 0.46.0 2.5 hook
-            js "layers/whipblur.js", js "tsl/whipblur.js", // 0.44.0 5.6 hook
-            js "layers/glyph-lens.js", js "tsl/lens-type.js", js "tsl/lens-ascii.js", // 0.44.0 5.2 hook
-            js "layers/atmo/storm.js", js "layers/atmo/noir.js", // 0.44.0 2.1 hook
-            js "layers/atmo/neonrain.js", js "layers/atmo/blacklight.js", js "tsl/atmo/neonrain.js", js "tsl/atmo/blacklight.js", // 0.44.0 2.3 hook
-            js "layers/atmo/snow.js", js "layers/atmo/ash.js", js "layers/atmo/sandstorm.js", // 0.44.0 2.2 hook
-            js "layers/atmo/drift.js", js "tsl/atmo/fall.js", js "tsl/atmo/edge.js", // 0.44.0 2.2 hook; 0.46.0 2.4 hook
-            js "worlds/fill.js", js "worlds/fill-kit.js", js "worlds/fill/tunnel.js", // 0.44.0 4.1 hook
-            js "worlds/tunnel-shape.js", // 0.46.0 4.2 hook
-            js "worlds/cave-mouth.js", // 0.44.0 4.3 hook
-            js "worlds/fill/sky.js", js "tsl/sky.js", // 0.44.0 4.6 hook
-            js "worlds/fill/underwater.js", js "tsl/underwater-fill.js", // 0.44.0 4.8 hook
-            js "worlds/fill/grid.js", js "tsl/grid.js", // 0.44.0 4.4 hook
-            js "worlds/fill/space.js", js "tsl/space.js", // 0.44.0 4.7 hook
-            js "worlds/fill/data.js", js "tsl/data.js", // 0.44.0 4.5 hook
-            js "worlds/fill/mirror.js", // 0.44.0 4.9 hook
+            js "layers/shafts.js", js "tsl/shafts.js",
+            js "tsl/upright.js",
+            js "layers/liquid.js", js "layers/liquid-kinds.js", js "tsl/liquid.js",
+            js "layers/whipblur.js", js "tsl/whipblur.js",
+            js "layers/glyph-lens.js", js "tsl/lens-type.js", js "tsl/lens-ascii.js",
+            js "layers/atmo/storm.js", js "layers/atmo/noir.js",
+            js "layers/atmo/neonrain.js", js "layers/atmo/blacklight.js", js "tsl/atmo/neonrain.js", js "tsl/atmo/blacklight.js",
+            js "layers/atmo/snow.js", js "layers/atmo/ash.js", js "layers/atmo/sandstorm.js", js "layers/atmo/lanterns.js", js "layers/atmo/birds.js",
+            js "layers/atmo/drift.js", js "tsl/atmo/fall.js", js "tsl/atmo/edge.js",
+            js "worlds/fill.js", js "worlds/fill-kit.js", js "worlds/fill/tunnel.js", js "worlds/fill/tunnel-books.js", js "worlds/fill/tunnel-bodies.js", js "worlds/fill/tunnel-end.js", js "worlds/fill/tunnel-music.js", js "tsl/tunnel-bodies.js", js "tsl/tunnel-ends.js",
+            js "worlds/tunnel-shape.js", js "worlds/tunnel-row.js", js "tsl/tunnel-row.js", js "tsl/tunnel-walls.js", js "tsl/tunnel-jets.js",
+            js "worlds/cave-mouth.js",
+            js "crystals.js",
+            js "worlds/fill/sky.js", js "tsl/sky.js",
+            js "worlds/fill/underwater.js", js "tsl/underwater-fill.js",
+            js "worlds/fill/grid.js", js "tsl/grid.js",
+            js "worlds/fill/space.js", js "tsl/space.js",
+            js "worlds/fill/data.js", js "tsl/data.js",
+            js "worlds/fill/mirror.js",
+            js "proto/places.js", js "vj/turns.js", // the drawn places of a set, the turns of the big shows
+            js "proto/index.js", js "proto/kit.js", js "proto/noise.js", js "proto/world.js", js "proto/score.js", js "proto/act-row.js", js "proto/figures.js", // (the drawn lands)
+            js "proto/forms.js", js "proto/mood.js", js "proto/guests.js",
+            js "proto/mix.js", js "proto/meets.js", js "proto/mix-stand.js", js "proto/grooves-fire.js", js "proto/mix-noir.js", js "tsl/mix-noir.js", // (what of the rest of the show meets a drawn place)
+            js "proto/waves.js", js "proto/pipes.js", js "proto/grooves.js", js "proto/garden.js",
+            js "proto/pipes-forms.js", js "proto/pipes-play.js", js "proto/grooves-forms.js", js "proto/grooves-play.js", js "proto/grooves-bodies.js", js "proto/finish.js",
+            js "proto/garden-plan.js", js "proto/garden-grass.js", js "proto/garden-caps.js", js "proto/garden-pond.js", js "proto/garden-winter.js", js "proto/garden-play.js", js "proto/garden-seeds.js", js "proto/swarm.js", // the builds of the garden and what it plays
+            js "proto/clouds.js", js "proto/whirl.js", js "proto/stairs.js", js "proto/arches.js",
+            js "proto/whirl-forms.js", js "proto/whirl-bodies.js", js "proto/waves-forms.js", js "proto/waves-bodies.js", // the builds of the whirlpool and the waves
+            js "proto/arches-plan.js", js "proto/arches-play.js", js "proto/clouds-plan.js", js "proto/clouds-play.js", js "proto/clouds-heaps.js", js "proto/shades.js", // the builds of two lands
+            js "proto/arc-parts.js", js "proto/arc-known.js", js "proto/arc-plan.js", js "proto/arc-tune.js", js "proto/arc-ground.js", js "proto/arc-build.js", js "proto/arc-pieces.js", js "proto/arc-threads.js", // what a song puts on top of the scene
+            js "proto/lights.js", js "proto/lights-forms.js", js "proto/lights-pick.js", js "proto/lights-live.js", js "proto/lights-places.js", js "proto/lights-host.js", js "proto/lights-beat.js", js "proto/lights-open.js", js "proto/lights-answer.js", // the light that stands in the drawn places
+            js "proto/kinds.js", js "proto/kind-world.js", js "proto/kind-kit.js", js "proto/kind-sea2.js", js "proto/kind-instrument.js",
+            js "proto/sea-forms.js", js "proto/sea-kelp.js", js "proto/sea-canyon.js", js "proto/sea-deep.js", js "proto/sea-play.js", // the forms of the sea and what it plays
+            js "proto/kind-cave.js", js "proto/kind-library.js", js "proto/library-pages.js", js "proto/loose-plan.js", js "proto/loose.js", js "proto/library-forms.js", js "proto/cave-forms.js", js "proto/acts.js", js "proto/lute-play.js", js "proto/meeting.js", js "proto/roles.js", js "proto/lute-forms.js", js "proto/lute-viol.js", js "proto/lute-wires.js", js "proto/cave-play.js", js "proto/stairs-play.js", js "proto/stairs-forms.js", js "proto/stairs-bodies.js", js "proto/kind-machine.js", js "proto/tower-forms.js", js "proto/tower-acts.js", js "proto/tower-hall.js", js "proto/tower-orrery.js", js "proto/tower-bells.js", js "proto/tower-apart.js",
             js "draw/hud.js", js "draw/panel.js", js "draw/dash.js",
             js "vendor/three.core.js", js "vendor/three.tsl.js", js "vendor/three.webgpu.js",
-            js "vendor/SMAANode.js", // 0.46.0 2.3 hook
+            js "vendor/SMAANode.js",
         ]
     },
 ];

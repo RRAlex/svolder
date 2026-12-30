@@ -8,12 +8,13 @@
 //                      world's colour hook hands: `{ zc, p, q, w, dist, tone, centre, cell, major, hit }` (`zc` the pixel's
 //                      world z, `p` its world (x, z), `q` the same in cells, `w` a line's width in cells (about a
 //                      pixel at any distance), `dist` the distance to the camera, `tone` the lines' colour at that
-//                      distance, `centre` the world (x, z) the polar rings circle, `cell` a cell's edge in units, `major` the cells to a bright line,
+//                      distance, `bold` the bright lines' (`tone` when there is none), `centre` the world (x, z) the polar rings circle, `cell` a cell's edge in units, `major` the cells to a bright line,
 //                      `hit` the beat ring's strength here)
 //   wireMaterial(ctx, ink, shape)
 //                      the material of a set piece: additive light, never written to depth, faded out toward the far
 //                      end of the view, a pixel off every line dropped. `shape(S, local, world) -> float` is the line coverage (0 to 1) at a point of
-//                      the piece (`local` its own position, `world` its place); `ink` is `{ near, far, glow }`
+//                      the piece (`local` its own position, `world` its place); `ink` is `{ near, far, high, glow }`: the
+//                      colours close by, far off and toward the piece's top, and the beat's glow
 //   gridLines(S, a, width, fw)
 //                      a line at every whole number of `a`, `width` across (in the same units), 0 to 1; `fw` the distance one pixel
 //                      spans in `a`, for an `a` whose `fwidth` jumps (an angle: see `wrapWidth` in atmo/edge.js)
@@ -21,6 +22,7 @@
 // y convention: the lattices work on the ground plane (x across, z along the flight); a piece's `local` is y up.
 
 import { lineCover, wrapWidth } from './atmo/edge.js';
+import { hash21 } from './code-text.js';
 
 const TAU = Math.PI * 2;
 
@@ -35,11 +37,11 @@ export const gridLines = (S, a, width, fw = null) => {
   return S.mix(lineCover(S, d, width.mul(0.5), pixel), mean, S.smoothstep(0.35, 0.7, pixel));
 };
 
-/** The bright line every `major` cells over `minor`, lit by the beat ring `hit`, inked in `tone`. */
+/** The bright line every `major` cells, inked in `bold`, over `minor`, inked in `tone`, both lit by the beat ring `hit`. */
 function finish(S, uvw, minor, major) {
-  const { float, max } = S;
-  const bright = max(minor.mul(0.5), major).mul(float(1).add(uvw.hit.mul(3)));
-  return uvw.tone.mul(bright);
+  const { float } = S;
+  const lines = uvw.tone.mul(minor.mul(0.5)).mul(float(1).sub(major)).add((uvw.bold ?? uvw.tone).mul(major));
+  return lines.mul(float(1).add(uvw.hit.mul(3)));
 }
 
 const majorSquare = (S, uvw) => {
@@ -116,16 +118,14 @@ const scanline = (ctx, uvw) => {
   const { S } = ctx;
   const { float, floor, step, max } = S;
   const seg = floor(uvw.q.x.div(5));
-  const jitter = hashOf(S, seg, float(1.3)).sub(0.5).mul(0.9);
+  const jitter = hash21(S, seg, float(1.3)).sub(0.5).mul(0.9);
   const row = floor(uvw.q.y.add(jitter).add(0.5));
-  const keep = step(0.3, hashOf(S, seg.add(row.mul(7)), float(4.1)));
+  const keep = step(0.3, hash21(S, seg.add(row.mul(7)), float(4.1)));
   const minor = gridLines(S, uvw.q.y.add(jitter), uvw.w).mul(keep);
   const qm = uvw.q.y.div(uvw.major);
   const major = max(gridLines(S, qm, uvw.w.div(uvw.major)).mul(keep), float(0));
   return finish(S, uvw, minor, major);
 };
-
-const hashOf = (S, x, y) => S.fract(S.sin(x.mul(127.1).add(y.mul(311.7))).mul(43758.5453));
 
 export const GRID_SURFACES = Object.freeze({
   square, diamond, triangle, nodes, hex, polar, scanline,
@@ -150,7 +150,7 @@ export function wireMaterial(ctx, ink, shape) {
   const fade = float(1).sub(smoothstep(250, 380, dist));
   // the pattern is in the piece's own frame: the attribute, before the instance's matrix
   const lines = shape(S, positionGeometry, positionWorld);
-  const tone = mix(ink.near.node, ink.far.node, smoothstep(40, 320, dist));
+  const tone = mix(mix(ink.near, ink.far, smoothstep(50, 260, dist)), ink.high, smoothstep(14, 62, positionWorld.y).mul(0.75));
   // the line coverage is the alpha (additive light is `rgb * alpha`), and a pixel off every line is dropped before it blends
   material.colorNode = tone.mul(float(1).add(ink.glow.mul(1.6))).mul(1.4);
   material.opacityNode = lines.mul(fade);

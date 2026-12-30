@@ -1288,10 +1288,6 @@ draws on canvases, so it follows the music only when svolderd can capture the co
   Full, also on a system set for reduced motion. While the music is silent or the player is not
   playing, a phone draws at most 30 a second. Choosing Full lifts a phone's 30 a second cap at once and the
   scene steps down within about a second if the phone cannot keep up.
-- **It flashes with the music.** Void Garden is a party screen: on Full every peak, drop and eruption
-  flashes at the music's rate, with no limit on how often (the other themes keep their gentler rule).
-  *Calm* has no flashes and gentle motion, *Still* is still. The page starts on Full, also when the system asks
-  for reduced motion: a visualizer moves, and this setting is where you say how much.
 - **A slow phone.** The scene watches what it costs. If drawing is slow it gives up the wet road
   first, then draws at a lower density, then at most 30 a second, and brings them back in the other
   order once it has been comfortable for 10 seconds. A phone starts at 30 a second, comes up to at
@@ -1327,6 +1323,10 @@ address, and the box stays until the page is reloaded. Signing in with a link al
 **Void Garden** is the page's fifth theme: a night garden that grows with the music (`?theme=voidgarden`;
 dark only, and it needs WebGPU or WebGL2). Its controls stay out of the scene's way:
 
+- **It flashes with the music.** Void Garden is a party screen: on Full every peak, drop and eruption
+  flashes at the music's rate, with no limit on how often (the other themes keep their gentler rule).
+  *Calm* has no flashes and gentle motion, *Still* is still. The page starts on Full, also when the system asks
+  for reduced motion: a visualizer moves, and this setting is where you say how much.
 - **Two corners.** On a desktop the bottom left holds the device's chip and `This computer`, the
   volume `−` figure `+`, mute and the input as one chip that opens a list; the bottom right holds the
   cover and track, previous, play or pause, next and, in amber, the three explore keys. *Device
@@ -1343,10 +1343,11 @@ dark only, and it needs WebGPU or WebGL2). Its controls stay out of the scene's 
   stands still on a steady tone from about 48 Hz up (it looks for a crossing in the first half of a
   43 ms window and draws the half after it), so
   the bass and the kick lock; under that it free-runs.
-- **Explore.** *New seed* (`S`) is a new set of worlds for the track, *Next scene* (`N`) the next world
-  of the set and *Effect* (`E`) one of the scene's effects. Each shows a two-line tooltip on hover or
-  keyboard focus. A new track starts its own set, and a seed always draws the same world. *Effect* flashes
-  only on Full. `?` lists the keys.
+- **Explore.** *New look* (`S`) keeps the place and draws it anew, in another sky, other colours and other
+  shapes, *Next scene* (`N`) goes somewhere else and *Effect* (`E`) is one of the scene's effects. Each shows a two-line tooltip on hover or
+  keyboard focus. A new track starts its own set, and a seed always draws the same world. Each page load, and
+  each turn of a song, opens on another scene of the song's set: a land, a sky and a weather this browser has not
+  shown lately. *Effect* flashes only on Full. `?` lists the keys.
 - **It fades.** With no pointer move, key or tap for 3 seconds (4 on a phone) the corners, the menu
   button and the audio panel fade to nothing over about 0.6 s; any input brings them back, and the
   press or tap that wakes them does nothing else. Keyboard focus in the corners, a held key and a
@@ -1388,19 +1389,22 @@ dark only, and it needs WebGPU or WebGL2). Its controls stay out of the scene's 
   shards, drifting smoke and an N-armed star. The kaleidoscope folds one to six axes, chosen at each new section and eased
   over a beat, and it and the mirror are picked mostly where the scene has terrain or a complex background, rarely on the
   flat colour blends of the sky and space.
-- **Atmospheres.** About two visits in three carry one, and one can roll in at a section change: a *storm* (low
-  clouds, rain, lightning on loud hits), *snow* in thick pale fog, *ash* with drifting embers, a *neon rain* night
-  (dark violet sky, wet ground, coloured lights smeared down the screen), *noir* (black and white keeping the
-  palette's accent colour, with grain), *blacklight* (a dark room where things glow in the palette's colours, with
-  bright edges) and a *sandstorm* (warm orange, dust blown sideways, heat shimmer, short sight). Each world takes the
-  ones that fit it, and the ground with none is about an eighth of the time. Calm slows the weather and Still holds it in the air.
-- **The centre.** About half the sections keep the sphere's forms; the others show one of three pieces: the live waveform as a ribbon in the air with its history trailing away, a glass
-  monolith with the spectrum rising inside it (sometimes a row of three to fly through) and, on worlds with land, the
+- **Atmospheres.** About two land scenes in five carry one, and now and then one rolls in at a
+  section change: a *storm* (low clouds over an open strip of light, rain, lightning on loud hits),
+  *snow* that lies on the ground, *ash* with drifting embers and a fire beyond the hills, a *neon
+  rain* night (lamps mirrored in the pools), a *sandstorm* (dust that thins and thickens, heat
+  shimmer), *noir* (black and white keeping one of the scene's colours, with grain; rare) and
+  *blacklight* (a dark room where things glow in the scene's colours; rare). They take their
+  colours from the scene, and none comes back within ten scenes. Calm slows the weather and Still
+  holds it in the air.
+- **The centre.** About half the sections keep the sphere's forms; the others show one of three pieces: the live waveform as a ribbon in the air with its history trailing away, a body
+  of glass strips with the spectrum in it that dances to the drums (it bends, twists, splits, turns over, and stands as one, a pair, a row or a ring to fly through) and, on worlds with land, the
   land itself rising and falling in rings by frequency band. The swap happens behind a flash on a downbeat.
 - **The worlds, filled.** Sky, space, underwater, tunnel, grid and data change their surface along the flight, with
   a short blend, and place set pieces and life of their own that react to the music. Tunnel: rings, hex, veins,
   data, carved stone, metal vents, geode, an LED spectrum wall, ice, a glass tube and a liquid tube;
-  chambers, side branches, catwalks, fans and lamp gates; steam, sparks and racing lights; going in flies into a
+  arches of blocks, loudspeakers in the walls, light tubes across the roof, fans and turning rings; rows of lamps, jets of smoke and sparks; every kick runs
+  through all of it away from you and every snare climbs the walls; going in flies into a
   mouth in a hillside. Grid: hex, polar and scanline lattices; a folding canyon, a room of planes, wire pyramids,
   arches and mountains. Data: land shaded in text, a hex dump, circuit traces; a terminal room, floating windows,
   bridges of text, a server tower. Sky: a cloud canyon, a night sea, a low sun; floating islands, cloud pillars, a
@@ -1408,6 +1412,27 @@ dark only, and it needs WebGPU or WebGL2). Its controls stay out of the scene's 
   comets and stars stretching into lines on a drop. Underwater: sand, rock, coral, ice, the abyss and a view cut at
   the waterline; reef arches, sunken pillars, vents; fish schools and manta shadows. Mirror: side to side, four
   ways and a turning kaleidoscope. On a phone the surfaces stay and the costly extras go with the effects.
+- **Thirteen places.** Beside the worlds a track's set has eight drawn lands (stone arches over black water, a
+  sea of cloud, a stone organ, a giant record, frozen waves, a whirlpool, stair falls and a giant garden) and five
+  drawn scenes (an endless library, the inside of a great lute, a cave of light, a clock tower and a sea seen from
+  inside). Each has several builds and the music picks them. They play the song: its kicks and snares move the
+  place, a build draws it together and the drop lets it go. A drop's figures change every 4 beats in loud music
+  and every 8 in calm music (twice as long on Calm), and the music picks the next one: many hats bring the one with
+  many small parts, a heavy kick alone the big slow one, a rising melody the one that climbs.
+- **Light on the beat.** In every song with a beat, bars, frames and panels of light stand in the scene for a while
+  and flash on the kick and the snare: in drops, through builds and in parts of a groove.
+- **A song builds its scene.** A new part of a song puts one more thing on top: arches for the bass, columns for the
+  snare, stones for the bar, a melody drawn across the sky and others, five at the most, and it stays. The browser
+  keeps where a song's parts are, so at its next play they come on the first beat. On Calm they are quieter and on
+  Still there are none.
+- **One rhythm.** Now and then, for 16 to 32 bars, everything in the picture plays one short loop of the song's
+  drums. A song without a steady loop never has it.
+- **The big shows.** A scene has one at most of these: a city's ground that folds up through a build, a fall into
+  the picture itself, ink that carries one scene into the next, the city's lights that become the album cover, and
+  the cover as a land of glass. The city at night is in some visits of the ground, the mirror world and the sky
+  world, and can come into the stone organ and the giant record.
+- **What comes into a place.** When the song calls for it, a drawn place takes in beams of light, towers, a fire,
+  a weather, lanterns, birds or black and white.
 - **Veils and flash patterns.** One veil at a time, held for a section, about one section in three: film grain,
   warm light leaks, scanlines, dirt on the lens or coloured corners. New full-page hits: blinders alternating left and
   right, a strobe run that speeds up before a drop (4, 8, then 16 flashes a bar), a ring of light from the centre
@@ -1422,7 +1447,9 @@ dark only, and it needs WebGPU or WebGL2). Its controls stay out of the scene's 
   to side), each chosen from the song, the section and the loudness, never on a clock; a peak shakes the
   frame. The lens follows the part: wide (90 to 110 degrees) on a drop, a telephoto (25 to 35) on a
   break, a small breathe on a strong beat and now and then a dolly zoom (the background stretches while
-  the sphere holds). Cuts (a whip, a top-down view, a punch-in) and the shake are for Full only; a drag
+  the sphere holds). The flight glides while no beat plays, cruises with one and rushes for some bars when
+  the song does; in a rush it may turn over, and where it flies through something the view may roll slowly once
+  round. Cuts (a whip, a top-down view, a punch-in) and the shake are for Full only; a drag
   swings the camera over a shot. Inside a tunnel the camera roams the tube and looks down it. The
   sphere is away for about half of the sections, off centre in some and small and far in others, and
   always whole in the frame or out of it.
@@ -1487,7 +1514,11 @@ dark only, and it needs WebGPU or WebGL2). Its controls stay out of the scene's 
   adapter`, `WebGL2 · not a secure context`, `WebGL2 · chosen`), and
   `?vg-debug=nosky,noland,noriver,noflora,nobeacons,nohero,noparticles,nomarks,noobjects,nopost,nodash,nohud,nopanel`
   also turns the named layers or parts off, to find on a phone what costs the most. A word that is
-  not a name is listed as unknown. More words keep one thing on for looking: `scope-ring` (also
+  not a name is listed as unknown. `?vg-debug=fps` shows one short line in the top left corner instead
+  of the readout: the frames a second, what a frame costs (the graphics card's time where the browser
+  tells it, else the draw's), how many of the quality steps are given up and the size drawn (`58 fps ·
+  gpu 9.1 ms · step 3/41 · 2560×1440`). With **Detail** on High or Low it says so: the picture does not
+  follow the load then; it joins with other words (`?vg-debug=fps,land:pipes`). More words keep one thing on for looking: `scope-ring` (also
   `scope-above`, `scope-stereo`, `scope-under`, `scope-sides`) the scope's place; `lens:<style>`,
   `shape:<shape>` (the names above) and `pure:1` a lens and its shape, `pure:1` the harsh Ikeda, `formmorph:1` the soft forms morphing on the frame's time (for a still); `bands:<form>` (`thin`, `pair`, `sweep`, `beat`, with `-turn` after it for one that turns from a column into a bar) the barcode accent's side bands held on;
   `shot:<name>` (`shot:plain` for none; `shot:race`, `shot:slalom`) and `cut:1` the camera; `river:<pattern>`; `obj:<name>` an
@@ -1503,13 +1534,15 @@ dark only, and it needs WebGPU or WebGL2). Its controls stay out of the scene's 
   `warp:<name>` (`streaks`, `portal`, `fold`, `flash`, `drift`, `dip`), `journey:<kind>` (`climb`,
   `climb-further`, `dive`, `approach`, `dissolve`, `flip`, `glyph-rise`), `world:<kind>` (`ground`, `sky`, `space`,
   `underwater`, `tunnel`, `grid`, `mirror`, `data`), `title` (the track's name in the world, once) and `memory:off`
-  (nothing remembered or saved). A forced moment, hit, warp or journey fires on the next downbeat and again two
+  (nothing remembered or saved). Each page load, and each turn of a song, opens on a scene picked for it; the readout
+  names it (`visit 48213`, or `visit 312.2` later in a song), and `visit:<that number>` opens the song on the same one
+  again. A forced moment, hit, warp or journey fires on the next downbeat and again two
   bars after it ends, and Still holds it. Words for the content: `sky:<mood>` (`dusk`, `golden-hour`, `night`,
   `storm`, `dawn`, `overcast`, `aurora`, `eclipse`, `nebula`, `neon-haze`, `double-sun`, `blood-moon`),
   `program:<name>` (a palette program, dashes for spaces), `flora:<plant>`, `water:<kind>`, `grid:<style>`
-  (`square`, `diamond`, `triangle`, `nodes`), `grid:<scheme>` (`synthwave`, `green`, `amber`, `ice`, `ultraviolet`,
-  `palette`), `horizon:<name>` (`sun`, `planet`, `mountains`, `none`), `underwater:<mood>` (`teal`, `violet`, `amber`,
-  `midnight`, `kelp`, `red`), `tunnel:<style>` (`rings`, `hex`, `veins`, `data`), `data:<style>` (`rain`, `ledger`,
+  (`square`, `diamond`, `triangle`, `nodes`), `grid:<scheme>` (`split`, `duo`, `run`, `patch`, `glow`, `pale`,
+  `single`, `synthwave`), `horizon:<name>` (`sun`, `planet`, `mountains`, `none`), `underwater:<mood>` (`layers`, `shafts`, `bloom`,
+  `milk`, `ink`, `lagoon`), `tunnel:<style>` (`rings`, `hex`, `veins`, `data`), `data:<style>` (`rain`, `ledger`,
   `static`), `lenses:<1 to 3>`,
   `atmo:<name>` (`storm`, `snow`, `ash`, `neonrain`, `noir`, `blacklight`, `sandstorm`) or `atmo:none` (an
   atmosphere over every world, or none), `centre:<name>` (`sphere`, `ribbon`, `monolith`, `landbars`),
@@ -1525,6 +1558,13 @@ dark only, and it needs WebGPU or WebGL2). Its controls stay out of the scene's 
   `terminalroom`, `termwindow`, `textbridge`, `servertower`; `skyisle`, `cloudpillar`, `cloudanvil`, `farstorm`,
   `skyhalo`, `sunrays`; `planet`, `belt`, `station`, `ringplane`; `pillar`, `vent`) and `fill:off` builds no fill,
   as 0.43.0 drew the worlds. A forced style word needs its world: `?vg-debug=world:tunnel,tunnel:carved`.
+  Words for the places: `land:<name>` (`waves`, `pipes`, `grooves`, `garden`, `clouds`, `whirl`, `stairs`,
+  `arches`) and `world:<name>` (`sea2`, `instrument`, `cave`, `machine`, `library`) show one for every seed;
+  `form:<build>` holds its build, `guest:<name>` or `guest:none` its visitor, `mix:on`, `mix:off` or
+  `mix:city+beacons` what else comes in, and `lights:live` or `lights:<bars|frames|panels>` the light in it.
+  `arc:on`, `arc:off` or `arc:all` what a song builds, `pattern:on` or `pattern:off` the one rhythm, `fold:on` or
+  `fold:off` the folding ground, `city:on` or `city:off` the city, `turn:<figure>`, `turn:off` and `roll:on`,
+  `roll:back`, `roll:off` the camera's turns, `fly:<now|fast|faster>` its speed.
   `beacon:<kind>`, `cut:<kind>` (`whip`, `topdown`, `punch`, `barrel`, `zoom`, `reverse`) and `arch:<name>` (a land
   shape: `valley`, `canyon`, `delta`, `archipelago`, `mesas`, `coast`, `gorge`, `spires`, `highlands`, `fjord`,
   `twins`, `tablelands`, `lakes`, `badlands`, `cliffs`, `needles`).

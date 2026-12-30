@@ -21,15 +21,21 @@
 //   FACES                the one big thing with a lit face, by visit
 //   GLOW                 the role each of the sky's and the land's lights glows in, and how strongly
 
-import { HEX, clean, hueGap, oklchLinear, oklchOf } from '../../palette.js';
+import { clean, HEX, hueGap, luma, oklchLinear, oklchOf } from '../../palette.js';
 import { hashStr, mulberry } from '../../rng.js';
 import { blacklightHook, haloMesh } from '../../tsl/atmo/blacklight.js';
 import { turnColour } from '../../tsl/lib.js';
+import { patternOn } from '../../tsl/pattern.js';
 import { LIGHTS } from './noir.js';
+import { release } from './drift.js';
+import { frameLevel } from '../marks.js';
 
 /** The size the halo takes from a centre piece of size `size` as the atmosphere rolls in (`k`, 0 to 1): eased down to at most 5, so a big piece's
  * halo does not flood the lower half. Other readers of the piece's size are not touched. */
-export const haloSizeOf = (size, k) => size - k * Math.max(0, size - 5); // 0.46.0 4.3 hook
+export const haloSizeOf = (size, k) => size - k * Math.max(0, size - 5);
+
+/** How much of the picture's turn into the inks it leaves out while the song's own loop runs: the loop's three colours are seen in the dark room. */
+const BESIDE = 0.55;
 
 /** The roles of a visit's colours: the near things' and the land's light, the sky's and the far things', the brightest
  * points', and the room's dark. */
@@ -139,24 +145,34 @@ export const FACES = Object.freeze([
  * lamps light it from two sides, each in its colour. */
 const LAMPS = Object.freeze(['space', 'tunnel', 'underwater']);
 
-/** The Motion level a frame asks (the VJ's and the rig's, the lower). */
-const levelOf = (frame) => Math.min(frame.vj?.level ?? 1, frame.u?.light ?? 1);
-
 /** The brightest a light raised for the lit face gets (its luminance), unless it was brighter before. */
 const MOST = 0.42;
 
 /** A light taken `k` of the way to the colour `ink` (linear) at its own brightness times `gain`. */
 function glow(c, ink, gain, k) {
-  const l = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
-  const by = Math.min(l * gain, Math.max(l, MOST)) / Math.max(0.2126 * ink.r + 0.7152 * ink.g + 0.0722 * ink.b, 0.12);
+  const l = luma(c);
+  const by = Math.min(l * gain, Math.max(l, MOST)) / Math.max(luma(ink), 0.12);
   c.r += (ink.r * by - c.r) * k;
   c.g += (ink.g * by - c.g) * k;
   c.b += (ink.b * by - c.b) * k;
 }
 
+/** The face the visit `seed` lights, one of `FACES`. */
+export const faceOf = (seed) => FACES[hashStr(`face:${seed}`) % FACES.length];
+
+/** The sky's and the land's lights in the inks of a visit whose lit face is `face`, `k` of the way. */
+export function glowLights(env, ink, face, k) {
+  for (let i = 0; i < LIGHTS.length; i++) {
+    const [role, gain] = face.lights[LIGHTS[i]] ?? GLOW[LIGHTS[i]];
+    glow(env[LIGHTS[i]].value, ink[role], gain, k * 0.85);
+  }
+  env.stars.value = Math.max(env.stars.value, 0.5 * k);
+  env.sunI.value *= 1 - (1 - face.sun) * k;
+}
+
 /** The visit's colours now: `goal` and `base` (eased toward it as the palette's own colours are), and `ink`, turned by the
  * palette cue as they are. */
-function createInks(T, key) {
+export function createInks(T, key) {
   const four = () => Object.fromEntries(ROLES.map((role) => [role, new T.Color()]));
   const [goal, base, ink] = [four(), four(), four()];
   const rgb = [0, 0, 0];
@@ -208,7 +224,7 @@ export function createBlacklight() {
       // shown while it is made only to be compiled (its level is 0, it draws nothing): a hidden object is not compiled
       halo.mesh.visible = atmo.warm === true;
       atmo.root.add(halo.mesh);
-      parts = { halo, pulse: 0, face: FACES[hashStr(`face:${seed}`) % FACES.length], inks: createInks(ctx.T, seed) };
+      parts = { halo, lit: false, pulse: 0, face: faceOf(seed), inks: createInks(ctx.T, seed) };
       if (atmo.wfx && !atmo.rolled) {
         const made = atmo.hook('blacklight', () => {
           const ink = () => ctx.S.uniform(new ctx.T.Color(1, 1, 1));
@@ -220,7 +236,7 @@ export function createBlacklight() {
     },
 
     warm(ctx, on) {
-      if (parts) parts.halo.mesh.visible = on;
+      if (parts) parts.halo.mesh.visible = on || parts.lit;
     },
 
     update(ctx, frame, k) {
@@ -228,7 +244,7 @@ export function createBlacklight() {
       const { env, u, atmo } = ctx;
       const { ink } = parts.inks;
       parts.inks.move(frame.palette, frame.u?.colRate ?? 1, u);
-      const level = levelOf(frame);
+      const level = frameLevel(frame);
       const events = frame.events;
       parts.pulse *= Math.exp(-(frame.dt ?? 0) * 4);
       if (events) {
@@ -236,18 +252,13 @@ export function createBlacklight() {
       }
       const made = atmo.hooked('blacklight');
       if (made) {
-        made.parts.amount.value = k;
+        made.parts.amount.value = k * (1 - BESIDE * patternOn(ctx));
         made.parts.beat.value = parts.pulse;
         made.parts.lamps.value = LAMPS.includes(ctx.world?.kind) ? 1 : 0;
         for (const role in made.parts.inks) made.parts.inks[role].value.copy(ink[role]);
       }
       if (env) {
-        for (let i = 0; i < LIGHTS.length; i++) {
-          const [role, gain] = parts.face.lights[LIGHTS[i]] ?? GLOW[LIGHTS[i]];
-          glow(env[LIGHTS[i]].value, ink[role], gain, k * 0.85);
-        }
-        env.stars.value = Math.max(env.stars.value, 0.5 * k);
-        env.sunI.value *= 1 - (1 - parts.face.sun) * k;
+        glowLights(env, ink, parts.face, k);
       }
       if (u) {
         const boost = 1 + 0.5 * parts.pulse * k;
@@ -259,29 +270,22 @@ export function createBlacklight() {
       const { halo } = parts;
       if (hero?.at && hero.t === frame.t && hero.at.size > 0) {
         halo.at.value.set(hero.at.x, hero.at.y, hero.at.z);
-        halo.radius.value = haloSizeOf(hero.at.size, k) * 1.8; // 0.46.0 4.3 hook
+        halo.radius.value = haloSizeOf(hero.at.size, k) * 1.8;
         halo.level.value = k * (0.3 + 0.9 * parts.pulse);
         halo.inks[0].value.copy(ink.second);
         halo.inks[1].value.copy(ink.accent);
-        halo.mesh.visible = true;
+        parts.lit = true;
       } else {
-        halo.mesh.visible = false;
+        parts.lit = false;
       }
+      halo.mesh.visible = parts.lit;
       atmo.k = k;
     },
 
     dispose(ctx) {
       if (!parts) return;
       const { atmo } = ctx;
-      const held = atmo.held ?? null;
-      const { mesh } = parts.halo;
-      atmo.root.remove(mesh);
-      if (held) held.push(mesh.geometry, mesh.material, mesh);
-      else {
-        mesh.geometry.dispose();
-        mesh.material.dispose();
-        mesh.dispose?.();
-      }
+      release(atmo, [parts.halo.mesh]);
       if (atmo.post === atmo.hooked('blacklight')?.hook) atmo.post = atmo.identity;
       parts = null;
     },

@@ -5,9 +5,10 @@
 // world made ahead and the live one hold their own.
 //
 //   MOODS                    the mood names in the order of the fill's surfaces
+//   gasTones(ctx, seed)      the matching set of colours each mood wears on the visit `seed`, by name
 //   moodOf(ctx, name, w)     the colour (vec3) of the nebula mood `name` for the dome's direction: `w` holds the nodes the
 //                            dome computed once (`n` the noise, `dens` its density, `patch`, `hue`, `band`, `bandN`,
-//                            `hueBias` a number of the seed); the dome mixes the moods by their weights
+//                            `hueBias` a number of the seed) and `tones` (gasTones); the dome mixes the moods by their weights
 //   (the pieces read their own shape's coordinates through `positionGeometry`: on an instanced mesh `positionLocal` is already
 //   the instance's place)
 //   planetMaterial, beltMaterial, stationMaterial, ringMaterial
@@ -15,6 +16,8 @@
 //   cometMaterial            the comets' additive streak: head x = 0, tail toward -x (x from 0 to -1)
 //   streakMaterial(ctx, k)   the hyperspace lines: `k` a uniform 0 to 1, how far the stars have stretched; every line's
 //                            place is a hash of its instance index in a box that wraps round the camera
+
+import { sst as smooth } from '../num.js';
 
 /** The mood names, in the order of the fill's surfaces. */
 export const MOODS = Object.freeze(['veil', 'ember', 'glacier', 'viridian']);
@@ -57,10 +60,7 @@ export const NUMBERS = Object.freeze({
   max: Math.max,
   gt: (a, b) => a > b,
   sel: (c, a, b) => (c ? a : b),
-  sstep: (lo, hi, x) => {
-    const t = Math.min(1, Math.max(0, (x - lo) / (hi - lo)));
-    return t * t * (3 - 2 * t);
-  },
+  sstep: smooth,
 });
 
 /** The algebra of nodes over the TSL namespace `S`: the same steps, built into a material. */
@@ -126,45 +126,107 @@ const farFade = (S, kind) => S.float(1).sub(S.smoothstep(FADE[kind][0], FADE[kin
 /** The diffuse of the sun on a world-space normal: a soft terminator. */
 const sunLit = (S, n) => S.smoothstep(-0.2, 0.75, S.dot(n, S.vec3(SUN[0] / SUN_LEN, SUN[1] / SUN_LEN, SUN[2] / SUN_LEN)));
 
-/** The mood `name`: the nebula's colour before the world's glow, the music and the frost. */
+/** The gas's own lightness by role: a full main and second, a bright accent for the thickest of it, a dark for the depths. */
+export const GAS_LEVELS = Object.freeze({
+  main: Object.freeze([0.68, 0.2]), second: Object.freeze([0.63, 0.19]), accent: Object.freeze([0.88, 0.11]), dark: Object.freeze([0.2, 0.09]),
+});
+
+/** The same colours where the gas is thin: low and full, a yellow deepening to red or green and never to brown. */
+const THIN = Object.freeze({
+  levels: Object.freeze({
+    main: Object.freeze([0.42, 0.17]), second: Object.freeze([0.38, 0.17]), accent: GAS_LEVELS.accent, dark: GAS_LEVELS.dark,
+  }),
+  own: Object.freeze([0, 0, 0, 0]),
+  vivid: 0.7,
+});
+/** The matching set each mood of the visit `seed` wears, by name (tsl/lib.js `tones`); the caller drops them. */
+export const gasTones = (ctx, seed) => Object.fromEntries(MOODS.map((m) => {
+  const key = `gas:${m}:${seed}`;
+  const thick = ctx.lib.tones(key, { levels: GAS_LEVELS, vivid: 0.7 }); // a pale scene's gas is strong all the same
+  const thin = ctx.lib.tones(key, THIN);
+  return [m, {
+    ...thick,
+    thinMain: thin.main,
+    thinSecond: thin.second,
+    drop() {
+      thick.drop();
+      thin.drop();
+    },
+  }];
+}));
+
+/** The mood `name`: the nebula's colour before the world's glow, the music and the frost. A mood is a shape and a
+ * contrast; its colours are the set `w.tones[name]`: the main one leads, the second holds about a third of the sky, a dark
+ * lane lies where they meet, and the accent is the light of the thickest gas. */
 export function moodOf(ctx, name, w) {
-  const { S, u } = ctx;
+  const { S } = ctx;
   const {
-    vec3, mix, smoothstep, sin, abs, pow, clamp,
+    vec3, float, mix, smoothstep, sin, abs, pow, clamp, exp,
   } = S;
-  const tint = mix(u.colA, u.colB, w.hue.mul(0.8).add(w.hueBias));
+  const {
+    main, second, accent, dark, thinMain, thinSecond,
+  } = w.tones[name];
+  // where the two big colours stand: the slow field `hue`, its border frayed by the gas itself
+  const field = w.hue.add(w.n.sub(0.5).mul(0.55)).add(w.hueBias).toVar();
+  const share = smoothstep(0.4, 0.78, field).toVar();
+  const lane = float(1).sub(exp(field.sub(0.59).div(0.13).pow2().negate()).mul(0.45));
+  // clouds of the third colour, away from the second's places
+  const third = smoothstep(0.5, 0.78, w.bandN.mul(0.62).add(float(1).sub(w.hue).mul(0.46))).toVar();
+  // the gas of the two colours, `part` of the second, at the thickness `x`: thin gas is the deeper one, so nothing fades through grey
+  const gas = (part, x) => mix(
+    mix(mix(thinMain, thinSecond, part), mix(main, second, part), smoothstep(0.1, 0.8, x)),
+    accent.mul(0.72),
+    third.mul(smoothstep(0.12, 0.6, x)).mul(0.85),
+  ).mul(pow(x, 0.85));
   if (name === 'ember') {
-    // hot filaments: the ridges of the noise glow from deep red through orange to a pale yellow core
-    const ridge = pow(S.float(1).sub(abs(w.n.mul(2).sub(1))), 5);
-    const heat = w.dens.mul(0.5).add(ridge.mul(0.75).mul(w.patch.mul(0.6).add(0.4)));
-    const low = mix(vec3(0.02, 0.0, 0.01), vec3(0.85, 0.16, 0.04), smoothstep(0, 0.5, heat));
-    const high = mix(vec3(1, 0.6, 0.18), vec3(1, 0.95, 0.78), smoothstep(0.85, 1.25, heat));
-    return mix(low, high, smoothstep(0.45, 0.95, heat)).mul(0.95).add(tint.mul(w.dens).mul(0.1));
+    // hot filaments: the ridges of the noise glow from a deep colour to a pale core, in a thin smoke of the other colour
+    const ridge = pow(float(1).sub(abs(w.n.mul(2).sub(1))), 5);
+    const heat = w.dens.mul(0.5).add(ridge.mul(0.75).mul(w.patch.mul(0.6).add(0.4))).toVar();
+    const low = dark.mul(0.35).add(gas(share, smoothstep(0, 0.6, heat)));
+    const high = mix(accent, mix(accent, vec3(1), 0.55), smoothstep(0.85, 1.25, heat));
+    return mix(low, high, smoothstep(0.45, 0.95, heat)).mul(0.95).add(mix(second, main, share).mul(w.dens).mul(0.12));
   }
   if (name === 'glacier') {
-    // wide cold clouds with a bright, thin band across
-    const cloud = smoothstep(0.38, 0.85, w.n);
-    const body = mix(vec3(0.02, 0.05, 0.14), vec3(0.22, 0.6, 1), cloud).mul(w.patch.mul(0.6).add(0.4));
-    const frostLight = vec3(0.8, 0.95, 1).mul(pow(cloud, 3)).mul(0.35);
-    const arm = vec3(0.55, 0.8, 1).mul(w.band).mul(w.bandN.mul(0.8).add(0.2)).mul(0.7);
-    return body.add(frostLight).add(arm).add(tint.mul(cloud).mul(0.12));
+    // wide soft clouds with a bright, thin band across
+    const cloud = smoothstep(0.38, 0.85, w.n).toVar();
+    const body = dark.mul(0.45).add(gas(share, cloud).mul(lane).mul(w.patch.mul(0.5).add(0.55)));
+    const light = mix(accent, vec3(1), 0.25).mul(pow(cloud, 3)).mul(0.34);
+    const arm = mix(accent, second, 0.2).mul(w.band).mul(w.bandN.mul(0.8).add(0.2)).mul(0.75);
+    return body.add(light).add(arm);
   }
   if (name === 'viridian') {
-    // ribbons: the noise turned into bands that swirl, green and teal with a pale core
-    const swirl = sin(w.n.mul(15).add(w.hue.mul(6)).add(w.patch.mul(3))).mul(0.5).add(0.5);
-    const ribbon = pow(swirl, 3).mul(clamp(w.dens.mul(1.3).add(0.15), 0, 1));
-    const body = mix(vec3(0.0, 0.05, 0.035), vec3(0.08, 0.82, 0.5), ribbon);
-    const core = vec3(0.7, 1, 0.82).mul(pow(ribbon, 3)).mul(0.3);
-    return body.add(core).add(mix(vec3(0.05, 0.3, 0.45), u.colB, w.hue).mul(w.dens).mul(0.16));
+    // ribbons: the noise turned into bands that swirl, one colour and then the other with the dark between, a pale core
+    const phase = w.n.mul(15).add(w.hue.mul(6)).add(w.patch.mul(3)).toVar();
+    const ribbon = pow(sin(phase).mul(0.5).add(0.5), 3).mul(clamp(w.dens.mul(1.3).add(0.15), 0, 1)).toVar();
+    const turn = smoothstep(0.1, 0.45, sin(phase.mul(0.5).add(Math.PI / 4)).negate());
+    const body = dark.mul(0.35).add(gas(turn, ribbon));
+    const core = mix(accent, vec3(1), 0.3).mul(pow(ribbon, 3)).mul(0.36);
+    return body.add(core).add(mix(second, main, w.hue).mul(w.dens).mul(0.16));
   }
-  // veil: the nebula as the pair paints it
-  const core = tint.mul(w.dens).mul(0.6).add(vec3(0.85, 0.9, 1).mul(pow(w.dens, 3)).mul(0.3));
-  const arm = mix(u.colB, u.colA, w.bandN).mul(w.band).mul(w.bandN.mul(0.75).add(0.25)).mul(0.5);
-  return core.add(arm);
+  // veil: one soft curtain of gas, lit where it is thickest, with the band of the galaxy across it
+  const core = gas(share, w.dens.mul(0.92).add(w.patch.mul(w.n).mul(0.14))).mul(lane).mul(0.95).add(mix(accent, vec3(1), 0.2).mul(pow(w.dens, 3)).mul(0.36));
+  const arm = mix(second, main, w.bandN).mul(w.band).mul(w.bandN.mul(0.75).add(0.25)).mul(0.5);
+  return dark.mul(0.3).add(core).add(arm);
 }
 
+/** What the bodies take their colours by (`lib.tones`): the planet's bands, storm and rim, the ring's inner and outer dust,
+ * the belt's rock and the light at its edge, the station's panels, windows and edge. Rock, ice and gas giants wear
+ * their natural colours on one visit in three. */
+const BODIES = Object.freeze({
+  planet: Object.freeze({
+    levels: Object.freeze({ main: [0.74, 0.12], second: [0.44, 0.12], accent: [0.9, 0.09], dark: [0.2, 0.06] }),
+    natural: Object.freeze({ main: [0.86, 0.07, 80], second: [0.52, 0.09, 45], accent: [0.93, 0.05, 90], dark: [0.24, 0.05, 30] }),
+  }),
+  belt: Object.freeze({
+    levels: Object.freeze({ main: [0.42, 0.05], second: [0.7, 0.14], accent: [0.8, 0.14], dark: [0.2, 0.03] }),
+    natural: Object.freeze({ main: [0.45, 0.02, 60], second: [0.76, 0.12, 60], accent: [0.8, 0.1, 80], dark: [0.2, 0.01, 60] }),
+  }),
+  station: Object.freeze({ levels: Object.freeze({ main: [0.38, 0.1], second: [0.8, 0.12], accent: [0.86, 0.15], dark: [0.28, 0.03] }), vivid: 0.4 }),
+});
+const bodyTones = (ctx, name, seed, material) => ctx.lib.tones(`${name}:${seed}`, BODIES[name], material);
+
 /** A banded giant lit from one side, with a rim of light at the limb and a storm that turns with the instance. */
-export function planetMaterial(ctx) {
+export function planetMaterial(ctx, seed) {
   const {
     T, S, lib, u,
   } = ctx;
@@ -178,22 +240,24 @@ export function planetMaterial(ctx) {
   const warp = lib.vn(p.mul(2.3).add(vec3(3.1, 1.7, 5.3)));
   const bands = sin(p.y.mul(11).add(warp.mul(3.2))).mul(0.5).add(0.5);
   const fine = lib.vn(vec3(p.x.mul(1.5), p.y.mul(24), p.z.mul(1.5)));
-  const lightBand = mix(u.colA, vec3(0.95, 0.8, 0.58), 0.3);
-  const darkBand = mix(u.colB, vec3(0.35, 0.2, 0.45), 0.35).mul(0.55);
+  const own = bodyTones(ctx, 'planet', seed, material);
+  // the bands' colour turns slowly from the equator to the poles
+  const lightBand = mix(own.main, own.accent, smoothstep(0.25, 0.95, p.y.abs()).mul(0.6));
+  const darkBand = mix(own.second, own.dark, fine.mul(0.35));
   const base = mix(lightBand, darkBand, smoothstep(0.38, 0.62, bands.add(fine.mul(0.45).sub(0.22))));
   const spot = smoothstep(0.93, 0.99, dot(p, normalize(vec3(0.55, -0.25, 0.8))));
-  const surface = mix(base, vec3(1, 0.9, 0.8), spot.mul(0.55));
+  const surface = mix(base, own.accent, spot.mul(0.7));
   const lit = sunLit(S, normalWorld);
   const view = normalize(cameraPosition.sub(positionWorld));
   const rim = pow(float(1).sub(clamp(dot(normalWorld, view), 0, 1)), 3);
-  const col = surface.mul(lit.mul(0.95).add(0.035)).add(mix(u.colA, vec3(1), 0.4).mul(rim).mul(lit.mul(0.8).add(0.12)).mul(0.65));
+  const col = surface.mul(lit.mul(0.95).add(0.035)).add(mix(own.accent, vec3(1), 0.2).mul(rim).mul(lit.mul(0.8).add(0.12)).mul(0.65));
   material.colorNode = vec4(lib.frost(col, u.frost).mul(u.fade), 1);
   material.opacityNode = farFade(S, 'planet');
   return material;
 }
 
-/** Dark rock lit from one side, a faint warm rim. Faceted normals come from the geometry. */
-export function beltMaterial(ctx) {
+/** Dark rock lit from one side, a faint rim of light. Faceted normals come from the geometry. */
+export function beltMaterial(ctx, seed) {
   const {
     T, S, lib, u,
   } = ctx;
@@ -204,11 +268,12 @@ export function beltMaterial(ctx) {
   material.transparent = true;
   material.depthWrite = true;
   const grain = lib.vn(positionWorld.mul(0.9)).mul(0.8).add(0.6);
-  const rock = mix(vec3(0.13, 0.115, 0.105), u.colA.mul(0.28), 0.3).mul(grain);
+  const own = bodyTones(ctx, 'belt', seed, material);
+  const rock = own.main.mul(grain);
   const lit = sunLit(S, normalWorld);
   const view = normalize(cameraPosition.sub(positionWorld));
   const rim = pow(float(1).sub(clamp(dot(normalWorld, view), 0, 1)), 2);
-  const col = rock.mul(lit.mul(1.5).add(0.05)).add(mix(u.colB, vec3(1, 0.7, 0.45), 0.5).mul(rim).mul(smoothstep(0, 1, lit)).mul(0.18));
+  const col = rock.mul(lit.mul(1.5).add(0.05)).add(own.second.mul(rim).mul(smoothstep(0, 1, lit)).mul(0.18));
   material.colorNode = vec4(lib.frost(col, u.frost).mul(u.fade), 1);
   material.opacityNode = farFade(S, 'belt');
   // the camera's gap (see PART): on an instanced mesh `positionLocal` is already the instance's place, and the rock's
@@ -224,10 +289,11 @@ export function beltMaterial(ctx) {
 }
 
 /** A station: a ring with chasing window lights, a hub, spokes, a spine and panels (the geometry's `part` 0 to 3). */
-export function stationMaterial(ctx) {
+export function stationMaterial(ctx, seed) {
   const {
-    T, S, lib, u,
+    T, S, lib,
   } = ctx;
+  const u = ctx.u.to?.world ?? ctx.u; // its cable's levels (layers.js)
   const {
     float, vec3, vec4, mix, smoothstep, dot, normalize, pow, clamp, fract, step, sin, atan, positionGeometry, positionWorld, normalWorld,
     cameraPosition, attribute,
@@ -237,7 +303,8 @@ export function stationMaterial(ctx) {
   material.depthWrite = true;
   const part = attribute('part', 'float');
   const hull = vec3(0.1, 0.11, 0.14);
-  const panel = mix(vec3(0.05, 0.09, 0.2), u.colA.mul(0.25), 0.25).mul(fract(positionGeometry.x.mul(9)).sub(0.5).abs().mul(2).pow(0.3).mul(0.5).add(0.5));
+  const own = bodyTones(ctx, 'station', seed, material);
+  const panel = own.main.mul(fract(positionGeometry.x.mul(9)).sub(0.5).abs().mul(2).pow(0.3).mul(0.5).add(0.5));
   const base = S.select(part.lessThan(0.5), hull, S.select(part.lessThan(1.5), hull.mul(1.25), S.select(part.lessThan(2.5), panel, hull.mul(0.9))));
   const lit = sunLit(S, normalWorld);
   const view = normalize(cameraPosition.sub(positionWorld));
@@ -249,15 +316,16 @@ export function stationMaterial(ctx) {
   const lane = step(positionGeometry.z.abs(), 0.045);
   const blink = sin(positionWorld.x.mul(0.37).add(u.time.mul(2.1))).mul(0.5).add(0.5);
   const windows = run.mul(lane).mul(step(part, 0.5)).mul(mix(float(0.55), float(1), blink.mul(u.bass))).mul(smoothstep(0, 1, lib.vn(vec3(ang.mul(48).floor(), 1, 2))).mul(0.8).add(0.35));
-  const glow = mix(u.colA, vec3(1, 0.9, 0.7), 0.45).mul(windows).mul(1.4);
-  const col = base.mul(lit.mul(1.4).add(0.07)).add(mix(u.colB, vec3(1), 0.3).mul(rim).mul(lit).mul(0.3)).add(glow);
+  // the windows of one stretch of the ring are another colour than the next
+  const glow = mix(own.accent, own.second, step(0.5, lib.vn(vec3(ang.mul(6).floor(), 4, 9)))).mul(windows).mul(1.5);
+  const col = base.mul(lit.mul(1.4).add(0.07)).add(mix(own.second, vec3(1), 0.3).mul(rim).mul(lit).mul(0.3)).add(glow);
   material.colorNode = vec4(lib.frost(col, u.frost).mul(u.fade), 1);
   material.opacityNode = farFade(S, 'station');
   return material;
 }
 
 /** A broad ring seen from just above: dust lanes and gaps by radius (`positionGeometry` xz, 0 to 1), faded at both edges. */
-export function ringMaterial(ctx) {
+export function ringMaterial(ctx, seed) {
   const {
     T, S, lib, u,
   } = ctx;
@@ -273,7 +341,9 @@ export function ringMaterial(ctx) {
   const gap = smoothstep(0.32, 0.42, lane).mul(float(1).sub(smoothstep(0.7, 0.92, lane)));
   const edge = smoothstep(0.3, 0.38, r).mul(float(1).sub(smoothstep(0.86, 1, r)));
   const sparkle = lib.vn(positionWorld.mul(1.7)).mul(0.5).add(0.5);
-  const dust = mix(mix(u.colA, vec3(0.9, 0.82, 0.7), 0.5), mix(u.colB, vec3(0.8, 0.85, 1), 0.5), smoothstep(0.3, 1, r)).mul(lane.mul(0.8).add(0.35)).mul(sparkle.mul(0.5).add(0.6));
+  const own = bodyTones(ctx, 'planet', seed, material);
+  // from one colour inside to another outside, a few lanes in the third
+  const dust = mix(mix(own.main, own.second.mul(1.6), smoothstep(0.35, 0.85, r)), own.accent, smoothstep(0.6, 0.72, lib.vn(vec3(r.mul(17), 9.2, 2)))).mul(lane.mul(0.8).add(0.35)).mul(sparkle.mul(0.5).add(0.6));
   material.colorNode = vec4(lib.frost(dust.mul(0.85), u.frost).mul(u.fade), 1);
   // the camera's gap (see PART)
   const moved = ringY(nodeAlgebra(S), positionLocal.y, positionLocal.z.sub(cameraPosition.z), cameraPosition.y);
@@ -299,8 +369,9 @@ export function cometMaterial(ctx) {
   const t = clamp(positionGeometry.x.negate(), 0, 1);
   const view = normalize(cameraPosition.sub(positionWorld));
   const soft = pow(clamp(dot(normalWorld, view).abs(), 0, 1), 1.4);
-  const tail = mix(vec3(1, 0.97, 0.9), mix(u.colA, u.colB, 0.3), smoothstep(0, 0.5, t)).mul(pow(float(1).sub(t), 1.6)).mul(soft).mul(0.9);
-  const head = vec3(1, 0.98, 0.92).mul(2.2);
+  // white at the head, then one colour, then the other
+  const tail = mix(vec3(1), mix(u.colA, u.colB, smoothstep(0.3, 0.9, t)), smoothstep(0, 0.35, t)).mul(pow(float(1).sub(t), 1.6)).mul(soft).mul(0.9);
+  const head = vec3(1).mul(2.2);
   material.colorNode = vec4(S.select(part.greaterThan(0.5), head, tail), 1);
   material.opacityNode = S.select(part.greaterThan(0.5), float(1), float(0.85));
   return material;

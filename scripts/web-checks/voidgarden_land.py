@@ -18,7 +18,7 @@ a frame rate.
                                            and keep its fine detail (luminance gradient per unit of luminance)
   the_budget_sets_the_fragment             octaves 8, 8, 7, 6 and detail 1, .7, .45, 0 by the ring share
   the_hero_lights_the_land                 the land alone, the hero's place set near the camera: brighter
-  the_land_is_frosted_by_a_mute            the land alone, u.frost 1: the saturation drops to under half
+  the_land_is_frosted_by_a_mute            the land alone, u.frost 1: under a quarter of its own colour is left
   a_changed_path_thickens_the_fog          the land alone, u.haze 1: the picture changes toward the fog
   the_palette_pair_colours_the_sky_and_river  the sky alone (its own rows), the river alone
   the_seam_follows_build                   ctx.terrain is the mirror of the seed built last
@@ -63,6 +63,13 @@ from voidgarden_base import BOOT, CHROMIUM_WEBGPU, FIREFOX_WEBGPU, check, done, 
 CELLS = (sys.argv[2] if len(sys.argv) > 2 else 'webgl2,webgpu').split(',')
 # a ground form draws when its lit pixels are at least this share of the river-follow ground's in the same call
 FORM_LIT_SHARE = 0.2
+# How far the land shaded from the stored texels may be from the land shaded per fragment, as a share of its light. The
+# stored slopes and rock are a texel wide, the fragment's a pixel, so the two differ wherever light falls across small
+# relief, with the sun's side light most: 4.0 to 5.8 % over the three seeds (half of the pixels within 0.33 of 255, nine in ten
+# within 2.3), 7.1 % on the drifted land and 5.6 % on the same land before its drift. Tiles left as they were before a drift
+# are 26 % off.
+STORED_SHARE = 0.07
+DRIFTED_SHARE = 0.085
 # the first line of the output: an empty .out then means the check waited (the gate lock), not that it hung
 print(f'voidgarden_land.py {engine}: started, cells {",".join(CELLS)}', flush=True)
 
@@ -74,7 +81,7 @@ poll = poller(8.0, 0.2)
 
 
 def page_long(b, expression, secs=900.0):
-    """A page evaluation that may outlast the browser driver's 60 s reply: started in the page, its
+    """A page evaluation that may outlast the browser driver's reply (`common.CALL_S`): started in the page, its
     value (or its error) read back when it is done."""
     b.page(f'(window.__vgLong = null, Promise.resolve({expression}).then((v) => {{ window.__vgLong = {{ v }}; }}, '
            '(e) => { window.__vgLong = { err: String((e && e.stack) || e) }; }), 1)')
@@ -219,7 +226,16 @@ LAND_CASES = PRELUDE + """  const names = ['sky', 'land', 'river', 'flora'];
   only('land');
   const live = await look(7, -175);
   const frosted = await look(7, -175, { frost: 1 });
-  out.frost = { live: stat(live).sat, frosted: stat(frosted).sat };
+  // the frost's pale tone (tsl/lib.js PALE, #b8dbff, linear) has a blue of its own, so what counts is the land's own colour: how far
+  // each pixel is from that tone at the pixel's light, per unit of light. A whole frost leaves about 0.16 of it, one that misses a
+  // fifth of the colour 0.3
+  const PALE = [0xb8, 0xdb, 0xff].map((v) => ((v / 255 + 0.055) / 1.055) ** 2.4);
+  const lightOf = (c) => 0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2];
+  const ownColour = (px) => { let own = 0, light = 0;
+    for (let i = 0; i < W * H * 4; i += 4) { const c = [px[i], px[i + 1], px[i + 2]], l = lightOf(c); light += l;
+      for (let k = 0; k < 3; k++) own += Math.abs(c[k] - l * PALE[k] / lightOf(PALE)); }
+    return own / Math.max(light, 1); };
+  out.frost = { live: ownColour(live), frosted: ownColour(frosted), sat: [stat(live).sat, stat(frosted).sat] };
   // the shading is per fragment: the thinnest rings (share 0.4) with the fragment's octaves and detail
   // pinned to the full ones' give the same picture per lit pixel (a per-vertex shading would differ
   // wherever a facet lies) and keep the luminance's fine gradient
@@ -398,12 +414,12 @@ LAND_CASES = PRELUDE + """  const names = ['sky', 'land', 'river', 'flora'];
 """ + TAIL
 
 # The terrain cache on its own page evaluation (the land alone): texels, seams, cached against direct,
-# streamed against cold, the step, a seek, memory, reset. Each evaluation is well under the 60 s the
+# streamed against cold, the step, a seek, memory, reset. Each evaluation is well under the time the
 # CDP/BiDi evaluate allows.
 CACHE_CASES = PRELUDE + """
   // the cache's first update on a fresh renderer: its drawings compile there (the warm draws), one program each
-  // (a vertex and a fragment stage) for A, B, C and the cell variant's A and B whatever the level (a level's
-  // texel is a uniform): 10 stages, where a texel baked per level made 30
+  // (a vertex and a fragment stage) without and one with the cell types' block whatever the level (a level's
+  // texel is a uniform): 4 stages
   {
     const t = land.createTerrain(7, { forceForm: 0, forceLand: land.landOfWord('crystal') });
     const before = gpu.renderer.info.memory.programs;
@@ -420,7 +436,7 @@ CACHE_CASES = PRELUDE + """
     const texels = async (cache, mir) => {
       const rows = [];
       for (const L of cache.levels) {
-        const raw = await gpu.renderer.readRenderTargetPixelsAsync(L.rts[0], 0, 0, R, R);
+        const raw = await gpu.renderer.readRenderTargetPixelsAsync(cache.target, 0, 0, R, R, 0, L.k);
         const at = (gx, gz) => {
           const sx = ((gx % R) + R) % R, sy = ((gz % R) + R) % R;
           const p = ((gpu.tier === 'webgl2' ? R - 1 - sy : sy) * R + sx) * 4;
@@ -517,7 +533,7 @@ CACHE_CASES = PRELUDE + """
     for (let i = 0; i < 30; i++) flyTo(-400, low);
     const lowStats = cache.stats();
     out.cache.step = { redrawn: lowStats.tiles - kept.tiles, sync: lowStats.sync - kept.sync,
-      octs: cache.levels.map((Lv) => Lv.oct.value), wantOcts: cache.levels.map((Lv) => LC.levelOct(8, Lv.k)),
+      octs: cache.levels.map((Lv) => Lv.oct), wantOcts: cache.levels.map((Lv) => LC.levelOct(8, Lv.k)),
       frag: layers.list.find((l) => l.name === 'land').fragment(),
       texels: await texels(cache, ctx.land.mirror) };
     for (let i = 0; i < 30; i++) flyTo(-400);
@@ -538,8 +554,8 @@ CACHE_CASES = PRELUDE + """
     flyTo(-400);
     out.cache.seekBack = { moved: moved(shot(layers), coldPx) };
     // the memory of its textures
-    const bytesOf = (rt) => rt.width * rt.height * (rt.texture.type === T.HalfFloatType ? 8 : 4);
-    out.cache.bytes = cache.levels.reduce((a, Lv) => a + Lv.rts.reduce((b, rt) => b + bytesOf(rt), 0), 0);
+    const bytesOf = (t) => R * R * (t.type === T.HalfFloatType ? 8 : 4);
+    out.cache.bytes = cache.target.textures.reduce((a, t) => a + t.image.depth * bytesOf(t), 0);
     out.cache.stated = cache.stats().bytes;
     // reset drops the tiles and rebuilds them: the place is the cold one again
     cache.reset();
@@ -559,7 +575,7 @@ PACKED_CASES = PRELUDE + """
     const texels = async (cache, mir) => {
       const rows = [];
       for (const L of cache.levels) {
-        const raw = await gpu.renderer.readRenderTargetPixelsAsync(L.rts[0], 0, 0, R, R);
+        const raw = await gpu.renderer.readRenderTargetPixelsAsync(cache.target, 0, 0, R, R, 0, L.k);
         const at = (gx, gz) => {
           const sx = ((gx % R) + R) % R, sy = ((gz % R) + R) % R;
           const p = ((gpu.tier === 'webgl2' ? R - 1 - sy : sy) * R + sx) * 4;
@@ -761,7 +777,8 @@ TYPES_CASES = PRELUDE + """
     ctx.camera.aspect = W / H; ctx.camera.updateProjectionMatrix();
     const px = await gpu.read(ctx.scene, ctx.camera, target);
     let warm = 0;
-    for (let i = 0; i < W * H; i++) if (px[i * 4] > 70 && px[i * 4] > 1.8 * px[i * 4 + 1]) warm++;
+    // a glowing pixel: bright, and one channel far over another (the glow's hue is the visit's, tones.js `heat`)
+    for (let i = 0; i < W * H; i++) { const c = [px[i * 4], px[i * 4 + 1], px[i * 4 + 2]]; if (Math.max(...c) > 70 && Math.max(...c) > 1.8 * Math.min(...c)) warm++; }
     const st = stat(px);
     return { warm, luma: 0.2126 * st.r + 0.7152 * st.g + 0.0722 * st.b, sat: st.sat };
   };
@@ -850,7 +867,7 @@ TYPES_CASES = PRELUDE + """
 """ + TAIL
 
 
-# The ground forms' cases are a page of their own (one evaluation is cut at 60 s): the same prelude and helpers as the
+# The ground forms' cases are a page of their own (one evaluation has its time, `common.CALL_S`): the same prelude and helpers as the
 # types' page, the vertex function per form and the form pictures.
 _FORMS_GPU = TYPES_CASES.index("  // the ground's forms (land.js FORMS)")
 _LOOKS = TYPES_CASES.index("  // each type draws, and differs from the plain land")
@@ -897,10 +914,10 @@ MORPH_CASES = PRELUDE + """
 
 
 def morph_cases(b, d, cell):
-    b.goto(f'{d.url}?theme=paper&vg-debug=morph:1,land:plain,ground:follow', settle=1.0)
+    b.goto(f'{d.url}?theme=paper&vg-debug=morph:1,land:plain,ground:follow,sky:golden-hour', settle=1.0)
     b.page(BOOT)
     m = page_long(b, MORPH_CASES.replace('__FRAMES__', '100'))['morph']
-    b.goto(f'{d.url}?theme=paper&vg-debug=land:plain,ground:follow', settle=1.0)
+    b.goto(f'{d.url}?theme=paper&vg-debug=land:plain,ground:follow,sky:golden-hour', settle=1.0)
     b.page(BOOT)
     held = page_long(b, MORPH_CASES.replace('__FRAMES__', '20'))['morph']
     print(f'     [{cell}] frame cost (update + draw + readback): {m["forcedMs"]:.1f} ms with morph:1, '
@@ -911,7 +928,7 @@ def morph_cases(b, d, cell):
 
 def land_cases(b, d, cell):
     harvest(b)
-    b.goto(f'{d.url}?theme=paper&vg-debug=ground:follow', settle=1.0)
+    b.goto(f'{d.url}?theme=paper&vg-debug=ground:follow,sky:golden-hour', settle=1.0)
     b.page(BOOT)
     got = page_long(b, LAND_CASES)
     for name, c in got['compile'].items():
@@ -921,8 +938,8 @@ def land_cases(b, d, cell):
         need = 40 if name in ('river', 'flora') else 400
         check(f'[{cell}] {name} off removes its pixels', c['changed'] >= need, c)
     f = got['frost']
-    check(f'[{cell}] a mute frosts the land alone: the saturation drops to under half',
-          f['live'] > 5 and f['frosted'] < f['live'] * 0.5, f)
+    check(f'[{cell}] a mute frosts the land alone: under a quarter of its own colour is left',
+          f['sat'][0] > 5 and f['live'] > 0.2 and f['frosted'] < f['live'] * 0.25, f)
     for t in got['thin']:
         check(f'[{cell}] the shading is per fragment: the thinnest rings, octaves and detail pinned, give '
               f'the full rings\' picture per lit pixel and keep its fine shading (seed {t["seed"]}, z {t["z"]})',
@@ -937,7 +954,7 @@ def land_cases(b, d, cell):
 def types_cases(b, d, cell):
     """The eighteen land types and the drift, on a page evaluation of their own, then the real theme with
     `?vg-debug=land:<type>,morph:1`."""
-    b.goto(f'{d.url}?theme=paper&vg-debug=ground:follow', settle=1.0)
+    b.goto(f'{d.url}?theme=paper&vg-debug=ground:follow,sky:golden-hour', settle=1.0)
     b.page(BOOT)
     got = page_long(b, TYPES_CASES)
     for g in got['gpu']:
@@ -945,10 +962,10 @@ def types_cases(b, d, cell):
               f'{" with a drift on" if g["drift"] else ""} (a point or two on a block or shelf edge may differ)',
               g['worst'] < 0.05 or g['bad'] <= 2, g)
     forms = {'gpuForms': [], 'formLooks': []}
-    # three evaluations: a page is cut at 60 s, and a form's vertex function is a shader of its own
+    # three evaluations: a call has its time, and a form's vertex function is a shader of its own
     for sets, looks, cellrow in (('[[7, [0, 1, 2]]]', 'false', 'false'), ('[[7, [3, 4, 5]]]', 'false', 'true'),
                                  ("[[dryValley, [land.formOfWord('open')]]]", 'true', 'false')):
-        b.goto(f'{d.url}?theme=paper&vg-debug=ground:follow', settle=1.0)
+        b.goto(f'{d.url}?theme=paper&vg-debug=ground:follow,sky:golden-hour', settle=1.0)
         b.page(BOOT)
         part = page_long(b, FORMS_CASES.replace('__GPUFORMS__', sets).replace('__LOOKS__', looks)
                       .replace('__CELLROW__', cellrow))
@@ -978,14 +995,14 @@ def types_cases(b, d, cell):
         check(f'[{cell}] land type {lk["name"]} draws, and differs from the plain land',
               lk['lit'] > 1500 and (lk['id'] == 0 or lk['differs'] > 100), lk)
     lv, st = got['colour']['lava'], got['colour']['salt']
-    check(f'[{cell}] lava fields glow in their cracks (warm bright pixels the same ground uncoloured has not)',
+    check(f'[{cell}] lava fields glow in their cracks (bright pixels of a full colour the same ground uncoloured has not)',
           lv['on']['warm'] > lv['off']['warm'] + 150, lv)
     check(f'[{cell}] salt flats lie in a pale salt (the same ground uncoloured is darker)',
           st['on']['luma'] > 1.25 * st['off']['luma'], st)
     dr = got['drift']
     check(f'[{cell}] a drift changes the land\'s picture, and the tiles redrawn for it equal the land drawn '
-          'per fragment (mean |difference| under 5 % of its light)',
-          dr['changed'] > 300 and dr['n'] > 1500 and dr['meanDiff'] < 0.05 * dr['meanLum'], dr)
+          f'per fragment (mean |difference| under {DRIFTED_SHARE:.1%} of its light; tiles not redrawn are 26 % off)',
+          dr['changed'] > 300 and dr['n'] > 1500 and dr['meanDiff'] < DRIFTED_SHARE * dr['meanLum'], dr)
     w = got['wall']
     check(f'[{cell}] a new section gives the walls another hue (the palette blend the cliffs read)',
           w['first'] != w['second'] and w['sections'] == 2
@@ -996,19 +1013,19 @@ def types_cases(b, d, cell):
     for word in ('wire', 'dunes', 'crater', 'city'):
         b.goto(f'{d.url}?theme=voidgarden&vg-debug=land:{word},morph:1', settle=1.0)
         b.page(BOOT)
-        poll(lambda: b.page(f'{DRIVER}.tier()'), 40.0, 0.3)
+        poll(lambda: b.page(f'{DRIVER}.tier()'), vb.START_S, 0.3)
         b.page(HIDDEN)
         time.sleep(1.5)
         seen[word] = b.page(f'{DRIVER}.frame(7, 2)')
     check(f'[{cell}] ?vg-debug=land:<type> reaches the real theme: another type, another frame',
           all(v['lit'] > 100 for v in seen.values()) and len({str(v) for v in seen.values()}) == len(seen), seen)
     grounds = {}
-    stills = os.environ.get('VG_STILLS', '/tmp/svolder/voidgarden_land/stills')
+    stills = common.stills('land')
     os.makedirs(stills, exist_ok=True)
     for word in ('follow', 'offset', 'away', 'plains', 'open', 'lake'):
         b.goto(f'{d.url}?theme=voidgarden&vg-debug=ground:{word}', settle=1.0)
         b.page(BOOT)
-        poll(lambda: b.page(f'{DRIVER}.tier()'), 40.0, 0.3)
+        poll(lambda: b.page(f'{DRIVER}.tier()'), vb.START_S, 0.3)
         b.page(HIDDEN)
         time.sleep(1.5)
         grounds[word] = b.page(f'{DRIVER}.frame(7, 2)')
@@ -1022,7 +1039,7 @@ def types_cases(b, d, cell):
     for word in ('tablelands', 'needles'):
         b.goto(f'{d.url}?theme=voidgarden&vg-debug=arch:{word}', settle=1.0)
         b.page(BOOT)
-        poll(lambda: b.page(f'{DRIVER}.tier()'), 40.0, 0.3)
+        poll(lambda: b.page(f'{DRIVER}.tier()'), vb.START_S, 0.3)
         b.page(HIDDEN)
         time.sleep(1.5)
         archs[word] = b.page(f'{DRIVER}.frame(7, 2)')
@@ -1034,11 +1051,11 @@ def types_cases(b, d, cell):
 
 def cache_cases(b, d, cell):
     """The terrain cache and its packed encoding, each on a page evaluation of its own."""
-    b.goto(f'{d.url}?theme=paper&vg-debug=ground:follow', settle=1.0)
+    b.goto(f'{d.url}?theme=paper&vg-debug=ground:follow,sky:golden-hour', settle=1.0)
     b.page(BOOT)
     got = page_long(b, CACHE_CASES)
-    check(f'[{cell}] the cache\'s drawings are one program per drawing for the five levels: its first update '
-          'compiles at most 10 shader stages', 0 < got['programs'] <= 10, got['programs'])
+    check(f'[{cell}] the cache\'s drawings are two programs for the five levels (with and without the cell '
+          'types): its first update compiles at most 4 shader stages', 0 < got['programs'] <= 4, got['programs'])
     c = got['cache']
     for t in c['texels']:
         check(f'[{cell}] the cache\'s texels are the mirror\'s at every level (seed {t["seed"]}): height within '
@@ -1048,9 +1065,9 @@ def cache_cases(b, d, cell):
               'mirror\'s', all(r['seam'] < 0.08 for r in t['levels']), t)
     for t in c['look']:
         check(f'[{cell}] the land shaded from the cache is the land shaded per fragment (seed {t["seed"]}): mean '
-              '|difference| per lit pixel under 5 % of its light (in a dark scene a third of one step of the three channels\' '
+              f'|difference| per lit pixel under {STORED_SHARE:.0%} of its light (in a dark scene a third of one step of the three channels\' '
               '765), the fine shading kept',
-              t['n'] > 1500 and t['meanDiff'] < max(0.05 * t['meanLum'], 0.33) and t['grad'] >= 0.75, t)
+              t['n'] > 1500 and t['meanDiff'] < max(STORED_SHARE * t['meanLum'], 0.33) and t['grad'] >= 0.75, t)
     w = c['warm']
     check(f'[{cell}] a place reached by a streamed flight (small steps, no seek) is the cold cache\'s place: '
           'tiles were drawn, no level drawn at once, the pixels equal',
@@ -1072,7 +1089,7 @@ def cache_cases(b, d, cell):
           and c['bytes'] == c['stated'], (c['bytes'], c['stated']))
     check(f'[{cell}] a reset cache drops its tiles and draws the place again, the cold one',
           c['reset']['moved'] == 0, c['reset'])
-    b.goto(f'{d.url}?theme=paper&vg-debug=ground:follow', settle=1.0)
+    b.goto(f'{d.url}?theme=paper&vg-debug=ground:follow,sky:golden-hour', settle=1.0)
     b.page(BOOT)
     p = page_long(b, PACKED_CASES)['packed']
     check(f'[{cell}] the packed RGBA8 cache gives the float one\'s land and the mirror\'s texels',
@@ -1155,7 +1172,7 @@ def sky_cases(b, d, cell):
                  'sky:dusk,program:sunset-ramp', 'sky:dusk,program:warm-cool-duotone'):
         b.goto(f'{d.url}?theme=voidgarden&vg-debug={word}', settle=1.0)
         b.page(BOOT)
-        poll(lambda: b.page(f'{DRIVER}.tier()'), 40.0, 0.3)
+        poll(lambda: b.page(f'{DRIVER}.tier()'), vb.START_S, 0.3)
         b.page(HIDDEN)
         time.sleep(1.5)
         seen[word] = b.page(f'{DRIVER}.frame(7, 2)')
@@ -1170,9 +1187,10 @@ def land_rest(b, got, cell):
           hl['lit']['r'] + hl['lit']['g'] + hl['lit']['b'] > 1.005 * (hl['unlit']['r'] + hl['unlit']['g']
           + hl['unlit']['b']) and hl['unlit']['lit'] > 1500, hl)
     h = got['haze']
-    mean = lambda s: (s['r'] + s['g'] + s['b'])  # noqa: E731
+    # the sizes of the channels' moves: a fog as bright as the land turns its hue, and with their signs the moves cancel
+    moved = sum(abs(h['clear'][c] - h['hazy'][c]) for c in 'rgb')
     check(f'[{cell}] a changed path thickens the fog over the land alone',
-          h['changed'] > 800 and abs(mean(h['clear']) - mean(h['hazy'])) > 6, h)
+          h['changed'] > 800 and moved > 6, {**h, 'moved': moved})
     p = got['palette']
     check(f'[{cell}] another palette pair recolours the sky alone (its own rows)',
           sum(abs(a - c) for a, c in zip(p['first'], p['second'])) > 12, p)
@@ -1248,7 +1266,7 @@ def one_cell(cell):
         harvest(b)
         b.goto(f'{d.url}?theme=voidgarden', settle=1.0)
         b.page(BOOT)
-        poll(lambda: b.page(f'{DRIVER}.tier()'), 40.0, 0.3)
+        poll(lambda: b.page(f'{DRIVER}.tier()'), vb.START_S, 0.3)
         the_frame(b, cell)
         found = logs(b)
         check(f'[{cell}] no console error or warning, no CSP violation, no page error',

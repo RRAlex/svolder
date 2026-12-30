@@ -9,7 +9,7 @@
 //
 //   crystalShade(ctx, opts)   the colour (vec3 node, linear, before fog) of a crystal's fragment
 //     opts.pos      vec3 node   the fragment's world position
-//     opts.normal   vec3 node   the facet's unit normal, turned to face the viewer (a flat one: `cross(dFdx, dFdy)`)
+//     opts.normal   vec3 node   the facet's unit normal, turned to face the viewer (a flat one: ./lib.js `faceNormal`)
 //     opts.view     vec3 node   the unit direction from the camera to the fragment
 //     opts.tint     vec3 node   the light's colour (a palette role: the crystal holds no colour of its own)
 //     opts.glow     float node  the inner light, 0 to 2 or so (a member's own level: the kick swells it)

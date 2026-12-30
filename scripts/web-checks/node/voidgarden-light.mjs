@@ -19,9 +19,9 @@ import { debugOf } from '../../../bins/svolderd/web/themes/voidgarden/debug.js';
 import { vOf, swap, digestOf } from './fixtures/vj-parts.mjs';
 import { createV } from '../../../bins/svolderd/web/themes/voidgarden/vj/state.js';
 import { rankActions } from '../../../bins/svolderd/web/themes/voidgarden/layers/light-rig.js';
+import { cases, n } from './tally.mjs';
 
-let n = 0;
-const ok = (name, fn) => { fn(); n++; console.log('ok', name); };
+const { ok } = cases(process.argv[2]);
 
 const BPM = 120;
 /**

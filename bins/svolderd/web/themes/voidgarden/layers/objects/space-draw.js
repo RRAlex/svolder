@@ -13,6 +13,8 @@
 //
 // Each returns `{ object, set(k, ...), upload(n), dispose() }`; `ctx` carries `T`, `S`, `lib`, `u`.
 
+import { createQuads, layOver } from '../../tsl/quads.js';
+
 /** The eclipse quad's half extent in sun radii (the corona reaches about 4). */
 export const ECLIPSE_HALF = 5;
 /** The planet quad's half extent in planet radii (the ring reaches 2.3). */
@@ -24,25 +26,12 @@ export function createEclipseDraw(ctx) {
     T, S, lib, u,
   } = ctx;
   const {
-    float, vec2, vec3, vec4, mix, clamp, smoothstep, varying, instanceIndex, uv, sqrt, max, sin, cos,
+    float, vec2, vec3, vec4, mix, clamp, smoothstep, uv, sqrt, max, sin, cos,
     atan, exp, length, pow,
   } = S;
-  const N = 2;
-  const A = lib.cpuBuffer(N, 'vec4'); // place xyz, the quad's width
-  const B = lib.cpuBuffer(N, 'vec4'); // the moon's radius, its signed place along its path, its offset across, the path's angle
-  const C = lib.cpuBuffer(N, 'vec4'); // the corona, the beads, the whole's strength, a seed
-  const D = lib.cpuBuffer(N, 'vec4'); // the sun's strength, the moon's, the glare, the age
-  const a = new Float32Array(N * 4);
-  const b = new Float32Array(N * 4);
-  const c = new Float32Array(N * 4);
-  const d = new Float32Array(N * 4);
-  const material = new T.SpriteNodeMaterial();
-  const i = instanceIndex;
-  material.positionNode = A.element(i).xyz;
-  material.scaleNode = vec2(A.element(i).w);
-  const vB = varying(B.element(i), 'ecB');
-  const vC = varying(C.element(i), 'ecC');
-  const vD = varying(D.element(i), 'ecD');
+  // the numbers of each: its place and the quad's width; the moon's radius, its signed place along its path, its offset across, the path's angle; the
+  // corona, the beads, the whole's strength, a seed; the sun's strength, the moon's, the glare, the age
+  const { material, object, rows: [a, b, c, d], own: [vB, vC, vD], upload, dispose } = createQuads(ctx, 'ec');
 
   const shade = S.Fn(() => {
     const q0 = uv().mul(2).sub(1).mul(ECLIPSE_HALF);
@@ -86,17 +75,7 @@ export function createEclipseDraw(ctx) {
   const out = shade();
   material.colorNode = vec4(lib.finish(out.rgb.mul(vC.z), u), 1);
   material.opacityNode = out.a.mul(vC.z);
-  material.transparent = true;
-  material.depthWrite = false;
-  material.blending = T.CustomBlending;
-  material.blendSrc = T.OneFactor;
-  material.blendDst = T.OneMinusSrcAlphaFactor;
-  material.blendSrcAlpha = T.ZeroFactor;
-  material.blendDstAlpha = T.OneFactor;
-  const object = new T.Sprite(material);
-  object.count = 0;
-  object.frustumCulled = false;
-  object.renderOrder = 1;
+  layOver(T, material);
   return {
     object,
     /** Eclipse `k` (0 or 1): the place and the quad's width (world units), the moon's radius (sun radii), its
@@ -109,15 +88,8 @@ export function createEclipseDraw(ctx) {
       c[o] = corona; c[o + 1] = beads; c[o + 2] = vis; c[o + 3] = seed;
       d[o] = sun; d[o + 1] = moon; d[o + 2] = glare; d[o + 3] = age;
     },
-    upload(n) {
-      object.count = n;
-      if (n === 0) return;
-      lib.upload(A, a);
-      lib.upload(B, b);
-      lib.upload(C, c);
-      lib.upload(D, d);
-    },
-    dispose() { material.dispose(); },
+    upload,
+    dispose,
   };
 }
 
@@ -125,26 +97,14 @@ export function createPlanetDraw(ctx) {
   const {
     T, S, lib, u,
   } = ctx;
+  const own = lib.own('ringed');
   const {
-    float, vec2, vec3, vec4, mix, clamp, smoothstep, select, varying, instanceIndex, uv, dot, sqrt, max, sin,
+    float, vec2, vec3, vec4, mix, clamp, smoothstep, select, uv, dot, sqrt, max, sin,
     cos, exp, length, pow, normalize, abs,
   } = S;
-  const N = 2;
-  const A = lib.cpuBuffer(N, 'vec4'); // place xyz, the quad's width
-  const B = lib.cpuBuffer(N, 'vec4'); // the ring's amount, its tilt (toward the camera), its roll, a seed
-  const C = lib.cpuBuffer(N, 'vec4'); // the palette hue, the light's direction (view space) xyz
-  const D = lib.cpuBuffer(N, 'vec4'); // the ambient, the atmosphere's amount, the bands' kind, the strength
-  const a = new Float32Array(N * 4);
-  const b = new Float32Array(N * 4);
-  const c = new Float32Array(N * 4);
-  const d = new Float32Array(N * 4);
-  const material = new T.SpriteNodeMaterial();
-  const i = instanceIndex;
-  material.positionNode = A.element(i).xyz;
-  material.scaleNode = vec2(A.element(i).w);
-  const vB = varying(B.element(i), 'plB');
-  const vC = varying(C.element(i), 'plC');
-  const vD = varying(D.element(i), 'plD');
+  // the numbers of each: its place and the quad's width; the ring's amount, its tilt (toward the camera), its roll, a seed; the palette hue, the
+  // light's direction (view space); the ambient, the atmosphere's amount, the bands' kind, the strength
+  const { material, object, rows: [a, b, c, d], own: [vB, vC, vD], upload, dispose } = createQuads(ctx, 'pl');
 
   const shade = S.Fn(() => {
     const p = uv().mul(2).sub(1).mul(PLANET_HALF);
@@ -173,9 +133,9 @@ export function createPlanetDraw(ctx) {
       .mul(select(tHit.greaterThan(0), float(1), float(0))).mul(vB.x);
     const lightOn = diffuse.mul(float(1).sub(shadowed.mul(0.82)));
     const surface = albedo.mul(vD.x.add(float(1).sub(vD.x).mul(lightOn))).mul(0.9);
-    // the atmosphere: a rim on the lit side, bluer than the surface, and a glow just past the limb
+    // the atmosphere: a rim on the lit side, in a colour of its own, and a glow just past the limb
     const rim = pow(float(1).sub(nz), float(3.2)).mul(smoothstep(-0.25, 0.5, dl)).mul(vD.y);
-    const atm = mix(vec3(0.5, 0.75, 1), tint, 0.3);
+    const atm = mix(own.second, tint, 0.3);
     const sphereCol = surface.add(atm.mul(rim).mul(1.5));
     const sphereA = float(1).sub(smoothstep(0.985, 1, r));
     const limbDir = p.div(max(r, 1e-4));
@@ -198,7 +158,7 @@ export function createPlanetDraw(ctx) {
     const tq = bq.negate().sub(sqrt(max(disc, 0)));
     const inShadow = select(disc.greaterThan(0).and(tq.greaterThan(0)), float(1), float(0));
     const ringLit = float(0.3).add(float(0.7).mul(abs(ln)).add(0.25)).mul(float(1).sub(inShadow.mul(0.88)));
-    const ringCol = mix(vec3(0.95, 0.88, 0.74), tint, 0.18).mul(ringLit).mul(1.05);
+    const ringCol = mix(own.accent, tint, 0.18).mul(ringLit).mul(1.05);
     // front ring over the base
     const alpha = ringA.add(baseA.mul(float(1).sub(ringA)));
     const rgb = ringCol.mul(ringA).add(baseCol.mul(baseA).mul(float(1).sub(ringA))).div(max(alpha, 1e-3));
@@ -208,13 +168,7 @@ export function createPlanetDraw(ctx) {
   const out = shade();
   material.colorNode = vec4(lib.finish(out.rgb, u), 1);
   material.opacityNode = out.a.mul(vD.w);
-  material.transparent = true;
-  material.depthWrite = false;
   material.blending = T.NormalBlending;
-  const object = new T.Sprite(material);
-  object.count = 0;
-  object.frustumCulled = false;
-  object.renderOrder = 1;
   return {
     object,
     /** Planet `k`: the place and the quad's width (world), the ring's amount, tilt and roll, a seed, the hue, the
@@ -226,14 +180,7 @@ export function createPlanetDraw(ctx) {
       c[o] = hue; c[o + 1] = lx; c[o + 2] = ly; c[o + 3] = lz;
       d[o] = amb; d[o + 1] = atmosphere; d[o + 2] = kind; d[o + 3] = vis;
     },
-    upload(n) {
-      object.count = n;
-      if (n === 0) return;
-      lib.upload(A, a);
-      lib.upload(B, b);
-      lib.upload(C, c);
-      lib.upload(D, d);
-    },
-    dispose() { material.dispose(); },
+    upload,
+    dispose,
   };
 }

@@ -26,8 +26,13 @@
 import {
   lineLight, pixelSize, streakLine, widen,
 } from './edge.js';
+import { uprightOf } from '../upright.js';
+import { manyOf } from '../../shapes.js';
 
 const NEAR = [0.7, 2.6];
+
+/** A field's colour: `[r, g, b]`, or a colour node of the scene's set. */
+const tintOf = (S, tint) => (Array.isArray(tint) ? S.vec3(...tint) : S.vec3(tint));
 
 /** A lattice coordinate relative to the camera: the instance's fixed place `p` wrapped into a box of `size`. */
 const wrapRel = (S, p, c, size) => S.fract(p.sub(c).div(size)).sub(0.5).mul(size);
@@ -111,11 +116,7 @@ function fieldMesh(ctx, {
   material.depthWrite = false;
   material.side = T.DoubleSide;
   if (additive) material.blending = T.AdditiveBlending;
-  const mesh = new T.InstancedMesh(new T.PlaneGeometry(1, 1), material, count);
-  const identity = new T.Matrix4();
-  for (let i = 0; i < count; i++) mesh.setMatrixAt(i, identity);
-  mesh.instanceMatrix.needsUpdate = true;
-  mesh.frustumCulled = false;
+  const mesh = manyOf(T, new T.PlaneGeometry(1, 1), material, count);
   return { mesh, amount, bright, seed: seedU };
 }
 
@@ -131,13 +132,13 @@ export function flakeMesh(ctx, options) {
       const { vec3, float, smoothstep, max, abs } = S;
       if (!ragged) {
         const disc = float(1).sub(smoothstep(0.35, 1, r2));
-        return { rgb: vec3(...tint).mul(bright), a: disc.mul(alpha) };
+        return { rgb: tintOf(S, tint).mul(bright), a: disc.mul(alpha) };
       }
       // a torn edge: the square's corners cut by a hash of the instance, darker and lighter flecks mixed
       const boxed = max(abs(d.x), abs(d.y)).mul(2);
       const torn = float(1).sub(smoothstep(0.5, 0.95, boxed.add(h(11).mul(0.35)).sub(r2.mul(0.25))));
       const shade = h(12).mul(0.7).add(0.55);
-      return { rgb: vec3(...tint).mul(shade).mul(bright), a: torn.mul(alpha) };
+      return { rgb: tintOf(S, tint).mul(shade).mul(bright), a: torn.mul(alpha) };
     },
   });
 }
@@ -158,7 +159,7 @@ export function emberMesh(ctx, options) {
       const shape = glow
         ? exp(r2.mul(-5)).mul(0.8).add(float(1).sub(smoothstep(0.02, 0.1, r2)).mul(0.9)).mul(float(1).sub(smoothstep(0.8, 1, r2)))
         : float(1).sub(smoothstep(0.3, 0.7, r2));
-      const hot = vec3(...tint).add(vec3(0, 0.3, 0.2).mul(flick));
+      const hot = tintOf(S, tint).mul(1.5).add(tintOf(S, tint).add(0.25).mul(flick).mul(0.4));
       return { rgb: hot.mul(power).mul(1.6), a: shape };
     },
   });
@@ -179,7 +180,7 @@ export function dustMesh(ctx, options) {
       // a streak thins out toward both ends and is brightest a little ahead of the middle; across it falls off softly (`across`)
       const ends = float(1).sub(smoothstep(0.3, 0.5, abs(along.sub(0.5))));
       const power = h(15).mul(0.7).add(0.3);
-      return { rgb: vec3(...tint).mul(bright).mul(power), a: ends.mul(across).mul(alpha) };
+      return { rgb: tintOf(S, tint).mul(bright).mul(power), a: ends.mul(across).mul(alpha) };
     },
   });
 }
@@ -190,15 +191,16 @@ export const SHIMMER = Object.freeze({ from: 0.45, to: 0.9, edge: 0.1, push: 0.0
 /** Heat shimmer: one pass, one read of the picture at a sideways-displaced `screenUV`. */
 export function shimmerHook(ctx, { amount }) {
   const { S, u } = ctx;
-  const { vec2, vec4, float, sin, smoothstep, clamp, screenUV } = S;
+  const { vec4, float, sin, smoothstep, clamp, screenUV } = S;
   return (colour, full, tex) => {
     if (!tex) return colour;
-    const y = screenUV.y;
+    const upright = uprightOf(S, u.turned); // the hot air lies on the ground
+    const { y } = upright.uv;
     // fades in at the band's top and out at its bottom, so no row jumps
     const band = smoothstep(SHIMMER.from, SHIMMER.from + SHIMMER.edge, y)
       .mul(float(1).sub(smoothstep(SHIMMER.to - SHIMMER.edge, SHIMMER.to, y)));
     const wave = sin(y.mul(SHIMMER.rows).add(u.time.mul(SHIMMER.rate)));
     const dx = wave.mul(band).mul(amount).mul(float(1).sub(clamp(full, 0, 1))).mul(SHIMMER.push);
-    return vec4(tex.sample(vec2(screenUV.x.add(dx), y)).level(0).rgb, 1);
+    return vec4(tex.sample(screenUV.add(upright.way(dx, 0))).level(0).rgb, 1);
   };
 }

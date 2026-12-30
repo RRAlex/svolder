@@ -23,6 +23,7 @@ import { createTerrain } from '../../../bins/svolderd/web/themes/voidgarden/laye
 import { createLayers } from '../../../bins/svolderd/web/themes/voidgarden/layers.js';
 import { createTimewarp } from '../../../bins/svolderd/web/themes/voidgarden/vj/timewarp.js';
 import { createV } from '../../../bins/svolderd/web/themes/voidgarden/vj/state.js';
+import { bareGpu } from './fixtures/bare-gpu.mjs';
 import { helperBody, allocations, stepBodies } from './fixtures/alloc-scan.mjs';
 import { cases, n } from './tally.mjs';
 
@@ -211,7 +212,7 @@ ok('the_camera_is_continuous_through_the_approach_and_the_switch', () => {
   let worst = 0;
   let turn = 0;
   for (const seed of SEEDS) {
-    for (const dur of [8, 12]) {
+    for (const [dur, warm] of [[8, 400], [12, 400], [8, 625], [8, 700]]) { // (from more than one place along the river)
       let prev = null;
       approach(seed, dur, ({ o }) => {
         const len = Math.hypot(o.lookX - o.x, o.lookY - o.y, o.lookZ - o.z);
@@ -221,7 +222,7 @@ ok('the_camera_is_continuous_through_the_approach_and_the_switch', () => {
           turn = Math.max(turn, (2 * Math.asin(Math.min(1, Math.hypot(now.dx - prev.dx, now.dy - prev.dy, now.dz - prev.dz) / 2)) * 180) / Math.PI);
         }
         prev = now;
-      });
+      }, { warm });
     }
   }
   assert.ok(worst <= 2, `the camera stepped ${worst.toFixed(2)} units in a 30th of a second`);
@@ -345,10 +346,7 @@ ok('the_same_seed_gives_the_same_hillside', () => {
   assert.equal(idx.length, (ROWS - 1) * AROUND * 6);
   assert.equal(shapeIndex(), idx, 'one index for every seed');
   // the layer holds it: built for a seed, rebuilt for another, back again (no new buffer, the same bytes)
-  const layers = createLayers({
-    T, S, tier: 'webgl2', caps: { tier: 'webgl2', compute: true, neighbours: false, timestamps: false, maxParticles: 40000 },
-    renderer: { compute() {}, getDrawingBufferSize: (v) => v.set(1280, 800) }, render() {},
-  }, { seed: 7 });
+  const layers = createLayers(bareGpu(T, S, 'webgl2'), { seed: 7 });
   const layer = layers.list.find((l) => l.name === 'cavemouth');
   const mesh = layer.object.children[0];
   const pos = mesh.geometry.attributes.position;
@@ -363,10 +361,7 @@ ok('the_same_seed_gives_the_same_hillside', () => {
 });
 
 ok('the_layer_draws_one_mesh_in_the_first_half_only_and_stays_compiled', () => {
-  const layers = createLayers({
-    T, S, tier: 'webgl2', caps: { tier: 'webgl2', compute: true, neighbours: false, timestamps: false, maxParticles: 40000 },
-    renderer: { compute() {}, getDrawingBufferSize: (v) => v.set(1280, 800) }, render() {},
-  }, { seed: 7 });
+  const layers = createLayers(bareGpu(T, S, 'webgl2'), { seed: 7 });
   const layer = layers.list.find((l) => l.name === 'cavemouth');
   const mesh = layer.object.children[0];
   const rig = createRig({ seed: 7 });
@@ -476,10 +471,28 @@ ok('the_plan_follows_the_rig_until_it_is_planted_and_is_pure', () => {
   resetMouth();
 });
 
+ok('the_rigs_speed_and_the_journeys_length_are_taken_up_as_fast_at_30_60_and_144_pictures_a_second', () => {
+  const got = [30, 60, 144].map((rate) => {
+    resetMouth();
+    MOUTH.terrain = { height: () => 0, riverX: () => 0, flightX: () => 0 };
+    shapeOf(4, MOUTH.shape);
+    const at = (f) => planMouth({ x: 0, y: 9, z: (-28 * f) / rate, lookX: 0, lookY: 8, lookZ: (-28 * f) / rate - 34, fov: 55, roll: 0 }, f / rate / 12, f / rate);
+    for (let f = 0; f <= rate / 6; f++) at(f);
+    const now = [MOUTH.speed, MOUTH.span];
+    for (let i = 0; i < 5; i++) at(rate / 6);
+    assert.deepEqual([MOUTH.speed, MOUTH.span], now, 'a picture without time leaves them');
+    return now;
+  });
+  for (const [speed, span] of got) assert.ok(Math.abs(speed - got[1][0]) < 0.01 && Math.abs(span - got[1][1]) < 0.01, `a sixth of a second into it: ${got}`);
+  assert.ok(got[1][0] > 27 && got[1][1] > 11, `${got[1]}`);
+  resetMouth();
+});
+
 ok('nothing_per_step_allocates', () => {
   const src = readFileSync(new URL(`${WEB}worlds/cave-mouth.js`, import.meta.url), 'utf8');
-  for (const name of ['planMouth', 'steerMouth', 'floorOver', 'daylightAt', 'smooth', 'clamp']) {
-    const body = helperBody(src, name);
+  const num = readFileSync(new URL(`${WEB}num.js`, import.meta.url), 'utf8');
+  for (const [text, name] of [...['planMouth', 'steerMouth', 'floorOver', 'daylightAt'].map((x) => [src, x]), [num, 'sst'], [num, 'clamp']]) {
+    const body = helperBody(text, name);
     assert.ok(body !== null, `${name} found`);
     assert.deepEqual(allocations(body), [], `${name} allocates`);
   }
@@ -515,7 +528,7 @@ ok('nothing_per_step_allocates', () => {
 
 const smoothOld = (a, b, v) => { const x = v < a ? 0 : v > b ? 1 : (v - a) / (b - a); return x * x * (3 - 2 * x); };
 
-ok('the_reverse_approach_keeps_its_old_cover_and_every_other_kind_is_unchanged', () => {
+ok('the_way_out_has_no_long_cover_and_every_other_kind_is_unchanged', () => {
   const old = (k) => smoothOld(0.18, 0.46, k) * (1 - smoothOld(0.54, 0.82, k));
   const out = {};
   for (const kind of Object.keys(COVERS)) {
@@ -523,11 +536,16 @@ ok('the_reverse_approach_keeps_its_old_cover_and_every_other_kind_is_unchanged',
       for (let i = 0; i <= 1000; i++) {
         const k = i / 1000;
         coverOf({ kind, k, reverse }, out);
-        if (kind === 'approach' && !reverse) continue;
+        if (kind === 'approach') continue;
         assert.ok(Math.abs(out.strength - old(k)) < 1e-12, `${kind}${reverse ? ' reverse' : ''} at k ${k}: ${out.strength} against the old ${old(k)}`);
       }
     }
   }
+  // flying out is covered for a moment at the most, and not at all once its pass stands ready (voidgarden-way-out.mjs)
+  coverOf({ kind: 'approach', k: 0.42, reverse: true }, out);
+  assert.equal(out.strength, 0);
+  coverOf({ kind: 'approach', k: 0.5, reverse: true, clear: true }, out);
+  assert.equal(out.strength, 0);
   // the forward approach has its own timing
   coverOf({ kind: 'approach', k: 0.25, reverse: false }, out);
   assert.equal(out.strength, 0);
@@ -582,6 +600,17 @@ ok('a_crash_during_the_approach_keeps_the_camera_out_of_the_rock_and_elsewhere_s
   }
   console.log(`   (${pushed} crashes at the peak: none in rock; the reverse and another kind pushed as before;`
     + ` ${after} after the take-over pushed)`);
+});
+
+ok('the_corridors_light_falls_out_of_the_opening_through_the_haze_played_by_the_bass_in_the_scenes_colours', () => {
+  const src = readFileSync(new URL(`${WEB}worlds/cave-mouth.js`, import.meta.url), 'utf8');
+  const haze = src.indexOf('col = mix(fogCol(vd).mul(1.1), col, U.appear);');
+  const glow = /col = col\.add\(inC\.mul\(within\)\.add\(outC\.mul\(round\)\)\.mul\((u\.bass[^;]*)\);/.exec(src);
+  assert.ok(haze > 0 && glow && glow.index > haze, 'the light is not laid over the haze');
+  assert.ok(/U\.appear\.mul\(0\.3\)\.add\(0\.5\)/.test(glow[1]), 'the light waits for the hill');
+  const colours = src.slice(haze, glow.index);
+  for (const c of ['colA', 'colB', 'colAccent']) assert.ok(colours.includes(`vivid(u.${c})`), `no ${c} in it`);
+  assert.ok(!/vec3\(/.test(colours), 'a colour of its own');
 });
 
 console.log(`voidgarden-cave-mouth: ${n} ok`);

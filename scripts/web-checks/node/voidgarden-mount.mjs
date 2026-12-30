@@ -16,9 +16,9 @@ import { createKeys } from '../../../bins/svolderd/web/core/keys.js';
 import { createPrefs } from '../../../bins/svolderd/web/core/prefs.js';
 import { bindDriver } from '../../../bins/svolderd/web/themes/voidgarden/driver.js';
 import { theme } from '../../../bins/svolderd/web/themes/voidgarden/voidgarden.js';
+import { cases, n } from './tally.mjs';
 
-let n = 0;
-const ok = async (name, fn) => { await fn(); n++; console.log('ok', name); };
+const { okLater: ok } = cases(process.argv[2]);
 
 /** `target` whose every read of a name it lacks throws (nested objects are strict too). */
 function strict(label, target) {

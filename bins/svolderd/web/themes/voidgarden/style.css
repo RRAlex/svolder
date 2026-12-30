@@ -248,6 +248,12 @@
   background: rgba(3, 4, 6, .78); color: var(--vg-teal-key); font: 400 11px/1.35 var(--vg-mono);
   white-space: pre; pointer-events: none;
 }
+/* the frame counter: one line in the top left corner, above the HUD's own first line */
+.vg-debug-fps {
+  position: fixed; left: env(safe-area-inset-left, 0px); top: env(safe-area-inset-top, 0px); z-index: 5; padding: 0 6px;
+  border-radius: 0 0 4px 0; background: rgba(3, 4, 6, .7); color: var(--vg-ink); font: 400 10px/14px var(--vg-mono);
+  white-space: pre; pointer-events: none;
+}
 
 /* HUD and panel */
 /* Every rule of this region is under #vg-hud or #vg-panel and every class of it starts `vg-h-`. The

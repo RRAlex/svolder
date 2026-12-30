@@ -29,6 +29,8 @@
 //                                      `seed` (the moment's); returns `out`
 // Nothing here allocates per step.
 
+import { clamp as clamp01, frac, smooth as ease, sst as smooth } from '../num.js';
+
 export const SPOTS = 14;
 export const FOG = Object.freeze({
   kickR: 0.17, // a kick spot's radius at full amplitude, in screen heights
@@ -61,12 +63,10 @@ export const LOOK = Object.freeze({
 
 const GOLD_X = 0.7548776662466927;
 const GOLD_Y = 0.5698402909980532;
-const clamp01 = (x) => (x < 0 ? 0 : x > 1 ? 1 : x);
-const ease = (x) => { const t = clamp01(x); return t * t * (3 - 2 * t); };
 const easeOut = (x) => { const t = 1 - clamp01(x); return 1 - t * t * t; };
-const frac = (x) => x - Math.floor(x);
 
-const hash01 = (a, b) => {
+/** A number 0 to 1 of two whole ones. */
+export const hash01 = (a, b) => {
   let h = Math.imul((a | 0) ^ 0x9e3779b9, 0x85ebca6b) ^ Math.imul((b | 0) + 1, 0xc2b2ae35);
   h ^= h >>> 13;
   h = Math.imul(h, 0x27d4eb2f);
@@ -95,7 +95,6 @@ export function hatPlaceOf(seed, n, out) {
   return fit(hash01(s, 2 * n + 1), hash01(s, 2 * n + 2), out);
 }
 
-const smooth = (a, b, x) => ease((x - a) / (b - a));
 const span = (range, t) => range[0] + (range[1] - range[0]) * t;
 
 /** The moment's look for the seed `seed`, into `out` (see the header). */

@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 the svolder authors
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""What the Void Garden browser checks share (not run by itself): the engine chosen on the command line, the
+"""What the Void Garden browser checks share (run by itself only with `--self-test`): the engine chosen on the command line, the
 cells (one engine at one tier: `none` has both 3D APIs off, `webgl2` is the stock browser, `webgpu` the
 engine's WebGPU switches), the page hooks that record console warnings and errors, CSP violations and page
 errors from the first script on, and the helpers that load the page and read the theme's driver. Counting,
@@ -106,10 +106,16 @@ def rung(b, what, value=None):
 
 
 poll = poller(10.0)
+START_S = 300.0  # seconds a page may take to its tier and its first drawings: the software renderer compiles every program of the scene before them
+# the most a journey's camera moves in a 30th of a second: along the flight what the flight itself does at its top (84 units a second is 2.8,
+# a kick shoves it on by 7 %, and over the tenth of a second it is read across the camera may be one step in six ahead of the clock: 3.5),
+# which a journey starts from and slows down in its first second; across it, where a jump to another world's ground goes, what the journey adds
+AHEAD = 3.6
+ACROSS = 2.0
 
 
 def longer(b, promise):
-    """The value of `promise` (a script), started in one call and asked for in others: one call may take 60 s, and dozens of frames drawn
+    """The value of `promise` (a script), started in one call and asked for in others: one call may take `common.CALL_S`, and dozens of frames drawn
     in software take longer."""
     b.page(f'(() => {{ window.__late = null; const end = (v) => {{ window.__late = v; }};'
            f' {promise}.then((value) => end({{ value }}), (e) => end({{ error: String(e?.stack ?? e) }})); return 1; }})()')
@@ -214,13 +220,20 @@ def make_cell(cell, size=(1280, 800), hook=PAGE_HOOK):
     return b
 
 
-def poll_cases(b, js, tag, limit=1500.0, retry=False):
+def poll_cases(b, js, tag, limit=1500.0, retry=True):
     """The value of the promise `js`, started in the page and asked for every second: a software
-    renderer draws a frame in seconds, and one call of the page is cut off after 60 s. With `retry`,
-    a call that times out (a page busy in one long draw) is made again until `limit`: after an info
-    line and a second's wait, or, with `retry='silent'`, at once and without a line."""
-    b.page(f"(() => {{ window.__{tag}Done = null; window.__{tag}Err = null; ({js}).then((r) => {{ window.__{tag}Done = r; }}, "
-           f"(e) => {{ window.__{tag}Err = String((e && e.stack) || e); }}); return 1; }})()")
+    renderer draws a frame in seconds, and one call of the page is cut off after
+    `common.CALL_S`. A call that times out (a page busy in one long draw) is made again until `limit`: after an info line and a
+    second's wait, or, with `retry='silent'`, at once and without a line."""
+    def late(what):
+        if retry != 'silent':
+            print(f'info retry: {what} {tag} timed out, asking again', flush=True)
+
+    try:
+        b.page(f"(() => {{ window.__{tag}Done = null; window.__{tag}Err = null; ({js}).then((r) => {{ window.__{tag}Done = r; }}, "
+               f"(e) => {{ window.__{tag}Err = String((e && e.stack) || e); }}); return 1; }})()")
+    except TimeoutError:  # the page has the call and answers it after its draw: the cases are not started twice
+        late('starting')
     end = time.time() + limit
     while time.time() < end:
         try:
@@ -231,11 +244,9 @@ def poll_cases(b, js, tag, limit=1500.0, retry=False):
             if got:
                 return got
         except TimeoutError:
-            if not retry:
-                raise
+            late('asking the page for')
             if retry == 'silent':
                 continue
-            print(f'info retry: asking the page for {tag} timed out, asking again', flush=True)
         time.sleep(1.0)
     raise RuntimeError(f'the cases did not finish in {limit:.0f} s')
 
@@ -264,3 +275,33 @@ def end_cell(b, d):
     finally:
         b.close()
         d.stop()
+
+
+if __name__ == '__main__' and '--self-test' in sys.argv:
+    import contextlib
+    import io
+
+    class _Busy:
+        """A page that answers after `silent` calls that ran out of time; `asked` is what it was asked."""
+        def __init__(self, silent, done):
+            self.silent, self.done, self.asked = silent, done, []
+
+        def page(self, js):
+            self.asked.append(js)
+            if len(self.asked) <= self.silent:
+                raise TimeoutError
+            return self.done if js.endswith('Done') else None
+
+    # a page busy in long draws is asked again, its cases started once; one that never answers ends at the limit
+    time.sleep = lambda _: None
+    page = _Busy(3, {'cases': 1})
+    with contextlib.redirect_stdout(io.StringIO()) as said:
+        assert poll_cases(page, 'CASES()', 'x') == {'cases': 1}
+    assert said.getvalue().count('asking again') == 3, said.getvalue()
+    assert sum('CASES()' in js for js in page.asked) == 1, page.asked
+    try:
+        poll_cases(_Busy(10 ** 9, None), 'CASES()', 'x', limit=0.05, retry='silent')
+        raise AssertionError('a page that never answers gave its cases')
+    except RuntimeError as e:
+        assert 'did not finish' in str(e), e
+    print('voidgarden_base.py self-test: ok')

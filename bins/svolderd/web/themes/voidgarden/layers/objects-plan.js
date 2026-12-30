@@ -50,15 +50,18 @@
 // hole's place and radius in the world for the lens: `{ on, x, y, z, r }`).
 
 import {
-  hx, FLAT_WORLD, ATLAS, CHARS,
+  hx, FLAT_WORLD, CHARS, putGlyph, putLight,
 } from './marks-plan.js';
-import { RARE } from '../vj/state.js'; // 0.43.0 3.6 hook
+import { RARE } from '../vj/state.js';
+import { createObjectPlay } from './objects-rhythm.js';
+import { leadOf } from '../flight-drive.js';
 import * as SPACE from './objects/space.js';
 import * as FIRE from './objects/fire.js';
 import * as FLYERS from './objects/flyers.js';
 import * as ART from './objects/art.js';
 import * as FILM from './objects/film.js';
 import * as LIGHTSHOW from './objects/lightshow.js';
+import { clamp, frac as fract, near as ease, sst as smooth } from '../num.js';
 
 /** The plan's numbers. */
 export const OBJECTS = Object.freeze({
@@ -170,7 +173,7 @@ export function candidatesOf({
   const weights = [];
   for (const k of list) {
     if (NEW_KINDS.has(k) && !ready.includes(k)) continue;
-    if (RARE.object.includes(k)) continue; // 0.43.0 3.6 hook (a rare special starts only on the conductor's swap)
+    if (RARE.object.includes(k)) continue; // a rare special starts only on the conductor's swap
     if (!kindFitsWorld(k, worldKind)) continue;
     if (!can(k)) continue;
     const cat = catOfName(k);
@@ -180,13 +183,6 @@ export function candidatesOf({
   }
   return { kinds, weights };
 }
-
-const clamp = (v, a = 0, b = 1) => (v < a ? a : v > b ? b : v);
-const smooth = (a, b, x) => {
-  const t = clamp((x - a) / (b - a));
-  return t * t * (3 - 2 * t);
-};
-const fract = (x) => x - Math.floor(x);
 
 /**
  * The kinds in the seeded order of a pick, for the fresh-first choice: `kinds` with their `weights`
@@ -217,15 +213,19 @@ export function rankObjects({
 const piece = () => ({
   on: false, born: 0, life: 1, x: 0, y: 0, z: 0, size: 1, side: 1, k: 0, ph: 0,
   vx: 0, vy: 0, vz: 0, dx: 0, dy: 0, dz: 0, forced: false, d: 0, lx: 0, ly: 0, lz: 1,
+  foot: null, base: 0, // the solid ground under it and its place on solid land (a molten ground moves it)
 });
 
 /** The kinds in the sky: their depth follows the camera. */
 const SKY = new Set(['moon', 'planet', 'stars', 'blackhole', 'comet', ...Object.keys(traitOf('sky'))]);
+/** The kinds in the air over the land, placed by the bank but not standing on it. */
+const AIRBORNE = new Set(['flock', 'lissajous', 'jellyfish', 'mantas', 'paperplanes', 'balloons']);
 const TAU = Math.PI * 2;
 
 /** The plan. `takes` (the old kinds a module draws itself) is the modules' TAKES and `ready` the new kinds the music
  * and the VJ may start (READY); a check may pass its own. */
-export function createObjectPlan({ takes = TAKEN, ready = READY } = {}) { // 0.43.0 3.3 hook
+export function createObjectPlan({ takes = TAKEN, ready = READY } = {}) {
+  const beatPlay = createObjectPlay({ ready, fits: kindFitsWorld });
   const taken = new Set(takes);
   const lights = {
     pos: new Float32Array(OBJECTS.lights * 4),
@@ -302,6 +302,7 @@ export function createObjectPlan({ takes = TAKEN, ready = READY } = {}) { // 0.4
       lastStart[k] = -1e9;
     }
     pending = null;
+    beatPlay.reset();
     clear();
   }
 
@@ -351,15 +352,27 @@ export function createObjectPlan({ takes = TAKEN, ready = READY } = {}) { // 0.4
     mobile: 1.8, sculpture: 1.8, bike: 2, tower: 1.6, comet: 1.4, stars: 1.2, ...traitOf('size'),
   });
 
-  const light = (x, y, z, hue, size, lit) => {
+  // a passage's piece is drawn grown about its foot (`pop`: 1 its size), all of it at once
+  const grown = {
+    pop: 1, x: 0, y: 0, z: 0,
+  };
+  /** The piece that is written now: how far it is grown, and about what. */
+  function growOf(k) {
+    grown.pop = k === null ? 1 : beatPlay.popOf(k);
+    if (grown.pop === 1) return;
+    const m = moment[k];
+    grown.x = m.x;
+    grown.y = m.y;
+    grown.z = m.z;
+  }
+  const light = (x0, y0, z0, hue, size0, lit) => {
     if (lit < 0.01 || lights.n >= OBJECTS.lights) return;
-    const i = lights.n++;
-    lights.pos[i * 4] = x;
-    lights.pos[i * 4 + 1] = y;
-    lights.pos[i * 4 + 2] = z;
-    lights.pos[i * 4 + 3] = hue;
-    lights.size[i] = size * sc;
-    lights.lit[i] = lit > 1 ? 1 : lit;
+    const g = grown.pop;
+    const x = g === 1 ? x0 : grown.x + (x0 - grown.x) * g;
+    const y = g === 1 ? y0 : grown.y + (y0 - grown.y) * g;
+    const z = g === 1 ? z0 : grown.z + (z0 - grown.z) * g;
+    const size = size0 * g;
+    putLight(lights, x, y, z, hue, size * sc, lit);
   };
   /** A grey puff of smoke (it covers what is behind it). */
   const puff = (x, y, z, size, lit) => {
@@ -392,17 +405,14 @@ export function createObjectPlan({ takes = TAKEN, ready = READY } = {}) { // 0.4
   /** A glyph quad of the atlas (a cell of the marks layer's), upright, `size` high. */
   const glyph = (x, y, z, size, cell, hue, alpha) => {
     if (alpha < 0.01 || cell < 0 || glyphs.n >= OBJECTS.glyphs) return;
-    const k = glyphs.n++;
-    glyphs.g0[k * 4] = x;
-    glyphs.g0[k * 4 + 1] = y;
-    glyphs.g0[k * 4 + 2] = z;
-    glyphs.g0[k * 4 + 3] = size;
-    glyphs.g1[k * 4] = (cell % ATLAS.cols) / ATLAS.cols;
-    glyphs.g1[k * 4 + 1] = 1 - (Math.floor(cell / ATLAS.cols) + 1) / ATLAS.rows;
-    glyphs.g1[k * 4 + 2] = 1;
-    glyphs.g1[k * 4 + 3] = 0;
-    glyphs.g2[k * 4] = hue;
-    glyphs.g2[k * 4 + 1] = alpha > 1 ? 1 : alpha;
+    putGlyph(glyphs, x, y, z, size, cell, hue, alpha > 1 ? 1 : alpha, 1, 0);
+  };
+  /** A place far out over the river, for what turns in the air there. */
+  const overRiver = (m) => {
+    m.z = cam.z - ahead(m, 165 + hx(state.sk, m.k, 5) * 25);
+    m.x = world.riverX(m.z);
+    m.y = 11 + hx(state.sk, m.k, 6) * 4;
+    m.ph = hx(state.sk, m.k, 1) * TAU;
   };
   /** The count of a part at the budget's share. */
   const cnt = (n, least = 4) => Math.max(least, Math.ceil(n * state.qs));
@@ -415,17 +425,32 @@ export function createObjectPlan({ takes = TAKEN, ready = READY } = {}) { // 0.4
   };
   /** How long an object takes to fade out at the end of its life. */
   const FADE_OUT = 2.5;
-  const envelope = (a, life, fin, fout) => smooth(0, fin, a) * (1 - smooth(life - fout, life, a));
+  /** How long the objects on show take to leave before a passage the objects lead, seconds. */
+  const CLEAR_S = 0.4;
+  /** Where a passage's piece stands in the picture: `aside` its most to one side and `low` to `high` its foot under the middle, shares of
+   * the half picture; `steps` the places between at which the land is asked; its own size holds `at` units ahead, in a picture `tall`
+   * half high and at least `wide` half wide at one unit. */
+  const CUE = Object.freeze({ aside: 0.55, low: 0.8, high: 0.3, steps: 5, at: 62, tall: 0.52, wide: 0.6 });
+  const envelope = (a, life, fin, fout) => smooth(0, fin / (1 + leadOf(cam.v ?? 0) / 60), a) * (1 - smooth(life - fout, life, a));
 
   /** Put the anchor on the bank `dist` ahead, `off` beyond the water. */
   function bank(m, dist, off, side) {
     m.z = cam.z - dist;
     m.x = world.riverX(m.z) + side * (world.half(m.z) + off);
     m.y = Math.max(0, world.ground(m.x, m.z));
+    m.foot = m.y; // the solid ground under it: what a molten ground moves it from
   }
+  /** Stand `m` on the ground as it is now (`world.lift`, absent on solid land): what `place` gave, moved by the change
+   * of height under its foot. The sky's kinds and the fliers do not stand on it. */
+  function ride(k, m) {
+    if (m.foot === null || !world.lift || SKY.has(k) || AIRBORNE.has(k)) return;
+    m.y = m.base + world.lift(m.x, m.z, m.foot) - m.foot;
+  }
+  /** `h`, the solid ground's height at (x, z), as it stands now. */
+  const lifted = (x, z, h) => (world.lift ? world.lift(x, z, h) : h);
   /** How far ahead a ground or flight-line object is put: `base` units, or about a third of it when
    * the debug word keeps it on (a look run wants it in reach, not 180 units off). */
-  const ahead = (m, base) => (state.forcedNear && m.forced ? base * 0.4 : base);
+  const ahead = (m, base) => (state.forcedNear && m.forced ? base * 0.4 : base + Math.min(leadOf(cam.v ?? 0), 70)); // further out before a fast flight
   /** The bank's x at depth `z` for the bike of `m`. */
   const bankX = (m, z) => world.riverX(z) + m.side * (world.half(z) + 5.5);
 
@@ -642,10 +667,7 @@ export function createObjectPlan({ takes = TAKEN, ready = READY } = {}) { // 0.4
     },
     flock: {
       place(m) {
-        m.z = cam.z - ahead(m, 165 + hx(state.sk, m.k, 5) * 25);
-        m.x = world.riverX(m.z);
-        m.y = 11 + hx(state.sk, m.k, 6) * 4;
-        m.ph = hx(state.sk, m.k, 1) * TAU;
+        overRiver(m);
       },
       write(m, a, vis, r) {
         const cx = m.x + 22 * Math.sin(a * 0.27 + m.ph);
@@ -732,10 +754,7 @@ export function createObjectPlan({ takes = TAKEN, ready = READY } = {}) { // 0.4
     },
     lissajous: {
       place(m) {
-        m.z = cam.z - ahead(m, 165 + hx(state.sk, m.k, 5) * 25);
-        m.x = world.riverX(m.z);
-        m.y = 11 + hx(state.sk, m.k, 6) * 4;
-        m.ph = hx(state.sk, m.k, 1) * TAU;
+        overRiver(m);
         m.vx = 2 + Math.floor(hx(state.sk, m.k, 2) * 3);
         m.vy = 3 + Math.floor(hx(state.sk, m.k, 3) * 3);
         m.vz = 2 + Math.floor(hx(state.sk, m.k, 4) * 4);
@@ -803,7 +822,7 @@ export function createObjectPlan({ takes = TAKEN, ready = READY } = {}) { // 0.4
         const zh = m.z + m.vz * a;
         const xh = bankX(m, zh);
         const vis = vis0 * reach(zh);
-        const yh = Math.max(0, world.ground(xh, zh)) + 0.9;
+        const yh = lifted(xh, zh, Math.max(0, world.ground(xh, zh))) + 0.9;
         // the trail streams back along the bank, three rows of light bending with it
         const n = cnt(30, 8);
         const len = 30 + 22 * r.loud;
@@ -811,7 +830,8 @@ export function createObjectPlan({ takes = TAKEN, ready = READY } = {}) { // 0.4
         const samples = 8;
         for (let s = 0; s < samples; s++) {
           const z = zh + (s / (samples - 1)) * len;
-          bankY[s] = Math.max(0, world.ground(bankX(m, z), z)) + 0.9;
+          const bx = bankX(m, z);
+          bankY[s] = lifted(bx, z, Math.max(0, world.ground(bx, z))) + 0.9;
         }
         for (let i = 1; i <= n; i++) {
           const f = (i / n) * (samples - 1);
@@ -918,7 +938,9 @@ export function createObjectPlan({ takes = TAKEN, ready = READY } = {}) { // 0.4
     m.k = Math.floor(hx(state.sk, state.bar, 400 + NAMES.indexOf(kind)) * 1e6) + 1;
     m.d = SKY_D[kind] ?? 0;
     if (SKY.has(kind)) m.z = cam.z - m.d;
+    m.foot = null;
     KIND[kind].place(m);
+    m.base = m.y;
     return m;
   }
 
@@ -928,10 +950,10 @@ export function createObjectPlan({ takes = TAKEN, ready = READY } = {}) { // 0.4
   /** Start one object of the seed's categories, by the section's wish and a seeded roll. The VJ's swap
    * waiting for a slot (`pending`) is not overtaken: no own pick while it waits. */
   function startOne() {
-    if (state.forced || pending !== null) return;
+    if (state.forced || pending !== null || beatPlay.hush) return;
     let total = 0;
     const { kinds: cand, weights: wts } = candidatesOf({
-      pool: state.pool, section: state.section, worldKind, ready, can: canStart, // 0.43.0 3.3 hook
+      pool: state.pool, section: state.section, worldKind, ready, can: canStart,
     });
     for (const w of wts) total += w;
     if (total <= 0) return;
@@ -963,7 +985,7 @@ export function createObjectPlan({ takes = TAKEN, ready = READY } = {}) { // 0.4
    * wait for); a kind already showing or the moon over the sky's own moon is left alone. */
   function swapIn(kind) {
     if (state.forced || !NAMES.includes(kind) || moment[kind].on || skyHas(kind)) return;
-    if (NEW_KINDS.has(kind) && !ready.includes(kind)) return; // 0.43.0 3.3 hook
+    if (NEW_KINDS.has(kind) && !ready.includes(kind)) return;
     if (alive() < OBJECTS.maxLive) {
       begin(kind);
       return;
@@ -975,6 +997,10 @@ export function createObjectPlan({ takes = TAKEN, ready = READY } = {}) { // 0.4
     pending = kind;
   }
 
+  /** How many more objects a fast flight is given: as many on the way as a flight of `PACE_V` units a second meets. */
+  const PACE_V = 30;
+  const paceOf = () => clamp((cam.v ?? 0) / PACE_V, 1, 3);
+
   function onBeat(count) {
     const n = Number.isFinite(count) ? count : state.lastBeat + 1;
     state.lastBeat = n;
@@ -982,7 +1008,7 @@ export function createObjectPlan({ takes = TAKEN, ready = READY } = {}) { // 0.4
     const idx = n - state.first;
     if (idx % 4 !== 0) return;
     state.bar = idx / 4 + 1;
-    if (hx(state.sk, state.bar, 207) < OBJECTS.barChance * (calm ? 0.5 : 1)) startOne();
+    if (hx(state.sk, state.bar, 207) < OBJECTS.barChance * (calm ? 0.5 : 1) * paceOf()) startOne();
   }
 
   function onSection(section) {
@@ -1001,6 +1027,56 @@ export function createObjectPlan({ takes = TAKEN, ready = READY } = {}) { // 0.4
     }
   }
 
+  /** A passage's cues (vj/rhythm.js): the pieces it brings, places and takes away; what was there before leaves. */
+  function playBeat(input) {
+    const rhythm = state.forced || (input.light ?? 1) <= 0 ? null : input.rhythm ?? null;
+    const was = beatPlay.leads;
+    const cue = beatPlay.step(rhythm, worldKind);
+    if (beatPlay.leads && !was) {
+      // the stage is cleared in the beat before the first cue
+      for (const k of NAMES) if (moment[k].on) moment[k].life = Math.min(moment[k].life, state.now - moment[k].born + CLEAR_S);
+    }
+    if (beatPlay.gone !== null) {
+      moment[beatPlay.gone].on = false;
+      visOf[beatPlay.gone] = 0;
+    }
+    if (cue === null) return;
+    const m = begin(cue.kind);
+    m.side = cue.side;
+    m.life = 1e9;
+    m.k = cue.k;
+    placeCue(m, cue);
+  }
+  /** Stand a cue's piece where it is seen at once: along the view, inside the picture's own shape, far enough that the flight does not
+   * reach it, as large to the eye at any distance, and raised until no land between covers it. */
+  function placeCue(m, cue) {
+    const dist = SKY.has(cue.kind) ? m.d : clamp(cue.near + state.camV * cue.stay, cue.near, 150);
+    const lx = (cam.lookX ?? cam.x) - cam.x;
+    const lz = (cam.lookZ ?? cam.z - 1) - cam.z;
+    const flat = Math.max(1e-3, Math.hypot(lx, lz));
+    const dx = lx / flat;
+    const dz = lz / flat;
+    // the picture's half height and half width at one unit ahead, and how far the view looks up or down there
+    const high = Math.tan(((cam.fov ?? 55) * Math.PI) / 360);
+    const wide = high * (cam.aspect ?? 1.6);
+    const tilt = ((cam.lookY ?? cam.y) - cam.y) / flat;
+    const aside = cue.side * Math.min(cue.across, CUE.aside * wide) * dist;
+    m.x = cam.x + dx * dist - dz * aside;
+    m.z = cam.z + dz * dist + dx * aside;
+    const ground = Math.max(0, world.ground(m.x, m.z));
+    let y = ground;
+    for (let i = 0; i < CUE.steps; i++) {
+      const f = (i + 1) / (CUE.steps + 1);
+      const land = Math.max(0, world.ground(cam.x + (m.x - cam.x) * f, cam.z + (m.z - cam.z) * f));
+      y = Math.max(y, cam.y + (land - cam.y) / f);
+    }
+    y = clamp(y, cam.y + (tilt - CUE.low * high) * dist, cam.y + (tilt - CUE.high * high) * dist);
+    m.y = y;
+    m.foot = ground;
+    m.base = m.y;
+    beatPlay.size = (dist / CUE.at) * Math.min(1, wide / CUE.wide) * (high / CUE.tall);
+  }
+
   function step(input) {
     const {
       t, dt = 0, events = null, director = null, live = null, q = 1,
@@ -1016,7 +1092,7 @@ export function createObjectPlan({ takes = TAKEN, ready = READY } = {}) { // 0.4
     state.qs = 0.4 + 0.6 * clamp(q);
     // the flight's speed, for the bike that overtakes it
     if (dt > 0 && state.prevZ !== null) {
-      state.camV += (clamp(-(cam.z - state.prevZ) / dt, 0, 40) - state.camV) * 0.1;
+      state.camV += (clamp(-(cam.z - state.prevZ) / dt, 0, 130) - state.camV) * ease(dt, 6.32); // the flight's top
     }
     state.prevZ = cam.z;
     clear();
@@ -1027,7 +1103,8 @@ export function createObjectPlan({ takes = TAKEN, ready = READY } = {}) { // 0.4
         else if (e.type === 'vj-swap' && vj && e.cat === 'object') swapIn(e.item);
       }
     }
-    if (pending !== null) {
+    playBeat(input);
+    if (pending !== null && !beatPlay.hush) {
       if (alive() < OBJECTS.maxLive && !moment[pending].on && !skyHas(pending)) begin(pending);
       if (alive() < OBJECTS.maxLive || moment[pending].on) pending = null;
     }
@@ -1037,6 +1114,7 @@ export function createObjectPlan({ takes = TAKEN, ready = READY } = {}) { // 0.4
     // mute, at light 0 (Still), or once a rewind of the clock puts the beat in the future)
     react.pulse = (input.light ?? 1) > 0 && t >= state.beatAt && (t - state.beatAt) * state.beatBpm < 60
       ? Math.exp(-frac * 6) : 0;
+    if (beatPlay.hush) react.pulse = 0; // in a passage the places are the rhythm: nothing bounces besides
     react.loud = clamp(live?.features?.loud ?? 0.4);
     react.t = t;
     for (const k of NAMES) {
@@ -1046,6 +1124,16 @@ export function createObjectPlan({ takes = TAKEN, ready = READY } = {}) { // 0.4
         continue;
       }
       const a = t - m.born;
+      if (beatPlay.owns(k)) { // a passage's piece comes and goes by its cue
+        if (SKY.has(k)) m.z = cam.z - m.d;
+        ride(k, m);
+        visOf[k] = beatPlay.visOf(k);
+        sc = SIZE[k] ?? 1;
+        growOf(k);
+        if (visOf[k] > 0 && !taken.has(k)) KIND[k].write(m, a, visOf[k], react);
+        growOf(null);
+        continue;
+      }
       const sky = SKY.has(k);
       // the sky's depth follows the camera
       if (sky) m.z = cam.z - m.d;
@@ -1055,7 +1143,8 @@ export function createObjectPlan({ takes = TAKEN, ready = READY } = {}) { // 0.4
         visOf[k] = 0;
         continue;
       }
-      const env = envelope(a, m.life, 1.5, FADE_OUT);
+      ride(k, m);
+      const env = envelope(a, m.life, 1.5, m.life - a < CLEAR_S && beatPlay.leads ? CLEAR_S : FADE_OUT);
       const vis = env * (sky || k === 'bike' ? 1 : reach(m.z));
       sc = SIZE[k] ?? 1;
       visOf[k] = vis;
@@ -1071,13 +1160,13 @@ export function createObjectPlan({ takes = TAKEN, ready = READY } = {}) { // 0.4
     moment: (k) => moment[k],
     vis: (k) => visOf[k],
     /** Scale what is put by a kind's size trait (SIZE), as the plan does for its own kinds; null: back to 1. */
-    size: (k) => { sc = k === null ? 1 : SIZE[k] ?? 1; },
+    size: (k) => { sc = k === null ? 1 : SIZE[k] ?? 1; growOf(k); },
     react,
     get t() { return state.now; },
     get cam() { return cam; },
     get qs() { return state.qs; },
     cnt,
-    hole, // 0.43.0 3.6 hook (a module that draws the black hole writes the lens's place here)
+    hole, // a module that draws the black hole writes the lens's place here
     help: { bank, ahead, reach },
   };
 

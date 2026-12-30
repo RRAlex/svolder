@@ -8,6 +8,8 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { cases, n } from './tally.mjs';
+import { Node3 } from './fixtures/stand-ins.mjs';
+import { blockOf } from './fixtures/alloc-scan.mjs';
 
 const WEB = '../../../bins/svolderd/web/themes/voidgarden/';
 const {
@@ -165,12 +167,6 @@ ok('the_panels_are_valid_buffers_with_unit_normals_and_in_range_indices', () => 
 
 // ---------------------------------------------------------------- a fake renderer to run the real kit and runtime against
 
-class Obj {
-  constructor() { this.children = []; this.parent = null; this.name = ''; }
-  add(o) { o.parent?.remove(o); o.parent = this; this.children.push(o); }
-  remove(o) { this.children = this.children.filter((c) => c !== o); if (o.parent === this) o.parent = null; }
-  traverse(f) { f(this); this.children.forEach((c) => c.traverse(f)); }
-}
 const stats = { made: { geometry: 0, material: 0, mesh: 0 }, freed: new Map() };
 let serial = 0;
 const track = (kind) => {
@@ -185,8 +181,9 @@ const freed = (o, kind) => {
 const T = {
   AdditiveBlending: 2,
   DoubleSide: 2,
-  Scene: class extends Obj {},
-  Group: class extends Obj {},
+  Scene: class extends Node3 {},
+  Group: class extends Node3 {},
+  Color: class {},
   BufferAttribute: class { constructor(array, size) { this.array = array; this.size = size; } },
   BufferGeometry: class {
     constructor() { this.id = track('geometry'); this.attrs = {}; this.dispose = () => freed(this, 'geometry'); }
@@ -195,7 +192,7 @@ const T = {
   },
   BoxGeometry: class { constructor() { this.id = track('geometry'); this.dispose = () => freed(this, 'geometry'); } },
   MeshBasicNodeMaterial: class { constructor() { this.id = track('material'); this.dispose = () => freed(this, 'material'); } },
-  InstancedMesh: class extends Obj {
+  InstancedMesh: class extends Node3 {
     constructor(geometry, material, max) {
       super();
       this.id = track('mesh');
@@ -206,7 +203,7 @@ const T = {
       this.dispose = () => freed(this, 'mesh');
     }
   },
-  Mesh: class extends Obj { constructor(g, m) { super(); this.geometry = g; this.material = m; } },
+  Mesh: class extends Node3 { constructor(g, m) { super(); this.geometry = g; this.material = m; } },
 };
 const fake = () => new Proxy(function stand() {}, {
   get: (_, key) => (key === 'then' || typeof key === 'symbol' ? undefined : fake()),
@@ -601,18 +598,6 @@ ok('the_data_fill_is_pure_and_a_life_step_allocates_nothing', () => {
     assert.doesNotMatch(stripComments(read(f)), /Math\.random|Date\.now|performance\.now|new Date/, `${f} is pure`);
   }
   const text = read('worlds/fill/data.js');
-  const bodyOf = (head, from = 0) => {
-    const at = text.indexOf(head, from);
-    assert.ok(at >= 0, head);
-    let depth = 0;
-    let i = text.indexOf('{', at);
-    const start = i;
-    for (; i < text.length; i++) {
-      if (text[i] === '{') depth++;
-      if (text[i] === '}' && --depth === 0) break;
-    }
-    return text.slice(start, i + 1).replace(/\/\/.*$/gm, '');
-  };
   let from = 0;
   const heads = [];
   for (let k = 0; k < 3; k++) {
@@ -622,7 +607,7 @@ ok('the_data_fill_is_pure_and_a_life_step_allocates_nothing', () => {
     from = at + 10;
   }
   for (const at of heads) {
-    const body = bodyOf('    update(ctx, frame) {', at - 1);
+    const body = blockOf(text, '    update(ctx, frame) {', at);
     assert.doesNotMatch(body, /\bnew\b|\bfor\s*\(\s*(?:const|let)\s+\w+\s+of\b|=>|function\b|[=(,]\s*[[{]|return\s*[[{]|\.slice\(|\.map\(|\.filter\(|\.concat\(|\[\.\.\.|\.keys\(|\.entries\(|`/, 'a life update allocates');
   }
   // one instanced draw per kind: the lives are one mesh each

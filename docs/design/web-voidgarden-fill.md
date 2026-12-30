@@ -86,8 +86,8 @@ registerFill('tunnel', {
   life frees no GPU resource itself. `update` gets the live context every frame, reads the feed (`frame.events`,
   `frame.u`), and moves at the Motion level (`frameLevel(frame)`): seeded content still shows and moves at that
   level at Calm and holds still at Still. `kit.view` is a read-only view of the placed window: `names`, `kind` (an index
-  into `names` per slot, -1 none), `cell`, `at` (x, y, z, spin, scale per slot), `slots`, and `lo`, `hi` (the window's cells; a slot whose cell is outside them is no longer in the window): a life reads where the
-  vents and gates are.
+  into `names` per slot, -1 none), `cell`, `at` (x, y, z, spin, scale per slot), `slots`, and `lo`, `hi` (the window's cells; a slot whose cell is outside them is no longer in the window), for a life that needs to
+  know where the pieces stand.
 - **objects.** The ground's objects a world shows are set by `WORLD_PREFERS` and `KIND_WORLDS` in
   `layers/objects-plan.js`; the fill has no field for them. A lane that needs more tunes those tables.
 
@@ -180,3 +180,51 @@ against a cold one on fresh pages).
 
 Each world's section (its surfaces, pieces, life, words and checks) is in
 [web-voidgarden-fill-worlds.md](web-voidgarden-fill-worlds.md): tunnel, underwater, grid, space, data, sky and mirror.
+
+## Liquid blobs (`layers/liquid.js`, `layers/liquid-kinds.js`, `tsl/liquid.js`)
+
+Blobs that rise out of the river, an ingredient of the ground and mirror worlds, not a world of their own. About 58 % of the
+visits to a river carry them (a seeded pick); each visit picks its size, side, number of drops, first finish and first
+arrangement, and each rising takes the next finish (chrome, oil film, glass) and arrangement (a turning shell, a tilted ring,
+a climbing helix, twins), morphing to another halfway through. A rising lasts 16 s: the body climbs out of the water on a
+neck that pinches off, lets whole drips fall, and returns. It drifts from 36 units ahead to 19
+(or 27, 34, or from 48 to 42 under a camera 8 units up or more). Its place is picked on
+screen: clear of the centre piece and inside the frame at six ages of the rising, each through the camera as the flight line
+will have turned it by then (a still: at its own moment), in the mirror world on the side of the fold that is shown as drawn
+(lower if need be, never under a kaleidoscope; read from the mirror's own uniforms, `ctx.world.folds`, since an atmosphere
+wraps the post hook). A centre piece that is still growing in (a visit's first 3 s) is given the room of its full size. The
+foot is over the river's water along the whole path and no bank stands round it up to the body's underside; a narrow river
+takes a cluster of 0.8 or 0.65 the size. A rising with no such place tries again on every bar. None begins while a shot looks
+more than 0.8 rad away from the flight line, or in a scene with less than 8 s left before it may change: what rises is seen.
+
+While it is up, a drop that would run into a bank or come to the centre piece's body on screen is drawn in towards the core,
+and a cluster that the turning flight takes to the picture's side, or whose body comes to the centre piece's, goes under. `node/voidgarden-liquid-place.mjs` flies
+70 visits over the real land and holds both, and that few risings end within 8 s.
+
+In a visit with a city a rising also needs a path 2.4 of its sizes clear of every tower; where a tower comes near, the drops are
+drawn in so that none reaches it, and a cluster that a faster flight brings to within 1.5 sizes of one goes under before it. Nothing
+rises while the ground melts or a melt waits for its bar line, and a cluster that is up then goes under first
+([web-voidgarden-melt.md](web-voidgarden-melt.md)). `node/voidgarden-shared-visits.mjs` proves both.
+No scene is left through ink ([web-voidgarden-ink.md](web-voidgarden-ink.md)) while one of them runs.
+
+The cluster is a smooth union of at most 13 spheres, raymarched on the back of its own box into a half-size (WebGPU: 0.6)
+target with its own depth and coverage, then laid over the scene by the same box with that depth, so the hills hide it and
+the air's haze takes it, more with distance. A ray that misses by less than a target pixel covers part of it, so the outline
+is soft; a ball takes part with no more smoothing than its size carries, so a drop that shrinks away leaves no step. The march costs only the box's place on screen. It reflects the scene's own sky and palette (glass
+bends the sky through itself and lets the scene show through its middle; it does not bend the land behind it). A flat sheet on
+the water carries the rings where it left and returns and where the drips land, a dim patch and a little light where the body
+stands over it, and the body mirrored from the march picture.
+
+A highlight is held at 8 a channel (one software GL ran a few red pixels to the half float's end, which the post chain
+streaked across the picture). The march costs by the box's place on screen, so the drops are drawn in towards the core as
+far as it takes to keep that rectangle under half of the picture.
+
+The pass exists only while a visit shows it, compiled ahead out of the scene (for the visit made ahead, else after the first
+40 live frames or 2 s) and is let go, after any compile still in the line, when the next visit has none. When the budget gives
+up the worlds' effects (`wfx`, read every frame) a cluster that is up sinks within a second and stays off for the rest of the
+visit. A rising begins only on a beat that opens a phrase (every 16th), or on a later bar when that one found no place; bass pulls the drops together, a snare splits them, a
+kick swells them (each hit pushes a spring from where it is, more weakly the further it is out, so a roll spreads the drops
+to about twice their reach at rest at most), a drop of the music throws them up. Still, pause and mute
+hold it. A still draws one moment picked by its time.
+`?vg-debug=blobs:on|off|near|chrome|oil|glass` forces it (the first forced rising takes any beat; `near` holds one risen near
+the camera, the cost's worst case).

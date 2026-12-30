@@ -16,7 +16,7 @@
 //                                          every build takes instead: the address's `world:<kind>`; `asked` the
 //                                          kind the last build was asked for, `world` the kind it shows, `builds`
 //                                          how many builds there have been)
-//                                          (`centre`: the kind the address's `centre:<name>` holds) // 0.44.0 3.1 hook
+//                                          (`centre`: the kind the address's `centre:<name>` holds)
 //   needsBuild(view, seed, kind)       whether layers whose `seed` and `asked` are `view`'s must be built again
 //                                      for `seed` and `kind` (the scene's check each step: a forced `world:<kind>`
 //                                      shows that kind whatever is asked, so the kind asked is what it compares)
@@ -24,29 +24,50 @@
 //   BACKDROP                          the layers drawn at the budget's share of the resolution
 //   frameStats(pixels, w, h)          the statistics of a small readback
 
+import { createWave, horizonOf } from './wave.js';
 import { createLib } from './tsl/lib.js';
 import { createSprites } from './tsl/sprite.js';
-import { createWorldRuntime } from './worlds/index.js';
-import { coverLensLayer } from './layers/cover-lens.js'; // 0.44.0 1.5 hook
-import { atmosphereLayer } from './layers/atmosphere.js'; // 0.44.0 2.1 hook
+import { WORLD_KINDS, createWorldRuntime, moduleOf } from './worlds/index.js';
+import { coverLensLayer } from './layers/cover-lens.js';
+import { atmosphereLayer } from './layers/atmosphere.js';
+import { createGuests } from './proto/guests.js';
+import { createMeets } from './proto/meets.js';
 import { beaconsLayer } from './layers/beacons.js';
 import { floraLayer } from './layers/flora.js';
-import { centreLayer, landsIn } from './layers/centre-host.js'; // 0.44.0 3.1 hook (the centre piece: kind `sphere` is today's hero)
-import { journeyCoverLayer } from './layers/journey-cover.js'; // 0.43.0 L2.3 hook
-import { caveMouthLayer } from './worlds/cave-mouth.js'; // 0.44.0 4.3 hook
+import { liquidLayer } from './layers/liquid.js';
+import { meltLayer } from './layers/melt.js';
+import { zoomLayer } from './layers/zoom.js';
+import { foldLayer } from './layers/fold.js';
+import { coverLandLayer } from './layers/cover-land.js';
+import { centreLayer, landsIn } from './layers/centre-host.js'; // the centre piece: kind `sphere` is today's hero
+import { journeyCoverLayer } from './layers/journey-cover.js';
+import { inkLayer } from './layers/ink.js';
+import { letIn } from './proto/mix.js';
+import { hostOfWorld, isPlace } from './proto/places.js';
+import { caveMouthLayer } from './worlds/cave-mouth.js';
 import { landLayer } from './layers/land.js';
 import { marksLayer } from './layers/marks.js';
-import { objectsLayer } from './layers/objects.js'; // 0.41.0 3.4 hook
+import { objectsLayer } from './layers/objects.js';
 import { particlesLayer } from './layers/particles.js';
 import { postLayer } from './layers/post.js';
 import { riverLayer } from './layers/river.js';
 import { skyLayer } from './layers/sky.js';
-import { flashLayer } from './layers/flash.js'; // 0.44.0 5.1 hook
-import { shaftsLayer } from './layers/shafts.js'; // 0.46.0 2.5 hook
-import { blurLayer } from './layers/whipblur.js'; // 0.44.0 5.6 hook
-import { veilLayer } from './layers/veil.js'; // 0.44.0 5.1 hook
-import { BACK_LAYER } from './tsl/post.js';
-import { FOV_MAX } from './motion.js'; // 0.43.0 L2.11 hook
+import { flashLayer } from './layers/flash.js';
+import { shaftsLayer } from './layers/shafts.js';
+import { blurLayer } from './layers/whipblur.js';
+import { veilLayer } from './layers/veil.js';
+import { cityLayer } from './layers/city.js';
+import { coverLightsLayer } from './layers/cover-lights.js';
+import { standLightsLayer } from './layers/stand-lights.js';
+import { arcLayer } from './layers/arc.js';
+import { BACK_LAYER } from './backdrop.js';
+import { patternOn } from './tsl/pattern.js';
+import { turnedOf } from './tsl/upright.js';
+import { LOOKS, TARGET_NAMES, WEATHERS, shownIn } from './vj/patch.js';
+import { CABLED, createViews } from './vj/patch-view.js';
+import { showOn } from './vj/turns.js';
+import { FOV_MAX } from './motion.js';
+import { createUnseen } from './layers/unseen.js';
 
 /** The night the scene is drawn on (the page's own ground, #030406). */
 const GROUND = '#030406';
@@ -54,16 +75,26 @@ const GROUND = '#030406';
 /** The factories, in drawing order: the post layer is last. */
 const FACTORIES = [
   ['sky', skyLayer], ['land', landLayer], ['river', riverLayer], ['flora', floraLayer],
-  ['cavemouth', caveMouthLayer], // 0.44.0 4.3 hook (the hillside the approach journey flies into)
-  ['beacons', beaconsLayer], ['hero', centreLayer], ['particles', particlesLayer], // 0.44.0 3.1 hook
-  ['marks', marksLayer], ['objects', objectsLayer], // 0.41.0 3.4 hook
-  ['cover', journeyCoverLayer], // 0.43.0 L2.3 hook
-  ['whipblur', blurLayer], // 0.44.0 5.6 hook (the camera moves' blur pass)
-  ['coverlens', coverLensLayer], // 0.44.0 1.5 hook
-  ['atmosphere', atmosphereLayer], // 0.44.0 2.1 hook
-  ['shafts', shaftsLayer], // 0.46.0 2.5 hook (the air: writes the post composite's depth haze and draws the light shafts' pass)
-  ['flash', flashLayer], // 0.44.0 5.1 hook (the flash patterns' pass)
-  ['veil', veilLayer], // 0.44.0 5.1 hook (a pass over the post chain's picture, as the cover lens)
+  ['cavemouth', caveMouthLayer], // the hillside the approach journey flies into
+  ['coverland', coverLandLayer], // the cover as a landscape: before what stands on the ground, which goes under with it
+  ['melt', meltLayer], // the ground that turns liquid on a drop: it swaps the land's and the flora's materials
+  ['beacons', beaconsLayer], ['hero', centreLayer], ['particles', particlesLayer],
+  ['marks', marksLayer], ['objects', objectsLayer],
+  ['liquid', liquidLayer], // blobs out of the river: a march of its own, only while a visit shows it
+  ['cover', journeyCoverLayer],
+  ['ink', inkLayer], // ink between two scenes: a pass of the post chain's, only while one is planned or runs
+  ['fold', foldLayer], // the ground that folds up through a build: what stands on the land wears bent copies
+  ['city', cityLayer],
+  ['coverlights', coverLightsLayer], // the lights become the cover; after the city, whose windows it reads
+  ['standlights', standLightsLayer], // (the light of the open worlds, on the beat)
+  ['arc', arcLayer], // (what the song puts on top, part by part)
+  ['whipblur', blurLayer], // the camera moves' blur pass
+  ['coverlens', coverLensLayer],
+  ['atmosphere', atmosphereLayer],
+  ['shafts', shaftsLayer], // the air: writes the post composite's depth haze and draws the light shafts' pass
+  ['flash', flashLayer], // the flash patterns' pass
+  ['veil', veilLayer], // a pass over the post chain's picture, as the cover lens
+  ['zoom', zoomLayer], // the endless zoom: hands the post chain its pass while a build falls
   ['post', postLayer],
 ];
 
@@ -72,7 +103,7 @@ export const ORDER = FACTORIES.map(([name]) => name);
 
 /** The backdrop: the layers drawn at the budget's share of the resolution (the post chain's back
  * pass); the hero, the beacons and the particles are drawn at the canvas's own. */
-export const BACKDROP = Object.freeze(['sky', 'land', 'river', 'flora', 'cavemouth']); // 0.44.0 4.3 hook
+export const BACKDROP = Object.freeze(['sky', 'land', 'river', 'flora', 'cavemouth']);
 
 /** Whether layers (`view`: their `seed` and the kind `asked` of their last build) must be built again. */
 export const needsBuild = (view, seed, kind) => seed !== view.seed || kind !== (view.asked ?? view.world);
@@ -84,7 +115,7 @@ export function aimCamera(camera, cam) {
   camera.up.set(0, 1, 0);
   camera.lookAt(cam.lookX, cam.lookY, cam.lookZ);
   camera.rotateZ(cam.roll);
-  const fov = Math.min(cam.fov, FOV_MAX); // 0.43.0 L2.11 hook
+  const fov = Math.min(cam.fov, FOV_MAX);
   if (Math.abs(camera.fov - fov) > 0.01 || camera.aspect !== cam.aspect) {
     camera.fov = fov;
     camera.aspect = cam.aspect;
@@ -133,8 +164,8 @@ export function frameStats(pixels, w, h) {
  * switches turned off (a hidden layer is not updated).
  */
 export function createLayers(gpu, {
-  off = new Set(), seed = 0, kind = 'ground', world = null, centre = null, // 0.44.0 3.1 hook (centre: the debug word's kind)
-  wfx = true, // 0.44.0 F2 hook (the budget's `wfx` at the first build)
+  off = new Set(), seed = 0, kind = 'ground', world = null, centre = null, // centre: the debug word's kind
+  wfx = true, // the budget's `wfx` at the first build
 } = {}) {
   const { T, S } = gpu;
   const lib = createLib(T, S, gpu.tier);
@@ -148,10 +179,16 @@ export function createLayers(gpu, {
     T, S, gpu, lib, sprites, caps: gpu.caps, scene, camera, u: lib.uniformBlock(),
     audio: lib.audio(), terrain: null,
     render: null,
-    centreWord: centre, // 0.44.0 3.1 hook
-    budgetWfx: wfx, // 0.44.0 F2 hook
+    centreWord: centre,
+    budgetWfx: wfx,
   };
+  // each target of the patch bay reads music levels of its own: the shaders take `ctx.u.to.<target>`
+  ctx.u.to = lib.levelBlocks(ctx.u, TARGET_NAMES);
+  const views = createViews();
   const worlds = createWorldRuntime(ctx);
+  ctx.guests = createGuests(ctx);
+  ctx.meets = createMeets(ctx);
+  ctx.airy = () => worlds.airy;
   const factories = FACTORIES.map(([, factory]) => factory);
   const list = factories.map((factory) => factory(ctx));
   for (const layer of list) {
@@ -163,7 +200,7 @@ export function createLayers(gpu, {
   let userOff = new Set(off);
   let hidden = userOff;
   // the passes drawn over the post chain's picture (a layer's `over()`), one wrapper, in the layers' order and not the
-  // order their first updates came in // 0.44.0 5.1 hook
+  // order their first updates came in
   const chainRender = ctx.render;
   if (chainRender) {
     ctx.render = () => {
@@ -175,17 +212,56 @@ export function createLayers(gpu, {
   let shown = 'ground';
   let asked = 'ground';
   let builds = 0;
+  // the build whose still has had its first update
+  let met = 0;
   // what the world on show is handed each frame (rewritten in place)
   const worldFrame = {};
   // the last frame the layers were handed (the world made ahead updates once with it: `prepare`)
-  let lastFrame = null; // 0.44.0 1.4 hook
-  const centreOf = () => list.find((layer) => layer.name === 'hero')?.centre; // 0.44.0 3.1 hook
+  let lastFrame = null;
+  const centreOf = () => list.find((layer) => layer.name === 'hero')?.centre;
+  const cityOf = () => list.find((layer) => layer.name === 'city');
+  const unseen = createUnseen(ctx, list);
   /** The layers hidden: the bisect switches' and the world's. */
   const hide = () => {
     hidden = new Set(userOff);
     for (const name of worlds.off) hidden.add(name);
     for (const layer of list) if (layer.object) layer.object.visible = !hidden.has(layer.name);
-    for (const layer of list) if (hidden.has(layer.name)) layer.hide?.(); // 0.43.0 3.11 hook (a layer lets go of what it published)
+    for (const layer of list) if (hidden.has(layer.name)) layer.hide?.(); // a layer lets go of what it published
+  };
+
+  // the colours and the drop's wave (wave.js)
+  const wave = createWave();
+  const waveIn = { drop: false, busy: false, full: false, bpm: 0 };
+  const ahead = new T.Vector3();
+  // where the drop's front stands, for the seam drawn there (layers/flash.js): its progress, its horizon, its distance from it
+  const front = { k: null, horizon: 0.5, r: 10 };
+  ctx.front = front;
+  const sweep = (frame) => {
+    waveIn.drop = ctx.dropForced ?? (frame.vj?.part === 'drop' ? 'drop' : frame.section) === 'drop'; // `dropForced`: the checks'
+    waveIn.busy = Boolean(frame.vj?.warp?.kind || frame.vj?.journey?.kind);
+    waveIn.full = frame.looping === true && !(frame.u.light < 1) && !frame.cues?.pause && !frame.cues?.mute && !ctx.score?.leads; // (no front under the pattern: its own colours step)
+    waveIn.bpm = frame.director?.bpm;
+    const w = wave.step(frame.dt, waveIn);
+    if (w.start) lib.waveStart();
+    const turn = frame.patch?.colour ?? null; // a chord's colours, in about a beat; Still keeps the ones on show
+    const quick = w.start ? 1 : turn && turn.rate > 0 ? 1 - Math.exp(-frame.dt * turn.rate) : 0;
+    lib.setUniforms(ctx.u, quick > (frame.u.colRate ?? 0) ? { ...frame.u, colRate: quick } : frame.u, frame.palette ?? null, w.split ? 'drop' : '', turn ? LOOKS[turn.turn] : null, frame.vj?.part ?? frame.section ?? null);
+    views.rest = patternOn(ctx);
+    for (let i = 0; i < TARGET_NAMES.length; i++) lib.setLevels(ctx.u.to[TARGET_NAMES[i]], views.levelsFor(TARGET_NAMES[i], frame));
+    lib.waveSet(w.k, w.k !== null ? horizonOf(camera, ahead) : 0.5);
+    front.k = w.k;
+    front.horizon = lib.front?.value.x ?? 0.5;
+    front.r = lib.front?.value.y ?? 10;
+  };
+
+  // what the next build needs of the processor, made ahead piece by piece, one a frame (a layer's `ahead(seed, kind)` gives its pieces; its `build`
+  // takes what is there and makes the rest itself)
+  const early = { seed: null, jobs: [], held: false };
+  const makeAhead = (seed, kind = null) => {
+    if (early.seed === seed) return;
+    early.seed = seed;
+    early.held = true; // (the frame that prepares the world has enough to do)
+    early.jobs = seed === null ? [] : list.flatMap((layer) => layer.ahead?.(seed, kind) ?? []);
   };
 
   const api = {
@@ -200,6 +276,8 @@ export function createLayers(gpu, {
     get builds() { return builds; },
     /** The layer names the world on show hides. */
     get hiddenByWorld() { return worlds.off; },
+    /** Whether the layer `name` is drawn now (neither the world nor a switch hides it). */
+    shows: (name) => !hidden.has(name),
     /** Whether the world on show draws its own effects, and the lenses the post chain drew at once (the budget's
      * VJ rungs: scene-wire.js `drewOf`). */
     get worldEffects() { return worlds.effects; },
@@ -209,7 +287,7 @@ export function createLayers(gpu, {
      * one). */
     build(next, nextKind) {
       // a still's build names no kind (scene-wire.js `frameFor`): the atmosphere takes its pure pick
-      const still = nextKind === undefined; // 0.44.0 2.1 hook
+      const still = nextKind === undefined;
       nextKind ??= 'ground';
       seeded = next;
       asked = nextKind;
@@ -219,27 +297,45 @@ export function createLayers(gpu, {
       // no layer reads the place of another world's last frame
       ctx.hero = null;
       worlds.select(shown);
-      for (const layer of list) layer.build(next, still); // 0.44.0 2.1 hook
+      lib.visit(next); // the heat, the moon and the rest take other colours
+      ctx.still = still; // a still takes nothing from the page's memory
+      if (still) ctx.score.reset(); // (nor from the song: whatever picks by what it hears has heard nothing yet)
+      const forms = worlds.formsOf(next);
+      ctx.meets.begin(ctx.world.place, next, forms, ctx.guests.begin(ctx.world.place, next, forms, still), still);
+      for (const layer of list) layer.build(next, still);
       worlds.build(next);
+      ctx.still = false;
       hide();
+      makeAhead(null);
+    },
+
+    /** A new scene's colours at once, before its world is built: no ease, and no front over it. */
+    recolour(palette, look = null) {
+      wave.switched();
+      lib.waveSet(null);
+      lib.setUniforms(ctx.u, { colRate: 1 }, palette, '', look);
     },
 
     /** Make the world `kind` of `seed` ahead of its `build` (worlds/index.js `prepare`; `kind` null lets go of it). */
-    prepare(kind, seed) { // 0.44.0 1.4 hook
+    prepare(kind, seed) {
       if (kind === null || lastFrame === null) {
         worlds.prepare(null);
-        centreOf()?.prepareWorld(null); // 0.44.0 3.1 hook
+        centreOf()?.prepareWorld(null);
+        cityOf().prepare(null);
+        makeAhead(null);
         return;
       }
       Object.assign(worldFrame, lastFrame);
       worldFrame.camera = camera;
       worldFrame.caps = gpu.caps;
       worlds.prepare(kind, seed, worldFrame);
-      centreOf()?.prepareWorld(kind, seed, landsIn(lastFrame.director, lastFrame.vj)); // 0.44.0 3.1 hook
+      makeAhead(seed, kind);
+      centreOf()?.prepareWorld(kind, seed, landsIn(lastFrame.director, lastFrame.vj));
+      cityOf().prepare(isPlace(kind) ? (letIn('city', kind) ? hostOfWorld(kind) : null) : kind, seed); // a drawn place has no city, but where one is let in
     },
 
     /** Whether the world made ahead for `kind` and `seed` is still compiling (worlds/index.js `waiting`). */
-    waiting: (nextSeed, nextKind) => worlds.waiting(nextKind, nextSeed) || centreOf()?.worldWaiting(nextSeed) === true, // 0.44.0 1.4 hook
+    waiting: (nextSeed, nextKind) => worlds.waiting(nextKind, nextSeed) || centreOf()?.worldWaiting(nextSeed) === true || cityOf().waiting(),
 
     /** Show a compile what it would skip: `showAll(true)` puts every object of the scene in its sight (the hidden, the ones out
      * of view, the ones on a layer the camera leaves out), `showAll(false)` puts each back as it was. For the moment a compile
@@ -271,24 +367,70 @@ export function createLayers(gpu, {
     /** One frame: the camera and the uniforms from the rig (`frame.cam`, `frame.u`), then each
      * layer. */
     update(frame) {
-      lastFrame = frame; // 0.44.0 1.4 hook
-      aimCamera(camera, frame.cam);
-      lib.setUniforms(ctx.u, frame.u, frame.palette ?? null, frame.vj?.part === 'drop' ? 'drop' : frame.section); // 0.46.0 2.2 hook
-      if (worlds.kind !== 'ground') {
+      // a still has no frame before it: its first update gives each layer what it reads of the others' last one (the centre's
+      // place, whose light falls on the land), and the second one is the picture
+      if (frame.whole === true && met !== builds) {
+        met = builds;
+        api.update({ ...frame });
+      }
+      lastFrame = frame;
+      if (!hidden.has('coverland')) frame.cam = ctx.coverLand.aim(frame); // its own flight over the cover's landscape
+      const cam = hidden.has('fold') ? frame.cam : ctx.fold.step(frame);
+      aimCamera(camera, cam);
+      turnedOf(camera, ctx.u.turned.value);
+      sweep(frame); // the drop's colours arrive as a front
+      if (worlds.kind !== 'ground' || worlds.module.proto) { // a drawn land is updated as a world is
         Object.assign(worldFrame, frame);
+        worldFrame.whole = frame.whole === true; // (a live frame does not name it, and the last one's would stay)
         worldFrame.camera = camera;
         worldFrame.caps = gpu.caps;
-        worlds.update(worldFrame);
+        worlds.update(views.frameFor('world', worldFrame));
       } else {
-        worlds.tick();
+        worlds.tick(frame);
       }
+      ctx.guests.step(frame.looping === false ? 0 : frame.dt, ctx.score);
+      ctx.meets.step(frame.looping === false ? 0 : frame.dt, ctx.score, { bins: frame.live?.bins ?? null, busy: showOn(ctx) !== null });
       // the budget let go of the worlds' effects, or took them back, after the next world was made: made again as it will be built
       const old = worlds.outdated(frame.budget);
       if (old && frame.looping === true) api.prepare(old.kind, old.seed);
       for (const layer of list) {
-        if (!hidden.has(layer.name)) layer.update({ ...frame, camera, caps: gpu.caps });
+        if (hidden.has(layer.name)) continue;
+        unseen.saw(layer.name);
+        const own = { ...frame, cam, camera, caps: gpu.caps };
+        if (layer.name === 'post') { // the lenses' cable and the colours'
+          own.glass = views.frameFor('glass', own);
+          own.tone = views.toneFor(own);
+          own.colour = views.colourOf(own);
+        }
+        layer.update(CABLED[layer.name] ? views.frameFor(CABLED[layer.name], own) : own);
       }
-      for (const layer of list) if (!hidden.has(layer.name)) layer.late?.(); // 0.46.0 4.3 hook (what reads another layer's update of this frame)
+      for (const layer of list) if (!hidden.has(layer.name)) layer.late?.(); // what reads another layer's update of this frame
+      if (frame.looping === true && early.jobs.length > 0 && !early.held) early.jobs.shift()();
+      early.held = false;
+    },
+
+    /** Make the next layer ready that no frame has drawn, because the worlds shown hide it (layers/unseen.js): a promise, or null
+     * when none is left. */
+    unseen() {
+      if (!lastFrame) return null;
+      const own = { ...lastFrame, dt: 0, camera, caps: gpu.caps };
+      return unseen.next((name) => worlds.off.includes(name) && !userOff.has(name), (layer) => {
+        layer.update(CABLED[layer.name] ? views.frameFor(CABLED[layer.name], own) : own);
+        if (hidden.has(layer.name)) layer.hide?.();
+      });
+    },
+
+    /** The kinds of world, among the drawn places `places` too, that a change should not go to yet: they show too much that is not made. */
+    leaveOut(places) {
+      return unseen.leaveOut([...WORLD_KINDS, ...places], shown, (kind) => moduleOf(kind).off ?? [], userOff);
+    },
+
+    /** The targets of the patch bay the scene just built shows. */
+    get targets() {
+      return shownIn(hostOfWorld(shown), {
+        off: [...hidden], wet: ctx.river?.none !== true, city: ctx.city === true, blobs: ctx.liquid?.shown === true,
+        weather: WEATHERS.includes(ctx.atmo?.name), drawn: isPlace(shown),
+      });
     },
 
     /** The canvas has a new size: the layers that read it (the post chain's size uniforms and its

@@ -10,15 +10,15 @@ import { readFileSync } from 'node:fs';
 import {
   CueTracker, SIGNAL_OLD_SECS, SILENT_PAUSE_S, STATUS_PAUSE_S, WEAK_BELOW_DBM, cuesOf, dbmOf, rateOf, weakOf,
 } from '../../../bins/svolderd/web/themes/voidgarden/cues.js';
+import { cases, n } from './tally.mjs';
 
-let n = 0;
-const ok = (name, fn) => { fn(); n++; console.log('ok', name); };
+const { ok } = cases(process.argv[2]);
 
 const doc = JSON.parse(readFileSync(new URL('./fixtures/voidgarden-pages.json', import.meta.url)));
 const P = doc.pages;
 const NOW = doc.now_ms;
 const REST = {
-  mute: false, pause: false, changed: false, cross: false, weak: false, linkDrop: false, volume: 0.5, rateHz: 96000, inputRateHz: 96000,
+  mute: false, pause: false, changed: false, cross: false, weak: false, linkDrop: false, seek: false, volume: 0.5, rateHz: 96000, inputRateHz: 96000,
 };
 /** The cues of page `name`, against the resting cues: only `over` differs. */
 const only = (name, over, opts) => assert.deepEqual(cuesOf(P[name], opts), { ...REST, ...over }, name);
@@ -40,6 +40,23 @@ ok('a_player_that_is_not_playing_is_pause_and_no_player_is_not', () => {
   only('stopped_player', { pause: true });
   only('no_player', {});
   only('no_host', { rateHz: null });
+});
+
+ok('a_jump_in_the_track_is_seek_once_and_the_players_own_clock_is_not', () => {
+  const at = (position, readAt, more = {}) => ({ host: { track: { headline: 'one', artist: 'x', status: 'playing', progress: { position_us: position * 1e6, rate_milli: 1000, read_at_ms: readAt * 1000 }, ...more } } });
+  const tracker = new CueTracker();
+  const seek = (page) => tracker.update(page).seek;
+  assert.equal(seek(at(10, 100)), false, 'the first reading');
+  assert.equal(seek(at(15.4, 105)), false, 'its own clock, and what it is late');
+  assert.equal(seek(at(60, 106)), true, 'sent on');
+  assert.equal(seek(at(60, 106)), false, 'told once');
+  assert.equal(seek(at(20, 108)), true, 'sent back');
+  assert.equal(seek({ host: null }), false);
+  assert.equal(seek(at(24, 112, { status: 'paused' })), false);
+  assert.equal(seek(at(24, 150, { status: 'paused' })), false, 'a pause stands still');
+  assert.equal(seek(at(25, 151)), false);
+  assert.equal(seek(at(0, 152, { headline: 'two' })), false, 'another track');
+  assert.equal(seek({ host: { track: { headline: 'two', artist: 'x', status: 'playing' } } }), false, 'a player that says no place');
 });
 
 ok('crossfeed_on_in_the_paths_words_is_cross_and_other_stage_words_are_not', () => {

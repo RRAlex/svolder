@@ -15,11 +15,11 @@ import {
   EASE, REVEAL, SEE, createSky, reachEase, seaLevel,
 } from '../../../bins/svolderd/web/themes/voidgarden/worlds/sky.js';
 import fill, { blobsGeometry, flashStep, islandGeometry, pulseAt } from '../../../bins/svolderd/web/themes/voidgarden/worlds/fill/sky.js';
-import {
-  CANYON, FAR, SURFACES, canyonWallAt, flashOf,
-} from '../../../bins/svolderd/web/themes/voidgarden/tsl/sky.js';
+import * as sky from '../../../bins/svolderd/web/themes/voidgarden/tsl/sky.js';
 import { debugOf } from '../../../bins/svolderd/web/themes/voidgarden/debug.js';
 import { cases, n } from './tally.mjs';
+import { blockOf } from './fixtures/alloc-scan.mjs';
+import { read, words } from './fixtures/tsl-numbers.mjs';
 
 const WEB = '../../../bins/svolderd/web/themes/voidgarden/';
 const T = await import(`${WEB}vendor/three.webgpu.js`);
@@ -27,6 +27,9 @@ const S = await import(`${WEB}vendor/three.tsl.js`);
 const { createLib } = await import(`${WEB}tsl/lib.js`);
 const { shading } = await import(`${WEB}layers/sky.js`);
 
+const {
+  CANYON, FAR, SURFACES, canyonWallAt, flashOf,
+} = sky;
 const { ok, okLater } = cases(process.argv[2]);
 const settle = () => new Promise((resolve) => { setImmediate(resolve); });
 const src = (f) => readFileSync(new URL(WEB + f, import.meta.url), 'utf8');
@@ -268,21 +271,10 @@ ok('calm_gives_half_the_light_of_full_at_any_frame_rate', () => {
 });
 
 ok('nothing_allocates_in_the_lightning_step_or_the_world_step_and_no_hook_is_set_by_assignment_on_a_foreign_object', () => {
-  const body = (source, re) => {
-    const at = source.search(re);
-    assert.ok(at >= 0, `found ${re}`);
-    const open = source.indexOf('{', source.indexOf(')', at));
-    let depth = 0;
-    for (let i = open; i < source.length; i++) {
-      if (source[i] === '{') depth++;
-      else if (source[i] === '}' && --depth === 0) return source.slice(open, i + 1);
-    }
-    throw new Error('open');
-  };
   const ALLOCATES = /[=(,:?]\s*[{[]|\bnew\b|=>|\bfunction\b|`|\.\.\./;
   const file = src('worlds/fill/sky.js');
-  for (const [name, re] of [['the lightning update', /\n {4}update\(ctx, frame, kit\)/], ['flashStep', /export function flashStep\(/]]) {
-    const b = body(file, re);
+  for (const [name, head] of [['the lightning update', '    update(ctx, frame, kit)'], ['flashStep', 'export function flashStep(']]) {
+    const b = blockOf(file, head);
     assert.ok(b.length > 80, name);
     assert.ok(!ALLOCATES.test(b), `${name}: ${ALLOCATES.exec(b)?.[0]}`);
   }
@@ -775,6 +767,93 @@ ok('a_piece_at_the_far_end_of_the_window_is_what_is_behind_it_and_the_storm_take
   }
   assert.ok(storm.size[1] * storm.radius > 60, 'the storm is large');
   assert.match(src('worlds/fill/sky.js'), /farstorm[\s\S]{0,260}extent: 80/, 'its fade takes its size in');
+});
+
+/** The cloud's own shader text over plain numbers: the sun on the right, low, white; the scene's second colour green, its first red. */
+async function daylight() {
+  const { bakeSheet, sheetAt } = await import(`${WEB}tsl/cloud-sheet.js`);
+  const data = bakeSheet();
+  const at = [0, 0, 0, 0];
+  const { vec3, vec4, float } = words;
+  const env = { sunDir: words.normalize(vec3(0.85, 0.45, 0.3)), sunC: vec3(1, 1, 1), sunI: float(1), zenC: vec3(0.1, 0.1, 0.1), horC: vec3(0.2, 0.2, 0.2), ambC: vec3(0.1, 0.1, 0.1), albT: vec3(1, 1, 1) };
+  const sst = (a, b, x) => { const t = Math.min(1, Math.max(0, (read(x)[0] - a) / (b - a))); return float(t * t * (3 - 2 * t)); };
+  const air = () => vec3(0, 0, 0);
+  const u = { colA: vec3(0.6, 0.1, 0.1), colB: vec3(0.1, 0.8, 0.2), colBase: vec3(0.02, 0.02, 0.02), loud: float(0.3) };
+  return {
+    S: words, u, shading: { env, sst, fog: (c) => c, fogCol: air, skyBase: air }, cloudSheet: (p) => { const [x, y] = read(p); return vec4(...sheetAt(data, x, y, at)); },
+  };
+}
+const lumaOf = (c) => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+const meanOf = (l) => l.reduce((a, b) => a + b, 0) / l.length;
+
+await okLater('a_cloud_body_is_lit_from_the_suns_side_has_the_second_colour_in_its_shade_and_a_torn_edge', async () => {
+  const ctx = await daylight();
+  const { vec2, vec3, float } = words;
+  const blobs = [[0, 1, 0, 1, 1, 1], [0, 2.2, 0, 0.8, 0.8, 0.8]];
+  const look = (x, y, own = 1) => {
+    const l = sky.massLook(ctx, {
+      blobs, heap: 0.1, dark: 0, extent: 20,
+    }, {
+      q: vec2(x, y), scale: float(12), own: float(own), toEye: vec2(0, 1), p: vec3(0, 5, -60), clock: float(0),
+    });
+    return { col: read(l.col), seen: read(l.seen)[0] };
+  };
+  const rows = Array.from({ length: 40 }, (_, i) => 0.6 + i * 0.05);
+  const [left, right] = [-0.55, 0.55].map((x) => rows.map((y) => look(x, y)));
+  assert.ok(meanOf(right.map((l) => lumaOf(l.col))) > 1.6 * meanOf(left.map((l) => lumaOf(l.col))), 'its two sides are one light');
+  const shade = left.map((l) => l.col).sort((a, b) => lumaOf(a) - lumaOf(b))[4];
+  assert.ok(shade[1] > 1.5 * shade[0] && shade[1] > 1.5 * shade[2], `its shade is grey (${shade.map((v) => v.toFixed(2))})`);
+  // whole in the middle, nothing well outside, and between them no line: where the cloud ends changes from height to height
+  assert.ok(rows.every((y) => look(0, y).seen > 0.95) && rows.every((y) => look(1.9, y).seen < 0.02));
+  const ends = rows.map((y) => { let x = 0.3; while (look(x, y).seen > 0.5) x += 0.01; return x; });
+  const bends = ends.slice(2).map((x, i) => Math.abs(x - 2 * ends[i + 1] + ends[i]));
+  assert.ok(meanOf(bends) > 0.02, `a smooth outline (${meanOf(bends).toFixed(3)})`);
+  assert.ok(rows.some((y) => Math.abs(look(0.8, y).seen - look(0.8, y, 4).seen) > 0.5), 'every one is the same cloud');
+});
+
+await okLater('the_sea_lies_in_heaps_lit_from_one_side_with_the_second_colour_under_them', async () => {
+  const ctx = await daylight();
+  const { vec2, vec3, float } = words;
+  const seen = [];
+  for (let i = 0; i < 900; i++) {
+    const at = vec2((i % 30) * 0.13, Math.floor(i / 30) * 0.13);
+    const vd = words.normalize(vec3(0.1, -0.4, -1));
+    const heaps = sky.billows(ctx, ctx.cloudSheet, at, vd, sky.heapsAt(ctx, ctx.cloudSheet, at));
+    const w = {
+      ...heaps, p: vec3(0, 8, -60), V: vd.mul(60), dist: float(60), vd, alb: vec3(1, 1, 1), wall: float(0), sun: vec3(1, 1, 1), sky: vec3(0.15, 0.15, 0.15), amb: vec3(0.1, 0.1, 0.1),
+      flash: float(0), rim: 330,
+    };
+    seen.push({ high: read(heaps.body0)[0], lean: read(heaps.slope)[0], col: read(sky.cloudsea(ctx, w)) });
+  }
+  const by = (key) => [...seen].sort((a, b) => a[key] - b[key]);
+  const light = (l) => meanOf(l.map((s) => lumaOf(s.col)));
+  const [low, high] = [by('high').slice(0, 90), by('high').slice(-90)];
+  assert.ok(light(high) > 1.5 * light(low), `the deep of it is as light as its heaps (${light(low).toFixed(2)}, ${light(high).toFixed(2)})`);
+  assert.ok(light(by('lean').slice(0, 200)) > 1.25 * light(by('lean').slice(-200)), 'both sides of a heap are one light');
+  const green = (l) => meanOf(l.map((s) => s.col[1] / Math.max(s.col[0], 1e-3)));
+  assert.ok(green(low) > 1.4 && green(high) < 1.35, `one colour, high and low (${green(low).toFixed(2)}, ${green(high).toFixed(2)})`);
+});
+
+await okLater('a_low_sun_of_a_pale_colour_is_not_much_brighter_than_one_of_a_deep_colour', async () => {
+  const ctx = await daylight();
+  const { vec2, vec3, float } = words;
+  const lightBy = (accent) => {
+    const own = { main: vec3(0.3, 0.2, 0.2), second: vec3(0.3, 0.15, 0.2), accent: vec3(...accent), dark: vec3(0.05, 0.05, 0.05) };
+    const c = { ...ctx, lib: { ...ctx.lib, own: () => own } };
+    const seen = [];
+    for (let i = 0; i < 400; i++) {
+      const at = vec2((i % 20) * 0.19, Math.floor(i / 20) * 0.19);
+      const vd = words.normalize(vec3(0.1, -0.4, -1));
+      const w = {
+        ...sky.billows(c, c.cloudSheet, at, vd, sky.heapsAt(c, c.cloudSheet, at)), p: vec3(0, 8, -60), V: vd.mul(60), dist: float(60), vd, alb: vec3(1, 1, 1), wall: float(0),
+        sun: vec3(1, 0.9, 0.8), sky: vec3(0.15, 0.15, 0.15), amb: vec3(0.1, 0.1, 0.1), flash: float(0), rim: 330,
+      };
+      seen.push(lumaOf(read(sky.lowsun(c, w))));
+    }
+    return meanOf(seen);
+  };
+  const [deep, pale] = [lightBy([0.05, 0.4, 0.35]), lightBy([1, 0.6, 0.35])];
+  assert.ok(pale < 1.2 * deep, `the pale one lights the sea ${(pale / deep).toFixed(2)} times as bright`);
 });
 
 console.log(`${n} ok`);

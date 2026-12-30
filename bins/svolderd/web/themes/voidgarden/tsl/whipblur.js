@@ -16,6 +16,8 @@
 //   createBlurMaterial(parts)  `{ material, uniforms }`: `parts` are `T`, `S`, `prev` (a texture), `exposure` (a uniform node);
 //                              `uniforms` carries `kind`, `amount`, `dir` and `centre`
 
+import { acesOf } from './lib.js';
+
 export const WHIP = Object.freeze({ length: 0.24, cover: 0.6, floor: 0.02 });
 export const RACE = Object.freeze({ length: 0.22, cover: 0.5, inner: 0.1, outer: 0.7, floor: 0.02 });
 const TAPS = 12;
@@ -61,7 +63,7 @@ export function createBlurMaterial({
     sum = sum.add(S.texture(prev, screenUV.add(mix(whipAt, raceAt, isRace))).level(0).rgb);
   }
   const c = sum.div(TAPS).mul(exposure);
-  const toned = S.clamp(c.mul(c.mul(2.51).add(0.03)).div(c.mul(c.mul(2.43).add(0.59)).add(0.14)), 0, 1);
+  const toned = acesOf(S)(c);
   const vignette = S.clamp(float(1).sub(length(toCentre.mul(asp)).mul(0.9)), 0.25, 1);
   const rgb = pow(toned, vec3(0.4545)).mul(vignette);
   const edge = smoothstep(RACE.inner, RACE.outer, length(toCentre.mul(asp)));

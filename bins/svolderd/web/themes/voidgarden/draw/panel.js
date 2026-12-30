@@ -17,6 +17,7 @@
 
 import { KEYS } from '../features.js';
 import { PANEL } from '../words.js';
+import { clamp } from '../num.js';
 
 /** The format of each feature in Spread; in Panel every one is a row. */
 export const FORMS = Object.freeze({
@@ -152,8 +153,6 @@ export function panelInk(pair, base, t = 0) {
 
 /** Where the history's tick marks stand, seconds before now. */
 const HISTORY_TICKS_S = [15, 10, 5];
-
-const clamp = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
 
 /** The colour of a feature: the three accents by family. */
 const ACCENT = Object.freeze({

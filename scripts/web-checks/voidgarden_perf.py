@@ -83,8 +83,10 @@ CASES = vb.page_js("""(async () => {
   // the layers with no switch of this table: the cover, the cave mouth (its mesh draws only in the approach journey's
   // first half), and the passes over the post chain's picture (cover lens, whip blur, flash, veil: a quad each, no scene
   // object; whip blur and flash draw only with the live VJ, the veil's own off word is `veil:none`); the atmosphere's is
-  // the word `atmo:none` (the page is opened with it)
-  out.order = ORDER.filter((n) => !['post', 'cover', 'cavemouth', 'coverlens', 'whipblur', 'flash', 'veil', 'shafts', 'atmosphere'].includes(n));
+  // the word `atmo:none` (the page is opened with it), the city's `city:off` and the blobs' `blobs:off`; the melting ground
+  // draws only while a melt is on
+  out.order = ORDER.filter((n) => !['post', 'cover', 'cavemouth', 'coverlens', 'whipblur', 'flash', 'veil', 'shafts', 'atmosphere', 'melt', 'liquid', 'city',
+    'coverland', 'coverlights', 'ink', 'fold', 'zoom', 'standlights', 'arc'].includes(n));
   const sets = [named.slice(0, Math.ceil(named.length / 2)), named.slice(Math.ceil(named.length / 2))];
   const words = (set) => Object.entries(LAYER_SWITCHES).filter(([word, layer]) => set.includes(layer) && word !== 'nopost').map(([word]) => word);
   out.switches = [];
@@ -127,7 +129,7 @@ def cases(b, cell):
           got['twicePeak'] == 2 and all(twice[k] == 2 * once[k] for k in once)
           and got['twiceRenders'] == [got['chainRenders']] * 2,
           {'once': once, 'twice': twice, 'renders': got['twiceRenders'], 'chainRenders': got['chainRenders']})
-    check(f'[{cell}] the switches name every layer but the post chain, the cover, the cave mouth and the passes over the picture, each once',
+    check(f'[{cell}] the switches name every layer but the post chain, the cover and what it lays on the land, the cave mouth, the arc, the lights that stand in a drawn place and the passes over the picture, each once',
           sorted(got['switchLayers']) == sorted(got['order']), {'switches': got['switchLayers'], 'order': got['order']})
     sw = got['switches']
     check(f'[{cell}] a layer\'s switch draws nothing of it and leaves the others drawn',

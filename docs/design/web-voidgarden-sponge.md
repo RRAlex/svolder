@@ -5,7 +5,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 # Void Garden: the sponge corridor
 
-The tunnel world ([web-voidgarden-worlds.md](web-voidgarden-worlds.md)) has two kinds. A visit is the **land tube** (the land's
+The tunnel world ([web-voidgarden-tunnel.md](web-voidgarden-tunnel.md)) has two kinds. A visit is the **land tube** (the land's
 ring bent into a tube) or the **sponge corridor**: a section carved out of a lattice of Menger sponges, drawn by one full-screen
 raymarch pass. The kind is a seeded pick; `?vg-debug=tube:sponge` and `tube:land` force one.
 
@@ -38,7 +38,7 @@ matrix (no screen y is read, so both backends agree). Plain scalar and vec4 unif
   by up to 0.12 with the bass. The section is the max of the lattice's distance and the hole's.
 - **The march.** At most 64 steps (a uniform says how many this tier takes: strong 64 at the share 1, mid 40 from 0.7, weak 24 below;
   written each frame from the budget, so a visit follows the ladder), steps of 0.8 of the estimate, 140 units far. Near misses add a glow; the hit is shaded by a head light, the carved
-  level's tint (palette `colA` to `colB`, the accent in the deepest cuts), the rim, the ambient occlusion from the step count, the
+  level's tint (the visit's wall colours, tsl/tunnel.js `wallTint`; the accent in the deepest cuts), the rim, the ambient occlusion from the step count, the
   kick rings and the fog (`colBase`).
 - **Depth.** The pass writes colour and depth: the hit's perspective depth (`viewZToPerspectiveDepth`, the value the depth buffer
   holds on both backends); a miss writes 0.999999, in front of the sky's far plane. So particles, streaks, lenses, the cover, the post

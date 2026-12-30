@@ -52,9 +52,9 @@
 //                                     `steps`, `tier`, `held`, `levels`
 //   baseScale(w, h, density)          the backing pixels per CSS pixel before any step
 //   paceUnder({ asked, capped })      the least ms between draws once the cap is counted
-//   ladderOf(base, coarse)            the steps for a base scale: `[{ what, value }]`
+//   ladderOf(base, coarse, megapixels)  the steps for a base scale and the frame's megapixels there: `[{ what, value }]`
 //   GROUPS, groupOf(what), groupOfStep(step)   the ladder's groups in order, a `what`'s, a step's
-//   tierKey(device, base)             the key a saved tier carries
+//   tierKey(device, base, cuts)       the key a saved tier carries
 //   rateFloors(hz)                    the draws a second under which 60 and 30 are not held on a display
 
 import { mulberry } from './rng.js';
@@ -99,6 +99,9 @@ export const BUDGET = Object.freeze({
   scaleStep: 0.82,
   scaleLast: 0.3,
   phoneScaleLast: Object.freeze([0.75]),
+  /** A large frame gives its size up before its details, by `scaleStep` down to no fewer megapixels than these: there the size is what costs
+   * (at 2560x1440 all the details together save less than two of these steps), and the details stay. */
+  cutLeast: 1.6,
   /** The GPU (or CPU) ms a frame may cost to hold 60 and to hold 30; a frame under `calm` of its
    * limit is comfortable. */
   limit60Ms: 15,
@@ -169,7 +172,7 @@ export const BUDGET = Object.freeze({
   /** How long a probe reads fast, seconds. */
   probeS: 2,
   /** The kept tier's format version, and the most steps it may name. */
-  version: 9,
+  version: 10,
   maxStep: 44,
 });
 
@@ -213,9 +216,9 @@ export function rateFloors(hz) {
 }
 
 /** The key a saved tier carries: the tier and GPU (`device`) and the size class (the base scale in
- * 0.05 steps), the things a step number depends on. */
-export function tierKey(device, base) {
-  return `${device ?? ''}|${Math.round(base * 20)}`;
+ * 0.05 steps, and how many size steps a large frame's ladder begins with), the things a step number depends on. */
+export function tierKey(device, base, cuts = 0) {
+  return `${device ?? ''}|${Math.round(base * 20)}${cuts ? `+${cuts}` : ''}`;
 }
 
 /** The live VJ's rungs at the head of the ladder: the drift at half size, off, the heavy frame moments off, the
@@ -224,12 +227,12 @@ const VJ_LADDER = Object.freeze([
   Object.freeze({ what: 'drift', value: 0.5 }), Object.freeze({ what: 'drift', value: 0 }), Object.freeze({ what: 'vjfx', value: 0 }),
   Object.freeze({ what: 'wfx', value: 0 }),
 ]);
-/** The lenses at once (3, 2, 1) the post chain's slots draw, after the VJ's other rungs. */ // 0.43.0 3.1 hook
+/** The lenses at once (3, 2, 1) the post chain's slots draw, after the VJ's other rungs. */
 const LENS_LADDER = Object.freeze([Object.freeze({ what: 'lenses', value: 2 }), Object.freeze({ what: 'lenses', value: 1 })]);
 /** The SMAA pass, the first rung of all (shed first: it is the one that costs most): on and off, grouped with the VJ's rungs
  * (it comes first and is no part of the chase's backdrop steps). */
 const SMAA_LADDER = Object.freeze([Object.freeze({ what: 'smaa', value: 0 })]);
-const VJ_RUNGS = SMAA_LADDER.length + VJ_LADDER.length + LENS_LADDER.length; // 0.43.0 3.1 hook
+const VJ_RUNGS = SMAA_LADDER.length + VJ_LADDER.length + LENS_LADDER.length;
 
 /** The ladder's groups, in the order they are given up: the live VJ's (the motion image drift's size,
  * then the heavy frame moments), the backdrop, the particles, the post chain's cost, the effects, the
@@ -237,7 +240,7 @@ const VJ_RUNGS = SMAA_LADDER.length + VJ_LADDER.length + LENS_LADDER.length; // 
 export const GROUPS = Object.freeze(['vj', 'backdrop', 'particles', 'post', 'effects', 'hero']);
 
 const GROUP_OF = Object.freeze({
-  lenses: 'vj', smaa: 'vj', // 0.43.0 3.1 hook
+  lenses: 'vj', smaa: 'vj',
   drift: 'vj', vjfx: 'vj', wfx: 'vj', sky: 'backdrop', water: 'backdrop', det: 'backdrop', rings: 'backdrop', flora: 'backdrop',
   back: 'backdrop', q: 'particles', post: 'post', bloom2: 'effects', grit: 'effects', fxaa: 'effects', hero: 'hero',
   scale: 'hero',
@@ -256,17 +259,25 @@ export const groupOfStep = (step) => step?.group ?? groupOf(step?.what);
  * `scale` (the whole frame's backing pixels per CSS pixel). The backdrop's two rounds come first (each the
  * sky, the water, the land, the trees, then the backdrop's share), then the particles, the post
  * chain's cost, the effects, the hero's particles, and the frame's resolution last of all. A phone
- * (`coarse`) keeps a backdrop share of 0.6 at least and has 0.75 for its frame's last resort. */
-export function ladderOf(base, coarse = false) {
+ * (`coarse`) keeps a backdrop share of 0.6 at least and has 0.75 for its frame's last resort. A large frame (`megapixels` at
+ * the base scale) gives some of its size up before any detail of the backdrop: those steps carry `cut`, their number. They come after
+ * the live VJ's, whose way back up waits until their features draw: a hitch does not leave the picture soft for so long. */
+export function ladderOf(base, coarse = false, megapixels = 0) {
   // the live VJ first: the drift at half size, the drift off, the heavy frame moments off
-  const out = [...SMAA_LADDER, ...VJ_LADDER, ...LENS_LADDER].map((step) => ({ ...step })); // 0.43.0 3.1 hook
+  const cuts = [];
+  let full = base;
+  for (let left = megapixels * BUDGET.scaleStep ** 2; !coarse && left >= BUDGET.cutLeast; left *= BUDGET.scaleStep ** 2) {
+    full *= BUDGET.scaleStep;
+    cuts.push({ what: 'scale', value: full, group: 'backdrop', cut: cuts.length + 1 });
+  }
+  const out = [...SMAA_LADDER, ...VJ_LADDER, ...LENS_LADDER, ...cuts].map((step) => ({ ...step }));
   // a phone starts with the edge smoothing shed (its rung comes with the head's, before the backdrop's)
   if (coarse) out.push({ what: 'fxaa', value: 0, group: 'vj' });
   const backFloor = coarse ? BUDGET.phoneBackFloor : 0;
   // a frame denser than 1.0 CSS px (a hi-DPI screen) gives the density above 1.0 up with the
   // backdrop's first round (hardly seen on such a screen), by `scaleStep` to 1.0
   const dense = [];
-  for (let scale = base; !coarse && scale > 1 + EPS;) {
+  for (let scale = full; !coarse && scale > 1 + EPS;) {
     scale = Math.max(1, scale * BUDGET.scaleStep);
     if (scale < 1.05) scale = 1;
     dense.push({ what: 'scale', value: scale, group: 'backdrop' });
@@ -292,7 +303,7 @@ export function ladderOf(base, coarse = false) {
   } else {
     // down by `scaleStep` to the last resort, which ends it (a step that would land within 5 % of
     // it is the last resort itself)
-    let scale = Math.min(base, 1);
+    let scale = Math.min(full, 1);
     while (scale > BUDGET.scaleLast + EPS) {
       scale *= BUDGET.scaleStep;
       if (scale < BUDGET.scaleLast * 1.05) scale = BUDGET.scaleLast;
@@ -305,7 +316,7 @@ export function ladderOf(base, coarse = false) {
 /** The levels at the top of the ladder for a base scale `base`. */
 const topLevels = (base) => ({
   sky: 1, water: 1, det: 1, rings: 1, flora: 1, back: 1, q: 1, post: 1, bloom2: true, grit: true, fxaa: true, smaa: true,
-  hero: 1, scale: base, drift: 1, vjfx: true, wfx: true, lenses: 3, // 0.43.0 3.1 hook
+  hero: 1, scale: base, drift: 1, vjfx: true, wfx: true, lenses: 3,
 });
 
 /** The steps that are a switch (their level is on or off). */
@@ -332,14 +343,14 @@ function drewRung(s, drew) {
   return drew[s.what] === true;
 }
 
-/** The step count of ladder `lad` that leaves what the levels `lvl` leave: every step from the top
- * that they have given up already, or, when the frame's resolution was given up, the nearest of its
- * steps. */
+/** The step count of ladder `lad` that leaves what the levels `lvl` leave: every step from the top that they have given up already
+ * (a size step before one of those is given up with it: `lvl.cuts` says how many of a large frame's were), or, when the frame's
+ * resolution was given up as the last resort (`lvl.last`), the nearest of those steps. */
 function stepOfLevel(lad, lvl) {
-  if (lvl.scaled) {
+  if (lvl.last) {
     let best = -1;
     lad.forEach((s, i) => {
-      if (s.what === 'scale'
+      if (s.what === 'scale' && groupOfStep(s) === 'hero'
         && (best < 0 || Math.abs(s.value - lvl.scale) < Math.abs(lad[best].value - lvl.scale))) {
         best = i;
       }
@@ -347,7 +358,12 @@ function stepOfLevel(lad, lvl) {
     if (best >= 0) return best + 1;
   }
   let n = 0;
-  while (n < lad.length && lad[n].what !== 'scale' && taken(lvl, lad[n])) n++;
+  for (let i = 0; i < lad.length && (lad[i].what !== 'scale' || groupOfStep(lad[i]) !== 'hero'); i++) {
+    const s = lad[i];
+    const size = s.what === 'scale';
+    if (size ? (s.cut ? lvl.cuts >= s.cut : lvl.scale <= s.value + EPS) : taken(lvl, s)) n = i + 1;
+    else if (!size) break;
+  }
   return n;
 }
 
@@ -398,6 +414,8 @@ export function createBudget({
   let calmSince = null;
   let lowSince = null;
   let overSince = null;
+  /** Since when the draws come too late at 30 beside a GPU and a processor that have time to spare, past the quiet steps. */
+  let vainSince = null;
   /** Since when the draws a second have held their floor (or were not read), the clock; null while
    * they are under it. */
   let rateOkSince = null;
@@ -423,6 +441,10 @@ export function createBudget({
   /** The ms a frame cost at each step the budget has stood on, and when it was read. */
   let costs = [];
   let costAt = [];
+  /** The frame's megapixels at the base scale, once its size is known, and how many size steps a ladder for so many begins with. */
+  let area = 0;
+  const cutsOf = (mp) => ladderOf(base, coarse, mp).filter((s) => s.cut).length;
+  const key = () => tierKey(dev, base, ladder.filter((s) => s.cut).length);
   let ladder = ladderOf(base, coarse);
   let lv = null;
   /** The GPU's own time as last read, and when: a page of a few draws a second has seconds without a reading. */
@@ -450,13 +472,19 @@ export function createBudget({
     return at < 0 ? ladder.length : at;
   };
 
+  /** What the first `n` steps give up, by themselves. */
+  function given() {
+    const out = topLevels(base);
+    const upto = Math.min(n, total());
+    for (let i = 0; i < upto; i++) apply(out, ladder[i]);
+    if (!smaaOk) out.smaa = false;
+    return out;
+  }
+
   /** What the first `n` steps leave (kept until the step changes). */
   function level() {
     if (lv) return lv;
-    lv = topLevels(base);
-    const upto = Math.min(n, total());
-    for (let i = 0; i < upto; i++) apply(lv, ladder[i]);
-    if (!smaaOk) lv.smaa = false;
+    lv = given();
     // the backdrop never draws under `backLeast` px per CSS px: as the frame's last resort goes
     // under 1.0, the backdrop's share of it rises back
     if (lv.scale < 1 - EPS) lv.back = Math.max(lv.back, Math.min(1, BUDGET.backLeast / lv.scale));
@@ -481,7 +509,7 @@ export function createBudget({
     if (!pending || !sized || dev === null) return;
     const kept = pending;
     pending = null;
-    if (kept.key !== tierKey(dev, base)) return;
+    if (kept.key !== key()) return;
     n = Math.max(floorStep(), Math.min(kept.step, total()));
     target = coarse || kept.fps === 30 ? 30 : 60;
     pin();
@@ -552,6 +580,7 @@ export function createBudget({
     calmSince = null;
     lowSince = null;
     overSince = null;
+    vainSince = null;
     rateOkSince = null;
     freshAt = seconds;
   }
@@ -595,7 +624,8 @@ export function createBudget({
       const { from, fps } = trial;
       trial = null;
       // the retry of 60 was too much: back to 30 at once, and the next waits longer
-      if (fps !== target) return giveUp60(seconds, from);
+      // (from past the quiet steps, whose end the GPU's own time says holds 30 with room: there, not as low as it was)
+      if (fps !== target) return giveUp60(seconds, n < from && gpuLastAt === seconds && cost <= 0.8 * BUDGET.limit30Ms ? n : from);
       // the step up on trial was too much: back, and the way up shuts for longer
       blockedUntil = seconds + blockFor;
       blockFor = Math.min(BUDGET.heldMaxS, blockFor * 2);
@@ -633,16 +663,19 @@ export function createBudget({
      * stay what they mean on the ladder of the new base. */
     size(width, height, density) {
       const next = coarse ? 1 : baseScale(width, height, density);
-      if (sized && Math.abs(next - base) < 1e-9) return;
+      const mp = (width * height * next ** 2) / 1e6;
+      if (sized && Math.abs(next - base) < 1e-9 && cutsOf(mp) === cutsOf(area)) return;
       // a VJ rung on trial is not this screen's yet: its step goes back first
       if (trial?.rung) {
         n = trial.from;
         lv = null;
       }
-      const was = sized ? { ...level(), scaled: level().scale < base - EPS } : null;
-      const lad = ladderOf(next, coarse);
+      const spent = ladder.slice(0, n).filter((s) => s.what === 'scale');
+      const was = sized ? { ...given(), cuts: spent.filter((s) => s.cut).length, last: spent.some((s) => groupOfStep(s) === 'hero') } : null;
+      const lad = ladderOf(next, coarse, mp);
       if (was) n = stepOfLevel(lad, was);
       base = next;
+      area = mp;
       ladder = lad;
       costs = [];
       costAt = [];
@@ -722,7 +755,7 @@ export function createBudget({
     /** Whether the abstract worlds' own effects (sky, space, underwater... passes of their own) may run. */
     get wfx() { return level().wfx; },
     /** The lenses the post chain draws at once (3, 2, 1). */
-    get lenses() { return level().lenses; }, // 0.43.0 3.1 hook
+    get lenses() { return level().lenses; },
     /** The backing pixels per CSS pixel of the frame now. */
     get scale() { return level().scale; },
     /** Every level, as one object (the budget's own: read it, do not keep or change it). */
@@ -736,7 +769,7 @@ export function createBudget({
     /** What a viewer's next visit starts from. */
     get tier() {
       return {
-        v: BUDGET.version, key: tierKey(dev, base), step: trial?.rung ? trial.from : n, fps: target,
+        v: BUDGET.version, key: key(), step: trial?.rung ? trial.from : n, fps: target,
       };
     },
 
@@ -838,6 +871,20 @@ export function createBudget({
       const slowRead = rateRead && readable && stampLen < minFps;
       // a rest of the rule is for the chase of 30; a trial of 60 is judged by the rate whatever the rest
       const slowRate = slowRead && !stay && (target === 60 || seconds >= rateOffUntil);
+      // past the quiet steps with a GPU and a processor that have time to spare, and still too few draws: what was given up
+      // there does not help, and it can be what holds the rate down (an integrated card with little to do clocks down, and
+      // each frame misses its turn). It comes back at once, and the rate rule rests
+      if (slowRead && stay && !(cpuMid > limit()) && target === 30 && n > quiet() && !coarse) vainSince ??= seconds;
+      else vainSince = null;
+      if (vainSince !== null && seconds - vainSince >= BUDGET.lowLookS - EPS) {
+        const to = quiet();
+        forgive(to);
+        trial = null;
+        chase30 = null;
+        rateOffUntil = seconds + rateOffFor;
+        rateOffFor = Math.min(BUDGET.rateOffMaxS, rateOffFor * 2);
+        return move(seconds, to, 30);
+      }
       if (slowRate) lowSince ??= seconds;
       else lowSince = null;
       // the rate held: at or over its floor (or not read) since `rateOkSince`; the first second

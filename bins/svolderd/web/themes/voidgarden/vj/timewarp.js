@@ -21,7 +21,8 @@
 //   pickPivot, streakPeak   the bullet's subject and the streaks' amplitude over the warp (pure)
 //   `step`'s `subjects`: `{ hero, lights, beacons }` the sculpture, the shown objects' lights, the beacon bases
 //
-// A pose is x, y, z, the look point, fov, roll, then the ring clock, `t`, `u.time` and `u.gt` at it.
+// A pose is x, y, z, the look point, fov, roll, then the ring clock, `t`, `u.time` and `u.gt` at it, and the flight's anchor
+// (`anchorY`, `anchorZ`), which the drawn places and the centre piece are set by.
 // The ring records the live camera on every step except while a rewind replays it; a rewind's cut, a
 // gap and a reseed empty it. A stutter or a rewind that begins with under half a second in the ring is
 // the live pose for the whole moment. The moments follow `V.moment` (`kind`, `age`, `dur`, `seed`, `k`)
@@ -30,7 +31,10 @@
 // sets 0.5; none set is 1) scales the swing, the climb, the punch, the dolly, the roll and the rewind's speed: the one
 // owner of Calm's halving.
 //   bullet    `t`, `u.time`, `u.gt` stay at their first values and `dt` is 0 while the camera swings
-//             180 to 270 degrees round a subject (`pickPivot`), the point SWING_PIVOT ahead without one
+//             180 to 270 degrees round a subject (`pickPivot`), the point SWING_PIVOT ahead without one;
+//             in a drawn place (`terrain.place`) to one side, across to the other and home, nearer on the way, at the most
+//             PLACE_SWING_DEG, less in a wide picture (PLACE_EDGE_DEG), and as far as there is room (`terrain.blocked`, `terrain.tube`, the land's height): such a place
+//             is made ahead of the flight only, and there is nothing to look back at
 //   stutter   `dt` 0; on each half bar (every second beat of the bar phase) the pose and the times jump
 //             back to the start of the last whole half bar and play on from there
 //   rewind    the ring played backwards at 2 to 4 times (at most the ring's span over the moment's
@@ -45,7 +49,8 @@
 //             fold: a roll, its side from `V.warp.seed`, peaking at `switchAt`
 
 import { mulberry } from '../rng.js';
-import { MOUTH } from '../worlds/cave-mouth.js'; // 0.44.0 4.3 hook (the import of the line below)
+import { MOUTH } from '../worlds/cave-mouth.js'; // the import of the line below
+import { clamp as clamp01, smooth } from '../num.js';
 
 export const RING_S = 8;
 export const RING_HZ = 30;
@@ -54,6 +59,13 @@ export const SWING_PIVOT = 24;
 export const SWING_DEG = Object.freeze([180, 270]);
 export const SUBJECT_REACH = 70;
 export const SUBJECT_MIN = 6;
+/** The bullet in a drawn place, which is made ahead of the flight only: the widest it swings to either side (degrees), how far
+ * from straight ahead the picture's side edge may look then, the steps it is narrowed by where something stands in the way, and
+ * how much nearer it comes on the way (a share of the distance). */
+export const PLACE_SWING_DEG = 55;
+export const PLACE_EDGE_DEG = 80;
+const PLACE_SWING_STEP = 5;
+const PLACE_CLOSER = 0.35;
 
 /**
  * The point a bullet circles: the nearest of the sculpture (`subjects.hero`, `{ x, y, z }` with a size
@@ -102,8 +114,8 @@ export function streakPeak(age, dur, switchAt) {
   return 0.5 + 0.5 * Math.cos(Math.PI * clamp01((age - sw) / Math.max(dur - sw, 1e-3)));
 }
 
-/** Floats a pose takes in the ring (pose 0 to 7, ring clock 8, t 9, u.time 10, u.gt 11). */
-const STRIDE = 12;
+/** Floats a pose takes in the ring (pose 0 to 7, ring clock 8, t 9, u.time 10, u.gt 11, the flight's anchor 12 and 13). */
+const STRIDE = 14;
 const SLOTS = RING_S * RING_HZ;
 /** A step this long (s) empties the ring. */
 const GAP_S = 1;
@@ -119,6 +131,10 @@ const GROUND_CLEAR = 1.3;
 const RISE_UP = 0.3;
 const RISE_FOV = 14;
 const RISE_BACK = Object.freeze([1.2, 4]);
+/** The places where it looks for what hangs over the way (the ring of rocks: a flight high up goes through its arches); how far under that it stops, and in what
+ * steps it looks, units. */
+const RISE_LOOKS = Object.freeze(['whirl']);
+const RISE_UNDER = 3;
 /** The crash: the share of the way to the centre piece the camera pushes, the lens' narrowing (degrees), the nearest it
  * comes (units) and the shares of the hit its push in and out take. */
 const CRASH_PUSH = 0.6;
@@ -133,11 +149,6 @@ function copy(from, to) {
   return to;
 }
 
-function clamp01(x) { return x < 0 ? 0 : x > 1 ? 1 : x; }
-const smooth = (x) => {
-  const c = clamp01(x);
-  return c * c * (3 - 2 * c);
-};
 const isCamera = (kind) => kind === 'bullet' || kind === 'stutter' || kind === 'rewind' || kind === 'planet' || kind === 'rise';
 
 export function createTimewarp() {
@@ -154,7 +165,8 @@ export function createTimewarp() {
   };
   // the moment in force: its kind, the last age seen, its seeded numbers and its replay position
   const act = {
-    kind: null, lastAge: 0, swing: 0, dir: 1, speed: 1, top: 0, rp: 0, loopStart: 0, pivotX: 0, pivotY: NaN, pivotZ: 0, pass: false,
+    kind: null, lastAge: 0, swing: 0, dir: 1, speed: 1, top: 0, rp: 0, loopStart: 0, pivotX: 0, pivotY: NaN, pivotZ: 0, pass: false, clear: NaN,
+    first: 0, second: 0, place: false,
     wKind: null, wSeed: NaN, wAge: 0, side: 1,
   };
   const pivot = { x: 0, y: 0, z: 0, subject: false };
@@ -177,7 +189,7 @@ export function createTimewarp() {
     const w = clamp01((r - ring[a + 8]) / (ring[b + 8] - ring[a + 8]));
     for (let i = 0; i < STRIDE; i++) at[i] = ring[a + i] + (ring[b + i] - ring[a + i]) * w;
     // the roll along the shortest arc: a barrel's turn ends with a drop of a whole turn
-    at[7] = ring[a + 7] + (ring[b + 7] - ring[a + 7] - 2 * Math.PI * Math.round((ring[b + 7] - ring[a + 7]) / (2 * Math.PI))) * w; // 0.43.0 3.9 hook
+    at[7] = ring[a + 7] + (ring[b + 7] - ring[a + 7] - 2 * Math.PI * Math.round((ring[b + 7] - ring[a + 7]) / (2 * Math.PI))) * w;
   }
 
   const newestClock = () => ring[((ev.head + SLOTS - 1) % SLOTS) * STRIDE + 8];
@@ -193,8 +205,16 @@ export function createTimewarp() {
     ring[a + 3] = c.lookX; ring[a + 4] = c.lookY; ring[a + 5] = c.lookZ;
     ring[a + 6] = c.fov; ring[a + 7] = c.roll;
     ring[a + 8] = ev.clock; ring[a + 9] = t; ring[a + 10] = k.time; ring[a + 11] = k.gt;
+    ring[a + 12] = c.anchorY ?? c.y; ring[a + 13] = c.anchorZ ?? c.z;
     ev.head = (ev.head + 1) % SLOTS;
     if (ev.size < SLOTS) ev.size++;
+  }
+
+  /** The flight's place at a kept pose: a drawn place and the centre piece are set by it, not by the camera. Left at the live
+   * flight's, which goes on meanwhile, they would run away ahead of the camera. */
+  function anchor(pose) {
+    cam.anchorY = pose[12];
+    cam.anchorZ = pose[13];
   }
 
   /** A pose read from the ring, into the output (and the times). */
@@ -202,6 +222,7 @@ export function createTimewarp() {
     cam.x = at[0]; cam.y = at[1]; cam.z = at[2];
     cam.lookX = at[3]; cam.lookY = at[4]; cam.lookZ = at[5];
     cam.fov = at[6]; cam.roll = at[7];
+    anchor(at);
     if (withTimes) {
       out.t = at[9]; u.time = at[10]; u.gt = at[11];
     }
@@ -216,13 +237,20 @@ export function createTimewarp() {
     start[3] = c.lookX; start[4] = c.lookY; start[5] = c.lookZ;
     start[6] = c.fov; start[7] = c.roll;
     start[9] = input.t; start[10] = input.u.time; start[11] = input.u.gt;
+    start[12] = c.anchorY ?? c.y; start[13] = c.anchorZ ?? c.z;
     if (kind === 'bullet') {
       act.swing = ((SWING_DEG[0] + (SWING_DEG[1] - SWING_DEG[0]) * r()) * Math.PI / 180) * calmF;
       act.dir = r() < 0.5 ? -1 : 1;
-      pickPivot(c.x, c.y, c.z, c.lookX - c.x, c.lookZ - c.z, input.subjects, input.terrain, pivot);
+      const place = Boolean(input.terrain?.place);
+      // what a place hides (the beacons, the objects) is no subject there
+      const subjects = place ? { hero: input.subjects?.hero } : input.subjects;
+      pickPivot(c.x, c.y, c.z, c.lookX - c.x, c.lookZ - c.z, subjects, input.terrain, pivot);
       act.pivotX = pivot.x;
       act.pivotY = pivot.subject ? pivot.y : NaN;
       act.pivotZ = pivot.z;
+      act.first = place ? roomFor(act.dir, c.aspect || 1) * calmF : 0;
+      act.second = place ? roomFor(-act.dir, c.aspect || 1) * calmF : 0;
+      act.place = place;
     } else if (kind === 'rewind') {
       const span = ev.size ? newestClock() - oldestClock() : 0;
       act.speed = Math.min((2 + 2 * r()) * calmF, span / Math.max(V.moment.dur, 1e-3));
@@ -238,6 +266,8 @@ export function createTimewarp() {
       act.loopStart = ev.size ? Math.max(newestClock() - since - 2 * spb, oldestClock()) : 0;
     } else {
       act.top = kind === 'rise' ? 36 + 20 * r() : 80 + 40 * r();
+      // a room has a ceiling
+      if (kind === 'rise' && input.terrain?.place && input.terrain.tube) act.top = Math.min(act.top, input.terrain.tube.b);
     }
   }
 
@@ -245,18 +275,54 @@ export function createTimewarp() {
   /** The least height at (x, z): GROUND_CLEAR over the land, never under 0; -Infinity without land. */
   const floorAt = (x, z) => (terrain ? Math.max(terrain.height(x, z), 0) + GROUND_CLEAR : -Infinity);
 
-  function swing(V) {
-    const th = act.dir * act.swing * smooth(V.moment.age / Math.max(V.moment.dur, 1e-3));
-    const dx = start[0] - act.pivotX;
-    const dz = start[2] - act.pivotZ;
+  const spot = { x: 0, z: 0 };
+  /** The place `th` round the pivot from where the bullet began, `near` of the way to it. */
+  function round(th, near) {
+    const dx = (start[0] - act.pivotX) * (1 - near);
+    const dz = (start[2] - act.pivotZ) * (1 - near);
     const cs = Math.cos(th);
     const sn = Math.sin(th);
-    cam.x = act.pivotX + dx * cs - dz * sn;
-    cam.z = act.pivotZ + dx * sn + dz * cs;
+    spot.x = act.pivotX + dx * cs - dz * sn;
+    spot.z = act.pivotZ + dx * sn + dz * cs;
+    return spot;
+  }
+
+  /** Whether a drawn place has room for the camera there, at the height the bullet began at. */
+  function free(x, z) {
+    if (terrain.blocked?.(x, start[1], z) || start[1] < floorAt(x, z)) return false;
+    const hold = terrain.tube?.holdX;
+    return !(hold > 0) || Math.abs(x - (terrain.flightX?.(z) ?? start[0])) <= hold;
+  }
+
+  /** The widest swing (radians) to `side` (1 or -1) with room all the way out and home, seen `wide` (the picture's width by its height). */
+  function roomFor(side, wide) {
+    const half = Math.atan(Math.tan(start[6] * Math.PI / 360) * wide) * 180 / Math.PI;
+    for (let deg = Math.min(PLACE_SWING_DEG, PLACE_EDGE_DEG - half); deg > 0; deg -= PLACE_SWING_STEP) {
+      const most = deg * Math.PI / 180;
+      let fits = true;
+      for (let i = 1; fits && i < 12; i++) {
+        const w = Math.sin(Math.PI * i / 12);
+        const at = round(side * most * w, PLACE_CLOSER * w);
+        fits = free(at.x, at.z);
+      }
+      if (fits) return most;
+    }
+    return 0;
+  }
+
+  function swing(V) {
+    const e = smooth(V.moment.age / Math.max(V.moment.dur, 1e-3));
+    const w = Math.sin(2 * Math.PI * e);
+    const at = act.place
+      ? round(act.dir * (w > 0 ? act.first : act.second) * w, PLACE_CLOSER * Math.abs(w) * (V.moment.k ?? 1))
+      : round(act.dir * act.swing * e, 0);
+    cam.x = at.x;
+    cam.z = at.z;
     cam.y = Math.max(start[1], floorAt(cam.x, cam.z));
     cam.lookX = act.pivotX;
     cam.lookY = Number.isFinite(act.pivotY) ? act.pivotY : start[4];
     cam.lookZ = act.pivotZ;
+    anchor(start);
     out.t = start[9];
     u.time = start[10];
     u.gt = start[11];
@@ -274,23 +340,32 @@ export function createTimewarp() {
   }
 
   /** The rise: the camera climbs `act.top` units over the first `RISE_UP` of the moment, the view tipping down onto the land
-   * ahead and the lens opening, and comes back over a bar. */
+   * ahead and the lens opening, and comes back over a bar. Over a drawn place it looks as far ahead as it is high (its lower edge
+   * stays ahead of the camera: behind it nothing is made); in a place of `RISE_LOOKS` it stops short below what hangs over the way. */
   function rise(V, input, calmF) {
     const c = input.cam;
+    // (looked at once, as it begins: the way up is one soft curve, whatever hangs over it)
+    if (act.clear !== act.top) {
+      for (let up = 0; RISE_LOOKS.includes(terrain?.place) && terrain.blocked && up < act.top + RISE_UNDER; up += RISE_UNDER) {
+        if (terrain.blocked(c.x, c.y + up, c.z)) act.top = Math.max(0, up - 2 * RISE_UNDER);
+      }
+      act.clear = act.top;
+    }
     const dur = Math.max(V.moment.dur, 1e-3);
     const bpm = input.director?.bpm > 30 ? input.director.bpm : ev.bpm;
     const back = Math.min(dur * 0.5, Math.min(Math.max(240 / bpm, RISE_BACK[0]), RISE_BACK[1]));
     const e = smooth(V.moment.age / (dur * RISE_UP)) * (1 - smooth((V.moment.age - (dur - back)) / back));
+    const ahead = terrain?.place ? Math.max(20, act.top + c.y) : 20;
     cam.y = c.y + act.top * calmF * e;
     cam.lookY = c.lookY * (1 - e * calmF);
-    cam.lookZ = c.lookZ + (c.z - 20 - c.lookZ) * e * calmF;
+    cam.lookZ = c.lookZ + (c.z - ahead - c.lookZ) * e * calmF;
     cam.fov = c.fov + RISE_FOV * calmF * e;
   }
 
   /** The crash: a push onto the centre record's place (`subjects.hero`), by the hit's strength `k`. */
   function crash(V, input) {
     const hero = input.subjects?.hero;
-    if (!hero || !(hero.hs > 0.05) || (MOUTH.planted && !MOUTH.entered && V.journey?.kind === 'approach' && !V.journey.reverse)) return; // 0.44.0 4.3 hook: no push while the camera is steered into the cave mouth (the push would end in the rock)
+    if (!hero || !(hero.hs > 0.05) || (MOUTH.planted && !MOUTH.entered && V.journey?.kind === 'approach' && !V.journey.reverse)) return; // no push while the camera is steered into the cave mouth (the push would end in the rock)
     const p = V.hit.dur > 0 ? V.hit.age / V.hit.dur : 1;
     const e = Math.min(smooth(p / CRASH_IN), smooth((1 - p) / CRASH_OUT)) * (V.hit.k ?? 1);
     if (!(e > 0)) return;

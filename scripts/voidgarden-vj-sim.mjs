@@ -43,7 +43,7 @@ const memory = createMemory({
   store: { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v) },
 });
 const feed = createFeed({ memory });
-const level = levelOf(motion, false);
+const level = levelOf(motion);
 const total = hours * 3600;
 const counts = {};
 const rares = [];

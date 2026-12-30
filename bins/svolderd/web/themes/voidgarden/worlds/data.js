@@ -34,8 +34,12 @@ import { frameLevel } from '../layers/marks.js';
 import { ATLAS } from '../layers/marks-plan.js';
 import { codeCell, inkOf } from '../tsl/code-text.js';
 import { STREAM } from '../tsl/data.js';
-import fill from './fill/data.js'; // 0.44.0 4.5 hook
-import { blendSurfaces } from './fill-kit.js'; // 0.44.0 4.5 hook
+import fill from './fill/data.js';
+import { blendSurfaces } from './fill-kit.js';
+import { hash2 as latticeHash } from '../proto/noise.js';
+import { clamp, mod as modOf, sst } from '../num.js';
+import { askedWords } from '../address.js';
+import { createStance } from './stance.js';
 
 export const DATA_STYLES = Object.freeze(['rain', 'ledger', 'static']);
 
@@ -54,24 +58,6 @@ export const DATA = Object.freeze({
 });
 
 const TAU = Math.PI * 2;
-
-/** The land's integer lattice hash (layers/land.js `latticeHash`, the GPU's `terrainNodes().lattice` bit for
- * bit), repeated here because the land's module imports the post chain, which imports the worlds. */
-export function latticeHash(ix, iy) {
-  let h = (Math.imul(ix | 0, 0x1f3d5b79) + Math.imul(iy | 0, 0x2a6e4c0b) + 0x6b43a9b5) | 0;
-  h ^= h >>> 15;
-  h = Math.imul(h, 0x2c1b3c6d);
-  h ^= h >>> 12;
-  h = Math.imul(h, 0x297a2d39);
-  h ^= h >>> 15;
-  return (h >>> 8) / 16777216;
-}
-
-const clamp = (v, a = 0, b = 1) => (v < a ? a : v > b ? b : v);
-const sst = (a, b, x) => {
-  const t = clamp((x - a) / (b - a));
-  return t * t * (3 - 2 * t);
-};
 
 /** The data space of `seed`: `{ style, relief, cell, phase, amp }`. Pure. */
 export function dataOf(seed) {
@@ -130,7 +116,7 @@ export function columnSlot(look, i, camZ, out = {}) {
   const base = latticeHash(i, 1) * range;
   const lap = Math.floor((camZ - base) / range);
   const z = base + range * lap;
-  const side = (((lap % 2) + 2) % 2 < 1 ? 1 : -1) * (latticeHash(i, 3) < 0.5 ? 1 : -1);
+  const side = (modOf(lap, 2) < 1 ? 1 : -1) * (latticeHash(i, 3) < 0.5 ? 1 : -1);
   const lane = COLUMNS.lane + latticeHash(i, 4) * COLUMNS.spread;
   out.x = dataLine(look).flightX(z) + side * lane;
   out.z = z;
@@ -154,14 +140,14 @@ export const isDataWord = (w) => w.startsWith('data:') && DATA_STYLES.includes(w
 
 /** The style the address asks for, or null. */
 export function askedData(search) {
-  const words = new URLSearchParams(search ?? '').get('vg-debug');
-  const w = words ? words.split(',').map((x) => x.trim().toLowerCase()).find(isDataWord) : null;
+  const w = askedWords(search).find(isDataWord);
   return w ? w.slice(5) : null;
 }
 
 export const createData = () => {
+  const stance = createStance(dataHeight);
   const st = {
-    ctx: null, look: dataOf(0), U: null, stash: null, mirror: null, height: null, squashed: null, rise: 1,
+    ctx: null, look: dataOf(0), U: null, stash: null, rise: 1,
     mesh: null, geometry: null, material: null,
   };
   let flow = 0;
@@ -209,7 +195,8 @@ export const createData = () => {
    * edge), shaded by the distance, the land's height and the music, laid over the dark ground as the world rises. */
   const paint = (col, a, b) => {
     if (!st.stash) return col;
-    const { S, u, lib } = st.ctx;
+    const { S, lib } = st.ctx;
+    const u = st.ctx.u.to?.world ?? st.ctx.u; // its cable's levels (layers.js)
     const U = st.U;
     const {
       float, vec4, mix, smoothstep, length, cameraPosition,
@@ -237,7 +224,8 @@ export const createData = () => {
    * (the far faces show through the near ones: additive light, no depth write), its code scrolling up, its edges lit, a
    * prompt row at the foot with a cursor block (`cursor`, the beat's). */
   const makeColumns = (ctx) => {
-    const { T, S, u, lib } = ctx;
+    const { T, S, lib } = ctx;
+    const u = ctx.u.to?.world ?? ctx.u; // its cable's levels (layers.js)
     const U = st.U;
     const {
       float, vec2, vec3, vec4, floor, fract, mix, mod, pow, select, min, max, abs, smoothstep, length, sin, step, dot, normalize,
@@ -317,7 +305,7 @@ export const createData = () => {
     name: 'data',
     off: Object.freeze(['flora']),
     journey: Object.freeze({ from: 'ground', kind: 'glyph-rise' }),
-    fill, // 0.44.0 4.5 hook
+    fill,
     flight: () => dataLine(st.look),
     /** For the checks: the uniforms' values. */
     probe: () => ({ flow, rise: st.U.rise.value, style: DATA_STYLES.indexOf(st.look.style), cursor: shown }),
@@ -338,25 +326,13 @@ export const createData = () => {
       lastTime = null;
       st.rise = 1;
       fx = null;
-      const mirror = ctx.land?.mirror ?? null;
-      if (mirror) {
-        const { relief } = st.look;
-        const was = mirror.height;
-        st.mirror = mirror;
-        st.height = was;
-        st.squashed = (x, z, oct) => dataHeight(was(x, z, oct), relief, st.rise);
-        mirror.height = st.squashed;
-        // the beacons choose their places by the settled ground (ease 1), so they keep them while the ground eases
-        st.ranked = (x, z, oct) => dataHeight(was(x, z, oct), relief, 1);
-        mirror.rankHeight = st.ranked;
-        mirror.groundEase = 1;
-      }
+      stance.take(ctx.land?.mirror ?? null, st.look.relief);
       ctx.world.vertex = vertex;
       // the visit starts on the fill's first pair (a forced surface twice); the kit then wires the next pairs
-      if (ctx.fill?.initialPair) { // 0.44.0 4.5 hook
-        const first = ctx.fill.initialPair('data', seed); // 0.44.0 4.5 hook
+      if (ctx.fill?.initialPair) {
+        const first = ctx.fill.initialPair('data', seed);
         ctx.world.colour = pairColour(first.a, first.b);
-        ctx.world.fillWire = { colour: pairColour }; // 0.44.0 4.5 hook
+        ctx.world.fillWire = { colour: pairColour };
       } else {
         ctx.world.colour = plain;
       }
@@ -390,7 +366,7 @@ export const createData = () => {
       U.flow.value = flow;
       st.rise = riseOf(frame.vj?.journey);
       U.rise.value = st.rise;
-      if (st.mirror) st.mirror.groundEase = st.rise; // the beacons stand on the ground as it eases
+      stance.ease(st.rise); // the beacons stand on the ground as it eases
       // the cursor block: a blink on each beat event (a steady half-lit one with no motion: Still, a pause, a mute)
       const still = level === 0 || Boolean(frame.cues?.mute) || Boolean(frame.cues?.pause);
       cursor *= Math.exp(-dt * 6);
@@ -404,13 +380,7 @@ export const createData = () => {
     },
 
     dispose(ctx) {
-      if (st.mirror && st.mirror.height === st.squashed) st.mirror.height = st.height;
-      if (st.mirror && st.mirror.rankHeight === st.ranked) st.mirror.rankHeight = null;
-      if (st.mirror) st.mirror.groundEase = 1;
-      st.mirror = null;
-      st.height = null;
-      st.squashed = null;
-      st.ranked = null;
+      stance.drop();
       st.stash = null;
       if (st.mesh) {
         (ctx ?? st.ctx).scene.remove(st.mesh);

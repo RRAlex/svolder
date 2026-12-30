@@ -3,7 +3,8 @@
 // The flash patterns in TSL (the hits `blinders`, `strobe-run`, `ring-burst`, `sweep`, `camflash`): one pass of its own, a
 // full-screen quad drawn over what the post chain left on the canvas and added to it, made when the first flash hit
 // shows (layers/flash.js) and let go after a quiet spell. Nothing of them is in the post composite or the hits stage.
-// A pattern is two small pieces: a level over its length (`LEVELS`, pure) and a body of nodes (`BODIES`).
+// A pattern is two small pieces: a level over its length (`LEVELS`, pure) and a body of nodes (`BODIES`). The `sweep` has no
+// body: it is a seam (tsl/seam.js), drawn from a copy of the picture, and so is the drop's colour front, which this pass draws too.
 //
 // Screen-space maths: a body that depends on a place reads `screenUV` (y down on both backends: 0 at the top, 1 at the
 // bottom); `centre` is the centre record's place in the same convention.
@@ -11,21 +12,26 @@
 //   FLASH_NAMES                the patterns, in order (their place in this list is the `kind` uniform)
 //   LEVELS                     per pattern: `(p, seed) => 0..1`, its strength at `p`, the share of its length gone
 //   levelOf(name, p, seed)     the strength of a pattern, 0 for one with no level (it draws nothing)
-//   BODIES                     per pattern with a body: `({ S, u, uniforms }) => { rgb, alpha }` nodes (the colour of the
-//                              light and how much of the picture it covers, 0 to 1, before the level)
-//   createFlashMaterial(parts) `{ material, uniforms }`: `parts` are `T`, `S`, `u`, and `bodies` (the checks' fakes);
+//   BODIES                     per pattern with a body: `({ S, u, uniforms }) => { rgb, alpha, hides }` nodes (the colour of the
+//                              light and how strong it is over the picture, 0 to 1, before the level; `hides`, 0 to 1, how much of the
+//                              picture gives way to it: 0, or left out, for a light that is added)
+//   createFlashMaterial(parts) `{ material, uniforms }`: `parts` are `T`, `S`, `u`, `bodies` (the checks' fakes), `frozen` (the copy
+//                              of the picture; without it no seam is drawn);
 //                              `uniforms` carries `kind`, `level`, `phase` (the share of the length gone), `seed` (0 to 1,
-//                              the hit's), `centre` (vec2, the centre piece's place), `res` and `dark` (0 to 1, the picture dimmed)
+//                              the hit's), `centre` (vec2, the centre piece's place), `res`, `dark` (0 to 1, the picture dimmed) and
+//                              `seam`: the sweep's `line` (its place, direction, lean and bow), the `front` (its horizon, its
+//                              distance from it), the `levels` and `beats` of the two, and the colours each goes from and to
 
-import { FLASH_HITS } from './hits.js';
+import { clamp, smooth } from '../num.js';
+import { FLASH_HITS, flashLight } from './hits.js';
+import { FRONT_SQUEEZE } from './lib.js';
+import { createFields, seamKit } from './seam.js';
 
 export const FLASH_NAMES = FLASH_HITS;
 
-const clamp01 = (x) => (x < 0 ? 0 : x > 1 ? 1 : x);
-const ease = (x) => { const t = clamp01(x); return t * t * (3 - 2 * t); };
 
-/** The sweep's bar: a rise over the first 8 % of the length, a fall over the last 25 %. */
-const sweepLevel = (p) => Math.min(ease(p / 0.08), ease((1 - p) / 0.25));
+/** The sweep's seam: a rise over the first 8 % of the length, a fall over the last 25 %. */
+const sweepLevel = (p) => Math.min(smooth(p / 0.08), smooth((1 - p) / 0.25));
 
 /** The blinders: one pulse a beat (the hit is `BLINDER_BEATS` of them), each lit at once and dying away, the whole hit
  * eased in over its first 3 % and out over its last 10 %. */
@@ -33,8 +39,8 @@ export const BLINDER_BEATS = 4;
 const blindersLevel = (p) => {
   const b = p * BLINDER_BEATS;
   const f = b - Math.floor(b);
-  const pulse = f < 0.08 ? ease(f / 0.08) : (1 - (f - 0.08) / 0.92) ** 1.6;
-  return pulse * Math.min(ease(p / 0.03), ease((1 - p) / 0.1));
+  const pulse = f < 0.08 ? smooth(f / 0.08) : (1 - (f - 0.08) / 0.92) ** 1.6;
+  return pulse * Math.min(smooth(p / 0.03), smooth((1 - p) / 0.1));
 };
 
 /** The strobe run: 4, then 8, then 16 flashes a bar, so 1, 2, then 4 a beat: 2 flashes over the first half of the hit (a bar
@@ -50,14 +56,14 @@ const strobeLevel = (p) => {
   const c = ((p - cuts[seg]) / (cuts[seg + 1] - cuts[seg])) * STROBE_RUN.counts[seg];
   const f = c - Math.floor(c);
   const pulse = f < on ? (1 - f / on) ** 1.4 : 0;
-  return pulse * (0.55 + 0.45 * p) * ease(p / 0.02) * ease((1 - p) / 0.005);
+  return pulse * (0.55 + 0.45 * p) * smooth(p / 0.02) * smooth((1 - p) / 0.005);
 };
 
 /** The ring burst: lit over the first 5 % of its beat, then dying away. */
-const ringLevel = (p) => ease(p / 0.05) * (1 - clamp01(p)) ** 1.2;
+const ringLevel = (p) => smooth(p / 0.05) * (1 - clamp(p)) ** 1.2;
 
 /** The camera flash: white at once (4 % of the length), then a slow fade, over a copy of the finished picture where the hit holds (layers/flash.js; `createCapture`). */
-const camflashLevel = (p) => (p < 0.04 ? ease(p / 0.04) : (1 - clamp01((p - 0.04) / 0.96)) ** 2.2);
+const camflashLevel = (p) => (p < 0.04 ? smooth(p / 0.04) : (1 - clamp((p - 0.04) / 0.96)) ** 2.2);
 
 export const LEVELS = Object.freeze({
   blinders: blindersLevel,
@@ -71,7 +77,7 @@ export const LEVELS = Object.freeze({
  * in and out as the run's light. */
 const strobeDark = (p) => {
   const lit = Math.min(1, strobeLevel(p) * 3);
-  return STROBE_RUN.dim * (1 - lit) * ease(p / 0.02) * ease((1 - p) / 0.02);
+  return STROBE_RUN.dim * (1 - lit) * smooth(p / 0.02) * smooth((1 - p) / 0.02);
 };
 
 /** Per pattern with a dark phase: `(p, seed) => 0..1`, how far the picture is dimmed at `p`. */
@@ -84,23 +90,8 @@ export const darkOf = (name, p, seed = 0) => (Object.hasOwn(DARKS, name) ? DARKS
 
 export const levelOf = (name, p, seed = 0) => (Object.hasOwn(LEVELS, name) ? LEVELS[name](p, seed) : 0);
 
-/** The sweep: a bar of light about 14 % of the screen's width wide, crossing from one side to the other over the hit
- * (the side from the hit's seed), soft at both edges, in the palette's two colours. */
-function sweep({ S, u, uniforms }) {
-  const {
-    vec3, float, smoothstep, mix, abs, screenUV, step,
-  } = S;
-  const dir = step(0.5, uniforms.seed);
-  const along = mix(uniforms.phase, float(1).sub(uniforms.phase), dir);
-  const at = mix(float(-0.12), float(1.12), along);
-  const dist = abs(screenUV.x.sub(at));
-  const bar = float(1).sub(smoothstep(0.02, 0.07, dist));
-  const rgb = mix(vec3(1), u.colA, 0.35);
-  return { rgb, alpha: bar };
-}
-
 /** The blinders: a lamp on one side of the picture that lights it across about 75 % of the width, the side swapping on
- * each beat (the first from the hit's seed), the palette's two colours one for each side, lifted toward white and brightened. Left to
+ * each beat (the first from the hit's seed), the palette's two colours one for each side, brightened and a little lifted toward white. Left to
  * right only (`screenUV.x`): no y convention. */
 function blinders({ S, u, uniforms }) {
   const {
@@ -111,7 +102,7 @@ function blinders({ S, u, uniforms }) {
   const right = abs(odd.sub(step(0.5, uniforms.seed)));
   const away = mix(screenUV.x, float(1).sub(screenUV.x), right);
   const beam = float(1).sub(smoothstep(0, 0.75, away)).pow(1.2);
-  const rgb = mix(mix(u.colA, u.colB, right), vec3(1), 0.55).mul(1.4);
+  const rgb = mix(mix(u.colA, u.colB, right), vec3(1), 0.4).mul(1.4);
   return { rgb, alpha: beam };
 }
 
@@ -142,13 +133,15 @@ function ringBurst({ S, u, uniforms }) {
   return { rgb, alpha: clamp(ring.add(core), 0, 1) };
 }
 
-/** The camera flash: white over the whole picture, a warm touch off pure white. */
-function camflash({ S }) {
-  return { rgb: S.vec3(1, 0.98, 0.95), alpha: S.float(1) };
+/** The camera flash: the whole picture white at its crest, a warm touch off pure, and the scene's own light (tsl/hits.js `flashLight`) as it dies away, so
+ * the long fade is a picture in the scene's colours and not a white one. */
+function camflash({ S, u, uniforms }) {
+  const crest = S.float(1).sub(S.smoothstep(0.04, 0.18, uniforms.phase));
+  return { rgb: S.mix(flashLight({ S, u }, S.screenUV), S.vec3(1, 0.98, 0.95), crest), alpha: S.float(1), hides: S.float(1) };
 }
 
 export const BODIES = Object.freeze({
-  blinders, 'strobe-run': strobeRun, 'ring-burst': ringBurst, sweep, camflash,
+  blinders, 'strobe-run': strobeRun, 'ring-burst': ringBurst, camflash,
 });
 
 /** The blend the flash pass draws with: the light is added, the picture under it is dimmed by the fragment's alpha. */
@@ -164,15 +157,18 @@ function overBlend(T, material) {
 }
 
 /**
- * The copy of the finished picture the camera flash holds (0.44.0 5.4 hook): a material that adds nothing to the picture
+ * The copy of the finished picture the camera flash holds: a material that adds nothing to the picture
  * and, as three draws it into the canvas, copies the canvas (three's `viewportTexture`: the copy is made during the draw,
  * where the canvas is the render target). `texture` is the copy of the canvas (the node keeps its own per target).
  */
 export function createCapture({ T, S, renderer }) {
   const frozen = new T.FramebufferTexture();
+  frozen.minFilter = T.LinearFilter; // (a seam reads it between its pixels)
+  frozen.magFilter = T.LinearFilter;
   const copy = S.viewportTexture(S.screenUV, null, frozen);
   const material = new T.NodeMaterial();
   material.name = 'vg-flash-capture';
+  material.positionNode = S.positionGeometry.mul(0.01); // (the copy needs a draw, not its pixels)
   material.fragmentNode = S.vec4(copy.rgb.mul(0), 0);
   overBlend(T, material);
   const texture = copy.getTextureForReference(renderer.getCanvasTarget());
@@ -199,7 +195,7 @@ export function createFlashMaterial({
   T, S, u, bodies = BODIES, frozen = null,
 }) {
   const {
-    vec4, float, uniform, clamp, select, vec3,
+    vec4, float, uniform, clamp, select, vec3, Fn,
   } = S;
   const kind = uniform(-1);
   const level = uniform(0);
@@ -207,25 +203,38 @@ export function createFlashMaterial({
   const seed = uniform(0);
   const centre = uniform(new T.Vector2(0.5, 0.5));
   const res = uniform(new T.Vector2(1, 1));
-  const dark = uniform(0); // 0.44.0 5.4 hook (how far the picture is dimmed: the strobe run's dark between flashes)
+  const dark = uniform(0); // how far the picture is dimmed: the strobe run's dark between flashes
   const hold = uniform(0); // 1 while the camera flash shows the copy of the picture (`frozen`) instead of the live one
+  const colour = () => uniform(new T.Vector3(1, 1, 1));
+  const seam = {
+    line: uniform(new T.Vector4(0, 1, 0, 0)),
+    front: uniform(new T.Vector2(0.5, 10)),
+    levels: uniform(new T.Vector2(0, 0)),
+    beats: uniform(new T.Vector2(0, 0)),
+    from: colour(),
+    to: colour(),
+    frontFrom: colour(),
+    frontTo: colour(),
+  };
   const uniforms = {
-    kind, level, phase, seed, centre, res, dark, hold,
+    kind, level, phase, seed, centre, res, dark, hold, seam,
   };
   let rgb = vec3(0);
   let alpha = float(0);
+  let hides = float(0);
   for (const name of Object.keys(bodies)) {
     const body = bodies[name]({ T, S, u, uniforms });
     const on = kind.equal(FLASH_NAMES.indexOf(name));
     rgb = select(on, body.rgb, rgb);
     alpha = select(on, body.alpha, alpha);
+    if (body.hides) hides = select(on, body.hides, hides);
   }
   const material = new T.NodeMaterial();
   material.name = 'vg-flash';
-  // premultiplied over: the light is added (its alpha is 0 in the blend) and the picture under it is dimmed by `dark`
+  // premultiplied over: the light is added, and the picture under it is dimmed by `dark` and by what the light hides of it
   const cover = clamp(alpha.mul(level), float(0), float(1));
   let lit = rgb.mul(cover);
-  let back = clamp(dark, float(0), float(1));
+  let back = clamp(S.max(dark, cover.mul(hides)), float(0), float(1));
   if (frozen) {
     // the held picture fades in with the flash and back out as it dies: mix(mix(live, copy, w), light, cover)
     const w = clamp(level.mul(4), float(0), float(1)).mul(hold);
@@ -233,7 +242,25 @@ export function createFlashMaterial({
     lit = lit.add(S.texture(frozen, S.screenUV).rgb.mul(w).mul(rest));
     back = select(hold.greaterThan(0.5), float(1).sub(float(1).sub(w).mul(rest)), back);
   }
-  material.fragmentNode = vec4(lit, back); // 0.44.0 5.4 hook (the fragment and the blend)
+  const fields = frozen ? createFields(T) : null;
+  // the seams lie over the light: each covers the picture with what is seen through it
+  material.fragmentNode = frozen ? Fn(() => { // the fragment and the blend
+    const out = vec4(lit, back).toVar();
+    const kit = seamKit({
+      S, fields, time: u.time, res, read: (uv) => S.texture(frozen, uv).level(0).rgb,
+    });
+    const over = ({ light, cover }) => {
+      const rest = float(1).sub(cover);
+      out.assign(vec4(light.add(out.rgb.mul(rest)), float(1).sub(float(1).sub(out.a).mul(rest))));
+    };
+    over(kit.front({
+      horizon: seam.front.x, r: seam.front.y, squeeze: FRONT_SQUEEZE, beat: seam.beats.y, old: seam.frontFrom, fresh: seam.frontTo, level: seam.levels.y,
+    }));
+    over(kit.sweep({
+      at: seam.line.x, dir: seam.line.y, lean: seam.line.z, bow: seam.line.w, beat: seam.beats.x, old: seam.from, fresh: seam.to, level: seam.levels.x,
+    }));
+    return out;
+  })() : vec4(lit, back);
   overBlend(T, material);
-  return { material, uniforms };
+  return { material, uniforms, fields };
 }

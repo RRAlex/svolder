@@ -2,14 +2,16 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 // Node harness for the theme Void Garden's centre-piece seam (themes/voidgarden/layers/centre.js, centre-host.js, the
 // kind `sphere` in hero.js, the cue in vj/conductor.js, the word in debug.js): the pick sim (about half sphere, an
-// alternative never twice in a row, landbars never without land, the same pick for every reader), the debug word, every
-// reader of `ctx.hero` listed and fed by every kind (the minimum record included), the host's swap (a still shows the
-// section's pick at once, a live one waits for a downbeat or the VJ's ask, a forced word holds, a kind builds when picked
+// alternative never twice in a row, landbars never without land, the ribbon never between close walls, the same pick for
+// every reader), the debug word, every reader of `ctx.hero` listed and fed by every kind (the minimum record included),
+// the host's swap (a still shows the section's pick at once, a live one waits for a downbeat or the VJ's ask, a forced word holds, a kind builds when picked
 // and is freed when left), the warm-up (built ahead off the scene, taken without a second build, dropped at once with
 // only the GPU frees deferred), the VJ's cue (the warm a bar ahead, the swap on a downbeat under a white flash, none
 // at Still or under forced words) and the layer's cost of a stub (nothing). No GPU, no clock. Run: node voidgarden-centre.mjs
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { stackOf } from './fixtures/layer-stack.mjs';
+import { cases, n } from './tally.mjs';
 
 const WEB = '../../../bins/svolderd/web/themes/voidgarden/';
 const load = (path) => import(`${WEB}${path}`);
@@ -20,23 +22,21 @@ const REAL = { ...host.FACTORIES };
 const { debugOf, withSwitches } = await load('debug.js');
 const { createVj } = await load('vj/conductor.js');
 const { createMemory } = await load('vj/memory.js');
-const { createDirector } = await load('director.js');
-const { createRig } = await load('motion.js');
 const { hitEnvelope } = await load('tsl/hits.js');
+const { LAND_PLACES, PLACES, hostOfWorld } = await load('proto/places.js');
 
-// the seam's cases run on stubs (a kind with no module); the real kinds are voidgarden-centre-bars.mjs's // 0.44.0 3.2 hook
-Object.assign(host.FACTORIES, { ribbon: null, monolith: null, landbars: null }); // 0.44.0 3.2 hook
+// the seam's cases run on stubs (a kind with no module); the real kinds are voidgarden-centre-bars.mjs's
+Object.assign(host.FACTORIES, { ribbon: null, monolith: null, landbars: null });
 
 const {
-  CENTRES, ALTERNATIVES, NO_LAND, SPHERE_SHARE, HERO_FIELDS, centreAt, pickCentre, centreWord, createCentreCue, createHeroRecord,
+  CENTRES, ALTERNATIVES, NO_LAND, NO_BAND, SPHERE_SHARE, HERO_FIELDS, centreAt, pickCentre, centreWord, createCentreCue, createHeroRecord,
 } = centre;
 
-let n = 0;
 // each layer stack a case builds leaves ~15 MB of ArrayBuffers that V8 frees only once the event loop turns: a case that
 // builds many stacks yields between them, or the process holds every one of them at once (GBs for 120 stacks)
 const tick = () => new Promise((resolve) => setImmediate(resolve));
-const ok = async (name, fn) => { await fn(); n++; console.log('ok', name); };
-const WORLDS = ['ground', 'sky', 'space', 'underwater', 'tunnel', 'mirror', 'grid', 'data'];
+const { okLater: ok } = cases(process.argv[2]);
+const WORLDS = ['ground', 'sky', 'space', 'underwater', 'tunnel', 'mirror', 'grid', 'data', 'library', 'cave', 'stairs', 'waves', 'sea2'];
 
 // ------------------------------------------------------------------------------------------------ the pick
 /** A kind taken while its twin may still compile, then a live frame (a live ask waits for that compile; the fallback does not). */
@@ -45,7 +45,8 @@ const take = (s, name) => { s.heroLayer.centre.swap(name); s.step({ live: true }
 await ok('the_kinds_are_the_four_names_with_the_sphere_first', () => {
   assert.deepEqual([...CENTRES], ['sphere', 'ribbon', 'monolith', 'landbars']);
   assert.deepEqual([...ALTERNATIVES], ['ribbon', 'monolith', 'landbars']);
-  assert.deepEqual([...NO_LAND], ['sky', 'space', 'underwater', 'tunnel']);
+  assert.deepEqual([...NO_LAND], ['sky', 'space', 'underwater', 'tunnel', ...LAND_PLACES]);
+  assert.deepEqual([...NO_BAND], ['tunnel', 'library', 'cave']);
   assert.equal(SPHERE_SHARE, 0.5);
 });
 
@@ -70,6 +71,10 @@ await ok('a_pick_is_pure_and_every_reader_of_a_seed_section_and_world_sees_the_s
   assert.ok(seeds.size > 1, 'the seed moves the pick');
 });
 
+/** The alternatives a world can show: what is barred from a drawn place or from the world it stands in for is not one. */
+const listed = (list, world) => list.includes(world) || list.includes(hostOfWorld(world));
+const able = (world) => ALTERNATIVES.filter((name) => !(name === 'landbars' && listed(NO_LAND, world)) && !(name === 'ribbon' && listed(NO_BAND, world)));
+
 await ok('the_pick_sim_gives_the_sphere_half_of_the_sections_and_never_the_same_alternative_twice', () => {
   for (const world of WORLDS) {
     let sphere = 0;
@@ -83,7 +88,7 @@ await ok('the_pick_sim_gives_the_sphere_half_of_the_sections_and_never_the_same_
         if (pick === 'sphere') sphere++;
         else {
           seen.add(pick);
-          assert.notEqual(pick, prev, `${world} seed ${seed} section ${s}: ${pick} twice in a row`);
+          if (able(world).length > 1) assert.notEqual(pick, prev, `${world} seed ${seed} section ${s}: ${pick} twice in a row`);
         }
         prev = pick;
         total++;
@@ -91,8 +96,7 @@ await ok('the_pick_sim_gives_the_sphere_half_of_the_sections_and_never_the_same_
     }
     const share = sphere / total;
     assert.ok(share > 0.47 && share < 0.53, `${world}: the sphere's share is ${share.toFixed(3)}`);
-    const want = NO_LAND.includes(world) ? 2 : 3;
-    assert.equal(seen.size, want, `${world}: ${[...seen]}`);
+    assert.deepEqual([...seen].sort(), able(world).sort(), world);
   }
 });
 
@@ -107,6 +111,36 @@ await ok('landbars_is_never_picked_on_sky_space_underwater_or_tunnel', () => {
   assert.ok(on > 1000, `landbars is picked on the ground (${on})`);
   // a stray last of a kind the world cannot show does not get it picked either
   for (let s = 0; s < 400; s++) assert.notEqual(pickCentre(s, s, 'sky', 'ribbon'), 'landbars');
+});
+
+await ok('the_ribbon_is_never_picked_where_walls_stand_close_round_the_flight', () => {
+  for (const world of NO_BAND) {
+    for (let seed = 1; seed <= 300; seed++) {
+      for (let s = 0; s < 60; s++) assert.notEqual(centreAt(seed, s, world), 'ribbon', `${world} ${seed} ${s}`);
+    }
+  }
+  // the one alternative left in a tunnel may follow itself, so the sphere keeps its half there
+  const lone = Array.from({ length: 200 }, (_, s) => pickCentre(s, s, 'tunnel', 'monolith'));
+  assert.ok(lone.includes('monolith') && lone.every((name) => name === 'sphere' || name === 'monolith'), `${new Set(lone)}`);
+});
+
+await ok('landbars_is_never_picked_in_a_drawn_land_and_a_drawn_scene_keeps_what_its_world_bars', () => {
+  assert.equal(LAND_PLACES.length, 8);
+  for (const place of LAND_PLACES) {
+    let other = 0;
+    for (let seed = 1; seed <= 300; seed++) {
+      for (let s = 0; s < 60; s++) {
+        const pick = centreAt(seed, s, place);
+        assert.notEqual(pick, 'landbars', `${place} ${seed} ${s}`);
+        if (pick !== centreAt(seed, s, 'ground')) other++;
+      }
+    }
+    assert.ok(other > 1000, `the ground still shows it (${other} picks differ)`);
+  }
+  for (const [place, world] of Object.entries(PLACES)) {
+    if (LAND_PLACES.includes(place)) continue;
+    for (let seed = 1; seed <= 20; seed++) for (let s = 0; s < 60; s++) assert.equal(centreAt(seed, s, place), centreAt(seed, s, world), `${place} ${seed} ${s}`);
+  }
 });
 
 // ------------------------------------------------------------------------------------------ the debug word
@@ -133,49 +167,18 @@ await ok('the_debug_word_centre_names_a_kind_and_nothing_else', () => {
 // ---------------------------------------------------------------------- the stack on a fake gpu, both tiers
 const T = await load('vendor/three.webgpu.js');
 const S = await load('vendor/three.tsl.js');
-const { createLayers } = await load('layers.js');
 
-function fakeGpu(tier) {
-  const caps = {
-    tier, compute: true, neighbours: tier === 'webgpu', timestamps: false, maxParticles: tier === 'webgpu' ? 160000 : 40000,
-  };
-  return {
-    T, S, tier, caps,
-    renderer: { compute() {}, getDrawingBufferSize: (v) => v.set(1280, 800) },
-    render() {},
-  };
-}
-
-/** A layer stack with a rig and a director; `step(over)` advances the rig by `dt` and updates the layers. */
-function stack(tier, { seed = 5, centre: word = null, world = null } = {}) {
-  const gpu = fakeGpu(tier);
+/** The layers with a rig and a director, `step(over)` a step of them; a case gives its card a `compile` of its own. */
+function stack(tier, options) {
+  const s = stackOf(tier, { ...options, more: (over) => ({ vj: over.vj }) });
   // the beacons layer compiles its parked crystal body ahead: not a compile of the centre, so the cases do not see it
-  let compileOf = gpu.compile;
-  Object.defineProperty(gpu, 'compile', {
+  let compileOf;
+  Object.defineProperty(s.gpu, 'compile', {
     get: () => (compileOf ? (scene, camera) => (scene?.name === 'vg-beacons-parked' ? Promise.resolve() : compileOf(scene, camera)) : undefined),
     set: (f) => { compileOf = f; },
     configurable: true,
   });
-  const layers = createLayers(gpu, { seed, centre: word, world });
-  const rig = createRig({ seed });
-  const director = createDirector();
-  director.state.seed = seed;
-  const api = {
-    gpu, layers, rig, director, t: 0,
-    heroLayer: layers.list.find((l) => l.name === 'hero'),
-    step(over = {}) {
-      const dt = over.dt ?? 1 / 30;
-      api.t += dt;
-      rig.step(dt, {
-        motion: 'full', features: {}, cues: {}, director: director.state, events: [], aspect: 1.6, terrain: layers.ctx.terrain ?? undefined,
-      });
-      layers.update({
-        t: api.t, dt, cam: rig.cam, u: { ...rig.u }, budget: { q: 1 }, palette: null, seed, director: director.state,
-        events: over.events ?? [], looping: over.live, vj: over.vj,
-      });
-    },
-  };
-  return api;
+  return s;
 }
 
 /** The ctx.hero consumers of the theme: the files that read the record and the fields each reads. */
@@ -183,12 +186,19 @@ const CONSUMERS = {
   'layers/beacons.js': ['at'],
   'layers/river.js': ['at'],
   'layers/land.js': ['pos'],
+  'layers/arc.js': ['at'],
   'layers/flash.js': ['at'],
   'layers/post.js': ['at'],
   'layers/particles.js': ['t', 'sdt', 'swarm', 'kick', 'lift', 'pos', 'hs', 'px'],
   'scene-wire.js': ['hs', 'pos'],
-  'worlds/grid.js': ['hs', 'pos'], // 0.44.0 4.4 hook
-  'layers/atmo/blacklight.js': ['t', 'at'], // 0.44.0 2.3 hook
+  'worlds/grid.js': ['hs', 'pos'],
+  // (the waterline's drop holds the piece: where it stands and how large it is)
+  'worlds/underwater.js': ['at'],
+  'layers/atmo/blacklight.js': ['t', 'at'],
+  'layers/liquid.js': ['at'],
+  'layers/fold.js': ['pos'],
+  // (the foot the pattern's rings lie round: a place on the ground, held through a rest, like the fold's and the land's)
+  'tsl/pattern.js': ['at'],
 };
 
 function walk(dir, out = []) {
@@ -1076,14 +1086,14 @@ await ok('the_cue_warms_the_next_kind_a_bar_ahead_swaps_on_a_downbeat_and_resync
 
 /** The conductor stepped at 30 a second on a hand-made director at 120 bpm whose section count rises every 16 s. */
 function play({
-  seed = 5, seconds = 400, level = 1, force = null, centreWord: word = null, world = null, loud = 0.6, every = 16,
+  seed = 5, seconds = 400, level = 1, force = null, centreWord: word = null, world = null, place = undefined, loud = 0.6, every = 16,
 } = {}) {
   const vj = createVj({
     seed, memory: createMemory(), force, world,
   });
   const d = {
     seed, beat: 0.01, bpm: 120, section: 'groove', sections: 0, peak: 0, fade: 1, fadeDir: 0, world: 0, still: false, trackFade: false,
-    groove: { energy: 0.6, kick: 0, snare: 0, hat: 0 }, worldSeed: (w) => seed + w * 1.3,
+    groove: { energy: 0.6, kick: 0, snare: 0, hat: 0 }, worldSeed: (w) => seed + w * 1.3, worldKind: place,
   };
   const values = { loud, flux: 0.2 };
   const out = [];
@@ -1215,6 +1225,30 @@ await ok('the_conductor_swaps_only_to_kinds_and_a_sky_world_never_swaps_to_landb
   for (const e of jump.out.filter((x) => x.type === 'vj-centre')) assert.notEqual(e.name, 'landbars');
 });
 
+await ok('the_vj_the_host_and_the_layers_all_pick_for_the_drawn_place_on_show_and_not_for_its_world', () => {
+  // the VJ: the stairs' own picks, where the ground's would have asked for the ground bars
+  const seed = 5;
+  const ground = play({ seed }).out.filter((e) => e.type === 'vj-centre' && e.name === 'landbars');
+  assert.ok(ground.length > 0, 'the ground of this seed asks for them');
+  const swaps = play({ seed, place: 'stairs' }).out.filter((e) => e.type === 'vj-centre');
+  assert.ok(swaps.length >= 5, `swaps: ${swaps.length}`);
+  for (const e of swaps) assert.equal(e.name, centreAt(seed, e.sections, 'stairs'), `section ${e.sections}`);
+  // the host: the section's pick in the place on show
+  const sections = sectionOf(seed, 'landbars');
+  const s = stack('webgl2', { seed });
+  s.layers.ctx.world.place = 'stairs';
+  s.director.state.sections = sections;
+  s.step({ dt: 0 });
+  assert.equal(s.heroLayer.centre.want, centreAt(seed, sections, 'stairs'));
+  // the layers: the kind made ahead for a visit to the stairs
+  const asked = [];
+  const real = s.heroLayer.centre.prepareWorld;
+  s.heroLayer.centre.prepareWorld = (kind, ...rest) => { asked.push(kind); return real(kind, ...rest); };
+  s.layers.prepare('stairs', seed);
+  assert.deepEqual(asked, ['stairs']);
+  s.layers.dispose();
+});
+
 // ------------------------------------------------------------------------ the world change's twin, many seeds and drops
 /** Stub kinds that count their builds on the live context (a build with no twin is a cold one on the switch frame). */
 function countingKinds() {
@@ -1300,13 +1334,13 @@ await ok('a_section_change_while_a_world_waits_makes_the_twin_again_for_the_new_
 await ok('a_drops_world_change_stays_on_the_drop_with_a_world_prepared_ahead', async () => {
   const { createFeed } = await load('scene-wire.js');
   const { levelOf } = await load('layers/light-rig.js');
-  const { songOf } = await import('./fixtures/vj-songs.mjs');
+  const { heardOf, songOf } = await import('./fixtures/vj-songs.mjs');
   const { TUNING } = await load('vj/conductor.js');
   const { SCENE } = await load('vj/scenes.js');
   const was = { ...TUNING, warp: { ...TUNING.warp } };
   Object.assign(TUNING.warp, { cap: 99, start: 99 });
-  const sceneWas = { minBars: SCENE.minBars, maxBars: SCENE.maxBars };
-  Object.assign(SCENE, { minBars: [2, 2], maxBars: 999 }); // every drop is past its scene's least
+  const sceneWas = { minBars: SCENE.minBars, dropBars: SCENE.dropBars, maxBars: SCENE.maxBars };
+  Object.assign(SCENE, { minBars: [2, 2], dropBars: 2, maxBars: 999 }); // every drop is past its scene's least
   let drops = 0;
   let onEntry = 0;
   try {
@@ -1324,7 +1358,7 @@ await ok('a_drops_world_change_stays_on_the_drop_with_a_world_prepared_ahead', a
         if (first) { feed.director.state.seed = seed * 5.1; first = false; }
         now = step.t;
         const d = feed.director.state;
-        const evs = feed.director.step(step.dt, { frame: step.frame, raw: step.raw, values: step.values, now: now * 1000, offsetMs: 0 });
+        const evs = feed.director.step(step.dt, heardOf(step, now));
         const section = evs.some((e) => e.type === 'section' && e.section === 'drop');
         feed.vj.step(step.dt, {
           director: d, values: step.values, events: evs, level, afford: { drift: 1, vjfx: true }, wallMs: now * 1000,
@@ -1572,7 +1606,7 @@ await ok('landsIn_counts_a_section_on_only_for_the_vjs_build_or_a_pending_drop_a
 await ok('a_song_sim_of_the_real_director_and_vj_takes_the_twins_pick_at_every_world_change', async () => {
   const { createFeed } = await load('scene-wire.js');
   const { levelOf } = await load('layers/light-rig.js');
-  const { songOf } = await import('./fixtures/vj-songs.mjs');
+  const { heardOf, songOf } = await import('./fixtures/vj-songs.mjs');
   const counts = {};
   for (const songKind of ['edm', 'flat', 'dense']) {
     counts[songKind] = { switches: 0, cold: 0 };
@@ -1586,9 +1620,7 @@ await ok('a_song_sim_of_the_real_director_and_vj_takes_the_twins_pick_at_every_w
         if (first) { d.seed = seed * 5.1; first = false; }
         const lands = host.landsIn(d, feed.vj.V);
         const was = d.seed;
-        const events = feed.director.step(step.dt, {
-          frame: step.frame, raw: step.raw, values: step.values, now: step.t * 1000, offsetMs: 0, mute: false, pause: false,
-        });
+        const events = feed.director.step(step.dt, heardOf(step));
         feed.vj.step(step.dt, {
           director: d, values: step.values, events, level, afford: { drift: 1, vjfx: true }, wallMs: step.t * 1000,
           jump: (index, cover, kind) => feed.director.jump?.(index, cover, events, kind),

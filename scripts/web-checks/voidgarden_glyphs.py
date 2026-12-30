@@ -171,7 +171,7 @@ def one_cell(cell):
         first = {'cold': [], 'warmed': []}
         variant = {'cold': [], 'warmed': []}
         waited = []
-        # Chromium's SwiftShader WebGPU can stall a third page load in one browser past the 60 s command limit: each page gets its own browser there
+        # Chromium's SwiftShader WebGPU can stall a third page load in one browser past the time of a command (`common.CALL_S`): each page gets its own browser there
         def fresh(old):
             if engine == 'chromium' and cell == 'webgpu':
                 old.close()

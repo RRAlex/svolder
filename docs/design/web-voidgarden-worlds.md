@@ -12,16 +12,17 @@ the camera, river and land in [web-voidgarden-flight.md](web-voidgarden-flight.m
 
 ## The seams
 
-- **The set** (`worlds/index.js`): a track's set is a run of worlds without end, each a seed, as the page's
-  `scene` key walks them. `worldOf(seed, index, salt)` is the pure world `index` (0, 1, 2...) of the set a track
-  `seed` (and a new set's `salt`, 0 for the first) makes: `{ kind, seed }`. World 0 is the ground (the track's own
+- **The set** (`worlds/index.js`): a track's set is a run of worlds without end, each a seed, which the page's
+  `S` and `N` keys pick from. `worldOf(seed, index, salt)` is the pure world `index` (0, 1, 2...) of the set a track
+  `seed` (and a new set's `salt`, 0 for the first) makes: `{ kind, seed }`. World 0 of the first set is the ground (the track's own
   seed in the first set); each later world is the ground with chance 0.5 (0.52 past the first six), else one of the
-  seven kinds at random, so about one world in two is ground (the conductor's choice, `groundLean`, brings the ground's
+  seven kinds at random, so about one world in two is ground (the pick, `scene-pick.js`, brings the ground's
   share of the time to about a quarter). Nothing is kept per world shown. The director (`director.js`) walks the set: `state.world`
-  is the index, `state.worldKind` the kind on show (it changes with `state.seed`, at black through a fade),
+  is the index (with `state.set`, the set's number, it is the scene's number), `state.worldKind` the kind on show (it changes with `state.seed`, at black through a fade),
   `state.worldAt(i)` and `state.worldSeed(i)` read the worlds the VJ may jump to, and
   `jump(index, cover, events, kind)` takes `cover` `'journey'` as it takes `'warp'` (`kind` overrides the kind
   shown, for the `journey:` word).
+- **The opening** (`director.js` `opening`): a page load, and each turn of a track, opens on another world of the track's set, picked as the keys pick (`scene-pick.js`): no land of the last four scenes, no sky, colour program or kind of the last one, leaning to what the memory saw longest ago, over reloads too (at a page's start the memory stands in for the scenes shown, and a page never opens on one of the last four kinds, three weathers or three colourings). The set is looked through from a place drawn once a page load and again for each track (`openingOf`), so a page that cannot keep its memory varies as well. The page's first scene is of any kind and any drawn place, as a later track's; a drawn place's code is fetched before the first draw (its host stands in when it does not come, and on the budget's last step). An address that names a part of the ground opens on the ground (`openOn`, `scene-wire.js`). The colouring starts from the number too (`lookOf`); the cover's colours stay the track's own. The number names the scene whatever is remembered: the readout shows it (`visit 48213`, `312.1` in the first new set after `S`) and `?vg-debug=visit:48213` opens every track there (`visit:0` its first world, `visit:new` a picked one). A page whose `__vgVisit` is false before its first script opens each track on world 0: the web checks' loader and the node harnesses' page say so ([checks](web-voidgarden-checks.md)). The drawn places, and how a visit is picked for what it carries: [web-voidgarden-turns.md](web-voidgarden-turns.md).
 - **A world module** is `{ name, off, flight(terrain), build(ctx, seed), update(ctx, frame), journey, dispose(ctx) }`,
   made by a factory (`createSky()`...) once for each mount: `createModules()` gives a fresh one of each kind and
   `createWorldRuntime(ctx)` (called by `layers.js`) builds from those, so what a world keeps lives in its factory's
@@ -39,12 +40,15 @@ the camera, river and land in [web-voidgarden-flight.md](web-voidgarden-flight.m
   that follows for the same world and seed takes the bodies of a module that has `handOver(stage)` (the sky, space, the sea, the grid's horizon quad, the data columns: compiled materials that would cost a frame their shader build if made again; the twin makes them after the fill and the atmosphere, as a build does), frees the rest of the scratch module at once and builds the module for real; the programs and pipelines are found by their shader code in the renderer's cache, kept
   alive by the scratch twin's resources for 3 updates (the ground's frames count too: the layers tick the linger when the ground shows), and the land and the chain take what was warmed for their hooks (a
   swap of materials). The land also makes the seed's terrain ahead and fills the cache's second set from it
-  (not for a world that hides the land); the `build` adopts that terrain and the cache swaps the set in. Any other `select` or `build` frees it all. The compiles of the renderer run one at a time
+  (not for a world that hides the land); the `build` adopts that terrain and the cache swaps the set in. Any other `select` or `build` frees it all. What the next build needs of the processor is made ahead
+  too: a layer's `ahead(seed, kind)` gives its pieces (the globe's plates and its sculpture's keys, the particles' places, the city's towers on the terrain made ahead), `layers.update` makes one a frame, from the frame after the one that prepares the world, and
+  the layer's `build` takes what is there. A new land's trees come over some frames, the near ones first (`layers/flora.js` `PLANTED` cells of the grids a
+  frame; what a cell holds is kept, so a flight on works out the new cells only). The compiles of the renderer run one at a time
   (`gpu.js` `inLine`, capped at 15 s: `compileAsync` keeps its state in one slot, so two at once make a node build
   throw). A target, a pass or the renderer that a queued compile reads is freed only after the queued compiles have settled (`gpu.js` `afterCompiles`: WebGPU builds a pipeline from the target's depth texture when the compile's work item runs, and a texture disposed before that gives a pipeline with no depth format); the renderer keeps one context for all targets of the same formats, where a draw leaves its own textures, so each step of a compile puts its own target's back first (`gpu.js` `compileOwnFormats`) and any other target may be resized or freed under it; `waiting()` is true while a compile of a world made ahead (a dropped one too) is unsettled, and the scene holds the build of
   the layers, and the journey and its cover with it, up to a bar (the compile's node builds read what a build resets) (`createBuildHold`). A world dropped frees its module at once (a
   module holds one build) and the geometries and materials it made, and the land's and the chain's warmed ones, once
-  its compile settled. A sprite's geometry is three's one, shared by every sprite, and is never disposed here. The
+  its compile settled. A compile passes over what is hidden, so what a drawn land shows only at times (the fire at the record's needle, the books and ribbons that fly between shelves) stays visible with nothing to draw (`draws()`, `proto/loose.js`) and is compiled with the land, not in the frame that first shows it. A sprite's geometry is three's one, shared by every sprite, and is never disposed here. The
   tunnel's style picked on the stage is the style of the next real build of that seed, and is let go with a dropped stage.
 - **The hooks** (`ctx.world`): `vertex(node)` takes the land ring's world position node and returns the one the
   vertex stage uses; `colour(node)` does the same for its colour; `post(texture)` takes the finished picture as a
@@ -76,8 +80,9 @@ the camera, river and land in [web-voidgarden-flight.md](web-voidgarden-flight.m
   one path of the move, the runner's too) and bridges the switch: the new world's terrain moves the flight line,
   so the rig's camera jumps at the swap (tens of units, and the rig's own fall to the new ground after it); `pose`
   keeps the offset it saw when the layers' build count (`epoch`) changed during a journey, eases it to nothing
-  over the journey's second half and never moves the camera more than `MAX_STEP` (1.6 units) in a call while
-  it catches up. With the layers' terrain (`seam`) it keeps the camera `CLEAR` (2.4) over the land and `FLOOR_CLEAR`
+  over the journey's second half and never moves the camera more than `MAX_STEP` (1.6 units in a 30th of a second,
+  or 1.3 times a fast flight's own speed) while it catches up. Out of the tunnel, and into it where nothing covers the change, the camera is
+  cut to the new rig's with the picture and carries no offset. With the layers' terrain (`seam`) it keeps the camera `CLEAR` (2.4) over the land and `FLOOR_CLEAR`
   (2) over a world's `floorAt`; in view (cover under one half) the floor takes the step first: a held-back step ends
   on the line, the move along the land gets what is left of `MAX_STEP` and a step in the land ahead is climbed with
   the rest (never a stop). Over the `FLOOR_EASE` (9) frames nearest the
@@ -88,20 +93,19 @@ the camera, river and land in [web-voidgarden-flight.md](web-voidgarden-flight.m
 - **The cover** (`COVERS`, `coverOf(J, out)`): each journey names the colour the picture goes to around the
   switch; the strength is 0 to 1 over k 0.18 to 0.46, 1 until 0.54, 0 by 0.82, so the land never vanishes in
   one frame (the world changes at k 0.5, under it). The post chain mixes the finished picture toward it
-  (`tsl/post.js`, one mix under `If(cover > 0)`); a lane tunes the colours and may add to it. The dissolve and the glyph rise draw their own (below).
-- **The conductor's world change** (`vj/conductor.js`): when the scene clock says it is due (`vj/scenes.js`), the candidates are the
-  next four worlds of the set. A candidate's plain score is its kind's weight (`kindWeights(part, energy)`: the
-  ground 1, calm favours sky and underwater, a dense drop tunnel and space) times up to 1.15 for its other kinds
-  (land, sky, flora...) not shown lately. Among the abstract candidates the one whose kind was not shown in the
-  last hour (the memory's `world:kind`) counts 1.6 times (`TUNING.kindFresh`); the ground is always shown, so freshness
-  never decides between the ground and an abstract world: the best abstract world's plain score is set against
-  the best ground's times `TUNING.groundLean` (1.08) and the set's `GROUND_SHARE` (0.5), which make the ground about a quarter of the time over a song (0.20 to 0.30 over the fixture songs)
-  (the named tunables, `TUNING.kindFresh`, `othersFresh`, `groundLean`: judged at the look run). If the current world
-  and the chosen one have a journey it is one candidate beside the warps in the change's pick; picked, it runs (`vj-journey`
-  event; the world changes at its middle, `cover` `'journey'`), else the warp picked brings the world. A new track's fade takes the best of its first four worlds. Still
-  changes nothing; Calm stretches a journey by 1.5. The `journey:<kind>` word from a world that
-  is not the journey's `from` chains through the worlds between (`ground`, `sky`, `space` for `climb-further`),
-  one journey after the other.
+  (`tsl/post.js`, one mix under `If(cover > 0)`); a lane tunes the colours and may add to it. The dissolve and the glyph rise draw their own (below), the approach breaks through (`vj/way-out.js`, below).
+- **The conductor's world change** (`vj/conductor.js`): when the scene clock says it is due (`vj/scenes.js`), the
+  change goes to the world made ahead, picked as `S` and `N` pick theirs (`scene-pick.js`): first the kind (never the one
+  on show; the ground `PICK.groundWeight` against the others, a quarter of the changes; the abstract kinds share the rest
+  by how long ago each was seen times `kindWeights(part, energy)`, calm favouring sky and underwater, a dense drop tunnel
+  and space), then the sky, then among the set's next worlds of that kind the one whose land, plants, water and colours
+  were seen longest ago. No land of the last four scenes, no sky or colour program of the scene on show. If the current
+  world and the chosen one have a journey it is one candidate beside the warps in the change's pick; picked, it runs
+  (`vj-journey` event; the world changes at its middle, `cover` `'journey'`), else the warp picked brings the world. A
+  new track's fade takes a world of its set the same way; a part of a song that is back shows a new scene too (see
+  [web-voidgarden-vj.md](web-voidgarden-vj.md)). Still changes nothing; Calm stretches a journey by
+  1.5. The `journey:<kind>` word from a world that is not the journey's `from` chains through the worlds between
+  (`ground`, `sky`, `space` for `climb-further`), one journey after the other.
 - **The budget**: the rung `wfx` (group `vj`, after `vjfx`) is the abstract worlds' own effects (`wfx` above).
   Ladder version 7.
 - **The words**: `world:<kind>` shows that world for every seed (the layers build it each time; a still
@@ -219,7 +223,7 @@ has a `word`.
 - **The climbs** (`vj/journey.js` `MOVES`): `climb` lifts the camera 26 units over the middle with the gaze rising
   20 more and a small lean that rights itself at the middle; `climb-further` lifts 50 and raises the gaze 32 with the
   view widening 12 degrees. Each is a smooth bump (nothing at either end, flat at each), the same both ways;
-  the cover (cloud-white, then the dark of space) hides the swap of the terrain at the middle, and the journey
+  the cover (banks of cloud in the scene's two colours) hides the swap of the terrain at the middle, and the journey
   camera bridges its jump.
 - **Cost**: the sea is its own mesh and material that exist only in the sky world (no branch in the land's
   shader); it takes three octaves per vertex, not the land's eight per fragment. The stars are 4800 instanced
@@ -237,7 +241,7 @@ has a `word`.
   glowing sprite segments in a window of `KELP.rows` rows along the flight (a row is a pure function of the seed
   and the row, placed when it comes into reach, written in place, sent only when a row changed). It replaces the
   flora layer (the trees cannot be forced to a kind from a world; the flora table's own kelp, `KELP` in
-  `flora-kinds.js`, is for the ground). The scene's background is the deep colour (`WATER_DEEP`) while the world shows, and the land (from `FADE.from` to
+  `flora-kinds.js`, is for the ground). The scene's background is the mood's deep colour while the world shows, and the land (from `FADE.from` to
   `FADE.to`) and the surface plane both fade to that same colour before their edges, so the horizon is no strip.
   The post hook (`createHazeHook`: the picture rippled by travelling light, tinted, hazed with depth, shafts from the
   surface at the top of the screen) is set at the build when the last visit's `wfx` allowed it (the first visit counts as allowed) and the first
@@ -245,7 +249,7 @@ has a `word`.
   the seabed and the water's colour. A world's hook sits under both of the chain's composites (the full and the lean,
   each drawn into its own target), so a world alone at rest draws the lean one.
 - **The dive** (`diveMove`): the camera dips by `DIVE_DEPTH` and the view tips down by half as much in a bell shape, 0 at
-  both ends, so each world's rig puts the camera where it is at the ends; the sea's green covers the switch. The dip
+  both ends, so each world's rig puts the camera where it is at the ends; banks of light in the scene's two colours, streaming up past the dive, cover the switch. The dip
   is held small until the cover is half up (k 0.2 to 0.5) so the camera never sinks into the bank land before it.
 - **Mirror** (`worlds/mirror.js`, `tsl/mirror.js`), reached by `flip`, hides nothing: the land is drawn twice by
   mirroring the finished picture about the horizon (a post hook of one sample). The lower side
@@ -254,7 +258,7 @@ has a `word`.
   the camera's roll about the centre of the screen, in aspect-corrected units. The line is clamped on the screen
   (`LINE_MIN` to `LINE_MAX`, `lineY`): a camera looking steeply down has its horizon above the picture, so there the
   line stays at the clamp and the picture is a fold through the land, not land hung over land (the look run judges it).
-  With `wfx` the reflection ripples away from the line, fades and takes the palette's tint with a glint along the line.
+  With `wfx` the reflection ripples away from the line, fades and takes a tint in its shades (a role of the scene's set, the visit's own); its lights keep the picture's colours; a glint runs along the line.
   One hook serves both: `rich` is a uniform (1 while `wfx` allows, the last visit's word at a build), in force from
   the build (a still has no frame), so the first frame never swaps the hook and the chain compiles it once.
 - **The flip** (`flipMove`): one full turn of the roll (the other way when reversed), the camera itself not moved; the
@@ -263,67 +267,7 @@ has a `word`.
 
 ## Tunnel
 
-The land's own ring, bent into a tube (`worlds/tunnel.js`, the shader twin in `tsl/tunnel.js`); the land layer, its
-terrain cache and its art modes are untouched, so the walls are the ground's shading seen from inside.
-
-- **The bend** (`bendOf`, the vertex hook): a ring vertex keeps its flat place `(x, h, z)`; `u = x - path(z)` becomes an
-  angle `phi = u / arc` (clamped to a half turn each side, so the far vertices fold into the roof's seam) and the
-  vertex goes to `path + (a - d) sin phi`, `axisY - (b - d) cos phi`: an ellipse (`a` 34 wide, `b` 22 high) round the
-  flight line. `d` is the push of the land's height (rock bulging in, up to 3.2 units, full at height 18) and of a
-  rib every 36 units (1.6). `arc` is 14 so the whole circumference (88 units) is inside the nearest ring's reach
-  (72 each side): the land's ring cut-out measures x in world places and would leave a hole in the roof otherwise.
-- **The flight line** is the tube's: `path(z)`, two waves of the seed (10 and 4 units, 340 and 131 long). The axis'
-  height follows the camera's (smoothed over 1.2 s, never more than 4 units off it, the camera 0.55 `b` under the
-  axis), so the tube is round the camera whatever the shot's altitude (the high shots fly 48 units up, the low ones
-  skim); the first frame of a visit is at the camera at once. The centre follows the camera across too: `axisX`
-  starts at the camera's offset from the flight line (the journey leaves it up to 58 units off) and eases back to
-  the line over 1.2 s, the camera never more than 17 units from the centre. A build unprimes the axis, and until the
-  visit's first `update` the flight reads the flat ground's floor, so a still does not depend on the frames before
-  it. The tube is also the camera's cross-section to roam (the flight note): `seam.tube` is `TUBE`, `seam.roamY`
-  the part of the camera's height the axis does not follow. `seam.height` is the tube's floor while the world shows (the lower wall plus the most the walls bulge, so
-  the flight's clearance covers them) and is put back on dispose; `off` is the river, flora, beacons, marks and
-  objects (they stand on the flat land or along the river line).
-- **The look** (colour hook): the land's detail (and its art modes) lit by the palette's two colours round the wall,
-  a glow at each rib, a lane down the floor, a strip along the roof, the far end falling to nearly black at 330
-  units. The beat's pulse in the lights is the extras, gated by `wfx` and Motion (`light`).
-- **The approach** (`approachMove`, `MOVES.approach`, 8 s): going in (ground -> tunnel) it flies into the cave mouth (the next
-  bullet); with no mouth to fly into (no terrain seam) and on the way out (tunnel -> ground) the camera rushes on 12 units, dips 2 and
-  the lens opens 12 degrees over the first 55 %, then settles back; everything is still at k = 0 and 1. The lens opens 12 degrees at
-  the middle either way. The world changes in the middle and the journey camera bridges the terrain swap as for every
-  journey, and keeps the camera 2.4 units over the land under it (and 2 over a world's own `floorAt`) while it does (`pose`'s `seam`).
-  Leaving is as it was: the same rush and dip, the cover's own old timing (a kind's cover numbers apply to its forward journey only), no mouth (reverse is left as it was; flying out into daylight is not built).
-- **The cave mouth** (`worlds/cave-mouth.js`; the layer `cavemouth`, drawn in the backdrop with the land): going in, a mound of rock stands
-  on the flight line ahead, its front cut by a round opening with a rough edge that bores 18 units into the hill. The hill is an ellipsoid
-  (62 to 80 wide, 28 to 38 high, 50 to 64 deep, the opening 8 to 11 across, all from the visit's seed: `shapeOf`) written into one mesh of
-  1.5 thousand vertices (the same arrays, rewritten in place for a seed, never a new buffer), its face lumpy, the opening's rim waving
-  (`rimAt`). One draw (`count` 1) in the journey's first half, `count` 0 otherwise (the mesh stays visible, so the scene's compile
-  warms it with the first frame of the page and its first frame builds nothing; a phone draws the same mesh). Its colour is the ground's
-  own light (the sky layer's shading nodes: sun, sky, fog, the height mist), the rock in a grey-brown mixed with the palette, lit from the
-  camera's side whatever way the mood's sun lies (a sun behind the hill would leave a silhouette), dark at the lip and black down the
-  bore, coming out of the haze over the journey's first fifth.
-  The move plants the mouth (`MOUTH`, the record the move, the layer and the tunnel share): while `k` is under 0.15 it follows the rig,
-  placing the pole (the middle of the rim) 7 units before the goal, the goal where the rig will be when the camera is in (`k` 0.46, at the
-  rig's measured speed, 10 to 30 units a second) on the flight line, the floor the highest terrain over the patch. From then it is planted.
-  The camera keeps the rig's pace along the flight, corrected toward where the plan had the rig (so it is at the goal exactly at
-  0.46 whatever the rig's pace did), and is lined up on the bore's axis in height and across by 0.26 and looks down it: it passes inside the rim
-  at about k 0.40 and is 7 units in the bore at 0.46. The cover is the dark inside: it rises later for this kind (0.32 to 0.46:
-  `COVERS.approach.from`) so the hillside is seen first, is full to 0.52 and clears by 0.64 (`fallFrom`, `fallTo`) so the tube's first
-  metres show. The tunnel's real build ends the way in (`MOUTH.entered`): the camera is released to the old rush (the journey camera bridges
-  the rig change), and the hillside is gone (a build made ahead on a stage leaves it alone).
-  The first metres: the tube's colour hook adds daylight after the surface's colour (so every fill surface wears it): warm, on the wall's
-  own rock (the land's shaded colour, a seventh of the surface's colour kept), `1 - smoothstep(36, 72, entry - z)` along the flight from the entry
-  (`daylightAt`: full over the first 36 units), times a strength (`mouthK`) that is 1 until the cover has lifted (k 0.64) and eased to 0 by the
-  journey's end (0 outside this journey and on the way out). Two uniforms (`mouthK`, `mouthZ`) in the graph every tube already has: the take adds no build for it.
-  The hill is made once with the layers; at rest it makes no draw (the count-0 mesh is still in the render list and the node update) and in the first half of a journey one small draw.
-  The plan measures the journey's own length (a Calm journey is longer) and the pole's x is drawn toward the rig's heading (most of the way, 12 units at most off the flight line). A crash hit (`vj/timewarp.js`) does not push the camera while the steer runs.
-- **Proofs**: `node/voidgarden-cave-mouth.mjs` (the hillside on the flight line ahead, the opening where the camera is steered, the camera inside the rim and
-  never in rock over 32 runs, the cover full only with the camera in the bore, the light full at the entry and none past its reach, the same seed
-  the same hillside, one mesh in the first half only, nothing per step allocating) and `voidgarden_cave_mouth.py` (the hillside in the picture, the view dark at
-  the cover's peak, the first metres lit, no node build or pipeline on the hillside's first frame and none added at the take).
-- **Proofs** (the tube): `node/voidgarden-tunnel.mjs` (the mirror closes the tube; the camera stays inside the ellipse over 60 s
-  of every section with the drag's swing and the timewarp's moments, against the real bent wall; the approach keeps the camera inside the wall and over the ground, both ways; the approach is continuous through the rig, the journey camera and the
-  swap; hooks installed and put back; nothing per frame allocates) and `scripts/web-checks/voidgarden_worlds_tunnel.py` (the shader's
-  vertex function read back against the mirror). The tunnel's second kind, the sponge corridor: [web-voidgarden-sponge.md](web-voidgarden-sponge.md).
+The land bent into a tube, the way in through the cave mouth and the way out through its end: [web-voidgarden-tunnel.md](web-voidgarden-tunnel.md).
 
 ## Grid and data
 
@@ -365,25 +309,26 @@ mute and pause hold the swell, the rings and the glyphs, Still stops them.
 
 ## Retuned looks
 
-The picks are `worlds/looks.js` (pure: `pickOf(seed, palette, salt, n)` hashes the seed and the palette's two hexes; `tinted`
-turns a palette colour toward a mood's hue by `1 - weight`, so a mood stays itself and still follows the palette). Each world
-picks once a visit, at its first frame (the palette is the frame's; the tunnel and the grid at their builds, from the
-uniform block's eased pair: the land is wired with the tunnel style's own colour hook and the grid's horizon quad exists
-with the world, so a pure frame sees them); the colours follow the palette after that. The eased pair moves between a
-world made ahead and its take, so a grid built on a stage records its horizon and the next real build of that seed takes
-it: the take draws the program made ahead (a dropped stage's pick is let go). A still (`frameFor`) sets the
-eased pair to its own palette before the layers are built, so its picks never read an earlier frame's. The addresses'
-words force a pick: `underwater:<mood>`, `tunnel:<style>`, `grid:<scheme>`, `horizon:<name>`.
-- **Underwater**: six moods (`WATER_MOODS`: teal, violet, amber, midnight, kelp, red). The water's colours (`deep`, `light`,
-  `glow`, `fleck`, `absorb`) are float uniforms of a bag per namespace (`waterBag(S)`, `setWater`), read by the unchanged helpers
-  `deep(S)`/`light(S, u)`, so the haze hook and the surface took the mood without a new signature; absorption keeps the mood's
-  channels. Added: 14 jellyfish (a bell and four tentacle dots, sprites in a box around the camera), 150 flecks that flash by a
-  per-fleck threshold on the beat events (`bag.beat`, set by the world, Still and Calm honoured), a second caustic sheet in the
-  jellyfish's colour; the objects are `wfx`'s and free with the world.
+The looks are `worlds/looks.js` (pure). The sea and the grid pick theirs at the build with `visitPick(ctx, cat, names, seed, prefix, by)`:
+the address's word, else, for the sea's mood (by how bright the sound is) and the grid's scheme (by how many drums fall), the one the
+music calls for ([by ear](web-voidgarden-vj.md)), else the one the page showed longest ago among the seed's own order (`ctx.recall`, `vj/memory.js` `recaller`: a
+visit made ahead holds its pick for its take, so the take draws the program made ahead; the same song coming back gets another), else,
+for a still, the first of that order. A look is a way to share out light and has no hue of its own: its colours are roles of the
+scene's set (`lib.tones`, a fresh choice for each visit) written into uniforms every frame, so they follow a chord or a part. On most visits the seabed takes the set's colour farthest from the water's (`beside`).
+The tunnel's plain style is `pickOf(seed, palette, salt, n)`, a hash of the seed and the palette's two hexes, made at the build (the land
+is wired with the style's own colour hook). The addresses' words: `underwater:<mood>`, `tunnel:<style>`, `grid:<scheme>`, `horizon:<name>`.
+- **Underwater**: six moods (`WATER_MOODS`): `layers` (three waters over each other), `shafts` (a dark sea, strong beams), `bloom` (black
+  water that lives), `milk` (pale and thick), `ink` (one colour and a spark), `lagoon` (the blue-green sea everyone knows). `waterLook`
+  makes `deep`, `mid` (the water toward the surface and to one side), `light`, `glow`, `fleck`, `weed`, `bed`, `stone` and `absorb` from
+  three sets of tones (the water's, its life's, the seabed's: natural sand on one visit in three), float uniforms of a bag per namespace
+  (`waterBag(S)`, `setWater`). Also 14 jellyfish (a bell and four tentacle dots, sprites in a box around the camera), 150 flecks that
+  flash by a per-fleck threshold on the beat events (`bag.beat`, set by the world, Still and Calm honoured), a second caustic sheet in
+  the jellyfish's colour; the objects are `wfx`'s and free with the world.
 - **Tunnel**: eleven wall surfaces (`rings`, `hex`, `veins`, `data` and seven more, [web-voidgarden-fill-worlds.md](web-voidgarden-fill-worlds.md)) that the fill kit changes along the flight; without the kit, or with `fill:off`, one of the first four picked at the build, each its own colour hook (`colourOf(style)` in `tsl/tunnel.js`; only the picked
   one is wired into the land); the lamps' colour
-  wanders between the palette's two and a third turned from them with a phase that steps on beat events (`lamp`).
-- **Grid**: six schemes (`GRID_SCHEMES`) give the lines' near and far colours (uniforms `near`, `far`, `sun`); the horizon is one
+  wanders between the scene's two colours and its accent with a phase that steps on beat events (`lamp`); the walls change colour every 90 u or so.
+- **Grid**: eight schemes (`GRID_SCHEMES`: split, duo, run, patch, glow, pale, single, synthwave: the known pink and cyan on half its visits) share out the lines' light by distance, by block
+  of cells and between fine and bold lines (`gridLook`), a wire piece may take another colour (`wire:<kind>`); the horizon is one
   backdrop quad (`tsl/horizon.js`: a setting sun, a ringed planet, a mountain wireframe; `none` makes no quad) on the backdrop
   layer (depth-tested against the land), made at the build and freed with the world (it is `wfx`'s: not drawn when the rung
   is given up).

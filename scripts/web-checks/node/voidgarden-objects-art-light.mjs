@@ -12,10 +12,10 @@ import {
 import * as ART from '../../../bins/svolderd/web/themes/voidgarden/layers/objects/art.js';
 import * as LS from '../../../bins/svolderd/web/themes/voidgarden/layers/objects/lightshow.js';
 import { debugOf } from '../../../bins/svolderd/web/themes/voidgarden/debug.js';
-import { scanModule, stepBodies } from './fixtures/alloc-scan.mjs';
+import { madeIn, scanModule, stepBodies } from './fixtures/alloc-scan.mjs';
+import { cases, n } from './tally.mjs';
 
-let n = 0;
-const ok = (name, fn) => { fn(); n++; console.log('ok', name); };
+const { ok } = cases(process.argv[2]);
 
 const ALL = [...ART.KINDS, ...LS.KINDS];
 // a bumpy terrain with a river at x = 0 (height 0 there): the module's ground is max(0, height)
@@ -450,18 +450,20 @@ ok('nothing per step allocates: the steps\' source (kinds, helpers, update) hold
     const bodies = stepBodies(source(file), MODE);
     assert.deepEqual(offenders(source(file)), [], file);
     // the per-step helpers are covered, not only the kinds
-    assert.ok(bodies.length >= (file === 'art.js' ? 7 : 10), `${file}: ${bodies.length} step functions scanned`);
-    for (const f of file === 'art.js' ? ['wire', 'gyroscope', 'speakers', 'clamp01'] : ['groundOf', 'columnLevels', 'beam', 'fan', 'ledwall', 'clamp01']) {
+    assert.ok(bodies.length >= (file === 'art.js' ? 7 : 9), `${file}: ${bodies.length} step functions scanned`);
+    for (const f of file === 'art.js' ? ['wire', 'gyroscope', 'speakers'] : ['groundOf', 'columnLevels', 'beam', 'fan', 'ledwall']) {
       assert.ok(new RegExp(`^(?:export )?function ${f}\\(`, 'm').test(source(file)), `${file} has ${f}`);
     }
   }
+  assert.deepEqual(madeIn(source('pump.js'), ['pumpStep', 'drawKinds', 'clamp']), [], 'the step they share');
+  assert.deepEqual(madeIn(source('lightshow.js'), ['clamp01']), []);
 });
 
 ok('the scan can fail: each escape put into a helper or a kind of the real source is caught', () => {
   const escapes = [
     ['lightshow.js', 'export function columnLevels(bins, cols, out) {', 'const q = { a: 1 };'],
-    ['lightshow.js', 'export function groundOf(terrain, x, z) {', 'const q = [x, z, ...[1]];'],
-    ['lightshow.js', 'export function groundOf(terrain, x, z) {', 'const q = frame.live ?? {};'],
+    ['lightshow.js', 'export function groundOf(terrain, x, z, melt = null) {', 'const q = [x, z, ...[1]];'],
+    ['lightshow.js', 'export function groundOf(terrain, x, z, melt = null) {', 'const q = frame.live ?? {};'],
     ['lightshow.js', 'export function columnLevels(bins, cols, out) {', 'const q = `${cols}`;'],
     ['lightshow.js', 'export function columnLevels(bins, cols, out) {', 'const q = Float32Array.from(bins);'],
     ['lightshow.js', 'export function columnLevels(bins, cols, out) {', 'const q = bins.subarray(0, 4);'],
@@ -469,10 +471,10 @@ ok('the scan can fail: each escape put into a helper or a kind of the real sourc
     ['lightshow.js', 'export function columnLevels(bins, cols, out) {', 'const q = bins && [];'],
     ['lightshow.js', 'function beam(', 'const q = cols.map((v) => v);\n  void'],
     ['lightshow.js', 'function fan(', 'const q = new Float32Array(3);\n  void'],
-    ['lightshow.js', 'function clamp01(v) {', 'const q = { v };'],
+    ['lightshow.js', 'function searchlights(put, m, v, st, cnt) {', 'const q = { v };'],
     ['lightshow.js', 'update(frame, out) {', 'const q = "a b".split(" ");'],
     ['art.js', 'function wire(', 'const q = [put];\n  void'],
-    ['art.js', 'function clamp01(v) {', 'const q = `${v}`;'],
+    ['art.js', 'function dancers(put, m, v, st, cnt) {', 'const q = `${v}`;'],
     ['art.js', 'update(frame, out) {', 'const q = frame.live ?? {};'],
   ];
   for (const [file, anchor, bad] of escapes) {
@@ -484,6 +486,8 @@ ok('the scan can fail: each escape put into a helper or a kind of the real sourc
     const mutated = `${src.slice(0, eol)}\n  ${bad}${src.slice(eol)}`;
     assert.ok(offenders(mutated).length > 0, `the scan misses ${bad} in ${file}`);
   }
+  const head = 'export function pumpStep(st, frame) {';
+  assert.deepEqual(madeIn(source('pump.js').replace(head, `${head}\n  const q = { st };`), ['pumpStep']), ['an object literal in pumpStep']);
 });
 
 ok('each kind reads at the default camera: enough lights, a body of units, sprites a few units across', () => {

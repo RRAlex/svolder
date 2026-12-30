@@ -13,7 +13,7 @@
 
 import { FRAME_KINDS } from '../tsl/hits.js';
 import { blurOf, createBlurMaterial } from '../tsl/whipblur.js';
-import { createAhead } from './ahead.js';
+import { createAhead, overCanvas } from './ahead.js';
 
 /** What the blur keeps of its strength under a frame hit, a warp or a journey. */
 const UNDER = 0.25;
@@ -54,14 +54,7 @@ export const blurLayer = (ctx) => {
     const { renderer } = gpu;
     renderer.getDrawingBufferSize(size);
     pass.uniforms.asp.value.set(size.x / Math.max(1, size.y), 1);
-    const { autoClear, toneMapping, outputColorSpace } = renderer;
-    renderer.autoClear = false;
-    renderer.toneMapping = T.NoToneMapping;
-    renderer.outputColorSpace = T.ColorManagement.workingColorSpace;
-    quad.render(renderer);
-    renderer.autoClear = autoClear;
-    renderer.toneMapping = toneMapping;
-    renderer.outputColorSpace = outputColorSpace;
+    overCanvas(T, renderer, quad);
   }
 
   /** Draw the pass over what the chain left: once at no strength when it is new and compiled, then at the move's strength. */

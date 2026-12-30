@@ -9,7 +9,8 @@ a cut, a hit, a moment) and the veils, a soft film over the finished picture. Th
 already picks from, so the rates stay as set in 0.43.0 and the fresh-first memory spreads them. The theme's page is
 [web-voidgarden.md](web-voidgarden.md), the VJ is in [web-voidgarden-vj.md](web-voidgarden-vj.md), the checks in
 [web-voidgarden-checks.md](web-voidgarden-checks.md).
-The album cover's six effects and the reflection are in [web-voidgarden-cover.md](web-voidgarden-cover.md).
+The album cover's six effects and the reflection are in [web-voidgarden-cover.md](web-voidgarden-cover.md), the text and
+look lenses in [web-voidgarden-lenses.md](web-voidgarden-lenses.md). The beacons' beams are at the end of this page.
 
 ## The names and where each body goes
 
@@ -24,11 +25,11 @@ cost and the memory are the real ones, so the rates the sim reports stay the rea
 | `blinders` | hit | `vj/state.js` `HITS`, `tsl/hits.js` `HIT_SPEC` | the flash pass (`tsl/flash.js`): palette-coloured blinders alternating left and right on the beats |
 | `strobe-run` | hit (jerky) | same | the flash pass: 4, 8 then 16 flashes over a bar into a drop (picked before a drop) |
 | `ring-burst` | hit | same | the flash pass: a ring of light from the centre place (`centre` uniform) |
-| `sweep` | hit | same | the flash pass: a bar of light across the picture (built: the pass's one real body) |
-| `camflash` | hit | same | the flash pass: white, then a slow fade over a held frame (the hold counts as `vjfx`, `scene-wire.js` `drewOf`) |
+| `sweep` | hit | same | the flash pass: a seam across the picture, the picture itself drawn through it (`tsl/seam.js`); its tint fades where the picture's least channel is near white (`SEAM.pale`), so a white flash stays white |
+| `camflash` | hit | same | the flash pass: white, then a slow fade through the scene's colours over a held frame (the hold counts as `vjfx`, `scene-wire.js` `drewOf`) |
 | `crash` | hit | same | the camera (`motion.js`, `vj/timewarp.js`): a fast push onto the centre record's `at` |
 | `roll` | hit (jerky) | same | the camera: a barrel roll on a drop, as a VJ hit |
-| `rise` | moment | `vj/state.js` `MOMENTS` | `vj/timewarp.js`: a quick climb out of the world showing everything below, back over a bar |
+| `rise` | moment | `vj/state.js` `MOMENTS` | `vj/timewarp.js`: a quick climb out of the world showing everything below, back over a bar; in the whirlpool (`RISE_LOOKS`) it stops short below a rock over the way (`blocked`), looked at once as it begins |
 | `race` | shot | `motion.js` `SHOTS` (already there) | `motion.js` `shotOf`: the speed building over a bar into the drop, streaks, the lens widening |
 | `whip` | cut | `motion.js` `CUTS` (already there) | `motion.js`: a fast blurred turn between two shots on a downbeat |
 
@@ -55,7 +56,7 @@ cost and the memory are the real ones, so the rates the sim reports stay the rea
 A veil is one soft film over the picture: `grain`, `leaks`, `scanlines`, `dirt`, `corners` (`VEILS` in
 `layers/veil-kinds.js`). It is seeded scene content, not a VJ pick.
 
-- `pickVeil(seed, section, avail = VEILS)` is pure (the layer asks it with the track's seed, the director's `worldSeed(0)`, not the world's: a world change inside a track keeps the pick and the passes; only a still or a new track lets them go): about one section in three (`SHARE`) shows one, one name at a
+- `pickVeil(seed, section, avail = VEILS)` is pure (the layer asks it with the track's seed, that of the world it opened on, `worldSeed(opened)`, not the world's: a world change inside a track keeps the pick and the passes; only a still or a new track lets them go): about one section in three (`SHARE`) shows one, one name at a
   time, held for the whole section (the same seed and section number always give the same answer). Nothing live (the
   VJ, the wall clock, the music) enters it. A still takes the veil of section 0, so a third of the seeds show one.
   `avail` is the names that have a body; the share does not change with it.
@@ -162,7 +163,7 @@ Five hits are drawn by the flash pass: `blinders`, `strobe-run`, `ring-burst`, `
 length (`LEVELS` in `tsl/flash.js`, pure, `p` the share of the length gone) and a body of nodes (`BODIES`). The pass blends
 with One / OneMinusSrcAlpha (not three's `premultipliedAlpha`, which also multiplies the colour by alpha): the body's light is
 added (`rgb * cover`, the blend's alpha 0) and the picture under it is dimmed by the `dark` uniform (`DARKS`, only the strobe
-run has one). The palette's colours (`colA`, `colB`) are lifted toward white. No flash limit applies (Void Garden's own
+run has one) and by what a body `hides` of it (the camera flash). The palette's colours (`colA`, `colB`) are lifted toward white. No flash limit applies (Void Garden's own
 call); Still fires none, Calm halves the soft ones (`V.hit.k`) and shows no jerky one: a `strobe-run` that
 is in force when Motion drops to Calm ends at once (the layer, as the hits stage does for 0.43.0's `strobe`). Forced `hit:`
 words fire on the next downbeat, so no body assumes a drop follows.
@@ -172,8 +173,8 @@ words fire on the next downbeat, so no body assumes a drop follows.
 | `blinders` | 4 beats | a pulse a beat (`BLINDER_BEATS`), lit at once and dying away | a lamp on one side lighting about 75 % of the width, the side swapping each beat (the first from the seed), `colA` left and `colB` right |
 | `strobe-run` | 4 beats, picked a bar before a drop | 4, 8, then 16 flashes a bar: 1, 2, then 4 a beat, as 2 flashes over the first half, 2 over the next quarter and 4 over the last (`STROBE_RUN`); the crest grows. At most 8 Hz at 120 bpm, so a frame of 30 or 60 a second shows every flash | the whole picture, a touch less at the middle, almost white; between flashes the picture is dimmed to 40 % (`dark`) |
 | `ring-burst` | 1 beat | lit over 5 %, then dying away | a ring from the centre record's place (`centre`, projected with the frame's camera, y down) growing past the corners and widening, a short core at the start; distances in screen heights, so it is round |
-| `sweep` | 4 beats | 8 % up, 25 % down | a soft bar crossing the width |
-| `camflash` | 2 beats, at a drop | white by 4 %, then a slow fade | white over the whole picture, a warm touch off pure; with the heavy rung, over a held picture (below) |
+| `sweep` | 4 beats | 8 % up, 25 % down | no light: a seam that crosses the width, thrown on by each beat ([below](#the-seams-tslseamjs)) |
+| `camflash` | 2 beats, at a drop | full by 4 %, then a slow fade | the whole picture white at the crest, a warm touch off pure, then beams of the scene's one colour over the other round a white middle (`flashLight`), so the long fade is no white screen; the picture under it gives way (`hides`); with the heavy rung, over a held picture (below) |
 
 The camera flash's held picture (behind `vjfx`): `startHit` sets `V.hit.hold` for a `camflash` only at Full and where the
 budget affords the heavy VJ items (`input.afford.vjfx`; a `hit:` word does not force that rung, so a forced flash holds only
@@ -187,111 +188,39 @@ lives with the pass; the capture quad is drawn once with the pass's warm, so no 
 Without the rung the flash draws white fading over the live picture, and no scene draw is skipped either way. `drewOf`
 counts a camera flash as a `vjfx` frame only when `V.hit.hold` is set.
 
-All five bodies are in the one flash pass, so the warm at the quiet half bar compiles them all (the camera flash's capture
+All five are in the one flash pass, so the warm at the quiet half bar compiles them all (the camera flash's capture
 with them), and a hit of any pattern builds nothing. The pass is not given the post chain's `held` pair: `held[0]` is the pre-post scene copy that
 drift swaps, and no body reads it. The step code (the layer's `update` and `over`, the levels) makes no object,
 closure or array; `node/voidgarden-flash.mjs` scans it.
 
-Checks: `node/voidgarden-flash.mjs` (the levels' shapes and counts; the strobe run's flashes seen at 30 and 60 frames a second,
+### The seams (`tsl/seam.js`)
+
+Two things cross the whole picture: the `sweep`, upright, on an accent, and the front of a drop's colour wave (`wave.js`), level, up and
+down from the horizon. Both are the same matter: a sheet of poured glass that shows the finished picture through itself. The layer copies the
+canvas each frame that a seam is on (`createCapture`, the camera flash's; two pictures' worth of texture reads, nothing at rest) and
+the pass lays the seam over it with its own cover, so it never adds light to what is there. Inside the glass the picture is bent
+and split a little by colour; ahead of its middle it is tinted in the colours that go, behind it in those that come, each kept at a
+strength that stays under white (`tint`, `light`); the edge is torn by noise of three sizes that moves (`wander`), thin
+threads run along it, tapered tongues reach ahead and a wake thins out behind. The glass is drawn over a whole picture, so its pixels do little: the line's shape
+is worked out once a frame on the CPU for 384 places along it, into a small texture (`createFields`, `edge`, a row a line), the grain of
+the streaks and the tongues is a noise made once (`grain`), and a pixel pays only for the part it is in. `strideOf(p)` is where the sweep is: each beat throws
+it on and it eases until the next. `frontLevel(k)` is how much of the front is there: none at the horizon, none when it has left.
+
+The colours: for `OLD_S` seconds after a world or palette change the sweep goes from the scene that was left (its `colA`, kept at the
+change's first frame) to the one on show, later between the scene's own two. The front goes from the wave's old colours to its new. In a
+blackout both go dark with the picture (`env.exposure`). While a camera flash holds its picture no seam copies the canvas over it.
+
+Checks: `node/voidgarden-seam.mjs` works the shader out on numbers, pixel by pixel: no pixel near white over a middling grey, the
+picture seen through it out of place, old colours ahead and new behind, an edge that is torn and lives, one line at the horizon,
+nothing at rest; and on the real layer that the copy is made on a seam's frames only.
+
+Checks of the pass: `node/voidgarden-flash.mjs` (the levels' shapes and counts; the strobe run's flashes seen at 30 and 60 frames a second,
 at four tempos and four frame phases, 2, 2, 4 and each step faster than the last; every body built with the real TSL; the warm
 on the real layer; the ring's centre y down; the camera flash's capture, once per held hit and only where the hit holds at Full; Calm; the forced words, Still;
 the allocation scan) and `voidgarden_flash.py` (each pattern differs from rest by its own floor and from the others, the sweep
 sampled mid-crossing, the blinders swap sides, the strobe run's dark, the camera flash's frozen frame (the camera moves after
 the capture and the held picture still matches it), no light at Still, the first hit frame builds the pass and the first shown frame builds nothing, on fresh pages in both
 engines).
-
-## The text lenses (`type`, `ascii`; `tsl/lens-type.js`, `tsl/lens-ascii.js`, `layers/glyph-lens.js`)
-
-The two styles replaced the falling code; their words, rotation and looks are in web-voidgarden-content.md ("The two text
-styles"). Their bodies are their own files, called from the styles' branches in `tsl/lens.js` (the lens composites build them
-per plan like every style).
-
-- The letters are characters of the marks layer's atlas (`ctx.atlas`, read in a window of the cell), edges soft by `rampEdge`
-  (a ramp never under a pixel and a half of the field's slope). y convention: the pixel and the picture's uv are y down, the
-  atlas rows run up, so a cell's own y is flipped.
-- Live input is the feed's alone: the words, the kick and the cut come only when the frame is live (a frame of the live VJ,
-  whether or not time passes in it; a still never carries a VJ). A still, a frame of a seed, a frame with no VJ and Motion
-  Still draw the fixture title in layout 0, so a still with a title loaded equals one without. Calm halves the kick and the
-  cut, Still fires none.
-- The feed changes the words only on beat events (snare, every second bar start, a drop for the layout); silence, pause and
-  Still change nothing. A step allocates nothing.
-- Checks: `node/voidgarden-glyphs.mjs` (the feed, the layouts, the uniforms, the shader source), `node/voidgarden-lens-type.mjs`
-  (the styles' places, the rotation in the picks and in the director, a still free of the live words, the beat-only changes, the
-  ramps' ink) and `voidgarden_glyphs.py` (both styles differ from the lens off, ascii not green and moving, a still with a title,
-  live words, a cut, a turn, Motion Still, the composite built from the pick on: the first frame the lens shows draws the full
-  composite, and its first draw once compiled builds nothing).
-
-## The next lens, made ahead (`layers/lens.js` `next`, `layers/post.js`)
-
-A lens composite is built per set of styles in force (`tsl/lens-plans.js`), and the plan of the lenses drawn is only
-known once their strength is up, so the composite is built and compiled from the pick on. Until it compiles, a pick's
-first frames draw the full composite (the same picture, at about half the rate on WebGPU's steady state); the first
-shown frame builds no node either way. The director therefore names the next pick a bar early: `lens.next` is a plan of three
-numbers (a style's number per slot, -1 none, the same shape as the chain's plan) that is all -1 while no pick is near.
-On a bar's start (and on a section's entry) it is written when a slot will start a lens at the following bar: slot 1 at
-the end of its rest, or at the end of its run when a lens follows a lens (a count asked for); an extra slot likewise.
-The plan holds the styles every slot then draws: the picks, and the lenses still running or fading at that bar.
-
-It asks the pick's own functions, in the step's order (`pickLens`, the count's fallback, the VJ's `fresh`, `pickExtraLens`
-with the styles on at that bar as `avoid`), the same seeded streams: no stream of its own, so the prediction is the pick
-that then happens, and nothing is kept (`vj.seen` runs only on the real pick). Nothing allocates per frame: it is made
-once a bar. The layer's hook (`prepareAhead`) hands `lens.next` to `post.prepareLens` while it names a style, only while a
-lens can be drawn (not at the budget's grit step, not with the lens off) and only until the plan is compiled; the cache keeps the entry
-as any other (least recently used, never evicted while compiling or drawn last frame), so a plan prepared and not drawn
-is freed by the cache's own rules and the live plan is never dropped for the next.
-
-What it cannot know: a section that begins on the pick's own bar (the pick is then made with the new section), the
-music's drift across the bar, a forced lens and the VJ's swap (it starts on the VJ's word with no bar before; the plan is
-made again after a swap). Steady music: no pick missed over 210 seeds. Moving music (loudness smoothed as the director
-does, flatness and flux moving): about 12 % of picks are not the plan named a bar before (the pick reads the energy and
-the noisiness as they are at the pick, not as the prediction saw them), and a section that begins on the pick's own bar
-misses that bar's pick. A missed plan is a build that is never drawn (it leaves the cache by its own rules), and the
-pick draws the full composite until its own composite compiles, as it does without the prediction where a composite
-compiles within a bar; on a slower device the real one also waits behind the missed one in the compile queue (one
-compile at a time). `node/voidgarden-lens.mjs` counts the misses; `voidgarden_lens.py` (WebGPU) proves the plan named
-a bar early is the plan drawn and that its lens composite draws from the first shown frame, against a control that is
-never handed the plan, which draws the full one.
-
-## The look lenses: colour split, datamosh, VHS, prism
-
-Four more styles of the lens, after `swirl` in `STYLES` (the old numbers stand): `colorsplit`, `datamosh`, `vhs`,
-`prism`. They are picked by the lens director and the VJ's fresh-first memory like any style (the weights are in
-`styleWeights`: colour split and datamosh follow the energy, VHS and prism the soft sections), forced by
-`?vg-debug=lens:<name>`, and drawn inside any shape. The pure half is `layers/lens-looks.js` (names, numbers,
-`prismCopies`, `prismTint`, `moshFx`), the shader `tsl/lens-looks.js`; `tsl/lens.js` has one `styleIf` per look.
-Nothing in them reads a clock but the frame's: the picture they draw is live, as every lens.
-
-Cost: in a lens composite (`tsl/lens-plans.js`, WebGPU) `styleIf` writes only the style in force, so the four add nothing
-there; the composite is made and compiled a bar before a predicted pick (`lens.next`, above), as for any style. The full composite (WebGL2 always, and on
-WebGPU any frame with a hit, a moment or an accent, or while a lens composite compiles) carries every style in its chain,
-so it grew by the four looks' branches (about 14 more `tcb` sites and three more reads of the previous picture). That
-growth is not measured here; the effects gate compares `make vg-probe` of the base and the tip, both tiers, and the phone
-first compile.
-
-- **Colour split**: red, green and blue sampled on three directions 120 degrees apart, starting on the ray out from the
-  lens's centre, so the picture splits outward and wider the further from the centre; the beat widens the reach and turns
-  the directions. (The older `split` is one line across the lens.) Angles are y up; the uv's y is down, so the offsets
-  flip it.
-- **Datamosh**: blocks of 22 px, redrawn 5 times a second, hold still (the previous picture at the block's centre, with
-  its bloom) with a share that a kick raises; the rest is the previous picture smeared along a seeded direction by how
-  much the scene changed (scene against scene, raw). The previous picture is the chain's own half-size copy (`prevTex`),
-  kept every frame while the grit step is on and the bisect's `mosh` is not off (it is there for the mosh accent and the
-  trails and echo styles, whether or not a datamosh shows). `looks.fx` follows that rule (`moshFx`): with the copy kept
-  datamosh reads it (three taps of the half-size copy, one of the scene and one of its bloom); without it (a bisect, or
-  the grit step, which draws no lens anyway) it draws one tap of the current frame, displaced, or the block's centre
-  where it holds. No `vjfx` rung gates it.
-- **VHS**: rows wobble and jitter 24 times a second, a band rolls up through the lens (its position a share of the
-  lens's height, so one is in the lens wherever it sits) with its own tear and static, the red and blue bleed sideways from
-  the luma, the bottom rows are dragged by the head switch.
-- **Prism**: 3 to 6 copies (`prismCopies` of the use's seed, `PRISM.seedMul`), each a step further out along its own
-  angle, tinted by a rainbow walked once round the copies (`prismTint`: a channel's weights sum to half the count, so the
-  picture keeps its brightness) and a share of the plain picture kept. The shader samples the copies drawn: three always,
-  the rest behind a test on the count.
-
-Checks: `node/voidgarden-lens-looks.mjs` (names and words, the picks, Calm and mute, the pure numbers, the datamosh seam,
-the source rules) and, in `voidgarden_lens.py`, each look differs from the bare picture and from the others, datamosh with
-the kept picture and without it both change the picture and differ from each other, and the lens composite draws each look
-as the full composite does; `voidgarden_lens_looks.py` makes datamosh's lens composite ahead on a page of its own.
 
 ## The four veils beyond the grain (`tsl/veil.js`)
 
@@ -395,3 +324,35 @@ Both composites carry the finish; the numbers are in `GRADE`, `FINISH` and `AA`.
   come (their edges are analytic ones); the depth haze and the light shafts are in the composite, before all of these (the atmosphere's own screen
   pass draws after the edge pass).
   The bisect names are `fxaa`, `smaa`, `grade` and `dof`.
+
+## Beacons: range and kinds
+
+`layers/beacons.js`. The pillars' and obelisks' beams move as a whole: the base rises off the source and
+the top climbs with the music (`pillarBeam`, `obeliskBeam`; the drive never drops under 0.08, so a pillar's
+length is about 26 at silence and about 42 to 240 over a song, where it ran 70 to 125, its base lifting up to
+50; an obelisk's runs about 19 to 150 where it ran 3 to 33), so a beam drops low in quiet music and goes back up.
+Ten kinds in all; the old six keep their ids and packing, the new four are ids 6 (crowd lasers: two heads a
+member sweeping the fan across the crowd, low in quiet music and rising on the kick, `laserDir`), 8
+(strobing towers: lamps up a monolith and a beam flashing on the 16th grid, `strobeOn`), 9 (arcs: a beam up
+to an apex and down to a partner `h` away, the apex rising and falling with the energy and the kick,
+`arcApex`) and 10 (spotlights: two heads wandering the sky the other way round, `spotDir`); 7 is the empty
+slot. The ids ride in the packed integers' low 3 bits plus a high bit (`BITS.kindHi`, adds 8), so an old
+kind's integers are unchanged. A world draws four of the ten (the first world the sculpted four): the live scene
+reads `frame.director.world`, places the kinds of the world on show and places them anew when it changes
+(`worldOf`, `needsPlace`); `frame(seed, t)` and the stills stay world 0. Under Calm a tower holds a steady
+level instead of strobing (`strobeLit`), and a laser's fan is centred on the flight line ahead.
+`?vg-debug=beacon:<kind>` keeps one kind (`layers/beacon-kinds.js` names: pillars, masts, lighthouse, obelisks,
+runway, stones, lasers, towers, arcs, spots); the layer's `force(name)` does the same for checks.
+
+## The cloud of a flight
+
+The cloud a flight goes through (`tsl/hits.js` `litBanks`) is three banks, one behind the other, that come toward the
+eye the way the journey flies. It arrives and leaves in tatters, the nearest of it first, and hides the picture whole
+in the middle. Each bank is read twice from one sheet of cloud (`tsl/cloud-sheet.js`: a tile of 512 by 512, worked out
+once on the processor, a few milliseconds a frame ahead of the first flight, or at once if a flight comes sooner): how
+thick the cloud is, which way it leans, and how open it is to the light. The kind of flight and what is heard as it
+begins pick the cloud's shape, once a flight (`coverPlay`): the angle of its grain, how drawn out and how large its
+heaps are (large with bass, small with treble). The kick pushes the flight along and the beat lights it. With the
+sheet the last pass reads 16 textures, all that a stage is sure of: what it is to read next has to share a texture
+with something. The mirror scene, which a flight ends in, unrolls out of its own horizon while the cloud tears
+(`tsl/mirror.js` `foldIn`), so no line stands across the cloud.

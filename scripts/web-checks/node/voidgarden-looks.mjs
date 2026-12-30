@@ -7,6 +7,7 @@
 // base. The drone show's cases are in voidgarden-objects-fire-flyers.mjs. Run: node voidgarden-looks.mjs [part of a case's name]
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { stageOf } from './fixtures/stand-ins.mjs';
 import { scanModule } from './fixtures/alloc-scan.mjs';
 import { cases, n } from './tally.mjs';
 
@@ -22,7 +23,12 @@ const { coverOf, COVERS } = await import(`${WEB}vj/journey.js`);
 const { journeyCoverLayer } = await import(`${WEB}layers/journey-cover.js`);
 const { debugOf } = await import(`${WEB}debug.js`);
 const { PALETTES } = await import(`${WEB}palette.js`);
-const { BACK_LAYER } = await import(`${WEB}tsl/post.js`);
+const backdrop = await import(`${WEB}backdrop.js`);
+const { PALETTES: SETS, oklchLinear, oklchOf, sceneColours, scenesOf } = await import(`${WEB}palette.js`);
+const { mulberry } = await import(`${WEB}rng.js`);
+const { ROLES, tonesOf } = await import(`${WEB}tones.js`);
+const { createMemory, recaller } = await import(`${WEB}vj/memory.js`);
+const T = await import(`${WEB}vendor/three.webgpu.js`);
 
 const { ok } = cases(process.argv[2]);
 
@@ -33,17 +39,20 @@ const fake = () => new Proxy(function stand() {}, {
   construct: () => fake(),
   set: () => true,
 });
+/** `lib.tones` over the fixed scene colours `hexes`: every role a value, as a body that writes lights in JS reads it. */
+const tonesFrom = (hexes) => (key, spec = {}) => {
+  const roles = tonesOf(hexes, key, 0, spec);
+  const out = { drop() {} };
+  ROLES.forEach((role, i) => {
+    const [r, g, b] = oklchLinear(...roles[i]);
+    out[role] = { value: { r, g, b } };
+  });
+  return out;
+};
 const makeCtx = () => {
-  const added = [];
-  // the fill kit's root is a group that knows its parent (the scene), so it can leave it
-  const scene = {
-    background: { clone: () => ({}), copy() {}, set() {} },
-    add: (o) => { added.push(o); if (o && typeof o === 'object') o.parent = scene; },
-    remove: (o) => { const i = added.indexOf(o); if (i >= 0) added.splice(i, 1); },
-  };
-  const Group = class { constructor() { this.children = []; this.parent = null; } add(o) { this.children.push(o); o.parent = this; } remove(o) { this.children = this.children.filter((c) => c !== o); } traverse(f) { f(this); for (const c of this.children) (c.traverse ? c.traverse(f) : f(c)); } };
+  const { added, scene, Group } = stageOf({});
   return {
-    T: new Proxy(fake(), { get: (t, k) => (k === 'Group' ? Group : t[k]) }), S: fake(), lib: { cpuBuffer: () => ({ element: () => fake(), value: { array: new Float32Array(4096) } }), upload() {}, spr: fake(), finish: fake(), vn: () => fake(), h11: () => fake(), h13: () => fake() },
+    T: new Proxy(fake(), { get: (t, k) => (k === 'Group' ? Group : t[k]) }), S: fake(), lib: { tones: tonesFrom(SETS[2]), own: (name) => tonesFrom(SETS[2])(name), freeWith() {}, cpuBuffer: () => ({ element: () => fake(), value: { array: new Float32Array(4096) } }), upload() {}, spr: fake(), finish: fake(), vn: () => fake(), h11: () => fake(), h13: () => fake() },
     sprites: { make: () => fake() }, scene, u: fake(), added, atlas: {}, camera: { aspect: 1.6 },
     terrain: { height: () => 3, flightX: (z) => z * 0.01, flightY: () => 0, riverX: (z) => z * 0.01 },
     chain: { applyWorld() {} },
@@ -79,78 +88,85 @@ const visitOf = (make, kind, seed, palette, search = '') => withSearch(search, (
   return mod.probe();
 });
 
-ok('every_underwater_mood_is_reachable_over_seeds_and_a_pick_is_pure', () => {
-  assert.deepEqual(LOOKS.WATER_MOODS.map((m) => m.name), ['teal', 'violet', 'amber', 'midnight', 'kelp', 'red']);
-  for (const pal of [PALS[0], PALS[7], PALS[12]]) {
-    const seen = new Set();
-    for (let seed = 1; seed <= 120; seed++) {
-      const a = LOOKS.pickOf(seed, pal, 'water', 6);
-      assert.equal(a, LOOKS.pickOf(seed, pal, 'water', 6), 'the same seed and palette give the same mood');
-      seen.add(a);
+/** A mood's look over the scene colours `hexes`, visit `v`. */
+const seaOf = (name, hexes, v = 1) => {
+  const tones = tonesFrom(hexes);
+  const spec = LOOKS.WATER_MOODS.find((m) => m.name === name).spec;
+  return LOOKS.waterLook(name, tones(`sea:${v}`, spec), tones(`sealife:${v}`, { vivid: 0.4 }), tones(`seabed:${v}`, LOOKS.SEABED), {});
+};
+const lumaOf = (c) => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+/** The OKLCH hue of a linear colour. */
+const hueOf = (c) => oklchOf(`#${new T.Color(...c.map((v) => Math.min(1, v))).getHexString()}`)[2];
+
+ok('the_moods_of_the_sea_are_ways_to_light_it_and_take_the_scenes_colours', () => {
+  for (const name of LOOKS.MOOD_NAMES) {
+    for (const pal of SETS) {
+      for (let v = 1; v < 5; v++) {
+        const l = seaOf(name, pal, v);
+        assert.ok(lumaOf(l.deep) < 0.2, `${name}: the deep is dark: ${lumaOf(l.deep)}`);
+        assert.ok(lumaOf(l.light) > lumaOf(l.deep) * 3 && lumaOf(l.light) > 0.15, `${name}: the light is light: ${lumaOf(l.light)} over ${lumaOf(l.deep)}`);
+        for (const c of Object.values(l)) assert.ok(c.every((x) => Number.isFinite(x) && x >= 0));
+      }
     }
-    assert.equal(seen.size, 6, `all six moods over seeds for ${pal}`);
   }
-  // the palette is part of the pick: the same seeds over two palettes do not pick alike
-  let same = 0;
-  for (let seed = 1; seed <= 120; seed++) if (LOOKS.pickOf(seed, PALS[0], 'water', 6) === LOOKS.pickOf(seed, PALS[5], 'water', 6)) same++;
-  assert.ok(same < 60, `the palette moves the pick (${same} of 120 alike)`);
+  // the known blue-green sea is one mood alone, the other moods are other colours over other sets
+  for (const name of LOOKS.MOOD_NAMES) {
+    const moved = dist3(seaOf(name, SETS[0]).light, seaOf(name, SETS[7]).light);
+    if (name === 'lagoon') assert.ok(moved < 0.05, `${name}: ${moved}`);
+    else assert.ok(moved > 0.05, `${name} follows the scene: ${moved}`);
+  }
 });
 
-ok('the_moods_are_the_palettes_colours_turned_toward_the_mood_and_differ_across_palettes', () => {
-  for (let m = 0; m < 6; m++) {
-    const a = LOOKS.waterLook(m, PALS[0], {});
-    const b = LOOKS.waterLook(m, PALS[4], {});
-    // deep is the darkest colour, so two palettes differ least there (0.024 at mood 5 with the cover's own lit chroma)
-    for (const k of ['deep', 'light', 'glow', 'fleck']) {
-      assert.ok(dist3(a[k], b[k]) > 0.02, `mood ${m} ${k}: two palettes, two colours (${dist3(a[k], b[k]).toFixed(3)})`);
-    }
-    // the mood stays itself: the light's hue is within 60 degrees of the mood's whatever the palette
-    for (const pal of PALS) {
-      const look = LOOKS.waterLook(m, pal, {});
-      assert.ok(hueGap(rgbHue(look.light), LOOKS.WATER_MOODS[m].hue) < 75, `mood ${m} keeps its hue over ${pal}`);
-      assert.ok(look.deep[0] + look.deep[1] + look.deep[2] < 0.9, 'deep is dark');
+ok('a_sea_is_one_colour_seldom_and_no_colour_is_the_seas_own', () => {
+  const count = new Map();
+  let one = 0;
+  let n = 0;
+  for (let song = 0; song < 40; song++) {
+    for (let scene = 0; scene < 6; scene++) {
+      const hexes = sceneColours(null, `song ${song}`, scene);
+      const l = seaOf(LOOKS.MOOD_NAMES[(song + scene) % LOOKS.MOOD_NAMES.length], hexes, song * 7 + scene);
+      const hues = [l.deep, l.mid, l.light, l.bed].map(hueOf);
+      const far = Math.max(...hues.flatMap((p) => hues.map((q) => hueGap(p, q))));
+      if (far < 60) one++;
+      const f = Math.floor(hues[0] / 45);
+      count.set(f, (count.get(f) ?? 0) + 1);
+      n++;
     }
   }
-  // the six moods read apart on one palette
-  const lights = LOOKS.WATER_MOODS.map((_, m) => LOOKS.waterLook(m, PALS[2], {}).light);
-  for (let i = 0; i < 6; i++) for (let j = i + 1; j < 6; j++) assert.ok(dist3(lights[i], lights[j]) > 0.12, `moods ${i} and ${j} differ`);
-  // a colour the mood keeps is lost slowly, the others fast
-  const red = LOOKS.waterLook(5, PALS[0], {});
-  assert.ok(red.absorb[0] < red.absorb[2], 'the red sea keeps its red and loses its blue first');
-  const teal = LOOKS.waterLook(0, PALS[0], {});
-  assert.ok(teal.absorb[0] > teal.absorb[1], 'the teal sea loses its red first');
+  assert.ok(one / n < 1 / 6, `one colour alone in ${one / n} of the seas`);
+  assert.ok(Math.max(...count.values()) / n < 0.3, `one hue leads ${Math.max(...count.values()) / n} of the seas`);
 });
 
-ok('the_underwater_world_picks_its_mood_once_a_visit_and_the_word_forces_one', () => {
-  const a = visitOf(createUnderwater, 'underwater', 7, PALS[1]);
-  assert.ok(a.mood >= 0 && a.mood < 6 && a.name === LOOKS.WATER_MOODS[a.mood].name);
-  assert.deepEqual(a.look.deep, LOOKS.waterLook(a.mood, PALS[1], {}).deep, 'the colours are the mood\'s for the palette');
-  assert.equal(visitOf(createUnderwater, 'underwater', 7, PALS[1]).mood, a.mood, 'pure in the seed and palette');
-  for (const m of LOOKS.WATER_MOODS) {
-    assert.equal(visitOf(createUnderwater, 'underwater', 7, PALS[1], `?vg-debug=world:underwater,underwater:${m.name}`).name, m.name);
+ok('the_underwater_world_keeps_its_mood_for_a_visit_its_colours_follow_the_scene_and_the_word_forces_one', () => {
+  for (const name of LOOKS.MOOD_NAMES) {
+    assert.equal(visitOf(createUnderwater, 'underwater', 7, PALS[1], `?vg-debug=world:underwater,underwater:${name}`).name, name);
   }
-  // the pick is made once: the same module with another palette later keeps the mood and changes the colours
   const ctx = makeCtx();
+  let now = 1e12;
+  ctx.recall = recaller(createMemory(), () => { now += 60e3; return now; });
+  let hexes = SETS[3];
+  ctx.lib.tones = (key, spec) => {
+    const out = {};
+    for (const role of ROLES) out[role] = { get value() { return tonesFrom(hexes)(key, spec)[role].value; } };
+    return Object.assign(out, { drop() {} });
+  };
   const mod = createUnderwater();
   const rt = createWorldRuntime(ctx, { ground: moduleOf('ground'), underwater: mod });
-  rt.select('underwater');
-  rt.build(3);
-  rt.update(frameAt(PALS[3]));
-  const first = mod.probe();
-  const deepBefore = [...first.look.deep];
-  rt.update(frameAt(PALS[9]));
-  const next = mod.probe();
-  assert.equal(next.mood, first.mood, 'the mood is kept for the visit');
-  assert.ok(dist3(next.look.deep, deepBefore) > 0.01, 'the colours follow the palette');
-  // a new visit (build) picks again
-  const seen = new Set();
-  for (let seed = 1; seed <= 40; seed++) {
+  const seen = [];
+  for (let seed = 1; seed <= 12; seed++) {
     rt.select('underwater');
-    rt.build(seed);
+    rt.build(seed % 3);
     rt.update(frameAt(PALS[3]));
-    seen.add(mod.probe().mood);
+    seen.push(mod.probe().name);
   }
-  assert.ok(seen.size >= 5, `new visits pick again (${seen.size} moods over 40 seeds)`);
+  for (let i = 1; i < seen.length; i++) assert.notEqual(seen[i], seen[i - 1], 'never the mood just shown, the same seed again included');
+  assert.equal(new Set(seen.slice(0, 6)).size, 6, 'all six before one comes back');
+  const before = [...mod.probe().look.bed];
+  const { name } = mod.probe();
+  hexes = SETS[11];
+  rt.update(frameAt(PALS[9]));
+  assert.equal(mod.probe().name, name, 'the mood is kept for the visit');
+  assert.ok(dist3(mod.probe().look.bed, before) > 0.01 || dist3(mod.probe().look.light, before) > 0.01, 'the colours follow the scene');
 });
 
 ok('the_jellyfish_and_flecks_are_sprites_of_the_world_and_free_with_it_and_follow_wfx', () => {
@@ -178,7 +194,7 @@ ok('every_tunnel_style_is_reachable_and_pure_the_colours_are_the_palettes_and_th
   const a = LOOKS.tunnelLook(PALS[0], {});
   const b = LOOKS.tunnelLook(PALS[4], {});
   assert.ok(hueGap(rgbHue(a.a), LOOKS.hslOf(PALS[0][0])[0]) < 3 && hueGap(rgbHue(a.b), LOOKS.hslOf(PALS[0][1])[0]) < 3, 'the walls are the palette\'s two hues');
-  assert.ok(hueGap(rgbHue(a.c), rgbHue(a.a)) > 60, 'the lamps\' third colour is turned from them');
+  assert.ok(hueGap(rgbHue(a.c), LOOKS.hslOf(PALS[0][2])[0]) < 3, 'the lamps\' third colour is the scene\'s accent');
   for (const k of ['a', 'b', 'c']) assert.ok(dist3(a[k], b[k]) > 0.1, `colour ${k} differs across palettes`);
   // the style is picked at the build from the track's palette as the uniform block holds it (the fake's has none: the page's first pair)
   // (with the fill kit the wall wears the fill's surfaces, its first run; `fill:off` is the pick from the seed and the palette)
@@ -186,6 +202,32 @@ ok('every_tunnel_style_is_reachable_and_pure_the_colours_are_the_palettes_and_th
   assert.equal(v.style, LOOKS.pickOf(7, LOOKS.DEFAULT_PALETTE, 'tunnel', 4));
   assert.equal(visitOf(createTunnel, 'tunnel', 7, PALS[1]).style, -1, 'the fill\'s surfaces carry no style index');
   for (const s of LOOKS.TUNNEL_STYLES) assert.equal(visitOf(createTunnel, 'tunnel', 7, PALS[1], `?vg-debug=world:tunnel,tunnel:${s}`).name, s);
+});
+
+ok('the_tunnels_third_colour_is_the_accent_or_the_small_lights_whichever_is_farther_from_the_walls', () => {
+  const gapOf = (hexes, i) => Math.min(...[0, 1].map((k) => hueGap(LOOKS.hslOf(hexes[i])[0], LOOKS.hslOf(hexes[k])[0])));
+  let [all, near, grey, lights] = [0, 0, 0, 0];
+  for (let cover = 0; cover < 150; cover++) {
+    const r = mulberry(cover);
+    const clusters = cover % 5 === 0 ? null : Array.from({ length: 1 + Math.floor(r() * 4) }, () => ({ L: 0.4 + 0.4 * r(), C: 0.05 + 0.18 * r(), h: r() * 360, w: r() }));
+    for (const { hexes } of scenesOf(clusters, cover * 7 + 1, 7)) {
+      const third = rgbHue(LOOKS.tunnelLook(hexes, {}).c);
+      const [accent, light] = [gapOf(hexes, 2), gapOf(hexes, 5)];
+      const shown = hueGap(third, LOOKS.hslOf(hexes[2])[0]) < 3 ? accent : light;
+      const strong = [2, 5].every((i) => oklchOf(hexes[i])[1] >= 0.1);
+      if (strong) assert.ok(shown >= Math.max(accent, light) - 19, `${hexes}: ${shown.toFixed(0)} degrees from the walls, not ${Math.max(accent, light).toFixed(0)}`);
+      all++;
+      if (shown === light) lights++;
+      if (Math.max(accent, light) >= 60 && shown < 30) near++;
+      if (oklchOf(hexes[2])[1] >= 0.1 && accent >= 30 && shown === light && oklchOf(hexes[5])[1] < 0.03) grey++;
+    }
+  }
+  assert.equal(all, 1200);
+  assert.ok(near / all < 0.02, `${near} of ${all} in the colour of a wall where another was there`);
+  assert.equal(grey, 0, 'no colourless light where the accent has a colour of its own');
+  assert.ok(lights / all > 0.15 && lights / all < 0.75, `the small lights' in ${lights} of ${all}`);
+  // a scene of yellow and green, pink its accent, its small lights a warm white: the lamps are pink
+  assert.ok(hueGap(rgbHue(LOOKS.tunnelLook(['#f5bf00', '#00c9b7', '#e238d7', '#101010', '#00c9b7', '#f8f5ee'], {}).c), LOOKS.hslOf('#e238d7')[0]) < 3);
 });
 
 ok('the_tunnel_lamps_wander_with_the_beat_events_and_hold_in_still', () => {
@@ -209,44 +251,58 @@ ok('the_tunnel_lamps_wander_with_the_beat_events_and_hold_in_still', () => {
   assert.ok(run(0.5, true) < run(1, true), 'Calm moves them less');
 });
 
-ok('every_grid_scheme_and_horizon_is_reachable_and_pure_the_word_forces_each', () => {
-  assert.deepEqual(LOOKS.GRID_SCHEMES.map((s) => s.name), ['synthwave', 'green', 'amber', 'ice', 'ultraviolet', 'palette']);
+ok('every_grid_scheme_and_horizon_comes_the_one_shown_longest_ago_first_and_the_word_forces_each', () => {
+  const NAMES = LOOKS.GRID_SCHEMES.map((x) => x.name);
   assert.deepEqual([...LOOKS.GRID_HORIZONS], ['sun', 'planet', 'mountains', 'none']);
-  const schemes = new Set();
-  const horizons = new Set();
-  for (let seed = 1; seed <= 120; seed++) {
-    schemes.add(LOOKS.pickOf(seed, PALS[3], 'grid', 6));
-    horizons.add(LOOKS.pickOf(seed, PALS[3], 'horizon', 4));
-    assert.equal(LOOKS.pickOf(seed, PALS[3], 'grid', 6), LOOKS.pickOf(seed, PALS[3], 'grid', 6));
+  let now = 1e12;
+  const ctx = { recall: recaller(createMemory(), () => { now += 60e3; return now; }), world: { kind: 'grid' } };
+  for (const [cat, names] of [['look:grid', NAMES], ['look:horizon', LOOKS.GRID_HORIZONS]]) {
+    // the same song on the grid again and again: one seed, another scheme each time, all of them before one comes back
+    const shown = Array.from({ length: names.length * 2 }, () => LOOKS.visitPick(ctx, cat, names, 7, 'none:'));
+    assert.equal(new Set(shown.slice(0, names.length)).size, names.length, cat);
+    for (let i = 1; i < shown.length; i++) assert.notEqual(shown[i], shown[i - 1], `${cat}: ${i}`);
+    // a still reads no memory and leaves none
+    const still = { ...ctx, still: true };
+    const pure = LOOKS.visitPick(still, cat, names, 11, 'none:');
+    for (let i = 0; i < 4; i++) assert.equal(LOOKS.visitPick(still, cat, names, 11, 'none:'), pure);
+    const first = new Set(Array.from({ length: 120 }, (_, i) => LOOKS.visitPick(still, cat, names, i, 'none:')));
+    assert.equal(first.size, names.length, 'every one leads some seed');
   }
-  assert.equal(schemes.size, 6);
-  assert.equal(horizons.size, 4);
-  for (const s of LOOKS.GRID_SCHEMES.map((x) => x.name)) assert.ok(isGridWord(`grid:${s}`), s);
+  for (const s of NAMES) assert.ok(isGridWord(`grid:${s}`), s);
   for (const h of LOOKS.GRID_HORIZONS) assert.ok(isGridWord(`horizon:${h}`), h);
   assert.ok(!isGridWord('grid:red') && !isGridWord('horizon:moon'));
   assert.ok(isGridWord('grid:diamond'), 'the old style words stand');
-  const v = visitOf(createGrid, 'grid', 9, PALS[6], '?vg-debug=world:grid,grid:amber,horizon:planet');
-  assert.equal(v.scheme, 'amber');
+  const v = visitOf(createGrid, 'grid', 9, PALS[6], '?vg-debug=world:grid,grid:glow,horizon:planet');
+  assert.equal(v.scheme, 'glow');
   assert.equal(v.horizon, 'planet');
   assert.equal(v.quad, true, 'a horizon with a look has its quad');
   assert.equal(visitOf(createGrid, 'grid', 9, PALS[6], '?vg-debug=world:grid,horizon:none').quad, false, 'none makes no quad');
   assert.equal(visitOf(createGrid, 'grid', 9, PALS[6], '?vg-debug=world:grid,grid:triangle').scheme !== null, true, 'a style word alone leaves the scheme to the pick');
 });
 
-ok('the_grid_schemes_read_apart_and_are_palette_driven_and_the_palette_scheme_is_the_palettes', () => {
-  const near = LOOKS.GRID_SCHEMES.map((_, i) => LOOKS.gridLook(i, PALS[0], {}).near);
-  for (let i = 0; i < 6; i++) for (let j = i + 1; j < 6; j++) assert.ok(dist3(near[i], near[j]) > 0.1, `schemes ${i} and ${j} differ`);
-  for (let i = 0; i < 6; i++) {
-    const a = LOOKS.gridLook(i, PALS[0], {});
-    const b = LOOKS.gridLook(i, PALS[11], {});
-    assert.ok(dist3(a.near, b.near) > 0.02 || dist3(a.far, b.far) > 0.02, `scheme ${i} follows the palette`);
+ok('the_grid_schemes_share_the_same_colours_out_differently_and_take_them_from_the_scene', () => {
+  const parts = (name, pal, key) => {
+    const spec = LOOKS.GRID_SCHEMES.find((x) => x.name === name).spec;
+    const l = LOOKS.gridLook(name, tonesFrom(pal)(key, spec), {});
+    return [...l.near, ...l.mid, ...l.far, ...l.bold, ...l.sun, l.fill * 0.5, l.block * 0.5];
+  };
+  const gap = (a, b) => Math.hypot(...a.map((v, i) => v - b[i]));
+  const names = LOOKS.GRID_SCHEMES.map((x) => x.name);
+  // over the fixed scenes' colours: a scene of two near colours may bring two schemes close, the schemes as a whole stand apart
+  for (let i = 0; i < names.length; i++) {
+    for (let j = i + 1; j < names.length; j++) {
+      const mean = SETS.reduce((sum, pal, v) => sum + gap(parts(names[i], pal, `grid:${v}`), parts(names[j], pal, `grid:${v}`)), 0) / SETS.length;
+      assert.ok(mean > 0.2, `${names[i]} and ${names[j]} differ: ${mean}`);
+    }
   }
-  const own = LOOKS.gridLook(5, PALS[8], {});
-  assert.ok(hueGap(rgbHue(own.near), LOOKS.hslOf(PALS[8][0])[0]) < 3 && hueGap(rgbHue(own.far), LOOKS.hslOf(PALS[8][1])[0]) < 3, 'the palette scheme is the palette\'s own two hues');
-  const synth = LOOKS.gridLook(0, PALS[0], {});
-  assert.ok(hueGap(rgbHue(synth.near), 322) < 40 && hueGap(rgbHue(synth.far), 188) < 40, 'synthwave is pink near and cyan far');
-  const green = LOOKS.gridLook(1, PALS[0], {});
-  assert.ok(hueGap(rgbHue(green.near), 128) < 40, 'mono green is green');
+  // the known pink and cyan is one scheme alone, on about half of its visits: every other look is another colour under another set
+  const [one, other] = SETS.filter(([hex]) => { const h = LOOKS.hslOf(hex)[0]; return h > 60 && h < 260; }); // no scene that leads with pink itself
+  for (const name of names) {
+    const moved = Array.from({ length: 40 }, (_, k) => gap(parts(name, one, `grid:${k}`), parts(name, other, `grid:${k}`)));
+    const same = moved.filter((x) => x < 0.05).length / moved.length;
+    if (name === 'synthwave') assert.ok(same > 0.25 && same < 0.75, `${name} keeps its own on ${same}`);
+    else assert.ok(same < 0.1, `${name} follows the scene: ${same}`);
+  }
 });
 
 ok('the_data_streams_are_sparse_sized_and_the_cubes_tall_with_a_cursor_that_blinks_on_beat_events', () => {
@@ -378,7 +434,7 @@ ok('the_post_chain_gets_no_flat_cover_for_the_two_own_covers_and_the_others_and_
     assert.ok(coverOf({ kind, k: 0.3 }, out).strength > 0.1 && coverOf({ kind, k: 0.3 }, out).strength < 0.9);
   }
   for (const kind of ['climb', 'dive', 'approach', 'flip', 'climb-further']) {
-    assert.equal(coverOf({ kind, k: 0.5 }, out, 'post').strength, 1, `${kind}: its flat cover stands`);
+    assert.equal(coverOf({ kind, k: 0.5 }, out, 'post').strength, 1, `${kind}: the post chain draws its cover`);
   }
 });
 
@@ -470,7 +526,9 @@ ok('the_cover_quad_shows_only_while_the_glyph_rise_runs_and_is_made_once_and_the
   layer.update(frameAt(PALS[0]));
   assert.equal(probe().quad, false, 'nothing at rest');
   const made = [...layer.object.children];
-  assert.equal(made.length, 1, 'made before its journey: compiled while hidden');
+  // (the quad, and the daylight at a tunnel's end: layers/outside.js)
+  assert.equal(made.length, 2, 'made before their journeys: compiled while hidden');
+  assert.ok(made.some((o) => o.name === 'tunnel-outside' && !o.visible), 'the daylight waits for its flight');
   assert.equal(sent.length, 0);
   ctx.journeyCover.force({ kind: 'dissolve', k: 0.5 });
   layer.update(frameAt(PALS[0]));
@@ -497,6 +555,33 @@ ok('the_cover_quad_shows_only_while_the_glyph_rise_runs_and_is_made_once_and_the
   layer.dispose();
 });
 
+ok('a_flight_into_the_tunnel_holds_the_last_picture_only_where_its_pass_took_the_change_and_never_freezes_it', () => {
+  for (const [clear, says] of [[true, 'its pass was ready at the change: the held picture opens'], [false, 'its pass was still compiled at the change: the cover hides it, and nothing is held']]) {
+    const ctx = makeCtx();
+    const { T } = ctx;
+    const Colour = class extends T.Color { convertLinearToSRGB() { return this; } };
+    ctx.T = new Proxy({}, { get: (_, k) => (k === 'Color' ? Colour : T[k]) });
+    const sent = [];
+    ctx.chain = { wayOut: (state) => sent.push(state && { changed: state.changed, r: state.at.r }) };
+    const layer = journeyCoverLayer(ctx);
+    layer.build(7);
+    const J = { kind: 'approach', reverse: false, k: 0.49, clear, open: false, out: -1, burst: false };
+    ctx.journeyCover.force(J);
+    layer.update(frameAt(PALS[0]));
+    assert.equal(sent.at(-1).changed, false, 'before the change nothing is held');
+    layer.build(8);
+    // (the conductor counts the opening's beats, `out`, only where the pass took the change)
+    for (let i = 0; i < 40; i++) {
+      J.k = Math.min(1, 0.5 + i / 80);
+      if (clear) J.out = i / 10;
+      layer.update(frameAt(PALS[0]));
+      assert.equal(sent.at(-1).changed, clear, `${says} (k ${J.k})`);
+    }
+    if (clear) assert.ok(sent.at(-1).r > 0.4, `the opening has grown (${sent.at(-1).r})`);
+    layer.dispose();
+  }
+});
+
 ok('the_looks_nothing_a_step_allocates_and_nothing_drawn_is_random', () => {
   for (const [file, helpers] of [['worlds/underwater.js', ['look']], ['worlds/tunnel.js', ['dress']], ['worlds/grid.js', ['dress']], ['worlds/data.js', []]]) {
     const src = readFileSync(new URL(`${WEB}${file}`, import.meta.url), 'utf8');
@@ -514,57 +599,47 @@ ok('the_looks_nothing_a_step_allocates_and_nothing_drawn_is_random', () => {
 });
 
 ok('the_horizon_quad_is_on_the_backdrop_layer_and_the_new_files_and_words_are_known', () => {
-  const grid = readFileSync(new URL(`${WEB}worlds/grid.js`, import.meta.url), 'utf8');
-  assert.match(grid, new RegExp(`const BACK_LAYER = ${BACK_LAYER};`), 'the backdrop layer the grid uses is tsl/post.js\'s');
   const rs = readFileSync(new URL('../../../bins/svolderd/src/web/themes.rs', import.meta.url), 'utf8');
   for (const f of ['worlds/looks.js', 'tsl/code-text.js', 'tsl/horizon.js', 'tsl/cover.js', 'layers/journey-cover.js']) assert.ok(rs.includes(`"${f}"`), `${f} is served`);
-  const d = debugOf('?vg-debug=underwater:red,tunnel:hex,grid:ultraviolet,horizon:planet,world:grid');
+  const d = debugOf('?vg-debug=underwater:ink,tunnel:hex,grid:pale,horizon:planet,world:grid');
   assert.deepEqual(d.unknown, [], 'the words are known');
   assert.ok(debugOf('?vg-debug=underwater:pink').unknown.includes('underwater:pink'));
   assert.ok(debugOf('?vg-debug=tunnel:cubes').unknown.includes('tunnel:cubes'));
   assert.ok(debugOf('?vg-debug=horizon:moon').unknown.includes('horizon:moon'));
 });
 
-ok('a_grid_visit_staged_by_the_runtimes_prepare_under_one_eased_pair_and_taken_under_another_has_one_horizon', () => {
-  // the runtime's own prepare builds the world on a stage a bar before the take, while the uniform block's eased pair moves
-  const eased = (pal) => ({ baseA: { getHexString: () => pal[0].slice(1) }, baseB: { getHexString: () => pal[1].slice(1) } });
-  const pickOf = (seed, pal) => LOOKS.GRID_HORIZONS[LOOKS.pickOf(seed, pal, 'horizon', 4)];
-  const run = (seed, stagePal, takePal, { drop = false } = {}) => {
+ok('a_grid_visit_staged_by_the_runtimes_prepare_and_taken_shows_the_scheme_and_horizon_the_stage_compiled', () => {
+  // the runtime's own prepare builds the world on a stage a bar before the take
+  let now = 1e12;
+  const recall = recaller(createMemory(), () => { now += 60e3; return now; });
+  const run = (seed, { stage = true, drop = false } = {}) => {
     const ctx = makeCtx();
+    ctx.recall = recall;
     ctx.scene.traverse = () => {};
     ctx.land.warmWorld = () => [];
     ctx.land.releaseWorld = () => {};
     ctx.gpu = { compile: () => Promise.resolve() };
     const mod = createGrid();
+    const look = () => { const p = mod.probe(); return `${p.scheme} ${p.horizon}`; };
     let staged = null;
-    const seen = Object.freeze({ ...mod, build(c, s) { mod.build(c, s); if (c.world?.kind === 'prepared') staged = mod.probe().horizon; } });
+    const seen = Object.freeze({ ...mod, build(c, s) { mod.build(c, s); if (c.world?.kind === 'prepared') staged = look(); } });
     const rt = createWorldRuntime(ctx, { ground: moduleOf('ground'), grid: seen });
-    ctx.u = eased(stagePal ?? takePal);
     rt.select('ground');
     rt.build(seed + 1000);
-    if (stagePal) rt.prepare('grid', seed, frameAt(stagePal));
+    if (stage) rt.prepare('grid', seed, frameAt(PALS[2]));
     if (drop) rt.prepare(null);
-    ctx.u = eased(takePal);
     rt.select('grid');
     rt.build(seed);
-    rt.update(frameAt(takePal));
-    return { staged, taken: mod.probe().horizon };
+    rt.update(frameAt(PALS[5]));
+    return { staged, taken: look() };
   };
-  let moved = 0;
-  let dropped = 0;
-  for (let seed = 1; seed <= 60; seed++) {
-    const r = run(seed, PALS[2], PALS[5]);
-    assert.equal(r.staged, pickOf(seed, PALS[2]), 'the stage picks from its pair');
-    assert.equal(r.taken, r.staged, `seed ${seed}: the take shows the horizon the stage compiled`);
-    // nothing staged (a cold take, a still): the eased pair picks, as it always did
-    assert.equal(run(seed, null, PALS[5]).taken, pickOf(seed, PALS[5]), 'a cold build picks from the uniform pair');
-    if (pickOf(seed, PALS[2]) !== pickOf(seed, PALS[5])) moved++;
-    // a stage let go without a take leaves no pick behind: the set wraps and the seed comes back
-    const d = run(seed, PALS[2], PALS[5], { drop: true });
-    assert.equal(d.taken, pickOf(seed, PALS[5]), `seed ${seed}: a dropped stage's pick is not kept`);
-    if (pickOf(seed, PALS[2]) !== pickOf(seed, PALS[5])) dropped++;
+  let before = null;
+  for (let i = 0; i < 40; i++) {
+    const r = run(1 + (i % 3), { stage: i % 4 !== 3, drop: i % 4 === 2 });
+    if (r.staged) assert.equal(r.taken, r.staged, `visit ${i}: the take shows what the stage compiled`);
+    assert.notEqual(r.taken, before, `visit ${i}: never the look just shown`);
+    before = r.taken;
   }
-  assert.ok(moved > 15 && dropped > 15, `the eased pair alone does move the pick (${moved}, ${dropped} of 60 seeds)`);
 });
 
 console.log(`${n} ok`);

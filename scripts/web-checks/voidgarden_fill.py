@@ -71,11 +71,14 @@ CASES = """(async (withShots, hashOnly) => {""" + SETUP + """
   out.hash = (h >>> 0).toString(16);
   if (!layers.ctx.fill || hashOnly) { out.baseOnly = true; return out; }
   out.restMeshes = restMeshes;
-  // the walls alone: the fill's pieces and life hidden, as `fill:off` has none
+  // the walls alone: the fill's pieces and life hidden, and the thicker air before the end piece gone, as `fill:off` has none
+  const { wallOf } = await import(base + 'tsl/tunnel.js');
+  const { TUBE } = await import(base + 'worlds/tunnel.js');
   const bare = async (w) => {
     await shot(w);
     const f = layers.ctx.fill.live;
     if (f) f.root.visible = false;
+    wallOf(layers.ctx, TUBE).haze.value.set(0, 0, 0, 0);
     layers.draw(); layers.draw();
     const g = grab(); await tick(); return g[1];
   };

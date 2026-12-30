@@ -20,9 +20,12 @@ const WEB = '../../../bins/svolderd/web/themes/voidgarden/';
 const T = await import(`${WEB}vendor/three.webgpu.js`);
 const S = await import(`${WEB}vendor/three.tsl.js`);
 
+import { bareGpu } from './fixtures/bare-gpu.mjs';
+import { flyPlan, LAND as WORLD, linesOf } from './fixtures/plan-flight.mjs';
 import { vOf, swap, digestOf } from './fixtures/vj-parts.mjs';
 import { createV } from '../../../bins/svolderd/web/themes/voidgarden/vj/state.js';
 import { rankObjects } from '../../../bins/svolderd/web/themes/voidgarden/layers/objects-plan.js';
+import { cases, n } from './tally.mjs';
 
 /** This harness steps the plan alone: no module takes an old kind and no new kind is ready (the old-path proof). */
 const READY = [];
@@ -33,55 +36,19 @@ const STUBS = new Set(Object.values(CATEGORIES).flat().filter((k) => !READY.incl
     'lissajous', 'mobile', 'sculpture', 'bike', 'tower'].includes(k)));
 const DRAWN = NAMES.filter((k) => !STUBS.has(k));
 
-let n = 0;
-const ok = (name, fn) => { fn(); n++; console.log('ok', name); };
+const { ok } = cases(process.argv[2]);
 
-const WORLD = {
-  riverX: (z) => 8 * Math.sin(z / 60),
-  half: () => 6,
-  ground: (x, z) => (Math.abs(x - 8 * Math.sin(z / 60)) < 6 ? 0 : 3 + 0.4 * Math.sin(x / 9) + 0.3 * Math.sin(z / 13)),
-};
 const live = (loud = 0.5) => ({ running: true, silent: false, features: { l: 0.6, r: 0.5, loud } });
 
 /** Run `plan` from rest at 30 steps a second, a beat every 60/bpm s, `script` the sections
  * `[time, name]`; `onFrame(out, t, cam)` after each step. */
-function sim(plan, {
-  seconds, bpm = 124, script = [], speed = 10, q = 1, calm = false, onFrame = null, loud = 0.5, moonUp = false,
-}) {
-  const dt = 1 / 30;
-  const cam = { x: 0, y: 7, z: 0 };
-  let nextBeat = 0;
-  let beats = 0;
-  const todo = [...script];
-  for (let t = dt; t <= seconds + 1e-9; t += dt) {
-    cam.z -= speed * dt;
-    const events = [];
-    if (t >= nextBeat) {
-      events.push({ type: 'beat', beat: ++beats, bpm });
-      nextBeat += 60 / bpm;
-    }
-    while (todo.length && todo[0][0] <= t) events.push({ type: 'section', section: todo.shift()[1] });
-    plan.step({
-      t, dt, cam, events, director: { beat: (t * bpm) / 60 }, live: live(loud), world: WORLD, q, calm, moonUp,
-    });
-    onFrame?.(plan.out, t, cam);
-  }
-  return cam;
-}
+const sim = (plan, {
+  q = 1, calm = false, loud = 0.5, moonUp = false, ...flight
+}) => flyPlan(plan, { ...flight, said: () => ({ live: live(loud), q, calm, moonUp }) });
 
-const copy = (out) => JSON.stringify([
-  Array.from(out.lights.pos.subarray(0, out.lights.n * 4)),
-  Array.from(out.lights.size.subarray(0, out.lights.n)),
-  Array.from(out.lights.lit.subarray(0, out.lights.n)),
-  Array.from(out.puffs.pos.subarray(0, out.puffs.n * 4)),
-  Array.from(out.puffs.size.subarray(0, out.puffs.n)),
-  Array.from(out.puffs.lit.subarray(0, out.puffs.n)),
-  Array.from(out.bodies.pos.subarray(0, out.bodies.n * 4)),
-  Array.from(out.bodies.col.subarray(0, out.bodies.n * 4)),
-  Array.from(out.glyphs.g0.subarray(0, out.glyphs.n * 4)),
-  Array.from(out.glyphs.g2.subarray(0, out.glyphs.n * 4)),
-  out.hole.on ? [out.hole.x, out.hole.y, out.hole.r] : [],
-]);
+const copy = (out) => linesOf(out, {
+  lights: { pos: 4, size: 1, lit: 1 }, puffs: { pos: 4, size: 1, lit: 1 }, bodies: { pos: 4, col: 4 }, glyphs: { g0: 4, g2: 4 },
+}, out.hole.on ? [out.hole.x, out.hole.y, out.hole.r] : []);
 const SECTIONS = [[10, 'build'], [30, 'drop'], [60, 'break'], [80, 'build'], [100, 'drop']];
 
 ok('the kinds are the six groups (the light show joins the five), every name once', () => {
@@ -276,6 +243,21 @@ ok('the bike races the same way as the flight, a little faster, and overtakes it
     for (let i = 0; i < l.n; i++) if (l.pos[i * 4 + 2] > zh + 1) behind++;
     assert.ok(behind > 40, `a trail behind it (${behind})`);
   }
+});
+
+ok('the flight\'s speed is taken up as fast at 30, 60 and 144 pictures a second', () => {
+  const W0 = { riverX: () => 0, half: () => 6, ground: () => 0 };
+  const speeds = [30, 60, 144].map((rate) => {
+    const plan = createObjectPlan();
+    plan.reset(3);
+    const at = (f, dt) => plan.step({ t: f / rate, dt, cam: { x: 0, y: 8, z: (-60 * f) / rate }, events: [], director: { beat: 0.5 }, live: live(), world: W0, q: 1 });
+    for (let f = 0; f <= rate / 6; f++) at(f, 1 / rate);
+    for (let i = 0; i < 5; i++) at(rate / 6, 0); // (pictures without time)
+    plan.force('bike');
+    at(rate / 6, 0);
+    return -plan.anchorOf('bike').vz;
+  });
+  for (const v of speeds) assert.ok(Math.abs(v - speeds[1]) < 0.05, `a sixth of a second into it: ${speeds.map((x) => x.toFixed(1))}`);
 });
 
 ok('each kind stays on the screen for seconds: over half of its peak brightness for 4 s or more at 16 u/s', () => {
@@ -598,10 +580,7 @@ ok('the debug word obj:<name> names a kind and the unknown ones are reported', (
   for (const name of NAMES) assert.equal(debugOf(`?vg-debug=obj:${name}`).obj, name);
 });
 
-function fakeGpu(tier) {
-  const caps = { tier, compute: true, neighbours: tier === 'webgpu', timestamps: false, maxParticles: 40000 };
-  return { T, S, tier, caps, renderer: { compute() {}, getDrawingBufferSize: (v) => v.set(1280, 800) }, render() {} };
-}
+const fakeGpu = (tier) => bareGpu(T, S, tier, { caps: { neighbours: tier === 'webgpu' } });
 
 for (const tier of ['webgl2', 'webgpu']) {
   ok(`the layer builds on ${tier}, draws its lights and sheds whole at the effects rung`, () => {

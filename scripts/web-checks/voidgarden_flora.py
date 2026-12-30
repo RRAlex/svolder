@@ -5,12 +5,12 @@
   every_flora_word_draws       `?vg-debug=flora:<word>` for each of the six plants (mushrooms, kelp, cables,
                                lightposts, cacti, the crystal grove): the scene is on the cell's tier, draws, logs nothing, the frame
                                of a seed and time is the same twice and differs from the plain frame's; a still of
-                               each in /tmp/svolder/2.4/stills (for looking)
+                               each in target/web-checks/stills/flora (for looking)
   every_water_word_draws       the same for `water:<word>` (ice, oil, lava, data) over the plain frame
   every_spire_word_draws       `spire:<needles|slabs|columns>` over a spire-forest ground: each form
                                draws, is the same twice, differs from the other two (with the cover asked bare, so
                                only the form differs), no console error; `spire:<bare|moss|frost>` differ from each
-                               other on a needle ground (moss and frost show); stills in /tmp/svolder/w460-4.4b/stills
+                               other on a needle ground (moss and frost show); stills there too
 Usage: python3 voidgarden_flora.py chromium|firefox [webgl2,webgpu]"""
 import json
 import os
@@ -21,8 +21,8 @@ import voidgarden_base as vb
 from voidgarden_base import DRIVER, check, load, poll
 
 CELLS = ([a for a in sys.argv[2:] if not a.startswith('--')] or ['webgl2,webgpu'])[0].split(',')
-OUT = '/tmp/svolder/2.4/stills'
-SPIRE_OUT = '/tmp/svolder/w460-4.4b/stills'
+OUT = common.stills('flora')
+SPIRE_OUT = OUT
 
 FLORA = ['mushrooms', 'kelp', 'cables', 'lightposts', 'cacti', 'crystal']
 WATER = ['ice', 'oil', 'lava', 'data']
@@ -36,8 +36,8 @@ FRAME = f"""(async () => {{ const d = {DRIVER}; d.freeze(); d.hold(0, 60);
 
 def start(b, d, words, cell):
     load(b, d, f'?theme=voidgarden&vg-debug={words}')
-    tier = poll(lambda: b.page(f'{DRIVER}.tier()'), 40.0, 0.3)
-    return tier == cell and poll(lambda: b.page(f'{DRIVER}.perf().draws') > 2, 30.0)
+    tier = poll(lambda: b.page(f'{DRIVER}.tier()'), vb.START_S, 0.3)
+    return tier == cell and poll(lambda: b.page(f'{DRIVER}.perf().draws') > 2, vb.START_S)
 
 
 def differs(a, c):

@@ -130,7 +130,7 @@ ok('the_lens_remap_pulls_the_far_picture_by_the_lens_equation_and_leaves_the_hol
 
 ok('the_post_chains_hole_pull_is_the_blackhole_remap_through_the_hook', () => {
   const post = src('tsl/post.js');
-  assert.match(post, /holeRemap\(S, p, hole\.c, hole\.r, asp\)\); \/\/ 0\.43\.0 3\.6 hook/);
+  assert.match(post, /holeRemap\(S, p, hole\.c, hole\.r, asp\)\);/);
   assert.doesNotMatch(post, /smoothstep\(hole\.r\.mul\(1\.1\)/);
   // the remap builds from nodes
   const node = BH.holeRemap(S, S.vec2(0.4, 0.3), S.vec2(0.5, 0.5), S.float(0.05), S.vec2(1.6, 1));
@@ -598,7 +598,7 @@ ok('the_eclipse_that_becomes_a_hole_is_rare_the_plan_never_starts_it_the_vjs_swa
     const { kinds } = PLAN.candidatesOf({ pool, section, ready: SPACE.READY });
     assert.ok(kinds.includes('eclipse') && !kinds.includes('eclipsehole'), `${section}: ${kinds}`);
   }
-  assert.match(src('layers/objects-plan.js'), /RARE\.object\.includes\(k\)\) continue; \/\/ 0\.43\.0 3\.6 hook/);
+  assert.match(src('layers/objects-plan.js'), /RARE\.object\.includes\(k\)\) continue;/);
   // a plan on its own, over a long song with every kind possible, never starts it
   const plan = PLAN.createObjectPlan();
   plan.reset(9);
@@ -672,7 +672,7 @@ ok('the_sky_bodies_sit_where_the_default_camera_frames_them_and_the_skys_own_sun
   sc.step(sc.t + 200);
   assert.equal(sc.ctx.env.sunDisc.value, 1, 'and comes back');
   const sky = src('layers/sky.js');
-  assert.match(sky, /sunDisc: uniform\(1\), \/\/ 0\.43\.0 3\.6 hook/);
+  assert.match(sky, /sunDisc: uniform\(1\),/);
   assert.match(sky, /\.mul\(4\)\.mul\(env\.sunDisc\)/);
 });
 
@@ -704,7 +704,7 @@ ok('a_shed_layer_gives_the_light_back', () => {
   assert.ok(sc.ctx.u.dim.value > 0.5);
   sc.mod.shed();
   assert.equal(sc.ctx.u.dim.value, 0);
-  assert.match(src('layers/objects.js'), /g\.shed\?\.\(\); \/\/ 0\.43\.0 3\.6 hook/);
+  assert.match(src('layers/objects.js'), /g\.shed\?\.\(\);/);
   sc.mod.dispose();
 });
 

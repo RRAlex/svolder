@@ -6,13 +6,13 @@
 // envelopes, the capture of the held frame). Run: node voidgarden-moments.mjs
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { cases, n } from './tally.mjs';
 
 const THEME = '../../../bins/svolderd/web/themes/voidgarden';
 const load = (path) => import(`${THEME}/${path}`);
 const SOURCE = readFileSync(new URL(`${THEME}/tsl/moments.js`, import.meta.url), 'utf8');
 
-let n = 0;
-const ok = async (name, fn) => { await fn(); n++; console.log('ok', name); };
+const { okLater: ok } = cases(process.argv[2]);
 
 const M = await load('tsl/moments.js');
 const { createV } = await load('vj/state.js');

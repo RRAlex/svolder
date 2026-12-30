@@ -127,6 +127,15 @@ demo-knobs-check: ## Fail if the env line the demos start with does not run
 voidgarden-vj-sim: ## Void Garden's VJ: print a simulated evening's timeline
 	@node scripts/voidgarden-vj-sim.mjs $(ARGS)
 
+.PHONY: song-parts
+#: The fake host's test songs (SVOLDER_FAKE_SONG) through the real analyser and Void Garden's own feed: the parts, drops,
+#: breaks, bar lines and tempo the page finds beside the parts as written. `make song-parts ARGS=--trace` prints every
+#: bar. The frames stay in target/song-parts.
+song-parts: deps-build ## What Void Garden hears of the fake host's test songs
+	@mkdir -p target/song-parts
+	@SONG_FRAMES="$(CURDIR)/target/song-parts" $(CARGO) test -q -p svolderd --bin svolderd -- --ignored --exact --nocapture host::song::tests::write_the_songs_frames
+	@node scripts/web-checks/song-parts.mjs target/song-parts/club.jsonl target/song-parts/broken.jsonl $(ARGS)
+
 ##@ Check
 ##@ Long checks (not part of check)
 #: Closes a pty on `svolder add` at a daemon walk's name step (a hangup, as a closed terminal
@@ -846,6 +855,7 @@ web-snippets: ## Fail on moved snippets, unlisted or red self-tests
 	@python3 -I scripts/web-checks/node-list.py
 	@python3 -I scripts/web-checks/touched.py --self-test
 	@python3 -I scripts/web-checks/common.py --self-test
+	@python3 scripts/web-checks/voidgarden_base.py --self-test
 	@python3 -I scripts/web-affected.py --self-test
 	@bash scripts/gate-fails.sh --self-test
 	@for t in gate_refusal gate_cache gate_wait; do \

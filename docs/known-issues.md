@@ -784,6 +784,12 @@ that branch rather than listed here.
   the device turns out to be lower already (`crates/svolder-ble/src/session.rs`, `unheard`). A `−`
   behind such a number waits with it. A number above the one shown goes out at once, as a raise,
   and so does `svolder raw`. So does a mute.
+- [limit] **Just after the device is switched on or connected again, a louder volume can go before a lower one.**
+  A louder level may go out before the device has said where its volume stands. A stop, a `−` or a lower level
+  right behind it waits for the device's answer, so the louder one is heard until then, two seconds at most. Where
+  both are above three quarters and the lower one is asked for on a page, the volume climbs on to the louder one,
+  and nobody is told. On a new link the HTTP API refuses `volume/stop` until that answer, and the louder one stays.
+  Turn the volume down again (`bins/svolderd/src/writer.rs`; `bins/svolderd/src/web/writes.rs`, `stop`).
 - [limit] **A device that does not report its volume may be raised by a lowering.** Where it says
   nothing for two seconds after it was switched on or connected again, a lower volume that waited is
   written all the same, so that it is not lost: to the level asked for, three quarters of the range
@@ -1332,9 +1338,14 @@ that branch rather than listed here.
   the scene before the haze, the light shafts and the bloom are added, so those go from the old picture at
   the switch, for the second or so that it is still seen. The dissolve holds the finished picture and
   keeps them (`tsl/moments.js`, `tsl/post.js`).
-- [limit] **Leaving the tunnel has no cave mouth.** Going in flies into a mouth in a hillside; coming out
-  is the old rush, lens and dark cover, with no daylight at the exit. The tunnel's walls take only the
-  flat land's sun lighting while the lamps carry the light (`worlds/tunnel.js`, `worlds/cave-mouth.js`).
+- [limit] **A daemon that restarts while Void Garden fetches its drawn places can cost the page some of them.** What did
+  not come is asked for again after 2, 5 and 15 minutes, a place's own file at a new address, but the files all places
+  share at the old one, and a browser may remember that this gave nothing. The other scenes go on; a reload brings the
+  places back (`proto/places.js`).
+- [trade-off] **Not every way out of the tunnel flies through its end.** A drop at that moment, a quiet
+  breakdown, the ink scene or a pass that is not ready changes the scene another way (`vj/conductor.js`).
+  The tunnel's walls take only the flat land's sun lighting while the lamps carry the light
+  (`worlds/tunnel.js`, `worlds/cave-mouth.js`).
 - [observed] **The first compile of the tunnel and the first shatter can hitch once on a cold WebGPU
   start** (`worlds/tunnel.js`, `tsl/moments.js`).
 - [observed] **A jump into another world still holds a frame on a software renderer.** The next world is built

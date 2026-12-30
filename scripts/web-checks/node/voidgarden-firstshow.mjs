@@ -8,6 +8,7 @@
 // here; what a draw of them builds is in voidgarden_hitch.py, with a renderer. Run: node voidgarden-firstshow.mjs [song kind]
 import assert from 'node:assert/strict';
 import { songOf } from './fixtures/vj-songs.mjs';
+import { cases, n } from './tally.mjs';
 
 const THEME = '../../../bins/svolderd/web/themes/voidgarden';
 const load = (path) => import(`${THEME}/${path}`);
@@ -18,10 +19,11 @@ const { createRig } = await load('motion.js');
 const { createFeed, createBuildHold } = await load('scene-wire.js');
 const { createTimewarp } = await load('vj/timewarp.js');
 const { createV } = await load('vj/state.js');
+const { isPlace, loadPlaces, placesReady } = await load('proto/places.js');
+const { palette } = await load('palette.js');
 
 const kind = process.argv[2] ?? 'edm';
-let n = 0;
-const ok = async (name, fn) => { await fn(); n++; console.log('ok', name); };
+const { okLater: ok } = cases();
 
 // where each object was added from, for the message
 const bornAt = new WeakMap();
@@ -46,8 +48,9 @@ function keysOf(o, count) {
   return [o.material].flat().filter(Boolean).map((m) => [m.uuid, m.version, m.side, m.transparent, m.blending, many, flipped].join('|'));
 }
 
-/** `minutes` of a song from `seed`, the world effects on or off by `effects(t)`: what a live frame showed that no compile saw. */
-async function visit(seed, minutes, effects) {
+/** `minutes` of a song from `seed`, the world effects on or off by `effects(t)`, the drawn places of `places` among the worlds: what a
+ * live frame showed that no compile saw. */
+async function visit(seed, minutes, effects, places = []) {
   const known = new Set();
   const missed = [];
   const compile = (scene, _camera, show) => {
@@ -60,10 +63,18 @@ async function visit(seed, minutes, effects) {
     return Promise.resolve();
   };
   const caps = { tier: 'webgl2', compute: true, neighbours: false, timestamps: false, maxParticles: 40000 };
-  const renderer = { compute() {}, getDrawingBufferSize: (v) => v.set(1280, 800) };
+  let note = null; // what each drawn object is held against, from the second frame on
+  const renderer = {
+    compute() {}, getDrawingBufferSize: (v) => v.set(1280, 800), getClearColor() {}, getClearAlpha: () => 1, setClearColor() {},
+    getRenderTarget: () => null, setRenderTarget() {},
+    // a layer's own draw into its own target; a pass of one quad over a target (the stored ground's) is made with the page
+    render: (scene) => { if (note) drawables(scene, (o) => { if (bornAt.has(o)) note(o); }); },
+  };
   const gpu = { T, S, tier: caps.tier, caps, renderer, render() {}, compile };
   const feed = createFeed();
   feed.director.state.seed = seed;
+  feed.director.state.places = places;
+  const drawn = new Set();
   const layers = createLayers(gpu, { seed });
   const atmosphere = layers.list.find((l) => l.name === 'atmosphere');
   const rig = createRig({ seed });
@@ -76,6 +87,15 @@ async function visit(seed, minutes, effects) {
   let held = 0;
   let worlds = 0;
   let next = null;
+  const colours = palette(null, { title: `song ${seed}`, artist: 'nobody' });
+  let at = 0;
+  const seen = (o) => {
+    for (const key of keysOf(o, o.count)) {
+      if (known.has(key)) continue;
+      known.add(key);
+      missed.push(`${o.type} at ${at.toFixed(1)} s in ${layers.world}, effects ${effects(at)}, made at ${bornAt.get(o)}`);
+    }
+  };
   for (const step of songOf(kind, { seed, bars: Math.ceil(minutes * 32) }).steps(30)) {
     if (step.t > minutes * 60) break;
     // the promises of the worlds and pieces made ahead settle between frames
@@ -99,11 +119,12 @@ async function visit(seed, minutes, effects) {
       atmosphere.setWfx(wfx);
       layers.build(D.seed, D.worldKind);
       worlds++;
+      if (isPlace(D.worldKind)) drawn.add(D.worldKind);
     }
     for (const e of events) if (e.type === 'vj-prepare') next = e;
     if (next && frames > 2) { layers.prepare(next.kind, next.seed); next = null; }
     layers.update({
-      t: warped.t, dt: warped.dt, cam: warped.cam, u: { ...warped.u, light: 1 }, budget: { q: 1, back: 1, wfx, drift: 1, vjfx: true, lenses: 3 }, palette: null,
+      t: warped.t, dt: warped.dt, cam: warped.cam, u: { ...warped.u, light: 1 }, budget: { q: 1, back: 1, wfx, drift: 1, vjfx: true, lenses: 3 }, palette: colours,
       seed: D.seed, events, director: D, section: D.section, cues: {}, vj: feed.vj.V, looping: true,
       live: { running: true, silent: false, features: step.values, raw: step.raw, values: step.values },
     });
@@ -116,17 +137,13 @@ async function visit(seed, minutes, effects) {
     }
     // and the late one of all that is hidden, asked with the first picture
     if (frames === 2) compile(layers.ctx.scene, null, layers.showAll);
-    drawables(layers.ctx.scene, (o) => {
-      for (const key of keysOf(o, o.count)) {
-        if (known.has(key)) continue;
-        known.add(key);
-        missed.push(`${o.type} at ${step.t.toFixed(1)} s in ${layers.world}, effects ${wfx}, made at ${bornAt.get(o)}`);
-      }
-    });
+    at = step.t;
+    note = seen;
+    drawables(layers.ctx.scene, seen);
   }
   layers.dispose();
   return {
-    missed, frames, worlds, held,
+    missed, frames, worlds, held, drawn: [...drawn],
   };
 }
 
@@ -139,6 +156,15 @@ await ok('a_visit_shows_nothing_that_no_compile_saw', async () => {
 await ok('nor_does_a_visit_whose_budget_sheds_the_world_effects_and_takes_them_back', async () => {
   const r = await visit(4, 3, (t) => Math.floor(t / 7) % 2 === 0);
   assert.ok(r.worlds >= 4, `the visit passes through worlds (${r.worlds})`);
+  assert.deepEqual(r.missed, [], `${r.missed.length} shown uncompiled in ${r.frames} frames`);
+});
+
+await ok('nor_does_a_visit_to_the_drawn_lands_and_scenes', async () => {
+  await loadPlaces();
+  assert.equal(placesReady().length, 13);
+  const r = await visit(2, 6, (t) => Math.floor(t / 40) % 3 !== 2, placesReady());
+  console.log(`     ${r.worlds} worlds, drawn: ${r.drawn.join(' ')}`);
+  assert.ok(r.drawn.length >= 3, `the visit passes through drawn places (${r.drawn})`);
   assert.deepEqual(r.missed, [], `${r.missed.length} shown uncompiled in ${r.frames} frames`);
 });
 

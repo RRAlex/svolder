@@ -11,7 +11,7 @@ a frame rate. The layers are made with `centre: 'sphere'` (the debug word's pin)
 seed is any of the centre kinds, and the readbacks here (`state()`, the life's stages) are the sphere's.
   every_material_compiles_and_draws       gpu.compile of the scene, the layers draw, no console error or warning
   the_bisect_switches_remove_the_pixels   hero and particles off: the region's statistics change
-  the_scope_draws                         each of the scope's five placements draws its own picture from the recorded window; the flat line with none
+  the_scope_draws                         each of the scope's five placements draws its own picture from the recorded window; nothing with none
   each_form_draws_its_own_picture         the fourteen forms (the sculpture's fifteen) differ from each other
   a_morph_trigger_changes_the_hero        a director morph event: the readback moves
   the_wires_are_coloured_and_crisp        the wires keep the palette's hues (never white without a peak), the rim keeps its wire-to-body contrast
@@ -131,7 +131,7 @@ def the_bisect_switches(b, cell):
 
 def the_scope_draws(b, cell):
     # the scope's ribbon, laid out from the fixture's recorded window: each placement draws pixels of
-    # its own over the same hero, the flat line (no window) draws too, and with the part off none
+    # its own over the same hero, and with no window, or with the part off, there is no line at all
     got = js(b, """
       h.layers.build(5);
       const plan = h.heroLayer().probe().state.plan;
@@ -146,9 +146,9 @@ def the_scope_draws(b, cell):
       };
       await run('off', false, h.fixture(), 'above');
       for (const p of h.scopeMod.PLACEMENTS) await run(p, true, h.fixture(), p);
-      const flat = new h.scopeMod.Scope();
-      for (let k = 0; k < 10; k++) flat.step(1 / 60, null, k / 60);
-      await run('flat', true, { traces: flat.traces(), gain: 1, live: false, level: 0.5 }, 'above');
+      const mute = new h.scopeMod.Scope();
+      for (let k = 0; k < 10; k++) mute.step(1 / 60, null, k / 60);
+      await run('mute', true, { traces: mute.traces(), gain: 1, shown: mute.shown, level: 0.5 }, 'above');
       return out;""")
     names = ['above', 'ring', 'stereo', 'under', 'sides']
     check(f'[{cell}] every placement draws more light than the hero alone',
@@ -156,8 +156,7 @@ def the_scope_draws(b, cell):
     check(f'[{cell}] the five placements are five different pictures',
           len({got[p]['places'] for p in names}) == 5, got)
     check(f'[{cell}] and each differs from the hero alone', all(got[p]['places'] != got['off']['places'] for p in names), got)
-    check(f'[{cell}] with no window a flat line is drawn, a picture of its own',
-          got['flat']['luma'] > got['off']['luma'] * 1.003 and got['flat']['places'] != got['above']['places'], got)
+    check(f'[{cell}] with no window there is no line: the hero alone', got['mute'] == got['off'], got)
 
 
 def each_form_draws_its_own_picture(b, cell):

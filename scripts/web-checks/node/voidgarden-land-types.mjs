@@ -9,6 +9,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
+import { quiet } from './fixtures/stand-ins.mjs';
 import { debugOf } from '../../../bins/svolderd/web/themes/voidgarden/debug.js';
 import {
   ARCHETYPES, LANDS, RIPPLE, archOfWord, createTerrain, formOfWord, landLayer, landOfWord, rippleBand,
@@ -20,9 +21,9 @@ import {
 } from '../../../bins/svolderd/web/themes/voidgarden/layers/land-morph.js';
 import { kindsOf } from '../../../bins/svolderd/web/themes/voidgarden/vj/conductor.js';
 import { createRig } from '../../../bins/svolderd/web/themes/voidgarden/motion.js';
+import { cases, n } from './tally.mjs';
 
-let n = 0;
-const ok = (name, fn) => { fn(); n++; console.log('ok', name); };
+const { ok } = cases(process.argv[2]);
 const here = (rel) => readFileSync(new URL(rel, import.meta.url), 'utf8');
 const WORLDS = 24;
 
@@ -308,12 +309,13 @@ const { shading } = await import('../../../bins/svolderd/web/themes/voidgarden/l
 const recorded = () => {
   const passes = [];
   let target = null;
+  let layer = 0;
   const renderer = {
     autoClear: true,
     backend: {},
     getRenderTarget: () => target,
-    setRenderTarget: (rt) => { target = rt; },
-    render: (mesh) => passes.push({ mesh, target, size: target.viewport.z * target.viewport.w }),
+    setRenderTarget: (rt, at = 0) => { target = rt; layer = at; },
+    render: (mesh) => passes.push({ mesh, target, layer, at: `${target.viewport.x} ${target.viewport.y}`, size: target.viewport.z * target.viewport.w }),
   };
   const ctx = { T, S, gpu: { renderer }, caps: { tier: 'webgpu', floatTargets: true }, u: {} };
   ctx.lib = { uniformBlock: () => ({}) };
@@ -322,7 +324,7 @@ const recorded = () => {
 };
 /** Whether level `L`'s four worlds hold a cell type (what its drawing must then take). */
 const cellsIn = (L) => L.worlds.some((w) => ['e', 'f'].some((k) => {
-  const v = w[k].value;
+  const v = w[k];
   return v.x + v.y + v.z + v.w > 0;
 }));
 
@@ -336,10 +338,9 @@ ok('the cache draws a level with the cell block only while one of its four world
       cache.update({ cam: { x: terrain.riverX(z), y: 9, z, lookX: terrain.riverX(z), lookY: 4, lookZ: z - 34 } },
         terrain);
       for (const p of passes) {
-        const L = cache.levels.find((l) => l.rts.includes(p.target));
-        const i = L.rts.indexOf(p.target);
-        if (i === 2 || p.size === 1) continue;
-        assert.equal(p.mesh.userData.cells, cellsIn(L), `level ${L.k} drawing ${i} at z ${z}`);
+        if (p.size === 1) continue;
+        const L = cache.levels[p.layer];
+        assert.equal(p.mesh.userData.cells, cellsIn(L), `level ${L.k} at z ${z}`);
         variants[p.mesh.userData.cells ? 'cells' : 'plain']++;
       }
     }
@@ -372,16 +373,33 @@ ok('the cache is keyed on the chain of worlds: another chain of a seed is drawn 
   assert.equal(cache.stats().sync, s0 + 10, 'another form of the seed: every level drawn anew');
 });
 
-ok('both drawings of a level are drawn once when the land is built (their shaders compile then, not at a flip)', () => {
+ok('both drawings are drawn once when the land is built (their shaders compile then, not at a flip)', () => {
   const { cache, passes } = recorded();
   const t = createTerrain(7, { newTypes: false });
   cache.update({ cam: { x: t.riverX(-100), y: 9, z: -100, lookX: t.riverX(-100), lookY: 4, lookZ: -134 } }, t);
-  for (const L of cache.levels) {
-    for (const i of [0, 1]) {
-      const warm = passes.filter((p) => p.target === L.rts[i] && p.size === 1).map((p) => p.mesh.userData.cells);
-      assert.deepEqual(warm.sort(), [false, true], `level ${L.k} drawing ${i}`);
-    }
+  const warm = passes.filter((p) => p.size === 1).map((p) => p.mesh.userData.cells);
+  assert.deepEqual(warm.sort(), [false, true]);
+  assert.equal(new Set(passes.map((p) => p.mesh)).size, 2, 'the five levels are drawn by the same two');
+});
+
+ok('a rectangle of tiles is one pass into the level\'s layer of the three textures', () => {
+  const { cache, passes } = recorded();
+  const t = createTerrain(7, { newTypes: false });
+  let drawn = 0;
+  const layers = new Set();
+  for (let z = -100; z > -400; z -= 9) {
+    passes.length = 0;
+    cache.update({ cam: { x: t.riverX(z), y: 9, z, lookX: t.riverX(z), lookY: 4, lookZ: z - 34 } }, t);
+    const seen = passes.filter((p) => p.size > 1).map((p) => `${p.layer} ${p.at}`);
+    assert.ok(passes.every((p) => p.target === cache.target), 'one target for the five levels');
+    for (const p of passes) if (p.size > 1) layers.add(p.layer);
+    assert.equal(new Set(seen).size, seen.length, `each rectangle once at z ${z}`);
+    drawn += seen.length;
   }
+  assert.ok(drawn > 30, `${drawn} rectangles`);
+  assert.deepEqual([...layers].sort(), cache.levels.map((L) => L.k), 'every level draws, each into its own layer');
+  assert.equal(cache.target.textures.length, 3);
+  for (const t of cache.target.textures) assert.ok(t.isArrayTexture && t.image.depth === cache.levels.length, 'a layer a level');
 });
 
 ok('the ring vertices\' low height and the cloud sea read the terrain without the cell block', () => {
@@ -705,11 +723,6 @@ ok('the_kick_ripple_is_about_half_as_high_and_takes_less_of_the_frame', () => {
 });
 
 /** A stand-in for the vendored namespaces: every property is the stand-in, every call returns it. */
-const stand = () => new Proxy(function standIn() {}, {
-  get: (_, key) => (key === 'then' ? undefined : stand()),
-  apply: () => stand(),
-  construct: () => stand(),
-});
 /** A land layer built with real vectors and uniforms in the standing-in namespaces, for the address `search`; its
  * `ctx.land.light(frame)` sets the groove's uniforms. */
 const grooveLayer = (search) => {
@@ -717,12 +730,12 @@ const grooveLayer = (search) => {
     constructor(x = 0, y = 0, z = 0, w = 0) { Object.assign(this, { x, y, z, w }); }
     set(x, y, z, w) { Object.assign(this, { x, y, z, w }); return this; }
   }
-  const Tp = new Proxy(stand(), { get: (t, k) => (k === 'Vector4' ? V4 : t[k]) });
-  const Sp = new Proxy(stand(), { get: (t, k) => (k === 'uniform' ? (v) => ({ value: v }) : t[k]) });
+  const Tp = new Proxy(quiet(), { get: (t, k) => (k === 'Vector4' ? V4 : t[k]) });
+  const Sp = new Proxy(quiet(), { get: (t, k) => (k === 'uniform' ? (v) => ({ value: v }) : t[k]) });
   const was = globalThis.location;
   globalThis.location = { search };
   try {
-    const ctx = { T: Tp, S: Sp, lib: stand(), u: stand(), sprites: stand() };
+    const ctx = { T: Tp, S: Sp, lib: quiet(), u: quiet(), sprites: quiet() };
     const layer = landLayer(ctx);
     layer.build(7);
     return ctx;

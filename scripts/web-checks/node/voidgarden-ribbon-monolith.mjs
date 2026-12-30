@@ -2,13 +2,15 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 // Node harness for the centre kinds `ribbon` and `monolith` (themes/voidgarden/layers/centre/ribbon.js, monolith.js,
 // flight-spot.js), built on the real layer stack and the real centre host with real three nodes (no GPU): the spot (23
-// units down the flight line at the sphere's height), the ribbon's geometry and the traces laid down it, the record
+// units down the flight line at the sphere's height), the ribbon's wave and the shape it rewrites in place, the record
 // every consumer of `ctx.hero` reads, the monolith's wfx split (glass with a frame copy with it, opaque without, and
 // the first frame's budget deciding), the row of three (seeded), the bend's y convention, what a kind owns and frees
 // (the frame copy by `free()` only, a dropped warm frees its own and never the live kind's), a build ahead taken by
 // the swap with no second twin, Motion Still, and nothing made per step. Run: node voidgarden-ribbon-monolith.mjs
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { cardOf, stackOf } from './fixtures/layer-stack.mjs';
+import { cases, n } from './tally.mjs';
 
 const WEB = '../../../bins/svolderd/web/themes/voidgarden/';
 const load = (path) => import(`${WEB}${path}`);
@@ -23,20 +25,11 @@ const { HERO_FIELDS, createHeroRecord, centreAt } = await load('layers/centre.js
 const { SPOT_AHEAD, spotAt, spotOf } = await load('layers/centre/flight-spot.js');
 const ribbon = await load('layers/centre/ribbon.js');
 const mono = await load('layers/centre/monolith.js');
+const shape = await load('layers/centre/ribbon-shape.js');
 
 const REAL = { ...host.FACTORIES };
 const text = (rel) => readFileSync(new URL(`${WEB}${rel}`, import.meta.url), 'utf8');
-let n = 0;
-const ok = async (name, fn) => { await fn(); n++; console.log('ok', name); };
-
-function fakeGpu(tier) {
-  const caps = {
-    tier, compute: true, neighbours: tier === 'webgpu', timestamps: false, maxParticles: tier === 'webgpu' ? 160000 : 40000,
-  };
-  return {
-    T, S, tier, caps, renderer: { compute() {}, getDrawingBufferSize: (v) => v.set(1280, 800) }, render() {},
-  };
-}
+const { okLater: ok } = cases(process.argv[2]);
 
 /** The kinds the host made, in order, for each name (a spy over the real factories). */
 const SLAB = { ask: { form: 'pane', body: 'tinted' } };
@@ -55,29 +48,9 @@ function spy() {
 }
 const unspy = () => { host.FACTORIES.ribbon = REAL.ribbon; host.FACTORIES.monolith = REAL.monolith; };
 
-function stack(tier, { seed = 5, centre = null, world = null, light = 1, scope = true } = {}) {
-  const gpu = fakeGpu(tier);
-  const layers = createLayers(gpu, { seed, centre, world });
-  const rig = createRig({ seed });
-  const director = createDirector();
-  director.state.seed = seed;
+function stack(tier, { light = 1, scope = true, ...options } = {}) {
   const view = scope ? fixtureView() : undefined;
-  const api = {
-    gpu, layers, rig, director, t: 0,
-    heroLayer: layers.list.find((l) => l.name === 'hero'),
-    step(over = {}) {
-      const dt = over.dt ?? 1 / 30;
-      api.t += dt;
-      rig.step(dt, {
-        motion: 'full', features: {}, cues: {}, director: director.state, events: [], aspect: 1.6, terrain: layers.ctx.terrain ?? undefined,
-      });
-      layers.update({
-        t: api.t, dt, cam: rig.cam, u: { ...rig.u, light }, budget: over.budget ?? { q: 1 }, palette: null, seed, director: director.state,
-        events: over.events ?? [], looping: over.live, scope: view,
-      });
-    },
-  };
-  return api;
+  return stackOf(tier, { ...options, light: () => ({ light }), more: (over) => ({ budget: over.budget ?? { q: 1 }, scope: view }) });
 }
 
 // ----------------------------------------------------------------------------------------------- the spot
@@ -106,48 +79,36 @@ await ok('the_spot_is_23_units_down_the_flight_line_at_the_height_the_shots_coun
 });
 
 // --------------------------------------------------------------------------------------------- the ribbon
-await ok('the_ribbon_lays_the_traces_end_to_end_newest_nearest_flat_where_there_is_none', () => {
-  const out = new Float32Array(ribbon.COLS * ribbon.TRACES * 3);
-  const mk = (v, w) => ({ l: new Float32Array(256).fill(v), r: new Float32Array(256).fill(-v), weight: w });
-  ribbon.layoutAmps([mk(0.5, 1), mk(0.25, 0.6)], out);
-  const col = (k, c) => (k * ribbon.COLS + c) * 3;
-  assert.equal(out[col(0, 10)], 0.5);
-  assert.equal(out[col(0, 10) + 1], -0.5);
-  assert.equal(out[col(0, 10) + 2], 1);
-  assert.equal(out[col(1, 10)], 0.25);
-  assert.ok(Math.abs(out[col(1, 10) + 2] - 0.6) < 1e-6);
-  for (let k = 2; k < ribbon.TRACES; k++) assert.deepEqual([...out.slice(col(k, 0), col(k, 0) + ribbon.COLS * 3)].filter((x) => x !== 0), [], `trace ${k} is flat`);
-  // the first sample of a trace is the farthest column of its stretch
-  const ramp = { l: Float32Array.from({ length: 256 }, (_, i) => i / 255), r: new Float32Array(256), weight: 1 };
-  ribbon.layoutAmps([ramp], out);
-  assert.ok(out[col(0, 0)] > out[col(0, ribbon.COLS - 1)], 'time runs away from the camera: the late samples are near');
-  ribbon.layoutAmps(null, out);
+await ok('the_ribbon_carries_the_sounds_own_wave_left_and_right_the_newest_at_the_head_and_none_without_a_feed', () => {
+  const { SEG } = shape;
+  const out = new Float32Array(SEG * 2);
+  const flat = (v) => ({ l: new Float32Array(256).fill(v), r: new Float32Array(256).fill(-v), weight: 1 });
+  ribbon.waveOf({ traces: [flat(0.5), flat(0.25)], gain: 1 }, out);
+  assert.equal(out[20], 0.5);
+  assert.equal(out[21], -0.5);
+  ribbon.waveOf({ traces: [flat(0.5)], gain: 9 }, out);
+  assert.ok(out.every((x) => Math.abs(x) <= 1), 'never past the hems');
+  ribbon.waveOf(null, out);
   assert.ok(out.every((x) => x === 0));
 });
 
-await ok('the_ribbon_geometry_is_built_once_and_each_frame_rewrites_the_amplitudes_in_place', () => {
+await ok('the_ribbon_is_built_once_and_each_frame_rewrites_its_shape_in_place', () => {
   const made = spy();
   try {
     const s = stack('webgl2', { centre: 'ribbon' });
     s.step({ dt: 0 });
-    const kind = made.ribbon[0];
-    const p = kind.probe();
-    const attr = p.geometry.getAttribute('aA');
-    const total = ribbon.COLS * ribbon.TRACES;
-    assert.equal(p.geometry.getAttribute('position').count, total * 2);
-    assert.equal(p.geometry.index.count, (total - 1) * 6);
-    const array = attr.array;
-    const first = Float32Array.from(array);
-    assert.ok(first.some((x) => x !== 0), 'the fixture window draws');
+    const p = made.ribbon[0].probe();
+    const { geometry, material, shape: texture, sound } = p;
+    const { data } = texture.image;
+    const first = Float32Array.from(data);
+    assert.ok(first.some((x) => x !== 0) && first.every(Number.isFinite), 'a still draws a band');
+    // (its triangles name only points there are)
+    assert.equal(Math.max(...geometry.index.array), geometry.getAttribute('position').count - 1);
     for (let i = 0; i < 20; i++) s.step({ live: true });
-    assert.equal(p.geometry.getAttribute('aA'), attr);
-    assert.equal(attr.array, array, 'rewritten in place');
+    const q = made.ribbon[0].probe();
+    assert.ok(q.geometry === geometry && q.material === material && q.shape === texture && q.sound === sound && texture.image.data === data, 'the same ones');
+    assert.ok(data.some((x, i) => Math.abs(x - first[i]) > 0.1) && data.every(Number.isFinite), 'and it moved');
     assert.equal(made.ribbon.length, 1);
-    // a silent feed is a flat ribbon
-    const quiet = stack('webgl2', { centre: 'ribbon', scope: false });
-    quiet.step({ dt: 0 });
-    const q = made.ribbon[1].probe().geometry.getAttribute('aA').array;
-    assert.ok(q.every((x) => x === 0), 'no trace, no wave');
   } finally {
     unspy();
   }
@@ -184,7 +145,7 @@ for (const tier of ['webgl2', 'webgpu']) {
   });
 }
 
-await ok('the_ribbon_runs_beside_the_flight_line', () => {
+await ok('the_ribbon_hangs_beside_the_flight_line_before_the_camera', () => {
   const made = spy();
   try {
     const s = stack('webgl2', { centre: 'ribbon' });
@@ -193,11 +154,13 @@ await ok('the_ribbon_runs_beside_the_flight_line', () => {
     const cam = s.rig.cam;
     const line = (s.layers.ctx.terrain.flightX ?? s.layers.ctx.terrain.riverX)(rec.at.z);
     assert.ok(Math.abs(Math.abs(rec.at.x - line) - 2.3) < 1e-6, 'beside the line, never on it');
-    const mesh = made.ribbon[0].probe().mesh;
-    assert.ok(mesh.position.z > rec.at.z, 'the ribbon starts nearer the camera than its record point and runs away from it');
-    assert.ok(Math.abs(mesh.position.z - (cam.anchorZ ?? cam.z)) < 2, 'it starts beside the camera');
-    assert.ok(ribbon.LENGTH >= 120, 'and runs far out');
-    assert.ok(mesh.position.y < rec.at.y, 'a little below the spot');
+    const p = made.ribbon[0].probe();
+    assert.ok(Math.abs(p.mesh.position.x - rec.at.x) < 1e-9 && p.mesh.position.z === rec.at.z && Math.abs(p.mesh.position.y - rec.at.y) < 1, 'it hangs about the record point');
+    // the whole band is before the camera and over the ground
+    const { height } = s.layers.ctx.terrain;
+    assert.ok(p.mesh.position.z + p.box.z1 < (cam.anchorZ ?? cam.z) - 4, `its nearest end is ahead: ${p.box.z1}`);
+    assert.ok(p.mesh.position.y + p.box.y0 > Math.max(height(rec.at.x, rec.at.z), 0), 'over the ground');
+    assert.ok(p.box.x1 - p.box.x0 > 6 && p.box.y1 - p.box.y0 > 2, 'and it is large');
   } finally {
     unspy();
   }
@@ -256,7 +219,9 @@ await ok('a_tube_object_on_the_seam_hangs_the_slab_on_the_axis', () => {
     }
     delete kind.ctx.terrain.tube;
     const p = kind.probe();
-    assert.ok(Math.abs(p.slabs[0].position.y - (12 - 1 + 0.6 - p.pub.scale * 0.3)) < 1e-6, `a slab hangs at the axis (y ${p.slabs[0].position.y})`);
+    const middle = (p.bounds.y0 + p.bounds.y1) / 2;
+    assert.ok(Math.abs(p.slabs[0].position.y + p.pub.scale * middle - (12 - 1 + 0.6)) < 1e-6, `it hangs with its middle at the axis (y ${p.slabs[0].position.y})`);
+    assert.ok(p.pub.scale * (p.bounds.y1 - p.bounds.y0) <= 2 * 7 + 1e-9, 'and is no bigger than the room');
   } finally {
     unspy();
   }
@@ -324,7 +289,7 @@ await ok('an_orbit_or_spiral_shot_keeps_the_kinds_centre_in_frame_and_a_share_of
     for (const shot of ['orbit', 'spiral', 'chase', 'track', 'crane', 'dolly']) {
       const made = spy();
       try {
-        const gpu = fakeGpu('webgl2');
+        const gpu = cardOf('webgl2');
         const layers = createLayers(gpu, { seed: 7, centre: kind });
         const rig = createRig({ seed: 7, force: { shot } });
         const director = createDirector();
@@ -345,7 +310,7 @@ await ok('an_orbit_or_spiral_shot_keeps_the_kinds_centre_in_frame_and_a_share_of
           const p = made[kind].at(-1).probe();
           const pts = [];
           if (kind === 'ribbon') {
-            for (let k = 0; k <= 10; k++) pts.push([p.mesh.position.x, p.mesh.position.y, p.mesh.position.z - (k / 10) * ribbon.LENGTH]);
+            for (let k = 0; k <= 10; k++) { const at = (2 * shape.SEG + Math.round((k / 10) * (shape.SEG - 1))) * 3; pts.push([0, 1, 2].map((c) => p.mesh.position.getComponent(c) + p.ribbon.p[at + c])); }
           } else {
             for (const dy of [0, 0.5, 1]) pts.push([p.slabs[0].position.x, p.slabs[0].position.y + dy * p.slabs[0].scale.y, p.slabs[0].position.z]);
           }
@@ -373,7 +338,7 @@ await ok('a_still_of_a_seed_is_the_same_twice_and_the_seed_moves_it', () => {
       s.step({ dt: 0 });
       const p = made[kind][0].probe();
       const mesh = kind === 'ribbon' ? p.mesh : p.slabs[0];
-      const extra = kind === 'ribbon' ? Array.from(p.geometry.getAttribute('aA').array.slice(0, 40)) : [p.state.plan.forms, p.state.plan.body];
+      const extra = kind === 'ribbon' ? Array.from(p.ribbon.p.slice(0, 40)) : [p.state.plan.forms, p.state.plan.body];
       return JSON.stringify([mesh.position.toArray(), mesh.rotation.y, mesh.scale.toArray(), extra]);
     } finally {
       unspy();
@@ -697,24 +662,29 @@ await ok('dispose_leaves_the_frame_copy_to_free_and_free_runs_once', () => {
 });
 
 // --------------------------------------------------------------------------------------- motion and per step
-await ok('at_motion_still_the_ribbon_does_not_turn_and_calm_turns_it_slower', () => {
-  const turn = (light) => {
+await ok('at_motion_calm_the_ribbon_moves_less', () => {
+  const moved = (light) => {
     const made = spy();
     try {
       const s = stack('webgl2', { centre: 'ribbon', light });
       s.step({ dt: 0 });
-      const a = made.ribbon[0].probe().state.turn;
-      const ph = () => made.ribbon[0].probe().state.turn;
-      for (let i = 0; i < 90; i++) s.step({ live: true });
-      return ph() - a;
+      const { ribbon: r } = made.ribbon[0].probe();
+      let last = Float32Array.from(r.p);
+      let far = 0;
+      for (let i = 0; i < 120; i++) {
+        s.step({ live: true });
+        // (the first second takes it from the still's pose into its first dance)
+        for (let j = 0; i >= 30 && j < r.p.length; j++) far += Math.abs(r.p[j] - last[j]);
+        last = Float32Array.from(r.p);
+      }
+      return far / r.p.length;
     } finally {
       unspy();
     }
   };
-  assert.equal(turn(0), 0, 'Still');
-  const full = turn(1);
-  const calm = turn(0.5);
-  assert.ok(full > 0 && Math.abs(calm - full / 2) < 1e-9, `${calm} vs ${full}`);
+  const full = moved(1);
+  const calm = moved(0.5);
+  assert.ok(calm < 0.7 * full && calm > 0, `${calm} vs ${full}`);
 });
 
 await ok('nothing_is_made_in_a_kinds_step_no_literal_no_new_no_closure', () => {
@@ -726,7 +696,7 @@ await ok('nothing_is_made_in_a_kinds_step_no_literal_no_new_no_closure', () => {
     assert.ok(!/\bnew \w|=>|\bfunction\b|\.map\(|\.filter\(|\.slice\(|\.concat\(|\{\s*\w+\s*:|\[[^\]\n]*,[^\]\n]*\]/.test(body.replace(/\/\/.*$/gm, '')), `${file}: something is made per step`);
   }
   const src = text('layers/centre/ribbon.js');
-  assert.ok(!/frame\(|Math\.random|Date\.now|performance\.now/.test(src + text('layers/centre/monolith.js') + text('layers/centre/flight-spot.js')), 'pure scene content');
+  assert.ok(!/frame\(|Math\.random|Date\.now|performance\.now/.test(src + text('layers/centre/monolith.js') + text('layers/centre/flight-spot.js') + text('layers/centre/ribbon-shape.js') + text('layers/centre/ribbon-dance.js') + text('layers/centre/music.js')), 'pure scene content');
 });
 
 await ok('the_world_a_kind_is_picked_in_changes_nothing_of_the_kind_and_a_rebuild_resets_it', () => {

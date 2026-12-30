@@ -7,7 +7,7 @@
                                world hiding the flora, the frame is lit (the lines), no two styles read the same,
                                and none is the ground's frame; the camera's ground is squashed (the terrain's height
                                over a field of points is a small share of the ground world's); a still of each in
-                               /tmp/svolder/2.8/stills (for looking)
+                               target/web-checks/stills/worlds_grid (for looking)
   the_data_world_draws_its_glyphs
                                `?vg-debug=world:data,data:<style>` for the three styles: the driver says the data
                                world, the frame is lit (the glyphs of the marks layer's atlas), the styles differ, the
@@ -29,7 +29,7 @@ from voidgarden_base import DRIVER, check, load, poll
 
 CELLS = ([a for a in sys.argv[2:] if not a.startswith('--')] or ['webgl2,webgpu'])[0].split(',')
 ONLY = next((a.split('=', 1)[1] for a in sys.argv if a.startswith('--only=')), None)
-OUT = '/tmp/svolder/2.8/stills'
+OUT = common.stills('worlds_grid')
 
 GRID = ['square', 'diamond', 'triangle', 'nodes']
 DATA = ['rain', 'ledger', 'static']
@@ -53,8 +53,8 @@ SCENE = f"""(() => {{ const c = {DRIVER}.layerCtx(); return {{ objects: c.scene.
 
 def start(b, d, words, cell):
     load(b, d, f'?theme=voidgarden&vg-debug={words}')
-    tier = poll(lambda: b.page(f'{DRIVER}.tier()'), 40.0, 0.3)
-    return tier == cell and poll(lambda: b.page(f'{DRIVER}.perf().draws') > 2, 30.0)
+    tier = poll(lambda: b.page(f'{DRIVER}.tier()'), vb.START_S, 0.3)
+    return tier == cell and poll(lambda: b.page(f'{DRIVER}.perf().draws') > 2, vb.START_S)
 
 
 def differ(a, c):

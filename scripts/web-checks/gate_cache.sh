@@ -293,6 +293,13 @@ listed() { # VALUE
     && ok "a full run can be asked for smoke_quick by name" || bad "a full run can be asked for smoke_quick by name"
 listed '' | grep -q smoke_quick && bad "a full gate leaves smoke_quick out" || ok "a full gate leaves smoke_quick out"
 
+# --list names every check of the full gate once, with its script and its lane, and runs none
+WEB_CHECKS_ONLY= bash "$here/run-all.sh" --list >"$tmp/list" 2>/dev/null
+[ "$(cut -d'|' -f1 "$tmp/list" | sort | uniq -d | wc -l)" = 0 ] && grep -qx 'contract-firefox|contract.py|firefox||pool' "$tmp/list" \
+    && grep -qx 'smoke_core_timing-firefox|smoke_core.py|firefox|timing|serial' "$tmp/list" && grep -qx 'node-model|node/model.mjs|||node' "$tmp/list" \
+    && ! grep -qvE '^[^|]+\|[^|]+\|[^|]*\|[^|]*\|(node|pool|serial)$' "$tmp/list" \
+    && ok "--list names each check once with its lane" || bad "--list names each check once with its lane"
+
 # an unknown name ends the run before the daemon build and before the last run's outputs go
 at() { grep -n -m1 -- "$1" "$here/run-all.sh" | cut -d: -f1; }
 refused=$(at 'WEB_CHECKS_ONLY names no check') first=$(at '"$cargo" build') cleared=$(at 'find "$out" -mindepth')

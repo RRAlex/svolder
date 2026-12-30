@@ -57,3 +57,22 @@ detailed the scene is: `detailOf(kind)` is 1 for every world with terrain or a c
 data, mirror: the land drawn twice) and 0 for the flat colour blends `FLAT_WORLDS` (sky, space); a flat backdrop keeps `FLAT_KALEIDO` (0.12) of the weight.
 `layers/post.js` hands the director `detail` (from `ctx.world.kind`), `bass` and `mid`. About one detailed 32-bar scene in three shows one
 (measured 0.38), about one in eighteen of the flat ones (0.05).
+
+## The printed looks and the bar
+
+`layers/lens-print.js` has the numbers and the pure half, `tsl/lens-print.js` the shader: the posterize, the dither, the halftone and
+the toon's levels, and the bar that the shape `band` is. The three prints draw the scene in inks
+of the palette on its dark base. An ink is picked by the scene's own light, before the exposure and the grade (its root at five taps
+close by, so that grain is no detail), levelled to the lens: ten taps spread over it give a mean and a mean deviation, and most of the
+light (`share`) is how far the point stands from that mean. So a night and a fog fill the inks as a day does, where levels of the
+display's colours leave a dark scene all on the lowest one; a bare field prints dark (`bare`), its grain no contrast. A dark of a warm ink is over-printed with plum: a plain dim orange is brown.
+
+- **Posterize**: six inks (the dark, two tones of the first colour, the second, the third, a paper), edges a share of a step wide.
+- **Dither**: four inks, each step to the next through one of five patterns (`DITHERS`: an ordered matrix, engraved lines that bend
+  over the light, a weave, grain, grooves along the lens's own outline).
+- **Halftone**: two plates of dots at two angles, round, diamond or lines (`DOTS`), on the dark or (three in ten) dark on coloured paper.
+- **The bar**: a blade, a waving ribbon, a pair, a broken bar whose pieces drift, an arc (`BARS`), its thickness 0.2 to 0.4 and its
+  half length 2.4 to 4.4 of the lens's size, so it ends inside the picture or just past its edge.
+
+Every choice (the order of the inks, the pattern, the cell, the angle, the form and the size of the bar) comes from the use's seed.
+The dither and the halftone together are under one lens in twelve.

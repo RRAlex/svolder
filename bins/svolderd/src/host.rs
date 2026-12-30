@@ -63,6 +63,7 @@ mod computer;
 pub(crate) mod fake;
 pub(crate) mod fake_speakers;
 mod follow;
+mod song;
 mod stand_in;
 mod synthetic;
 

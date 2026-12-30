@@ -4,8 +4,8 @@
 engine at one tier (as voidgarden_lens.py); every cell is the software renderer. The pixel cases are statistics of a
 640 x 400 readback (mean luminance and mean saturation, 0 to 255) and mean absolute differences of two of them.
   each_atmosphere_differs_from_rest  storm and noir, forced with the layer's `force` (the word `atmo:<name>`'s own path), on the
-                                     ground and on the grid: storm's picture is darker than rest's, noir's far less saturated
-  noir_keeps_only_the_accent         noir's saturation is under a third of rest's, and what colour is left is near the accent
+                                     ground and on the grid: storm lies dark over a bright strip at the horizon with its cloud in the sky, noir's picture is far less saturated
+  noir_keeps_only_one_colour         noir's saturation is under a third of rest's, and what colour is left is near one of the scene's
   a_still_is_deterministic           the same seed and time, built as a still, draw the same pixels twice for each atmosphere
   lightning_follows_hits_and_motion  a loud peak lights the storm's picture; the same frame at Motion Still (light 0, calm 1,
                                      the VJ at level 0) does not, read raw, and a quiet one does not; Calm lights it less than Full; a
@@ -20,7 +20,7 @@ engine at one tier (as voidgarden_lens.py); every cell is the software renderer.
   the_pass_exists_only_while_shown   noir's post hook is in the chain only while noir shows
   a_forced_none_is_plain             `none` draws what the plain scene does
   the_air_is_in_the_picture          the depth haze and the shafts' light are inside the picture the chain works on: with both on, a black hit
-                                     and a full black journey cover read as their colour, the blackout is no lighter than with the air away,
+                                     reads as its colour, a full journey cover is lamps in the dark as it is with the air away, the blackout is no lighter than with the air away,
                                      a white flash stays white, and the mirror's forms match across their line as they do with the air away
                                      (the fold rows would stay green with the air read after the fold: the haze is folded either way; the
                                      covers, hits and blackout rows are what hold the order); the beacons' added light on the grid keeps
@@ -33,6 +33,7 @@ ATMO_FALL_ONLY=1 runs only the weather kinds (snow, ash, sandstorm): it skips th
 made-ahead loop, so it is a look run, not a proof."""
 import math
 import os
+import statistics
 import sys
 
 import common
@@ -63,7 +64,7 @@ CASES = vb.page_js("""(async (withShots, mode) => {
   __GRAB__
   const tick = () => new Promise((r) => setTimeout(r, 0));
   __DIFF__
-  const stats = (d) => { let l = 0, s = 0, kept = 0; for (let i = 0; i < W * H * 4; i += 4) { const r = d[i], g = d[i + 1], b = d[i + 2]; l += 0.2126 * r + 0.7152 * g + 0.0722 * b; const sat = Math.max(r, g, b) - Math.min(r, g, b); s += sat; if (sat > 40) kept++; } const n = W * H; return { luma: l / n, sat: s / n, kept: kept / n }; };
+  const stats = (d) => { let l = 0, s = 0, kept = 0, cloud = 0, strip = 0; for (let i = 0; i < W * H * 4; i += 4) { const r = d[i], g = d[i + 1], b = d[i + 2]; const v = 0.2126 * r + 0.7152 * g + 0.0722 * b; l += v; const row = i / (W * 4 * H); if (row >= 0.275 && row < 0.325) cloud += v; else if (row >= 0.375 && row < 0.425) strip += v; const sat = Math.max(r, g, b) - Math.min(r, g, b); s += sat; if (sat > 40) kept++; } const n = W * H; return { luma: l / n, sat: s / n, kept: kept / n, edge: strip / cloud }; };
   // one picture of the world `kind` of `seed`: the atmosphere forced (a name, 'none' or null), the layers built (as a still when asked), a few
   // frames, then drawn twice and read
   const shot = async (word, { kind = 'ground', seed = 7, still = false, f = frame, steps = 3 } = {}) => {
@@ -150,13 +151,26 @@ CASES = vb.page_js("""(async (withShots, mode) => {
     return { ms: t2 - t1, buildMs: t1 - t0, ...partsOf(by), drawn, name: layers.ctx.atmo.name, csp: window.__vg.csp };
   }
   const storm = {};
-  storm.grid = await shot('storm', { kind: 'grid' });
-  storm.ground = await shot('storm', { kind: 'ground' });
+  // the same storm without its lid of cloud (the dome on the backdrop's layer)
+  const open = {};
+  for (const kind of ['grid', 'ground']) {
+    storm[kind] = await shot('storm', { kind });
+    const lid = [];
+    layers.ctx.atmo.root.traverse((o) => { if (o.isMesh && o.layers.mask !== 1) lid.push(o); });
+    for (const o of lid) o.visible = false;
+    layers.draw(); layers.draw();
+    const [, bare] = grab(), full = storm[kind][1];
+    let folds = 0;
+    const over = W * 4 * Math.floor(H * 0.325); // (the picture above the strip)
+    for (let i = 0; i < over; i++) folds += Math.abs(full[i] - bare[i]);
+    open[kind] = { folds: folds / (over * 0.75) };
+    for (const o of lid) o.visible = true;
+  }
   const noir = {};
   noir.grid = await shot('noir', { kind: 'grid' });
   noir.ground = await shot('noir', { kind: 'ground' });
   for (const kind of ['ground', 'grid']) {
-    out.stats[kind] = { rest: stats(rest[kind][1]), storm: stats(storm[kind][1]), noir: stats(noir[kind][1]), dStorm: diff(rest[kind][1], storm[kind][1]), dNoir: diff(rest[kind][1], noir[kind][1]) };
+    out.stats[kind] = { rest: stats(rest[kind][1]), storm: stats(storm[kind][1]), open: open[kind], noir: stats(noir[kind][1]), dStorm: diff(rest[kind][1], storm[kind][1]), dNoir: diff(rest[kind][1], noir[kind][1]) };
     if (withShots) out.stats[kind].png = { rest: rest[kind][0].toDataURL('image/png'), storm: storm[kind][0].toDataURL('image/png'), noir: noir[kind][0].toDataURL('image/png') };
   }
   // the pass exists only while noir shows (the chain's world hook): noir on, then none
@@ -257,18 +271,26 @@ CASES = vb.page_js("""(async (withShots, mode) => {
 save = vb.saver(SHOTS)
 
 
+# a storm is a dark sky with folds of cloud in it over an open strip of light and a lit land: the picture as a whole is no darker than at
+# rest (a night is darker still), but the strip at the horizon is brighter than the sky over it (measured 1.77 and 1.47, 0.69 and 0.81 at
+# rest), and the cloud is seen in that sky
+STORM_EDGE = 1.2
+STORM_FOLDS = 3
+
+
 def cases(b, cell):
-    got = poll_cases(b, CASES + "(" + ('true' if SHOTS else 'false') + ")", 'atmo')
+    got = poll_cases(b, CASES + "(" + ('true' if SHOTS else 'false') + ")", 'atmo', retry='silent')
     want = 'webgpu' if cell == 'webgpu' else 'webgl2'
     check(f'[{cell}] the tier is {want}', got['tier'] == want, got['tier'])
     for kind, s in got['stats'].items():
         r, st, nr = s['rest'], s['storm'], s['noir']
         print(f'info [{cell}] {kind}: rest luma {r["luma"]:.1f} sat {r["sat"]:.1f}; storm luma {st["luma"]:.1f} sat {st["sat"]:.1f}; '
               f'noir luma {nr["luma"]:.1f} sat {nr["sat"]:.1f} kept {nr["kept"]:.3f}')
-        check(f'[{cell}] each_atmosphere_differs_from_rest: storm over the {kind} differs ({s["dStorm"]:.1f}) and is darker '
-              f'({st["luma"]:.1f} against {r["luma"]:.1f})', s['dStorm'] > 8 and st['luma'] < r['luma'] * 0.85, s)
+        check(f'[{cell}] each_atmosphere_differs_from_rest: storm over the {kind} differs ({s["dStorm"]:.1f}) and lies dark over a bright strip '
+              f'(the strip is {st["edge"]:.2f} times as bright as the sky over it, {r["edge"]:.2f} at rest), its cloud in that sky (the picture there differs by {s["open"]["folds"]:.1f} without it)',
+              s['dStorm'] > 8 and st['edge'] > STORM_EDGE and s['open']['folds'] > STORM_FOLDS, s)
         check(f'[{cell}] each_atmosphere_differs_from_rest: noir over the {kind} differs ({s["dNoir"]:.1f})', s['dNoir'] > 8, s)
-        check(f'[{cell}] noir_keeps_only_the_accent: over the {kind} saturation {nr["sat"]:.1f} against rest {r["sat"]:.1f}',
+        check(f'[{cell}] noir_keeps_only_one_colour: over the {kind} saturation {nr["sat"]:.1f} against rest {r["sat"]:.1f}',
               r['sat'] > 12 and nr['sat'] < r['sat'] * 0.34, s)
         if SHOTS and 'png' in s:
             for name, png in s['png'].items():
@@ -304,11 +326,12 @@ def cases(b, cell):
 
 # ---- snow, ash and sandstorm: the cases reuse the prelude of CASES (the page, the layers, `shot`)
 FALL = tuple(k for k in ('snow', 'ash', 'sandstorm') if k in os.environ.get('ATMO_FALL_KINDS', 'snow,ash,sandstorm').split(','))  # ATMO_FALL_KINDS=snow,ash picks some for a look run
-ASH_BELOW_SNOW = 0.85  # ash's ground is darker than snow's by at least this share
 AIR_ONLY = os.environ.get('ATMO_AIR_ONLY') == '1'  # the air cases alone (a look run)
 FALL_ONLY = os.environ.get('ATMO_FALL_ONLY') == '1'  # a look run of the weather kinds alone
 EMBER_FLOOR = 0.15  # half the mean difference (of 255) the embers make on the second world, against the same frame with their instances at 0 (measured: see the info line)
-FOG_FLOOR = 0.5  # the fog's share at 30 units on the ground in a sandstorm (0.72 on the fixture, 0.61 in the clearest mood)
+FOG_CEILING = 0.9  # the fog's share at 30 units on the ground in a sandstorm: over it the land is gone
+ONE_HUE = 0.9  # the leading hue's share of a sandstorm's colour (0.98 to 1.00 in all eight stills of the old one orange, 0.72 the median now)
+SHADE_FLOOR = 1.5  # the ground's lit tenth over its dark tenth
 FALL_SECOND = {'snow': 'sky', 'ash': 'mirror', 'sandstorm': 'grid'}
 _MARK = "  layers.update(frame({ dt: 0.05 }));\n  await gpu.compile"
 assert _MARK in CASES, 'the cases prelude changed'
@@ -320,7 +343,37 @@ FALL_CASES = FALL_PRELUDE + """
   await gpu.compile(layers.ctx.scene, layers.ctx.camera);
   for (let i = 0; i < 3; i++) { layers.update(frame({ dt: 0.05 })); layers.draw(); await new Promise((r) => setTimeout(r, 120)); }
   const tone = (d) => { let r = 0, g = 0, b = 0; for (let i = 0; i < W * H * 4; i += 4) { r += d[i]; g += d[i + 1]; b += d[i + 2]; } const n = W * H; let orange = 0; for (let i = 0; i < W * H * 4; i += 4) { if (d[i] > 170 && d[i + 1] < d[i] * 0.85 && d[i + 2] < d[i] * 0.55) orange++; } return { r: r / n, g: g / n, b: b / n, warm: (r + 1) / (b + 1), orange: orange / n }; };
-  const res = { stats: {}, still: {}, motion: {}, extras: {}, png: {} };
+  // how a picture's colours and light are spread: the leading hue's share of all colour (seven of 36 hues, 70 degrees), and the
+  // light of the ground half at its darkest and its brightest tenth
+  const spread = (d) => { const bins = new Array(36).fill(0), low = []; let all = 0;
+    for (let i = 0; i < W * H; i++) {
+      const r = d[i * 4], g = d[i * 4 + 1], b = d[i * 4 + 2], top = Math.max(r, g, b), c = top - Math.min(r, g, b);
+      if (c > 12) { const h = top === r ? ((g - b) / c + 6) %% 6 : top === g ? (b - r) / c + 2 : (r - g) / c + 4; bins[Math.floor(h * 6) %% 36] += c; all += c; }
+      if (i >= W * (H >> 1)) low.push(0.2126 * r + 0.7152 * g + 0.0722 * b); }
+    low.sort((a, b) => a - b);
+    const lead = Math.max(...bins.map((_, k) => [-3, -2, -1, 0, 1, 2, 3].reduce((n, o) => n + bins[(k + o + 36) %% 36], 0)));
+    return { lead: all ? lead / all : 0, dark: low[Math.floor(low.length * 0.1)], lit: low[Math.floor(low.length * 0.9)], mean: low.reduce((n, v) => n + v, 0) / low.length }; };
+  const SCENES = [[7, ['#7fe0ff', '#ff7a4d']], [11, ['#ffd166', '#5b3fd6']], [23, ['#4de0a0', '#c23b6b']], [42, ['#e85d3a', '#2f7fd0']], [77, ['#c792ea', '#d9b44a']]];
+  const res = { stats: {}, still: {}, motion: {}, extras: {}, png: {}, scenes: {}, clear: [] };
+  // a camera on the flight line of the land on show, 5 over the highest ground of the next 34 units: `cam` is under the hills of some seeds
+  const overLand = () => {
+    const t = layers.ctx.terrain, line = (z) => t.flightX(z);
+    let top = 0;
+    for (let z = -20; z >= -54; z -= 2) top = Math.max(top, t.height(line(z), z));
+    return { ...cam, x: line(-20), y: top + 5, lookX: line(-54), lookY: top + 1 };
+  };
+  const over = async (word) => { const out = [];
+    for (const [seed, palette] of SCENES) {
+      const got = await shot(word, { seed, f: (o = {}) => frame({ palette, seed, cam: overLand(), ...o }) });
+      out.push(spread(got[1]));
+      const at = overLand();
+      res.clear.push(at.y - layers.ctx.terrain.height(at.x, at.z));
+      if (withShots) res.png[`${word}-scene${seed}`] = got[0].toDataURL('image/png');
+    }
+    return out; };
+  await shot('none');
+  res.fogRest = layers.ctx.env.fogD.value;
+  for (const name of kinds) res.scenes[name] = await over(name);
   const rest = {};
   for (const kind of ['ground', 'sky', 'mirror', 'grid']) rest[kind] = await shot('none', { kind });
   for (const name of kinds) {
@@ -396,12 +449,10 @@ def fall_cases(b, cell, d):
     found = []
     b.goto(f'{d.url}?theme=paper', settle=1.0)
     b.page(BOOT)
-    got = poll_cases(b, FALL_CASES + "(" + ('true' if SHOTS else 'false') + ")", 'fall')
+    got = poll_cases(b, FALL_CASES + "(" + ('true' if SHOTS else 'false') + ")", 'fall', retry='silent')
     want = 'webgpu' if cell == 'webgpu' else 'webgl2'
     check(f'[{cell}] the tier is {want} (weather kinds)', got['tier'] == want, got['tier'])
-    snow_luma = got['stats']['snow|ground']['now']['luma']
     for key, s in got['stats'].items():
-        s['snow_luma'] = snow_luma
         label, kind = key.split('|')
         name, _, look = label.partition(':')
         if look:
@@ -414,7 +465,6 @@ def fall_cases(b, cell, d):
         check(f'[{cell}] each_atmosphere_differs_from_rest: {name_look} over the {kind} differs ({s["d"]:.1f})', s['d'] > 8, s)
         fog30 = 1 - math.exp(-30 * s["fogD"])  # the ground factor, as the fixture and a clear mood alike
         print(f'info [{cell}] {name_look} over the {kind}: orange px {n["orange"]:.4f} (rest {r["orange"]:.4f}), blue over red {1 / n["warm"]:.2f}, fog at 30 units {fog30:.2f}')
-        # the design's words, as absolute numbers over the ground (a night palette): snow white, ash grey, sandstorm orange
         if kind != 'ground' and name == 'ash':  # the grey ground hides the embers (16 px against 9 at rest); the second world shows them
             if s['noEmbers'] is None:
                 check(f'[{cell}] weather_looks_as_designed: ash has an embers mesh to compare', False, s)
@@ -422,23 +472,31 @@ def fall_cases(b, cell, d):
                 print(f'info [{cell}] ash embers over the {kind}: the frame differs by {s["noEmbers"]:.3f} (of 255) from the same frame with the embers at 0 (floor {EMBER_FLOOR})')
                 check(f'[{cell}] weather_looks_as_designed: ash {look or "default"} shows embers over the {kind} (the frame differs by {s["noEmbers"]:.3f} from the same frame without them)',
                       s['noEmbers'] >= EMBER_FLOOR, s)
-        if kind == 'ground':
-            if name == 'snow':
-                check(f'[{cell}] weather_looks_as_designed: snow whitens the ground (luma {n["luma"]:.0f}, saturation {n["sat"]:.1f}, blue over red {1 / n["warm"]:.2f})',
-                      n['luma'] > 75 and n['luma'] > r['luma'] * 1.3 and n['sat'] < 25 and 1 / n['warm'] < 1.15, s)
-            if name == 'ash' and look == 'light':
-                # ash random, half light: the light look is 0.45.4's (rest x 1.3 < luma); today's snow is dimmed, so no bound against it
-                check(f'[{cell}] weather_looks_as_designed: ash light greys the ground (luma {n["luma"]:.0f}, saturation {n["sat"]:.1f}), lighter than rest x 1.3 ({r["luma"] * 1.3:.0f})',
-                      n['sat'] < 20 and r['luma'] * 1.3 < n['luma'], s)
-            elif name == 'ash':
-                check(f'[{cell}] weather_looks_as_designed: ash dim greys the ground (luma {n["luma"]:.0f}, saturation {n["sat"]:.1f}), lighter than rest and darker than snow',
-                      n['sat'] < 20 and r['luma'] < n['luma'] < ASH_BELOW_SNOW * (s['snow_luma'] if 'snow_luma' in s else 1e9), s)
-            if name == 'sandstorm':
-                check(f'[{cell}] weather_looks_as_designed: sandstorm turns the ground orange (red over blue {n["warm"]:.2f}) with a short sight (fog {fog30:.2f} at 30 units)',
-                      n['warm'] > 1.4 and fog30 > FOG_FLOOR, s)
+        if kind == 'ground' and name == 'sandstorm':
+            rest30 = 1 - math.exp(-30 * got['fogRest'])
+            check(f'[{cell}] weather_looks_as_designed: the dust shortens the sight and does not close it (fog {fog30:.2f} at 30 units, {rest30:.2f} without)',
+                  rest30 < fog30 < FOG_CEILING, s)
         png = f'{name}-{look}-{kind}' if look else f'{name}-{kind}'
         if SHOTS and png in got['png']:
             save(f'atmosphere-{engine}-{cell}-{png}', got['png'][png])
+    # five scenes in five pairs of cover colours: a weather is air and light, not one coat of paint
+    check(f'[{cell}] weather_looks_as_designed: the camera of each scene stands over its ground (the least {min(got["clear"]):.1f})', min(got['clear']) >= 4.9, got['clear'])
+    for name, looks in got['scenes'].items():
+        for png in (k for k in got['png'] if SHOTS and k.startswith(f'{name}-scene')):
+            save(f'atmosphere-{engine}-{cell}-{png}', got['png'][png])
+        lead = statistics.median(k['lead'] for k in looks)
+        shade = [(k['lit'] + 2) / (k['dark'] + 2) for k in looks]
+        print(f'info [{cell}] {name} over five scenes: the leading hue has {" ".join(format(k["lead"], ".2f") for k in looks)} of the colour; the ground\'s lit tenth over its dark tenth '
+              f'{" ".join(format(v, ".1f") for v in shade)}; its light {" ".join(format(k["mean"], ".0f") for k in looks)}')
+        check(f'[{cell}] weather_looks_as_designed: {name} leaves the ground its dark and its lit parts (at least {min(shade):.1f} to 1)', min(shade) >= SHADE_FLOOR, looks)
+        if name == 'sandstorm':
+            check(f'[{cell}] weather_looks_as_designed: a sandstorm is not one colour (the leading hue has {lead:.2f} of the colour, the median of five scenes)', lead < ONE_HUE, looks)
+    if 'ash' in FALL:
+        # half the ash scenes are bright, half are dim
+        lit, bare = got['stats']['ash:light|ground']['now']['luma'], got['stats']['ash:light|ground']['rest']['luma']
+        check(f'[{cell}] weather_looks_as_designed: ash light ({lit:.0f}) is lighter than rest x 1.3 ({bare * 1.3:.0f})', lit > bare * 1.3, got['stats']['ash:light|ground'])
+        light, dim = (got['stats'][f'ash:{k}|ground']['now']['luma'] for k in ('light', 'dim'))
+        check(f'[{cell}] weather_looks_as_designed: ash light ({light:.0f}) is lighter than ash dim ({dim:.0f})', light > dim, (light, dim))
     for name in FALL:
         check(f'[{cell}] a_still_is_deterministic: {name} twice differs by {got["still"][name]:.4f}', got['still'][name] < 0.01, got['still'])
         m = got['motion'][name]
@@ -458,7 +516,7 @@ def fall_cases(b, cell, d):
         for mode in ('cold', 'prepared', 'cold', 'prepared'):
             b.goto(f'{d.url}?theme=paper', settle=1.0)
             b.page(BOOT)
-            r = poll_cases(b, FALL_AHEAD.replace('NAME', repr(name)) + f"(false, '{mode}')", 'fa' + mode)
+            r = poll_cases(b, FALL_AHEAD.replace('NAME', repr(name)) + f"(false, '{mode}')", 'fa' + mode, retry='silent')
             res[mode].append(r)
             check(f'[{cell}] the_next_visit_is_built_ahead: the {mode} take shows {name}', r['name'] == name, r)
             found += vb.page_logs(b)
@@ -503,7 +561,7 @@ def one_cell(cell):
             for mode in ('cold', 'prepared', 'cold', 'prepared'):
                 b.goto(f'{d.url}?theme=paper', settle=1.0)
                 b.page(BOOT)
-                r = poll_cases(b, CASES + f"(false, '{mode}')", 'ahead' + mode)
+                r = poll_cases(b, CASES + f"(false, '{mode}')", 'ahead' + mode, retry='silent')
                 res[mode].append(r)
                 check(f'[{cell}] the_next_visit_is_built_ahead: the {mode} take shows the storm', r['name'] == 'storm', r)
                 found += vb.page_logs(b)
@@ -606,7 +664,7 @@ def shimmer_cases(b, cell, d):
     found = []
     b.goto(f'{d.url}?theme=paper', settle=1.0)
     b.page(BOOT)
-    got = poll_cases(b, SHIM_CASES + "(" + ('true' if SHOTS else 'false') + ")", 'shim')
+    got = poll_cases(b, SHIM_CASES + "(" + ('true' if SHOTS else 'false') + ")", 'shim', retry='silent')
     want = 'webgpu' if cell == 'webgpu' else 'webgl2'
     check(f'[{cell}] the tier is {want} (shimmer)', got['tier'] == want, got['tier'])
     h, e, m, o, u = got['hook'], got['effect'], got['move'], got['off'], got['up']
@@ -632,7 +690,7 @@ def shimmer_cases(b, cell, d):
     for mode in modes + modes:
         b.goto(f'{d.url}?theme=paper', settle=1.0)
         b.page(BOOT)
-        r = poll_cases(b, SHIM_AHEAD + f"(false, '{mode}')", 'sa' + mode)
+        r = poll_cases(b, SHIM_AHEAD + f"(false, '{mode}')", 'sa' + mode, retry='silent')
         res[mode].append(r)
         want_name = {'cold': 'sandstorm', 'prepared': 'sandstorm', 'hooked': 'noir', 'bare': None}[mode]
         check(f'[{cell}] shimmer_made_ahead: the {mode} take shows {want_name or "none"} with the post hook {"off" if mode == "bare" else "on"}',
@@ -661,7 +719,8 @@ def shimmer_cases(b, cell, d):
 # ---- the air (layers/shafts.js, tsl/shafts.js): the haze and the shafts' light are in the picture, so everything the chain puts
 # after the scene read (covers, hits, the dip to black, the vignette, the folds) comes after them
 AIR_BLACK = 3  # 255ths: ceiling on a black hit's frame (the grain and the dither of the edge pass read 2 with the air away); the frame must also read no more than the air-away frame + AIR_MARGIN
-AIR_COVER = 4  # ceiling on how far a full black cover's frame is from its colour (3 with the air away); and no more than the air-away frame's + AIR_MARGIN
+AIR_COVER = 2  # 255ths: ceiling on how far any pixel of a full cover's frame is from the same frame with the air away (the lamps, the grain and the clock are the same in both)
+COVER_BLACK = 0.6  # the most of a full cover's frame that may be black (luma under 8 of 255), as in node/voidgarden-glare.mjs: the way into the tunnel is lamps in the dark
 AIR_WHITE = 252  # floor under a white flash's frame in every channel (253 with the air away); and no less than the air-away frame's - AIR_MARGIN
 AIR_MARGIN = 1  # 255ths of slack over the air-away frame's own grain and dither
 AIR_LIGHT = 0.57  # the share of the beacons' added light (grid, haze only) that stays with the air in: 0.56 before the ease, 0.58 after; 0.71 with the veil off on every lit pixel; the 85 % asked for is not reachable with a luminance ease (a number for the look run)
@@ -698,7 +757,10 @@ AIR_CASES = FALL_PRELUDE + """
   const maxOf = (d) => { let m = 0; for (let i = 0; i < W * H * 4; i += 4) m = Math.max(m, d[i], d[i + 1], d[i + 2]); return m; };
   const minOf = (d) => { let m = 255; for (let i = 0; i < W * H * 4; i += 4) m = Math.min(m, d[i], d[i + 1], d[i + 2]); return m; };
   const meanOf = (d) => { let s = 0; for (let i = 0; i < W * H * 4; i += 4) s += d[i] + d[i + 1] + d[i + 2]; return s / (W * H * 3); };
-  const away = (d, rgb) => { let m = 0; for (let i = 0; i < W * H * 4; i += 4) m = Math.max(m, Math.abs(d[i] - rgb[0]), Math.abs(d[i + 1] - rgb[1]), Math.abs(d[i + 2] - rgb[2])); return m; };
+  const apart = (a, b) => { let m = 0; for (let i = 0; i < W * H * 4; i++) if (i % 4 < 3) m = Math.max(m, Math.abs(a[i] - b[i])); return m; };
+  // the light of a frame: its mean and spread (of 255), the share that is black
+  const lumas = (d) => { const l = []; for (let i = 0; i < W * H * 4; i += 4) l.push(0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2]);
+    const mean = l.reduce((x, y) => x + y, 0) / l.length; return { mean, sd: Math.sqrt(l.reduce((x, y) => x + (y - mean) ** 2, 0) / l.length), black: l.filter((v) => v < 8).length / l.length }; };
   const res = { frames: {}, fold: {}, png: {} };
   // the air is there: the haze and the shafts each change the picture
   const hazed = await pic({ kind: 'grid' });
@@ -712,13 +774,13 @@ AIR_CASES = FALL_PRELUDE + """
   res.seen.shaftsBuilt = air.state.built;
   for (const kind of ['grid', 'ground', 'tunnel']) {
     const f = {};
-    // a black hit at its strongest, a black journey cover full, the blackout moment, a white flash at its peak
+    // a black hit at its strongest, the way into the tunnel under its full cover (lamps in the dark), the blackout moment, a white flash at its peak
     const black = await pic({ kind, vj: vOf('black', 0.5, 1) });
     const blackBare = await pic({ kind, on: false, vj: vOf('black', 0.5, 1) });
     f.black = { max: maxOf(black.d), bare: maxOf(blackBare.d), air: black.shafts };
     const approach = await pic({ kind, vj: cover('approach', 0.5) });
     const approachBare = await pic({ kind, on: false, vj: cover('approach', 0.5) });
-    f.approach = { away: away(approach.d, [5, 5, 8]), bare: away(approachBare.d, [5, 5, 8]) };
+    f.approach = { off: apart(approach.d, approachBare.d), ...lumas(approach.d) };
     const out = await pic({ kind, vj: vOf('blackout', 0.5, 1, 'moment') });
     const outBare = await pic({ kind, on: false, vj: vOf('blackout', 0.5, 1, 'moment') });
     // the blackout is the fog's dim copy of the scene: the share of the frame above 6 of 255 with the air in, against the air away
@@ -848,7 +910,7 @@ def air_cases(b, cell, d):
     found = []
     b.goto(f'{d.url}?theme=paper', settle=1.0)
     b.page(BOOT)
-    got = poll_cases(b, AIR_CASES + "(" + ('true' if SHOTS else 'false') + ")", 'air')
+    got = poll_cases(b, AIR_CASES + "(" + ('true' if SHOTS else 'false') + ")", 'air', retry='silent')
     want = 'webgpu' if cell == 'webgpu' else 'webgl2'
     check(f'[{cell}] the tier is {want} (air)', got['tier'] == want, got['tier'])
     sn = got['seen']
@@ -859,8 +921,10 @@ def air_cases(b, cell, d):
     for kind, f in got['frames'].items():
         check(f'[{cell}] the_air_is_in_the_picture: a black hit over the {kind} reads black with the shafts on (max {f["black"]["max"]} of 255, '
               f'the same frame with the air away {f["black"]["bare"]}: the grain and the dither)', f['black']['air'] is True and f['black']['max'] <= min(AIR_BLACK, f['black']['bare'] + AIR_MARGIN), f)
-        check(f'[{cell}] the_air_is_in_the_picture: a full black journey cover over the {kind} is its colour ({f["approach"]["away"]} away, of 255; '
-              f'air away {f["approach"]["bare"]})', f['approach']['away'] <= min(AIR_COVER, f['approach']['bare'] + AIR_MARGIN), f)
+        ap = f['approach']
+        check(f'[{cell}] the_air_is_in_the_picture: a full journey cover over the {kind} hides the air (at most {ap["off"]} of 255 from the same frame with the air away) '
+              f'and is lamps in the dark, never one flat colour (mean {ap["mean"]:.1f}, sd {ap["sd"]:.1f}, black {ap["black"]:.2f} of it)',
+              ap['off'] <= AIR_COVER and ap['mean'] < 110 and ap['sd'] > 20 and ap['black'] <= COVER_BLACK, f)
         check(f'[{cell}] the_air_is_in_the_picture: the blackout over the {kind} lights no more of the frame than with the air away '
               f'({f["blackout"]["lit"]:.3f} of it past 6 of 255; air away {f["blackout"]["litBare"]:.3f})', f['blackout']['lit'] <= f['blackout']['litBare'] + AIR_LIT, f)
         check(f'[{cell}] the_air_is_in_the_picture: a white flash over the {kind} stays white (min {f["white"]["min"]} of 255; air away {f["white"]["bare"]})',

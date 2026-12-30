@@ -38,7 +38,12 @@
 // step: `features`, `bands`, `running`, `silent`) or none, `track` the page model's track or none,
 // `level` the Motion level (1 Full, 0.5 Calm, 0 Still; 1 when absent), `world` the river's and the ground's functions, `q` the budget's particle share, `calm` whether the Motion level is not Full.
 
-import { BANDS, bandCentreHz } from '../../../core/viz-model.js';
+import { BAND_PC, bandChroma } from '../vj/harmony.js';
+import { leadOf } from '../flight-drive.js'; // what stands ahead of a fast flight stands further out
+import { clamp, mod, near as nearTo, sst as smooth } from '../num.js';
+import { churn } from '../rng.js';
+
+export { BAND_PC, CHROMA_LO, CHROMA_HI } from '../vj/harmony.js';
 
 /** The plan's numbers. */
 export const MARKS = Object.freeze({
@@ -81,22 +86,35 @@ export const CHARS = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ.-/#:·';
 export const ATLAS = Object.freeze({ cols: 8, rows: 6, cell: 48 });
 export const charIndex = (c) => CHARS.indexOf(c);
 
-const clamp = (v, a = 0, b = 1) => (v < a ? a : v > b ? b : v);
-const smooth = (a, b, x) => {
-  const t = clamp((x - a) / (b - a));
-  return t * t * (3 - 2 * t);
-};
+/** Writes one light into a layer's pool `{ n, pos, size, lit }`, and one letter (`cell` of the atlas) into `{ n, g0, g1, g2 }`: its number there. */
+export function putLight(to, x, y, z, hue, size, lit) {
+  const i = to.n++;
+  to.pos[i * 4] = x;
+  to.pos[i * 4 + 1] = y;
+  to.pos[i * 4 + 2] = z;
+  to.pos[i * 4 + 3] = hue;
+  to.size[i] = size;
+  to.lit[i] = lit > 1 ? 1 : lit;
+}
+
+export function putGlyph(to, x, y, z, size, cell, hue, alpha, mode, soft) {
+  const k = to.n++;
+  to.g0[k * 4] = x;
+  to.g0[k * 4 + 1] = y;
+  to.g0[k * 4 + 2] = z;
+  to.g0[k * 4 + 3] = size;
+  to.g1[k * 4] = (cell % ATLAS.cols) / ATLAS.cols;
+  to.g1[k * 4 + 1] = 1 - (Math.floor(cell / ATLAS.cols) + 1) / ATLAS.rows;
+  to.g1[k * 4 + 2] = mode;
+  to.g1[k * 4 + 3] = soft;
+  to.g2[k * 4] = hue;
+  to.g2[k * 4 + 1] = alpha;
+  return k;
+}
 
 /** A hash of up to three integers, in [0, 1): the one source of the plan's randomness. */
 export function hx(a, b = 0, c = 0) {
-  let h = Math.imul(a | 0, 0x9e3779b1) ^ Math.imul(b | 0, 0x85ebca77)
-    ^ Math.imul(c | 0, 0xc2b2ae3d);
-  h ^= h >>> 15;
-  h = Math.imul(h, 0x2c1b3c6d);
-  h ^= h >>> 12;
-  h = Math.imul(h, 0x297a2d39);
-  h ^= h >>> 15;
-  return (h >>> 0) / 4294967296;
+  return (churn(Math.imul(a | 0, 0x9e3779b1) ^ Math.imul(b | 0, 0x85ebca77) ^ Math.imul(c | 0, 0xc2b2ae3d)) >>> 0) / 4294967296;
 }
 
 /** A straight river on flat ground: what a step has where no terrain is built. */
@@ -110,23 +128,10 @@ export const FLAT_WORLD = Object.freeze({
 const NOTES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
 
 /** `Am`, `C#`, `F#m`: a note's name with `m` for a minor key. */
-export const keyName = (note, minor) => `${NOTES[((note % 12) + 12) % 12]}${minor ? 'm' : ''}`;
+export const keyName = (note, minor) => `${NOTES[mod(note, 12)]}${minor ? 'm' : ''}`;
 
-/** The chroma's range, Hz: a quarter tone under C2 to a quarter tone under C7. */
-export const CHROMA_LO = 65.41 * 2 ** (-1 / 24);
-export const CHROMA_HI = 2093 * 2 ** (-1 / 24);
 /** How far the leading pitch class must stand over an even share to be a key. */
 const KEY_CONF = 0.2;
-/** The pitch class of each band's centre, -1 for a band the chroma leaves out: it counts whole
- * octaves, C2 (65.4 Hz) up to just under C7, so every pitch class has the same number of bands
- * (under it the bands are wider than a semitone, over it the harmonics blur). */
-export const BAND_PC = new Int8Array(BANDS);
-for (let i = 0; i < BANDS; i++) {
-  const f = bandCentreHz(i);
-  const pc = Math.round(12 * Math.log2(f / 440)) + 9;
-  BAND_PC[i] = f < CHROMA_LO || f >= CHROMA_HI ? -1 : ((pc % 12) + 12) % 12;
-}
-
 /** The time constant of the chroma's slow mean, seconds. */
 const CHROMA_S = 7;
 
@@ -319,6 +324,7 @@ const KINDS = ['numeral', 'beacons', 'stars', 'horizon', 'genre', 'ribbon'];
 /** A piece: its start, its life and where it stands. */
 const piece = () => ({
   on: false, born: 0, life: 1, x: 0, y: 0, z: 0, size: 1, text: '', side: 1, spare: 0,
+  base: 0, stand: null, // what stands on the ground: its height on solid land and the ground under it (`rest`)
 });
 
 /** The plan. */
@@ -357,6 +363,7 @@ export function createMarkPlan() {
   };
   const cells = Array.from({ length: MARKS.cells }, () => ({
     c: -1e9, base: new Float32Array(MARKS.perCell * 4), thr: new Float32Array(MARKS.perCell),
+    foot: new Float32Array(MARKS.perCell),
   }));
   const acc = new Float32Array(12);
   const frameChroma = new Float32Array(12);
@@ -370,7 +377,7 @@ export function createMarkPlan() {
   const dotsOf = { dots: 0, glyphs: 0, width: 1 };
   const title = {
     on: false, form: 0, born: 0, life: 5, text: '', x: 0, y: 0, z: 0, size: 1, side: 1, n: 0, dots: 0, shown: 0,
-    key: null, width: 1, wrote: { lights: 0, glyphs: 0 },
+    key: null, width: 1, wrote: { lights: 0, glyphs: 0 }, base: 0, stand: null,
   };
   state.title = title;
   let level = 1;
@@ -418,23 +425,7 @@ export function createMarkPlan() {
 
   /** The chroma's slow mean from the two sides' smoothed bands (0 to 1) over `dt`. */
   function chromaStep(left, right, dt) {
-    frameChroma.fill(0);
-    // the bands are dB-mapped, so every one has a high floor: what counts is what stands over the
-    // frame's mean
-    let mean = 0;
-    let n = 0;
-    for (let i = 0; i < BANDS; i++) {
-      if (BAND_PC[i] < 0) continue;
-      mean += Math.max(left[i], right[i]);
-      n++;
-    }
-    mean /= n;
-    for (let i = 0; i < BANDS; i++) {
-      const pc = BAND_PC[i];
-      if (pc < 0) continue;
-      const w = Math.max(0, Math.max(left[i], right[i]) - mean);
-      frameChroma[pc] += w * w;
-    }
+    bandChroma(left, right, frameChroma);
     const k = 1 - Math.exp(-dt / CHROMA_S);
     for (let j = 0; j < 12; j++) acc[j] += (frameChroma[j] - acc[j]) * k;
   }
@@ -478,9 +469,27 @@ export function createMarkPlan() {
     );
   }
 
+  // what stands on the ground rides it when it is molten (`world.lift`, absent on solid land)
+  const lifted = (x, z, h) => (world.lift ? world.lift(x, z, h) : h);
+  /** Keep the solid ground under the places `spots` (flat `[x, z, ...]`) of a piece standing at `p.y`. */
+  function stand(p, spots) {
+    const solid = [];
+    for (let i = 0; i < spots.length; i += 2) solid.push(world.ground(spots[i], spots[i + 1]));
+    p.base = p.y;
+    p.stand = { spots, solid, top: Math.max(...solid) };
+  }
+  /** Move a standing piece by the change of the highest ground under it, so none of it goes under. */
+  function rest(p) {
+    const s = p.stand;
+    if (s === null || !world.lift) return;
+    let top = -Infinity;
+    for (let i = 0; i < s.solid.length; i++) top = Math.max(top, world.lift(s.spots[i * 2], s.spots[i * 2 + 1], s.solid[i]));
+    p.y = p.base + top - s.top;
+  }
+
   function startNumeral(bar) {
     if (!canStart('numeral')) return;
-    const z = cam.z - 78;
+    const z = cam.z - 78 - leadOf(cam.v ?? 0);
     const side0 = hx(state.sk, bar, 21) < 0.5 ? -1 : 1;
     let best = null;
     for (const side of [side0, -side0]) {
@@ -498,11 +507,13 @@ export function createMarkPlan() {
     m.z = z;
     m.size = 30;
     m.text = String(bar);
+    const half = m.text.length * m.size * 0.35;
+    stand(m, [m.x, z, m.x - half, z, m.x + half, z, m.x, z - m.size / 2, m.x, z + m.size / 2]);
   }
 
   function startBeacons() {
     if (!canStart('beacons')) return;
-    const z = cam.z - 110;
+    const z = cam.z - 110 - leadOf(cam.v ?? 0);
     const reach = world.half(z) + 5;
     const rx = world.riverX(z);
     beacon.xl = rx - reach;
@@ -542,6 +553,7 @@ export function createMarkPlan() {
     m.side = hx(state.sk, state.bar, 41) < 0.5 ? -1 : 1;
     m.x = world.riverX(m.z) + m.side * 34;
     m.y = world.ground(m.x, m.z) + 5;
+    stand(m, [m.x, m.z]);
     m.size = 2.4;
     const bar = Math.max(1, state.bar);
     m.text = `${state.section.toUpperCase()} · BAR ${bar} · ${Math.round(state.bpm)} BPM`;
@@ -562,7 +574,7 @@ export function createMarkPlan() {
     const m = begin('genre', MARKS.life.genre);
     state.genreShown = true;
     m.text = text;
-    m.z = cam.z - 85;
+    m.z = cam.z - 85 - leadOf(cam.v ?? 0);
     m.x = world.riverX(m.z);
     m.y = 2.4;
     m.size = 3;
@@ -574,7 +586,7 @@ export function createMarkPlan() {
    * objects layer shows it. */
   function startTitle() {
     const track = state.track;
-    if (level <= 0 || !track || towerTitle) return; // 0.43.0 3.5 hook (a tower shows it)
+    if (level <= 0 || !track || towerTitle) return; // a tower shows it
     const key = `${track.headline ?? ''}\u0000${track.artist ?? ''}`;
     if (title.key === key) return;
     const n = titleGlyphs(track.headline, titleCells);
@@ -584,6 +596,7 @@ export function createMarkPlan() {
     title.shown++;
     title.on = true;
     title.born = state.now;
+    title.stand = null; // only the letters on the land stand on it
     const k = title.shown;
     title.life = MARKS.title.lifeMin
       + hx(state.sk, k, 81) * (MARKS.title.lifeMax - MARKS.title.lifeMin);
@@ -592,7 +605,7 @@ export function createMarkPlan() {
     title.side = moment.stars.on ? -moment.stars.side : (hx(state.sk, k, 83) < 0.5 ? -1 : 1);
     if (title.form === 1) {
       // letters lying on the land beside the river, one glyph about 0.7 of its size wide
-      const z = cam.z - MARKS.title.landZ;
+      const z = cam.z - MARKS.title.landZ - leadOf(cam.v ?? 0);
       title.z = z;
       title.size = Math.min(8, 56 / (0.7 * n));
       title.text = '';
@@ -601,16 +614,19 @@ export function createMarkPlan() {
       }
       const width = n * 0.7 * title.size;
       title.x = world.riverX(z) + title.side * (world.half(z) + 7 + width / 2);
+      const spots = [];
       let g = 0;
       for (let i = 0; i < 5; i++) {
-        g = Math.max(g, world.ground(title.x + (i / 4 - 0.5) * width, z));
+        spots.push(title.x + (i / 4 - 0.5) * width, z);
+        g = Math.max(g, world.ground(spots[i * 2], z));
       }
       title.y = g + 0.35;
+      stand(title, spots);
     } else if (title.form === 0) {
       titleDots(titleCells, n, MARKS.title.starGlyphs, titleDot, dotsOf);
       title.dots = dotsOf.dots;
       title.width = dotsOf.width;
-      title.z = cam.z - MARKS.title.starZ;
+      title.z = cam.z - MARKS.title.starZ - leadOf(cam.v ?? 0);
       // about 70 units across at the most, a dot's spacing from the width
       title.size = Math.min(1.9, 36 / title.width);
       title.x = world.riverX(title.z) + title.side * 22;
@@ -619,7 +635,7 @@ export function createMarkPlan() {
       titleDots(titleCells, n, MARKS.title.riverGlyphs, titleDot, dotsOf);
       title.dots = dotsOf.dots;
       title.width = dotsOf.width;
-      title.z = cam.z - MARKS.title.riverZ;
+      title.z = cam.z - MARKS.title.riverZ - leadOf(cam.v ?? 0);
       title.size = Math.min(0.6, (1.8 * world.half(title.z)) / title.width);
       title.x = world.riverX(title.z);
       title.y = 1.6 + hx(state.sk, k, 85) * 1.4;
@@ -645,7 +661,7 @@ export function createMarkPlan() {
     state.ring = (state.ring + 1) % beat.length;
     b.on = true;
     b.born = state.now;
-    const z = cam.z - 70 - hx(state.sk, n, 61) * 30;
+    const z = cam.z - 70 - hx(state.sk, n, 61) * 30 - leadOf(cam.v ?? 0) * 0.7;
     b.z = z;
     b.x = world.riverX(z) + (hx(state.sk, n, 62) - 0.5) * 2 * Math.min(world.half(z), 7);
     b.y = 0.6;
@@ -687,13 +703,7 @@ export function createMarkPlan() {
 
   const light = (x, y, z, hue, size, lit) => {
     if (lit < 0.01 || lights.n >= MARKS.lights) return;
-    const i = lights.n++;
-    lights.pos[i * 4] = x;
-    lights.pos[i * 4 + 1] = y;
-    lights.pos[i * 4 + 2] = z;
-    lights.pos[i * 4 + 3] = hue;
-    lights.size[i] = size;
-    lights.lit[i] = lit > 1 ? 1 : lit;
+    putLight(lights, x, y, z, hue, size, lit);
   };
 
   /** How much of a piece at depth `z` shows: out of the haze toward `far`, and gone near. */
@@ -717,19 +727,9 @@ export function createMarkPlan() {
       const ch = text[i];
       const cell = charIndex(ch);
       if (cell < 0 || glyphs.n >= MARKS.glyphs) continue;
-      const k = glyphs.n++;
       const cx = x + (i - (n - 1) / 2) * advance + (hx(seed, i, 1) - 0.5) * 2 * drift * size;
       const cy = y + (hx(seed, i, 2) - 0.2) * drift * size;
-      glyphs.g0[k * 4] = cx;
-      glyphs.g0[k * 4 + 1] = cy;
-      glyphs.g0[k * 4 + 2] = z;
-      glyphs.g0[k * 4 + 3] = size;
-      glyphs.g1[k * 4] = (cell % ATLAS.cols) / ATLAS.cols;
-      glyphs.g1[k * 4 + 1] = 1 - (Math.floor(cell / ATLAS.cols) + 1) / ATLAS.rows;
-      glyphs.g1[k * 4 + 2] = mode;
-      glyphs.g1[k * 4 + 3] = soft;
-      glyphs.g2[k * 4] = hue;
-      glyphs.g2[k * 4 + 1] = alpha;
+      const k = putGlyph(glyphs, cx, cy, z, size, cell, hue, alpha, mode, soft);
       glyphs.g2[k * 4 + 2] = world;
     }
   }
@@ -757,6 +757,7 @@ export function createMarkPlan() {
       m.on = false;
       return;
     }
+    rest(m);
     putText(m.text, m.x, m.y, m.z, m.size, 0, 0.5,
       envelope(a, m.life, 1.6, 2.6) * reach(m.z) * 0.5, 1, 0.08, 0, 0);
   }
@@ -771,7 +772,7 @@ export function createMarkPlan() {
     const env = envelope(a, m.life, 1.2, 2.4) * reach(beacon.zl);
     const targetL = features ? features.l : fallback;
     const targetR = features ? features.r : fallback;
-    const k = 1 - Math.exp(-dt * 12);
+    const k = nearTo(dt, 12);
     for (let s = 0; s < 2; s++) {
       beacon.lvl[s] += (clamp((s === 0 ? targetL : targetR) * 1.4) - beacon.lvl[s]) * k;
       if (beacon.lvl[s] >= beacon.pk[s]) {
@@ -781,7 +782,7 @@ export function createMarkPlan() {
         beacon.pk[s] = Math.max(beacon.lvl[s], beacon.pk[s] - dt * 0.5);
       }
       const x = s === 0 ? beacon.xl : beacon.xr;
-      const g = (s === 0 ? beacon.gl : beacon.gr) + 0.5;
+      const g = lifted(x, beacon.zl, s === 0 ? beacon.gl : beacon.gr) + 0.5;
       const hue = s === 0 ? 0 : 1;
       light(x, g - 0.2, beacon.zl, hue, 0.9, env * 0.8);
       for (let j = 0; j < 8; j++) {
@@ -826,6 +827,7 @@ export function createMarkPlan() {
       m.on = false;
       return;
     }
+    rest(m);
     // small and far: it also goes as it comes near
     const near = smooth(60, 130, cam.z - m.z);
     putText(m.text, m.x, m.y, m.z, m.size, 1, 1.2,
@@ -842,6 +844,7 @@ export function createMarkPlan() {
       return;
     }
     const env = envelope(a, title.life, 1.6, 2);
+    rest(title);
     const l0 = lights.n;
     const g0 = glyphs.n;
     if (title.form === 1) {
@@ -902,14 +905,15 @@ export function createMarkPlan() {
     const c0 = Math.floor((10 - cam.z) / MARKS.cell);
     const c1 = Math.min(c0 + MARKS.cells - 1, Math.floor((130 - cam.z) / MARKS.cell));
     for (let c = c0; c <= c1; c++) {
-      const slot = cells[((c % MARKS.cells) + MARKS.cells) % MARKS.cells];
+      const slot = cells[mod(c, MARKS.cells)];
       if (slot.c !== c) {
         slot.c = c;
         for (let j = 0; j < MARKS.perCell; j++) {
           const z = -(c + hx(state.sk, c, 100 + j)) * MARKS.cell;
           const x = world.riverX(z) + (hx(state.sk, c, 120 + j) * 2 - 1) * 30;
           slot.base[j * 4] = x;
-          slot.base[j * 4 + 1] = world.ground(x, z) + 0.7 + hx(state.sk, c, 140 + j) * 3.2;
+          slot.foot[j] = world.ground(x, z);
+          slot.base[j * 4 + 1] = slot.foot[j] + 0.7 + hx(state.sk, c, 140 + j) * 3.2;
           slot.base[j * 4 + 2] = z;
           slot.base[j * 4 + 3] = 0.7 + hx(state.sk, c, 160 + j) * 0.3;
           slot.thr[j] = (j + hx(state.sk, c, 180 + j)) / MARKS.perCell;
@@ -921,7 +925,8 @@ export function createMarkPlan() {
         const ph = slot.base[j * 4 + 3] * 40 + j;
         const z = slot.base[j * 4 + 2];
         const blink = 0.4 + 0.6 * Math.abs(Math.sin(t * 3 + ph));
-        light(slot.base[j * 4] + Math.sin(t * 0.7 + ph) * 1.2, slot.base[j * 4 + 1]
+        const rise = lifted(slot.base[j * 4], z, slot.foot[j]) - slot.foot[j];
+        light(slot.base[j * 4] + Math.sin(t * 0.7 + ph) * 1.2, slot.base[j * 4 + 1] + rise
           + Math.cos(t * 0.9 + ph) * 0.5, z + Math.cos(t * 0.5 + ph) * 1.2, slot.base[j * 4 + 3],
         0.2, on * blink * reach(z) * 0.9);
       }
@@ -937,7 +942,7 @@ export function createMarkPlan() {
     world = input.world ?? FLAT_WORLD;
     calm = Boolean(input.calm);
     level = Number.isFinite(input.level) ? input.level : 1;
-    towerTitle = input.towerTitle === true; // 0.43.0 3.5 hook
+    towerTitle = input.towerTitle === true;
     state.now = t;
     state.live = live;
     state.track = input.track ?? null;

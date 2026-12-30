@@ -27,6 +27,9 @@ import { noisyOf } from './lens.js';
 import {
   MAX_PULSES, TRAIN_STRETCH, createRiverPulses, pulseNow,
 } from './river-pulse.js';
+import { riverPlay } from '../tsl/pattern-things.js';
+import { patternShare, plays } from '../tsl/pattern.js';
+import { gridOf } from '../shapes.js';
 
 /** How long a cell of the flight is, units (a fall at most one to a cell). */
 export const FALL_CELL = 90;
@@ -73,78 +76,34 @@ export function waterfallsOf(terrain, seed, zFrom, zTo) {
 /** The water ribbon: rows along the flight (spacing, count) and columns across it. */
 const RIBBON = Object.freeze({ rows: 150, cols: 24, spacing: 3, ahead: 40 });
 
+/** `n` + 1 numbers from 0 to `to`, evenly. */
+const steps = (n, to) => Array.from({ length: n + 1 }, (_, i) => (i / n) * to);
 /** A ribbon grid: x is the position across (0 to 1), z the row index. */
-function ribbonGeometry(T) {
-  const { rows, cols } = RIBBON;
-  const positions = new Float32Array((rows + 1) * (cols + 1) * 3);
-  const indices = new Uint32Array(rows * cols * 6);
-  for (let j = 0, k = 0; j <= rows; j++) {
-    for (let i = 0; i <= cols; i++, k += 3) {
-      positions[k] = i / cols;
-      positions[k + 2] = j;
-    }
-  }
-  for (let j = 0, t = 0; j < rows; j++) {
-    for (let i = 0; i < cols; i++, t += 6) {
-      const a = j * (cols + 1) + i;
-      const c = a + cols + 1;
-      indices.set([a, c, a + 1, a + 1, c, c + 1], t);
-    }
-  }
-  const geometry = new T.BufferGeometry();
-  geometry.setAttribute('position', new T.BufferAttribute(positions, 3));
-  geometry.setIndex(new T.BufferAttribute(indices, 1));
-  geometry.boundingSphere = new T.Sphere(new T.Vector3(), 1e5);
-  return geometry;
-}
-
+const ribbonGeometry = (T) => gridOf(T, steps(RIBBON.cols, 1), steps(RIBBON.rows, RIBBON.rows), { lies: true });
 /** A fall's sheet: columns across, rows down; x is the position across (0 to 1), z the row (0 to
  * 1, top to foot). */
-function sheetGeometry(T) {
-  const cols = 4;
-  const rows = 12;
-  const positions = new Float32Array((rows + 1) * (cols + 1) * 3);
-  const indices = new Uint32Array(rows * cols * 6);
-  for (let j = 0, k = 0; j <= rows; j++) {
-    for (let i = 0; i <= cols; i++, k += 3) {
-      positions[k] = i / cols;
-      positions[k + 2] = j / rows;
-    }
-  }
-  for (let j = 0, t = 0; j < rows; j++) {
-    for (let i = 0; i < cols; i++, t += 6) {
-      const a = j * (cols + 1) + i;
-      const c = a + cols + 1;
-      indices.set([a, c, a + 1, a + 1, c, c + 1], t);
-    }
-  }
-  const geometry = new T.BufferGeometry();
-  geometry.setAttribute('position', new T.BufferAttribute(positions, 3));
-  geometry.setIndex(new T.BufferAttribute(indices, 1));
-  geometry.boundingSphere = new T.Sphere(new T.Vector3(), 1e5);
-  return geometry;
+const sheetGeometry = (T) => gridOf(T, steps(4, 1), steps(12, 1), { lies: true });
+
+// the widest lake (the terrain's `lakeAt`) between depths `z0` and `z1`, 0 where the form has none
+export function lakeIn(terrain, z0, z1) {
+  if (!terrain.lakeAt) return 0;
+  let lake = 0;
+  for (let i = 0; i <= LAKE_PROBES; i++) lake = Math.max(lake, terrain.lakeAt(z0 + ((z1 - z0) * i) / LAKE_PROBES));
+  return lake;
 }
 
-// 0.43.0 2.2a hook: the widest lake (the terrain's `lakeAt`) between depths `z0` and `z1`, 0 where the form has none
-export function lakeIn(terrain, z0, z1) { // 0.43.0 2.2a hook
-  if (!terrain.lakeAt) return 0; // 0.43.0 2.2a hook
-  let lake = 0; // 0.43.0 2.2a hook
-  for (let i = 0; i <= LAKE_PROBES; i++) lake = Math.max(lake, terrain.lakeAt(z0 + ((z1 - z0) * i) / LAKE_PROBES)); // 0.43.0 2.2a hook
-  return lake; // 0.43.0 2.2a hook
-} // 0.43.0 2.2a hook
-
-const LAKE_PROBES = 12; // 0.43.0 2.2a hook
+const LAKE_PROBES = 12;
 
 /** How far the water reaches from the river's centre to each side where the worlds around `z`
- * need it: the branch and the basin (widened by the lake `lake` there, the terrain's by default: 0.43.0 2.2a hook),
+ * need it: the branch and the basin (widened by the lake `lake` there, the terrain's by default: ),
  * and a coast out to the horizon. `{ left, right }` (positive numbers). */
-export function waterReach(terrain, z, lake = terrain.lakeAt?.(z) ?? 0) { // 0.43.0 2.2a hook
+export function waterReach(terrain, z, lake = terrain.lakeAt?.(z) ?? 0) {
   const ref = terrain.refAt(z);
   const width = terrain.params.ter[3];
   let left = 0;
   let right = 0;
   for (const e of [ref.A, ref.B]) {
-    const basin = (e.a[0] * width * 3.4 + width * (1 + e.a[1] * 3) * 1.45 + 8) * (1 + lake); // 0.43.0 2.2a hook
+    const basin = (e.a[0] * width * 3.4 + width * (1 + e.a[1] * 3) * 1.45 + 8) * (1 + lake);
     left = Math.max(left, basin);
     right = Math.max(right, basin);
     if (Math.abs(e.b[1]) > 0.01) {
@@ -178,7 +137,8 @@ const SURFACE_COVER = [0, 0.97, 0, 1, 0.75];
 
 /** The factory of the layer. */
 export const riverLayer = (ctx) => {
-  const { T, S, lib, u, sprites } = ctx;
+  const { T, S, lib, sprites } = ctx;
+  const u = ctx.u.to?.water ?? ctx.u; // its cable's levels (layers.js)
   const sh = shading(ctx);
   const { env, sst, nd2, hs2, skyBase, fogCol, fog } = sh;
   const nodes = terrainNodes(ctx);
@@ -203,6 +163,7 @@ export const riverLayer = (ctx) => {
   const materials = new Map();
   // the kinds made under a world that hides the river: held, and compiled by nothing yet
   const cold = new Set();
+  const played = plays('ground') ? riverPlay(ctx) : null;
   const makeMaterial = (k) => {
     const material = new T.MeshBasicNodeMaterial();
     material.transparent = true;
@@ -278,7 +239,7 @@ export const riverLayer = (ctx) => {
         fract(fp.y.mul(0.035).add(t.mul(0.5)).add(hs2(vec2(floor(wq), 3)))));
       water = water.add(env.light2C.mul(line).mul(dash).mul(0.5).mul(u.mid.mul(0.6).add(0.25))
         .mul(sst(1.3, 0.6, abs(lateral))));
-      const channel = exp(fp.x.sub(centre).div(2).pow(2).negate());
+      const channel = exp(fp.x.sub(centre).div(2).pow2().negate());
       water = water.add(env.lightC.mul(u.bass.mul(1.6).add(0.6)).mul(channel)
         .mul(r1.x.mul(r2.x).mul(0.7).add(0.3)).mul(0.16));
       // the music's light: the pulses on the beat (a front along the river, or a ring), the colour of
@@ -294,13 +255,13 @@ export const riverLayer = (ctx) => {
             const prof = float(0).toVar();
             If(pb.x.lessThan(0.5), () => {
               const front = abs(rel.y.sub(pa.y.sub(pa.z)));
-              prof.assign(exp(front.div(pb.z).pow(2).negate()).mul(sst(1.3, 0.5, abs(lateral))));
+              prof.assign(exp(front.div(pb.z).pow2().negate()).mul(sst(1.3, 0.5, abs(lateral))));
             }).Else(() => {
               const delta = length(rel.sub(vec2(pa.x, pa.y))).sub(pa.z);
               const trail = pb.z.mul(u.flux.mul(6).add(1.5)).mul(TRAIN_STRETCH);
               // only near the rings: the one ring's reach, or the train's
               If(delta.abs().lessThan(trail.mul(float(1).sub(pb.w)).add(pb.z.mul(3))), () => {
-                prof.assign(exp(delta.div(pb.z).pow(2).negate()));
+                prof.assign(exp(delta.div(pb.z).pow2().negate()));
                 If(pb.w.lessThan(0.5), () => {
                   const wave = cos(delta.mul(6.2832).div(spacing)).mul(0.5).add(0.5);
                   prof.assign(sst(trail.negate(), trail.mul(-0.3), delta).mul(sst(pb.z.mul(1.5), 0, delta))
@@ -315,7 +276,8 @@ export const riverLayer = (ctx) => {
           });
         });
       });
-      water = water.add(glowP.mul(0.9));
+      // (the pulses rest while the river plays the song's own loop)
+      water = played ? played(water.add(glowP.mul(0.9).mul(float(1).sub(patternShare(ctx).on))), rel.y.negate(), lateral, r1.x) : water.add(glowP.mul(0.9));
       // the other surfaces: this material's kind only
       const lit = max(env.sunDir.y, 0).mul(0.6).add(0.35).add(env.sunI.mul(0.3));
       if (k === 1) {
@@ -323,9 +285,11 @@ export const riverLayer = (ctx) => {
         const n1 = nd2(fp.mul(0.17).add(vec2(3, 5)));
         const n2 = nd2(fp.mul(0.43));
         const crack = float(1).sub(sst(0, 0.045, abs(n1.x.sub(0.5)))).mul(sst(0.2, 0.7, n2.x));
-        const iceC = mix(env.wsC, vec3(0.8, 0.9, 1), 0.45).mul(lit).mul(0.8);
+        // thin ice shows a second colour through the first
+        const own = lib.own('ice');
+        const iceC = mix(own.second, own.main, sst(0.25, 0.75, n1.x.mul(0.6).add(n2.x.mul(0.4)))).mul(lit).mul(0.7);
         water = iceC.add(mirror.mul(fresnel.mul(0.8).add(0.15)))
-          .add(vec3(0.7, 0.85, 1).mul(crack).mul(lit).mul(0.4));
+          .add(own.accent.mul(crack).mul(lit).mul(0.4));
       }
       if (k === 2) {
         // oil sheen: a dark slick whose thin film turns the colours of the rainbow
@@ -343,7 +307,7 @@ export const riverLayer = (ctx) => {
           .add(nd2(fp.mul(0.31).add(vec2(t.mul(0.1), t.mul(0.25)))).x.mul(0.35));
         const crackL = float(1).sub(sst(0, 0.09, abs(crust.sub(0.5))));
         const heat = crackL.mul(u.bass.mul(1.4).add(0.9)).add(float(1).sub(sst(0.2, 0.6, crust)).mul(0.15));
-        const ember = mix(vec3(1, 0.3, 0.04), vec3(1, 0.8, 0.3), crackL.mul(crackL).mul(crackL));
+        const ember = mix(lib.own('heat').main, lib.own('heat').accent, crackL.mul(crackL).mul(crackL));
         water = vec3(0.025, 0.015, 0.012).add(mirror.mul(fresnel.mul(0.05))).add(ember.mul(heat).mul(2.2));
       }
       if (k === 4) {
@@ -424,6 +388,7 @@ export const riverLayer = (ctx) => {
   });
   glow.count = 0;
   object.add(glow);
+  (ctx.standing ??= []).push({ mesh, water: true }, { mesh: sheets }, { mesh: glow });
 
   const pulses = createRiverPulses();
   const pulseTmp = new Float64Array(8);
@@ -507,10 +472,10 @@ export const riverLayer = (ctx) => {
       if (!terrain) return;
       reach.zBase.value = Math.round((cam.z + RIBBON.ahead) / RIBBON.spacing) * RIBBON.spacing;
       reach.zRel.value = reach.zBase.value - cam.z;
-      // 0.43.0 2.2a hook: the ribbon spans the lake of every row of it
-      const lake = lakeIn(terrain, cam.z + RIBBON.ahead, cam.z + RIBBON.ahead - RIBBON.rows * RIBBON.spacing); // 0.43.0 2.2a hook
-      const { left, right } = waterReach(terrain, cam.z - 150, lake); // 0.43.0 2.2a hook
-      const near = waterReach(terrain, cam.z, lake); // 0.43.0 2.2a hook
+      // the ribbon spans the lake of every row of it
+      const lake = lakeIn(terrain, cam.z + RIBBON.ahead, cam.z + RIBBON.ahead - RIBBON.rows * RIBBON.spacing);
+      const { left, right } = waterReach(terrain, cam.z - 150, lake);
+      const near = waterReach(terrain, cam.z, lake);
       reach.left.value = Math.max(left, near.left);
       reach.right.value = Math.max(right, near.right);
       const falls = waterfallsOf(terrain, seeded, cam.z + 30, cam.z - 420).slice(0, MAX_FALLS);
@@ -526,14 +491,14 @@ export const riverLayer = (ctx) => {
       // only a live frame carries its events: a still or a readback frame has none (`events: []`)
       // and the pulses are replayed from the time
       pulseIn.t = frame.t;
-      pulseIn.vj = frame.vj ?? null; // 0.43.0 1.1 hook
-      pulseIn.cue = ctx.lightRig?.()?.cue ?? null; // 0.43.0 3.10 hook: the laser fan's cue
+      pulseIn.vj = frame.vj ?? null;
+      pulseIn.cue = ctx.lightRig?.()?.cue ?? null; // the laser fan's cue
       pulseIn.cam = cam;
       pulseIn.events = frame.looping && Array.isArray(frame.events) ? frame.events : null;
       fillGroove(pulseGroove, frame);
       pulseIn.section = frame.section ?? frame.director?.section ?? 'build';
       pulseIn.noisy = noisyOf(rig.flat ?? 0.2, rig.flux ?? 0);
-      pulseIn.hero = ctx.hero?.at && !(ctx.hero.at.size <= 0) ? ctx.hero.at : null; // 0.46.0 3.6 hook (size 0 is no centre)
+      pulseIn.hero = ctx.hero?.at && !(ctx.hero.at.size <= 0) ? ctx.hero.at : null; // size 0 is no centre
       pulseIn.riverX = terrain.riverX;
       pulseIn.calm = (rig.calm ?? 0) > 0.5;
       pulseIn.cap = stilled || detail.value <= 0.25 ? 0

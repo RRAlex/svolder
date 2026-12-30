@@ -50,7 +50,9 @@
 //   window    `{ ahead, behind }`: how far along the flight (units, ahead = toward -z) pieces are placed (default 384, 96)
 //   scheduleWord  the one surface word that runs the schedule instead of forcing that surface (a world's test word)
 
-import { hashStr } from '../rng.js';
+import { drawAt, hashStr, seedKey, stir } from '../rng.js';
+import { crystalSource } from '../crystals.js';
+import { clamp, smooth } from '../num.js';
 
 export const BLEND = 24;
 export const BAR_Z = 64;
@@ -63,21 +65,6 @@ const PATTERNS = Object.freeze([
   [6, 6], [4, 4, 4], [3, 3, 3, 3], [2, 2, 2, 2, 2, 2], [5, 4, 3], [2, 4, 6], [3, 5, 4], [6, 3, 3], [4, 2, 6], [2, 6, 4],
   [3, 3, 6], [5, 5, 2],
 ].map((p) => Object.freeze(p)));
-
-// an integer hash of a few numbers (a murmur finaliser chained): the schedule and the placer draw from it with no
-// string, closure or generator per call
-const mix = (h) => {
-  let x = h | 0;
-  x ^= x >>> 16;
-  x = Math.imul(x, 0x85ebca6b);
-  x ^= x >>> 13;
-  x = Math.imul(x, 0xc2b2ae35);
-  x ^= x >>> 16;
-  return x >>> 0;
-};
-const seedKey = (seed) => Math.floor(seed * 4096) | 0;
-/** The draw `i` (0 to 1) of the stream `base`. */
-const draw = (base, i) => mix(base + Math.imul(i + 1, 0x9e3779b1)) / 4294967296;
 
 const FILLS = new Map();
 const KEYS = new Map();
@@ -95,16 +82,14 @@ export const fillOf = (world) => FILLS.get(world) ?? null;
 export const surfaceNames = (world) => NAMES.get(world)?.surfaces ?? NONE;
 export const pieceNames = (world) => NAMES.get(world)?.pieces ?? NONE;
 
-const clamp = (v, lo = 0, hi = 1) => (v < lo ? lo : v > hi ? hi : v);
-
 const SHUFFLE = new Int32Array(64);
 
 /** The surface of run `r` of block `b`: slot `r` (wrapping) of a seeded shuffle of `0..n-1`. */
 function pickIn(sk, wk, section, b, r, n) {
-  const base = mix(mix(mix(sk ^ wk) ^ (section | 0)) ^ b ^ 0x5eed);
+  const base = stir(stir(stir(sk ^ wk) ^ (section | 0)) ^ b ^ 0x5eed);
   for (let i = 0; i < n; i++) SHUFFLE[i] = i;
   for (let i = n - 1; i > 0; i--) {
-    const j = Math.floor(draw(base, i) * (i + 1));
+    const j = Math.floor(drawAt(base, i) * (i + 1));
     const held = SHUFFLE[i];
     SHUFFLE[i] = SHUFFLE[j];
     SHUFFLE[j] = held;
@@ -112,9 +97,16 @@ function pickIn(sk, wk, section, b, r, n) {
   return SHUFFLE[r % n];
 }
 
+/** `pickIn`, but the tunnel's geode is crystal: where a visit's crystals are not its walls', the block's next surface stands there. */
+function surfaceOf(seed, world, sk, wk, section, b, r, n) {
+  const at = pickIn(sk, wk, section, b, r, n);
+  if (world !== 'tunnel' || surfaceNames(world)[at] !== 'geode' || crystalSource(seed, world) === 'walls') return at;
+  return pickIn(sk, wk, section, b, r + 1, n);
+}
+
 function runOf(sk, wk, bar, out) {
   const b = Math.floor(bar / BLOCK_BARS);
-  const pattern = PATTERNS[mix(mix(sk ^ wk) ^ b ^ 0x9a77) % PATTERNS.length];
+  const pattern = PATTERNS[stir(stir(sk ^ wk) ^ b ^ 0x9a77) % PATTERNS.length];
   const into = bar - b * BLOCK_BARS;
   let start = 0;
   let r = 0;
@@ -146,17 +138,14 @@ export function surfaceAt(seed, world, z, section = 0, out = { a: 0, b: 0, mix: 
   const wk = KEYS.get(world);
   let run = runOf(sk, wk, Math.max(0, at - half), RUN);
   const keyLo = run.block * 8 + run.run;
-  out.a = pickIn(sk, wk, sec ? sec(run.block) : section, run.block, run.run, n);
+  out.a = surfaceOf(seed, world, sk, wk, sec ? sec(run.block) : section, run.block, run.run, n);
   run = runOf(sk, wk, at + half, RUN);
   if (run.block * 8 + run.run === keyLo) {
     out.b = out.a;
     return out;
   }
-  out.b = pickIn(sk, wk, sec ? sec(run.block) : section, run.block, run.run, n);
-  if (out.a !== out.b) {
-    const m = clamp((at - run.start) / (2 * half) + 0.5);
-    out.mix = m * m * (3 - 2 * m);
-  }
+  out.b = surfaceOf(seed, world, sk, wk, sec ? sec(run.block) : section, run.block, run.run, n);
+  if (out.a !== out.b) out.mix = smooth((at - run.start) / (2 * half) + 0.5);
   return out;
 }
 
@@ -173,11 +162,11 @@ export function runAt(seed, world, u, section = 0, out = { a: 0, b: 0, end: 0 })
   const wk = KEYS.get(world);
   const sec = typeof section === 'function' ? section : null;
   let run = runOf(sk, wk, Math.max(0, u) / BAR_Z, RUN);
-  out.a = pickIn(sk, wk, sec ? sec(run.block) : section, run.block, run.run, n);
+  out.a = surfaceOf(seed, world, sk, wk, sec ? sec(run.block) : section, run.block, run.run, n);
   const endBar = run.start + run.len;
   out.end = endBar * BAR_Z;
   run = runOf(sk, wk, endBar + 0.001, RUN);
-  out.b = pickIn(sk, wk, sec ? sec(run.block) : section, run.block, run.run, n);
+  out.b = surfaceOf(seed, world, sk, wk, sec ? sec(run.block) : section, run.block, run.run, n);
   return out;
 }
 
@@ -189,16 +178,16 @@ const oddsOf = (density) => 0.2 + 0.7 * clamp(density);
 export function fillCell(into, seed, world, cell, density, only = null) {
   const spec = fillOf(world);
   if (!spec?.pieces) return false;
-  const base = mix(mix(mix(seedKey(seed) ^ (KEYS.get(world) ?? 0)) ^ cell) ^ 0x91ece);
+  const base = stir(stir(stir(seedKey(seed) ^ (KEYS.get(world) ?? 0)) ^ cell) ^ 0x91ece);
   // the draws are taken in a fixed order, so a piece never depends on the odds or the kinds in play
-  const uExist = draw(base, 0);
-  const uKind = draw(base, 1);
-  const uAt = draw(base, 2);
-  const uAngle = draw(base, 3);
-  const uReach = draw(base, 4);
-  const uRot = draw(base, 5);
-  const uSize = draw(base, 6);
-  const uSide = draw(base, 7);
+  const uExist = drawAt(base, 0);
+  const uKind = drawAt(base, 1);
+  const uAt = drawAt(base, 2);
+  const uAngle = drawAt(base, 3);
+  const uReach = drawAt(base, 4);
+  const uRot = drawAt(base, 5);
+  const uSize = drawAt(base, 6);
+  const uSide = drawAt(base, 7);
   if (uExist >= oddsOf(density)) return false;
   // the kind: by weight over the kinds in play
   let total = 0;

@@ -70,7 +70,7 @@ SETUP = """(async () => { const d = __core.theme.driver; d.freeze(); d.hold(0, 6
   window.__T = { d, post, V, grab, corr, meanDiff, shiftOf, drift, plain };
   return d.tier(); })()"""
 
-# each step is one call of the page (a draw on the software renderer takes seconds, and a call may take 60 s)
+# each step is one call of the page (a draw on the software renderer takes seconds, and a call may take `common.CALL_S`)
 # the old world A, the drift across the change to B: half a second in, then resolved
 HOLDS = [
     """(async () => { const { d, grab, drift, plain } = window.__T; window.__S = {};
@@ -176,9 +176,9 @@ def ready(b, d, cell):
     # the shafts' light is an overlay fixed on the screen (the camera's turn does not move it): like the chain's other
     # effects it is no part of the drift's picture and is read away
     load(b, d, '?theme=voidgarden&vg-debug=atmo:none,shafts:off')
-    tier = poll(lambda: b.page(f'{DRIVER}.tier()'), 40.0, 0.3)
+    tier = poll(lambda: b.page(f'{DRIVER}.tier()'), vb.START_S, 0.3)
     check(f'[{cell}] the scene is on the {cell} tier', tier == cell, tier)
-    poll(lambda: b.page(f'{DRIVER}.perf().draws') > 2, 30.0)
+    poll(lambda: b.page(f'{DRIVER}.perf().draws') > 2, vb.START_S)
     b.page(SETUP)
 
 

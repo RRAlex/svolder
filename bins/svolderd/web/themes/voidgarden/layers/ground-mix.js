@@ -17,6 +17,8 @@
 //
 // y convention: x across, z along the flight (a ground plane); nothing here reads the screen.
 
+import { sst } from '../num.js';
+
 /** The noise's frequency (cycles a unit) and threshold range per kind of ground. */
 export const MIX_KINDS = Object.freeze({
   grid: Object.freeze({ scale: Object.freeze([0.010, 0.024]), thr: Object.freeze([0.30, 0.70]) }),
@@ -31,10 +33,6 @@ export const BREATHE = 0.08;
 export const DRIFT = Object.freeze([0.8, 2.2]);
 
 const TAU = Math.PI * 2;
-const sst = (a, b, x) => {
-  const k = x < a ? 0 : x > b ? 1 : (x - a) / (b - a);
-  return k * k * (3 - 2 * k);
-};
 
 /** `[scale, thr, vx, vz]` of one visit of a `kind` of ground, from the stream `rng`. */
 export function drawMix(rng, kind) {

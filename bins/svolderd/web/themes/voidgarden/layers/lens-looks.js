@@ -11,10 +11,11 @@
 //   moshFx(budget, off)      whether a datamosh lens reads the chain's kept previous picture: while the chain keeps it
 //                            (the grit step and the bisect's `mosh` decide), else it draws a one-tap smear of this frame
 
+import { frac as fract } from '../num.js';
+
 export const LOOKS = Object.freeze(['colorsplit', 'datamosh', 'vhs', 'prism']);
 
 const TAU = 6.28318530718;
-const fract = (v) => v - Math.floor(v);
 
 /** Colour split: the three channels drift apart on three directions 120 degrees apart that start at the line out from
  * the lens's centre, so the picture splits outward and the further from the centre the wider (`radial`); the beat

@@ -23,10 +23,12 @@
  * than the wet road and so goes second, and is the last thing but the wet road to come back. A probe (`probe()`: the scene starts drawing every frame, as when
  * Full is chosen) lifts the rate's cap unless a step-down is holding it, and for the next `probeS` seconds (and each time
  * it steps down) judges after `probeLookS` of draws instead of a whole window: a mean over `slowMs` across the last `probeDraws`
- * draws, or too few draws in that span by the same rates, steps down at once, so a phone settles in about a second.
+ * draws, or too few draws in that span by the same rates, steps down at once, so a phone settles in about three seconds.
  * The limits are the same; only the time taken to find them out is shorter. While the scene is idle (silent or
  * paused: `setIdle`) the wet road comes back as soon as the draws measure under `calmMs`, with no wait, unless it
- * was dropped while idle too; if it pushes the draws over `slowMs` a step-down drops it again, as at any other time. */
+ * was dropped while idle too; if it pushes the draws over `slowMs` a step-down drops it again, as at any other time.
+ * `startS`: the draws of a visit's first seconds are not measured at all. A cold page's cost up to five times
+ * what the same scene costs from then on, and what they would drop stays away for minutes. */
 export const BUDGET = Object.freeze({
   dpr: 2,
   megapixels: 2.5,
@@ -38,6 +40,7 @@ export const BUDGET = Object.freeze({
   phoneFps: 60,
   upAfterS: 10,
   gapS: 3,
+  startS: 2,
   minFps: 24,
   lowForS: 3,
   heldS: 60,
@@ -94,6 +97,7 @@ export function createBudget({ coarse = false, start = null } = {}) {
   let droppedIdle = false;
   let heldUntil = -Infinity;
   let last = null;
+  let startedAt = null;
 
   const floor = () => Math.min(1, base);
   const scaleAt = (n) => Math.max(floor(), base * BUDGET.step ** n);
@@ -169,6 +173,8 @@ export function createBudget({ coarse = false, start = null } = {}) {
     },
 
     sample(ms, seconds, full = false) {
+      startedAt ??= seconds;
+      if (seconds - startedAt < BUDGET.startS) return false;
       if (last !== null && seconds - last > BUDGET.gapS) {
         times = [];
         stamps = [];

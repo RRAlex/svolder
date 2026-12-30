@@ -24,6 +24,9 @@
 import { createRequire } from 'node:module';
 import { basename } from 'node:path';
 
+// Void Garden's tracks open on their own first scene in a harness, the same in every run (web-checks/common.py `FIXED`).
+globalThis.__vgVisit = false;
+
 /** The exit status of a harness that skipped for want of jsdom and was not allowed to. */
 export const SKIPPED = 77;
 

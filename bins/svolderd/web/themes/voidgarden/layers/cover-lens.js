@@ -13,8 +13,9 @@
 //   reflectAllowed(budget, coarse)  whether the reflection may show: not on a coarse pointer, nor at the ladder's last step
 //   lensUsable(state)            whether slot 1's lens (layers/lens.js `createLens().state`) gives the cover a shape:
 //                                on, mostly faded in, and not the frame-wide, edge or strip shapes
+//   placePass(un, state, lens)   the pass's shape (its uniforms `un`) put where the director's `state` has it
 //   createCoverLens()            `{ state, force(effect), reset(), step(dt, input) }`: the director; `state` is what
-//                                the pass reads: `{ on, amt, effect, shape, cx, cy, r, rot, ph, seed, wedges, wedgesPrev,
+//                                the pass reads: `{ on, amt, effect, shape, cx, cy, r, rot, ph, sd, seed, wedges, wedgesPrev,
 //                                wmix, turn, tint, vary, rough, off, clk, glass }` (the kaleidoscope's pieces and their share over the
 //                                lens's folded picture, the tint's mix,
 //                                the reflection's roughness and shift, the appearance's own numbers)
@@ -32,10 +33,11 @@ import { createCoverLensMaterial } from '../tsl/cover-lens.js';
 import { writeForms } from '../tsl/lens-forms.js';
 import {
   coverFixture, imageOfCover, reflectOf, writeImage,
-} from '../tsl/cover-blend.js'; // 0.46.0 5.1 hook
+} from '../tsl/cover-blend.js';
 import { ASKED } from '../debug.js';
-import { isGlitchStyle } from '../vj/cadence.js'; // 0.46.0 1.1 hook
-import { createAhead } from './ahead.js';
+import { isGlitchStyle } from '../vj/cadence.js';
+import { createAhead, overCanvas } from './ahead.js';
+import { clamp, mod, near } from '../num.js';
 
 /** The bars one is held for: `[least, most]`. */
 export const COVER_BARS = Object.freeze([2, 4]);
@@ -72,14 +74,12 @@ export function glassOf(st, out) {
   out.n = st.wmix < 0.5 ? st.wedgesPrev : st.wedges;
   out.k = st.amt * Math.abs(2 * st.wmix - 1);
   // within one round and never negative: the shader reads the glass as on from `w` >= GLASS_ON, and half the runs turn backwards
-  out.turn = ((st.turn % TAU) + TAU) % TAU;
+  out.turn = mod(st.turn, TAU);
   return out;
 }
 
 const FORM_SET = new Set(FORM_SHAPES);
 const NO_SLOTS = Object.freeze([]);
-
-const clamp = (v, a = 0, b = 1) => (v < a ? a : v > b ? b : v);
 
 /** Whether the reflection may show: not on a phone (a coarse pointer), not at the budget's last step (the weakest rung) and
  * not in the sky and space worlds (the land it lies in is off there); `budget` the frame's (`step` and `steps` of the ladder;
@@ -89,13 +89,25 @@ export const reflectAllowed = (budget, coarse, worldKind = null) => !coarse && w
 
 /** Whether slot 1's lens `state` is one the cover sits in: on, in a shape that has a place, and not a glitch style (a
  * glitch lens falls away with each snare's burst, so it would end the cover at once). A ducked lens still holds it. */
-export const lensHeld = (state) => Boolean(state && state.on && !NO_SHAPE.has(state.shapeName) && !isGlitchStyle(state.name)); // 0.46.0 1.1 hook
+export const lensHeld = (state) => Boolean(state && state.on && !NO_SHAPE.has(state.shapeName) && !isGlitchStyle(state.name));
 
 /** Whether slot 1's lens `state` gives the cover a shape now: held, and mostly faded in. */
-export const lensUsable = (state) => lensHeld(state) && state.amt > 0.5; // 0.46.0 1.1 hook
+export const lensUsable = (state) => lensHeld(state) && state.amt > 0.5;
 
 /** Whether the pass of `effect` has drawn: `ready` is a boolean, or a function of the effect's name. */
 const isReady = (ready, effect) => (typeof ready === 'function' ? ready(effect) : ready);
+
+/** Put the pass's shape (its uniforms `un`) where the director's `state` has it; `lens` is slot 1's state or null. */
+export function placePass(un, state, lens) {
+  un.shape.value = state.shape;
+  un.c.value.set(state.cx, state.cy);
+  un.r.value = state.r;
+  un.rot.value = state.rot;
+  un.ph.value = state.ph;
+  un.lensSeed.value = state.sd;
+  // a form lens: the pass draws its outline, the morph and the folds included
+  if (lens && FORM_SET.has(SHAPES[state.shape])) writeForms(un.forms, lens, NO_SLOTS);
+}
 
 /** The director of the cover lens. `step(dt, input)`: `events` (the step's), `lens` (slot 1's state or null),
  * `live` (a live frame: stills and a missing VJ are not), `calm`, `mute`, `reflect` (the reflection may show), `ready` (a boolean, or a
@@ -103,7 +115,7 @@ const isReady = (ready, effect) => (typeof ready === 'function' ? ready(effect) 
  * built on its first shown frame). */
 export function createCoverLens() {
   const state = {
-    on: false, amt: 0, effect: 0, shape: 1, cx: 0.5, cy: 0.5, r: 0.2, rot: 0, ph: 0, seed: 0,
+    on: false, amt: 0, effect: 0, shape: 1, cx: 0.5, cy: 0.5, r: 0.2, rot: 0, ph: 0, sd: 0, seed: 0,
     wedges: 3, wedgesPrev: 3, wmix: 1, turn: 0, tint: TINT_MIX[0], vary: 0, rough: 0.3, off: 0, clk: 0, glass: GLASS,
   };
   const run = {
@@ -120,7 +132,7 @@ export function createCoverLens() {
 
   const start = (effect, bars) => {
     run.active = true;
-    run.bars = bars === 0 ? 0 : barsFor(COVER_EFFECTS[effect], bars);
+    run.bars = bars;
     state.effect = effect;
     // this appearance's own numbers, drawn from its count and the beat it began on
     const h = (i) => hash32(run.n * 977 + run.beat, i);
@@ -142,13 +154,14 @@ export function createCoverLens() {
   /** Put the shape where slot 1's lens is now (or on a circle of its own when forced with no lens), while the cover is on. */
   const place = (lens) => {
     if (!run.active) return;
-    if (lensHeld(lens)) { // 0.46.0 1.1 hook (a ducked lens still gives its place)
+    if (lensHeld(lens)) { // a ducked lens still gives its place
       state.shape = SHAPES.indexOf(lens.shapeName);
       state.cx = lens.cx;
       state.cy = lens.cy;
       state.r = lens.r;
       state.rot = lens.rot;
       state.ph = lens.ph;
+      state.sd = lens.sd;
     } else {
       state.shape = 1;
       state.cx = 0.5 + 0.2 * Math.sin(run.age * 0.4);
@@ -199,9 +212,11 @@ export function createCoverLens() {
       if (run.forced < 0) run.active = false;
     },
     step(dt, {
-      events = null, lens = null, live = false, calm = false, mute = false, mid = 0.3, high = 0.3, reflect = true, ready = true,
+      events = null, lens = null, live = false, calm = false, mute = false, mid = 0.3, high = 0.3, reflect = true, ready = true, room = null,
     }) {
-      const allowed = live && !calm && !mute;
+      // (a drop's first bars are the scene's: vj/drop-room.js)
+      const kept = room?.alone === true && run.forced < 0;
+      const allowed = live && !calm && !mute && !kept;
       let bar = false;
       let section = false;
       if (events) {
@@ -221,13 +236,16 @@ export function createCoverLens() {
               run.pending = true;
               run.wait = WAIT_BARS;
               run.effect = effect;
-              run.bars = clamp(Math.round(e.bars ?? COVER_BARS[0]), COVER_BARS[0], COVER_BARS[1]);
+              run.bars = barsFor(name, clamp(Math.round(e.bars ?? COVER_BARS[0]), COVER_BARS[0], COVER_BARS[1]));
             }
           }
         }
       }
       const usable = lensUsable(lens);
-      if (!allowed) {
+      if (kept && live && !calm && !mute) {
+        // (it comes back after them, with the bars it had left)
+        if (run.active) { run.active = false; run.pending = true; run.wait = WAIT_BARS; run.effect = state.effect; }
+      } else if (!allowed) {
         run.pending = false;
         run.active = false;
       } else if (run.forced >= 0) {
@@ -242,7 +260,7 @@ export function createCoverLens() {
           start(run.effect, run.bars);
         }
         // the lens the cover sits in ran out: the cover goes with it (the tint and the reflection need none)
-        if (run.active && needsLens(COVER_EFFECTS[state.effect]) && !lensHeld(lens)) run.active = false; // 0.46.0 1.1 hook
+        if (run.active && needsLens(COVER_EFFECTS[state.effect]) && !lensHeld(lens)) run.active = false;
       }
       // the reflection is not drawn on the weakest tier
       if (run.active && !reflect && COVER_EFFECTS[state.effect] === 'reflect') run.active = false;
@@ -257,12 +275,12 @@ export function createCoverLens() {
         state.off = (state.off + dt * run.shift) % 2;
         const drive = clamp((mid + high) * 0.6);
         const goalTint = TINT_MIX[0] + (TINT_MIX[1] - TINT_MIX[0]) * drive;
-        state.tint += (goalTint - state.tint) * (1 - Math.exp(-dt * 1.5));
+        state.tint += (goalTint - state.tint) * near(dt, 1.5);
       }
       state.on = run.active;
       const goal = run.active ? 1 : 0;
       state.amt += (goal - state.amt) * (1 - Math.exp(-dt * (goal > state.amt ? 14 : 7)));
-      if (state.amt < 0.003 && !run.active) state.amt = 0;
+      if ((state.amt < 0.003 || kept) && !run.active) state.amt = 0;
       return state;
     },
   };
@@ -298,7 +316,7 @@ export const coverLensLayer = (ctx) => {
     else glassAsk.k = 0;
   };
   const stepIn = {
-    events: null, lens: null, live: false, calm: false, mute: false, mid: 0.3, high: 0.3, reflect: true, ready: true,
+    events: null, lens: null, live: false, calm: false, mute: false, mid: 0.3, high: 0.3, reflect: true, ready: true, room: null,
   };
   /** Whether the effect `name` may start: its pass (of the right kind) has drawn once unseen; the reflection has no pass. */
   const readyFor = (name) => name === 'reflect' || (pass !== null && warmed && pass.tintOnly === (name === 'tint'));
@@ -322,8 +340,7 @@ export const coverLensLayer = (ctx) => {
     texture = null;
   }
 
-  /** Draw the quad once at strength `amt` on the canvas (no tone mapping or colour conversion, the way the post chain's own pass
-   * is drawn: the picture is already display values; no clear, so the canvas keeps what the chain drew). */
+  /** Draw the quad once at strength `amt` on the canvas. */
   function drawAt(amt) {
     const st = director.state;
     const { renderer } = gpu;
@@ -331,11 +348,7 @@ export const coverLensLayer = (ctx) => {
     const un = pass.uniforms;
     un.res.value.copy(size);
     un.amt.value = amt;
-    un.shape.value = st.shape;
-    un.c.value.set(st.cx, st.cy);
-    un.r.value = st.r;
-    un.rot.value = st.rot;
-    un.ph.value = st.ph;
+    placePass(un, st, ctx.lensState);
     un.effect.value = st.effect;
     un.seed.value = st.seed;
     un.wedges.value = st.wedges;
@@ -346,16 +359,7 @@ export const coverLensLayer = (ctx) => {
     un.vary.value = st.vary;
     un.clk.value = st.clk;
     un.glass.value = st.glass;
-    // a form lens: the pass draws its outline, the morph and the folds included
-    if (ctx.lensState && FORM_SET.has(SHAPES[st.shape])) writeForms(un.forms, ctx.lensState, NO_SLOTS);
-    const { autoClear, toneMapping, outputColorSpace } = renderer;
-    renderer.autoClear = false;
-    renderer.toneMapping = T.NoToneMapping;
-    renderer.outputColorSpace = T.ColorManagement.workingColorSpace;
-    quad.render(renderer);
-    renderer.autoClear = autoClear;
-    renderer.toneMapping = toneMapping;
-    renderer.outputColorSpace = outputColorSpace;
+    overCanvas(T, renderer, quad);
   }
 
   const drawUnseen = () => drawAt(0);
@@ -390,7 +394,7 @@ export const coverLensLayer = (ctx) => {
       putGlass(false);
       if (ctx.coverReflect) ctx.coverReflect.amt.value = 0;
     },
-    /** Drawn over the post chain's picture by layers.js (the passes in the layers' order: the whip blur, this one, the flash, the veil). */ // 0.44.0 5.1 hook
+    /** Drawn over the post chain's picture by layers.js (the passes in the layers' order: the whip blur, this one, the flash, the veil). */
     over,
     build() {
       director.reset();
@@ -422,6 +426,7 @@ export const coverLensLayer = (ctx) => {
       const vj = frame.vj ?? null;
       stepIn.events = frame.events ?? null;
       stepIn.lens = ctx.lensState ?? null;
+      stepIn.room = vj?.room ?? null;
       stepIn.live = (vj !== null && (frame.dt ?? 0) > 0) || (ASKED?.coverCard ?? null) !== null;
       stepIn.calm = (frame.u?.calm ?? 0) > 0.5 || (vj?.level ?? 1) <= 0.5;
       stepIn.mute = Boolean(frame.cues?.mute) || Boolean(frame.cues?.pause);

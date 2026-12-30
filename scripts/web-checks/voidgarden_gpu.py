@@ -128,7 +128,7 @@ def the_tier(b, d, cell):
     check(f'[{cell}] the tier is {want}', got == want, got)
     perf = b.page(f'{DRIVER}.perf()')
     check(f'[{cell}] perf names the tier and has drawn', perf['tier'] == want and poll(
-        lambda: b.page(f'{DRIVER}.perf().draws') > 0, 20.0), perf)
+        lambda: b.page(f'{DRIVER}.perf().draws') > 0, vb.START_S), perf)
     words = b.page(f'{DRIVER}.perf().words')
     check(f'[{cell}] the readout words name the tier', words == 'WebGL2 · no adapter' if want == 'webgl2'
           else words.startswith('WebGPU'), words)
@@ -197,17 +197,19 @@ def the_row_switches(b, d, cell):
             check(f'[{cell}]   the readout says "{words}"', b.page(f'{DRIVER}.perf().words') == words, b.page(f'{DRIVER}.perf().words'))
         check(f'[{cell}]   the choice is kept', b.page('localStorage.getItem("svolder.theme.voidgarden.renderer")') in (f'"{group}"', group),
               b.page('localStorage.getItem("svolder.theme.voidgarden.renderer")'))
-        poll(lambda: b.page(f'{DRIVER}.perf().draws') > 0, 30.0)
+        poll(lambda: b.page(f'{DRIVER}.perf().draws') > 0, vb.START_S)
         check(f'[{cell}]   the scene draws on it', b.page(f'{DRIVER}.perf().draws') > 0)
     b.page('(localStorage.removeItem("svolder.theme.voidgarden.renderer"), 1)')
     load(b, d)
     scene_tier(b)
 
 
-# the cover the fake host's player names, drawn as the wire draws it, and the pair palette.js picks
+# the cover the fake host's player names, drawn as the wire draws it, and the sets palette.js can draft of it for the first scenes of a visit
+# (scene-wire.js `colours`: by the scene's number, how loud it began and which world it is), each with the ones it makes of the text alone
 COVER_PAIR = """(async () => {
   const base = new URL('assets/themes/voidgarden/', document.baseURI).href;
   const { palette, fromCover } = await import(base + 'palette.js');
+  const { WORLD_KINDS } = await import(base + 'worlds/index.js');
   const track = __core.model.page().host.track;
   const image = new Image();
   image.src = 'api/v1/host/cover?v=' + encodeURIComponent(track.cover);
@@ -217,16 +219,22 @@ COVER_PAIR = """(async () => {
   ctx.drawImage(image, 0, 0, 32, 32);
   const px = ctx.getImageData(0, 0, 32, 32).data;
   const text = { title: track.headline, artist: track.artist };
-  return { want: palette(px, text), cover: fromCover(px), seeded: palette(null, text) };
+  const sets = (pixels) => {
+    const all = new Set();
+    for (const land of WORLD_KINDS) for (let loud = 0; loud <= 5; loud++) for (let n = 0; n < 8; n++) all.add(palette(pixels, text, n, () => ({ loud: loud / 5, land })).join());
+    return [...all];
+  };
+  return { want: sets(px), cover: fromCover(px), seeded: sets(null) };
 })()"""
 
 
 def the_palette(b, cell):
     got = b.page(COVER_PAIR)
     check(f'[{cell}] the fake cover has colour (the case is not vacuous)', got['cover'] is not None
-          and got['want'] != got['seeded'], got)
-    check(f'[{cell}] the scene\'s palette is the cover\'s pair', poll(
-        lambda: b.page(f'{DRIVER}.perf().palette') == got['want'], 10.0), [got, b.page(f'{DRIVER}.perf().palette')])
+          and 2 * len(set(got['want']) & set(got['seeded'])) < len(got['want']), # (now and then a scene takes none of the cover's)
+          [got['cover'], len(got['want']), len(got['seeded']), len(set(got['want']) & set(got['seeded']))])
+    check(f'[{cell}] the scene\'s palette is one the cover makes for a scene', poll(
+        lambda: ','.join(b.page(f'{DRIVER}.perf().palette') or []) in got['want'], 10.0), [got['cover'], got['want'][:3], b.page(f'{DRIVER}.perf().palette')])
 
 
 def the_frame(b, cell):

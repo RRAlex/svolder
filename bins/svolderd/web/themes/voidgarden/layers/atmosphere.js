@@ -1,8 +1,9 @@
 /* SPDX-FileCopyrightText: 2026 the svolder authors */
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 // The scene's atmosphere layer: one atmosphere over whichever world shows (layers/atmosphere-kinds.js: the table and
-// the seeded picks; layers/atmo/<name>.js: one module for each kind). A visit to a world carries one about two times
-// in three, picked from the world's seed, its kind, the visit's number and the music; a section change within a visit
+// the seeded picks; layers/atmo/<name>.js: one module for each kind). A visit to a world carries one about four times
+// in ten, picked from the world's seed, its kind, the visit's number and the music (a drawn place, proto/places.js,
+// has its own air: it carries the guest the music calls, proto/guests.js, as much of it as is wanted now); a section change within a visit
 // that has none may roll one in over a bar. The layer builds a kind's module only when it is picked; a module's heavy
 // parts run only while `ctx.atmo.wfx` (the budget's `wfx`, read at the visit's start and kept).
 //
@@ -11,14 +12,16 @@
 //                          the layer factory; `asked` the debug word's name (`atmo:<name>`; `none` for no atmosphere),
 //                          `kinds` the modules' table (the checks' fakes)
 //
-// A kind module is `{ name, build(ctx, seed), update(ctx, frame, k), dispose(ctx), extras, warm?(ctx, on) }`. It is
+// A kind module is `{ name, build(ctx, seed), update(ctx, frame, k), dispose(ctx), extras, indoors?, warm?(ctx, on) }` (`indoors`: it
+// comes into a drawn place's rooms without a sky too). It is
 // handed the scene's context, with `ctx.atmo` the atmosphere's own record: `root` (the group its objects go into),
-// `post` (a post hook `(colour, full, tex) => node` it may set: the world's hook is drawn first, then this one on its
+// `post` (a post hook `(colour, full, tex, turned) => node` it may set: the world's hook is drawn first, then this one on its
 // colour; `tex` is the picture before the world's hook, null when the world has a hook of its own),
 // `wfx`, `warm` (true while the objects are made only to be compiled) and `rolled` (true for a roll-in), `hook(name,
-// make)` (a post hook made once for the layer), `hooked(name)` and `identity`. `update` runs after the sky has written
-// its light (and may write over it: `ctx.env`, `ctx.u.dim`), with `k` 0 to 1 the roll-in. `build` makes objects and
-// writes no uniform of the scene; `update` is only called on the world on show.
+// make)` (a post hook made once for the layer; what `make` gives may have a `free()`, run with the layer's own
+// dispose), `hooked(name)` and `identity`. `update` runs after the sky has written its light (and may write over it:
+// `ctx.env`, `ctx.u.dim`), with `k` 0 to 1 the roll-in. `build` makes objects and writes no uniform of the scene;
+// `update` is only called on the world on show.
 //
 // `ctx.atmo` also carries what worlds/index.js reads: `scratch()` (a record for a context that builds beside the
 // scene), `prepare(kind, seed, frame)` (the next visit's atmosphere made ahead: `{ name, root, post, release() }` or
@@ -26,30 +29,39 @@
 //
 // A still (`build(seed, still)`, the scene's frame for a seed) takes the pure pick of the seed and the world, so the
 // same seed draws the same atmosphere whatever the live scene was doing; the live scene keeps what it picked for each
-// seed and world (revisiting one brings the same atmosphere back) and never carries one atmosphere into the next visit.
+// seed and world (revisiting one brings the same atmosphere back) unless it was shown in the last ten visits, forward or back
+// (atmosphere-kinds.js `REST`).
 
 import { ASKED } from '../debug.js';
 import { IDENTITY } from '../worlds/index.js';
 import { composeHook } from '../tsl/atmosphere.js';
 import {
-  ATMOS, pickAtmo, rollIn, rollPick,
+  ATMOS, REST, openTo, pickAtmo, rollIn, rollPick,
 } from './atmosphere-kinds.js';
-import { createAsh } from './atmo/ash.js'; // 0.44.0 2.2 hook
+import { createAsh } from './atmo/ash.js';
 import { createNoir } from './atmo/noir.js';
-import { createSandstorm } from './atmo/sandstorm.js'; // 0.44.0 2.2 hook
-import { createSnow } from './atmo/snow.js'; // 0.44.0 2.2 hook
+import { PLACES, createNoirPlay } from '../proto/mix-noir.js';
+import { createKeeper } from '../tsl/mix-noir.js';
+import { createBirds } from './atmo/birds.js';
+import { createLanterns } from './atmo/lanterns.js';
+import { createSandstorm } from './atmo/sandstorm.js';
+import { createSnow } from './atmo/snow.js';
 import { createStorm } from './atmo/storm.js';
-import { createBlacklight } from './atmo/blacklight.js'; // 0.44.0 2.3 hook
-import { createNeonRain } from './atmo/neonrain.js'; // 0.44.0 2.3 hook
+import { createBlacklight } from './atmo/blacklight.js';
+import { createNeonRain } from './atmo/neonrain.js';
+import { frameLevel } from './marks.js';
 
 export const KINDS = Object.freeze({
   storm: createStorm,
-  noir: createNoir,
-  neonrain: createNeonRain, // 0.44.0 2.3 hook
-  blacklight: createBlacklight, // 0.44.0 2.3 hook
-  snow: createSnow, // 0.44.0 2.2 hook
-  ash: createAsh, // 0.44.0 2.2 hook
-  sandstorm: createSandstorm, // 0.44.0 2.2 hook
+  noir: () => createNoir({ PLACES, createNoirPlay, createKeeper }),
+  neonrain: createNeonRain,
+  blacklight: createBlacklight,
+  snow: createSnow,
+  ash: createAsh,
+  sandstorm: createSandstorm,
+  // guests alone: no pick of `ATMOS` brings them
+  lanterns: createLanterns,
+  birds: createBirds,
 });
 
 /** The picks the live scene keeps (a seed and a world), at most. */
@@ -98,13 +110,17 @@ export const atmosphereLayer = (ctx, { asked: askedWord = ASKED?.atmo ?? null, k
       return hook;
     },
   };
+  // the name of the atmosphere the next visit was made ahead with, null for none (the tunnel's end shows the world outside in its light)
+  Object.defineProperty(atmo, 'ahead', { get: () => (prepared && !prepared.taken ? prepared.name : null) });
   ctx.atmo = atmo;
+  const skyless = Object.create(ctx, { env: { value: null } });
 
   // the live visit: the module on show, the picks kept for the seeds and worlds seen, the visit's number
   let current = null;
   let liveKey = null;
   let liveName = null;
   let visit = 0;
+  const past = []; // the names the visits before carried, a drawn place's guests among them, the newest last
   const picks = new Map();
   let energy = 0.3;
   // the budget's word as the layer was made with it (a page's first visit), then the one each update reads
@@ -119,22 +135,37 @@ export const atmosphereLayer = (ctx, { asked: askedWord = ASKED?.atmo ?? null, k
     return asked !== 'none' && Object.hasOwn(kinds, asked) ? asked : null;
   };
   const keyOf = (seed, kind) => `${seed}|${kind}`;
+  /** The guest's name, when there is a module for it. */
+  const guestIn = (name) => (name && Object.hasOwn(kinds, name) ? name : null);
   const remember = (key, name) => {
     picks.set(key, name);
     if (picks.size > PICKS_MAX) picks.delete(picks.keys().next().value);
   };
 
-  /** The atmosphere of the live visit `seed` of `kind`: the one kept for it, else a new pick. */
+  /** The atmosphere kept for the visit `key` of the world `seed` of `kind`, else (or where the last visits rule it out) a pick
+   * for the visit `n` after the visits `before`. */
+  function keptPick(key, seed, kind, n, before, loud) {
+    const open = openTo(before, AVAILABLE);
+    if (picks.get(key) && !open.includes(picks.get(key))) picks.delete(key);
+    if (!picks.has(key)) remember(key, pickAtmo(seed, n, kind, loud, null, open));
+    return picks.get(key);
+  }
+
+  /** A visit is over, or shows `name`: the next ones choose others. */
+  const carried = (name) => {
+    past.push(name);
+    if (past.length > REST) past.shift();
+  };
+
+  /** The atmosphere of the live visit `seed` of `kind`. */
   function livePick(seed, kind) {
     const key = keyOf(seed, kind);
     if (key !== liveKey) {
       visit = liveKey === null ? 0 : visit + 1;
-      // a visit kept from before that would repeat the visit just shown is picked again (never two in a row)
-      if (picks.get(key) && picks.get(key) === liveName) picks.delete(key);
+      if (liveKey !== null) carried(liveName);
       liveKey = key;
+      liveName = keptPick(key, seed, kind, visit, past, energy);
     }
-    if (!picks.has(key)) remember(key, pickAtmo(seed, visit, kind, energy, liveName, AVAILABLE));
-    liveName = picks.get(key);
     return liveName;
   }
 
@@ -210,7 +241,7 @@ export const atmosphereLayer = (ctx, { asked: askedWord = ASKED?.atmo ?? null, k
     object: root,
 
     /** Take `on` as the budget's `wfx` now, for the visit that is built next (a still reads its own budget, not the page's). */
-    setWfx(on) { // 0.46.0 G1 fix A hook
+    setWfx(on) {
       wfxNow = on !== false;
       atmo.wfx = wfxNow;
     },
@@ -223,12 +254,17 @@ export const atmosphereLayer = (ctx, { asked: askedWord = ASKED?.atmo ?? null, k
       const forced = forcedName();
       const kind = ctx.world?.kind ?? 'ground';
       let name;
+      const place = ctx.world?.place ?? null;
+      const bare = forced === undefined && Boolean(place); // a drawn place has an air of its own
       if (forced !== undefined) name = forced;
+      else if (bare) name = guestIn(ctx.guests?.name);
       else if (still) name = pickAtmo(seed, 0, kind, 0.3, null, AVAILABLE);
       else name = livePick(seed, kind);
-      pending = { seed, kind };
+      if (!bare) pending = { seed, kind };
       // a still never takes what the live scene made ahead (its picture is the seed's alone)
       if (still || !adopt(name, seed, kind)) start(name, seed, false);
+      if (current && bare) current.guest = { drawn: 0 };
+      if (bare && name && !still) carried(name);
     },
 
     update(frame) {
@@ -242,9 +278,9 @@ export const atmosphereLayer = (ctx, { asked: askedWord = ASKED?.atmo ?? null, k
           const e = events[i];
           if (e.type !== 'section') continue;
           const sections = frame.director?.sections ?? 0;
-          const level = Math.min(frame.vj?.level ?? 1, frame.u?.light ?? 1);
+          const level = frameLevel(frame);
           if (level > 0 && rollIn(pending.seed, sections)) {
-            const name = rollPick(pending.seed, sections, pending.kind, energy, AVAILABLE);
+            const name = rollPick(pending.seed, sections, pending.kind, energy, openTo(past, AVAILABLE));
             // never the name already made ahead for the next visit: that visit's build adopts it
             if (name && name !== prepared?.name) rolling = { name, seed: pending.seed, bar: 240 / Math.max(frame.director?.bpm ?? 120, 30) };
           }
@@ -257,23 +293,27 @@ export const atmosphereLayer = (ctx, { asked: askedWord = ASKED?.atmo ?? null, k
         rolling = null;
       }
       if (!current) return;
-      if (current.ready && current.k < 1) current.k = Math.min(1, current.k + dt / (current.bar ?? ROLL_S));
-      current.module.update(ctx, frame, current.k);
+      if (current.guest) {
+        // (no weather comes into a room without a sky)
+        const open = current.module.indoors ? 1 : ctx.airy?.() ?? 1;
+        current.k = ctx.guests.level * open * (ctx.meets?.air ?? 1);
+        // (its first frame shows it, so nothing of it is made later)
+        root.visible = current.k > 0.002 || current.guest.drawn++ < 1;
+      } else if (current.ready && current.k < 1) current.k = Math.min(1, current.k + dt / (current.bar ?? ROLL_S));
+      // (where the sky is hidden nothing writes its light again each frame: a guest there falls or rises, and leaves the light alone)
+      current.module.update(current.guest && ctx.world?.off?.includes('sky') ? skyless : ctx, frame, current.k);
     },
 
-    /** The next visit's atmosphere, made ahead (see the header). */
-    prepare(kind, seed, frame) {
+    /** The next visit's atmosphere, made ahead (see the header); a drawn `place`'s is its guest, its two `forms` known. */
+    prepare(kind, seed, frame, place = null, forms = null) {
       const forced = forcedName();
       let name;
       if (forced !== undefined) name = forced;
+      else if (place) name = guestIn(ctx.guests?.of(place, seed, forms));
       else {
         const key = keyOf(seed, kind);
         if (key === liveKey) return null;
-        if (picks.get(key) && picks.get(key) === liveName) picks.delete(key);
-        if (!picks.has(key)) {
-          remember(key, pickAtmo(seed, liveKey === null ? 0 : visit + 1, kind, frame?.director?.groove?.energy ?? energy, liveName, AVAILABLE));
-        }
-        name = picks.get(key);
+        name = keptPick(key, seed, kind, liveKey === null ? 0 : visit + 1, liveKey === null ? past : [...past, liveName], frame?.director?.groove?.energy ?? energy);
       }
       if (!name || !Object.hasOwn(kinds, name) || name === current?.name) return null;
       const module = kinds[name]();
@@ -282,6 +322,7 @@ export const atmosphereLayer = (ctx, { asked: askedWord = ASKED?.atmo ?? null, k
       scratch.wfx = frame?.budget ? frame.budget.wfx !== false : wfxNow;
       const stage = Object.create(ctx);
       stage.atmo = scratch;
+      stage.world = { ...ctx.world, kind, place }; // (the place it is made for: another one is on show still)
       module.build(stage, seed);
       const record = {
         name, seed, kind, module, scratch, wfx: scratch.wfx, taken: false,
@@ -315,11 +356,13 @@ export const atmosphereLayer = (ctx, { asked: askedWord = ASKED?.atmo ?? null, k
 
     dispose() {
       stop();
+      for (const made of hooks.values()) made?.free?.();
+      hooks.clear();
     },
   };
 
   // what the world runtime reads from the record (worlds/index.js asks `ctx.atmo.prepare`)
-  atmo.prepare = (kind, seed, frame) => layer.prepare(kind, seed, frame);
+  atmo.prepare = (kind, seed, frame, place, forms) => layer.prepare(kind, seed, frame, place, forms);
 
   // the sky's warm-up hook (scene-wire.js asks for it around the first compile) also shows this layer's rare draws
   const skyWarm = ctx.skyWarm;

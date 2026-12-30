@@ -11,16 +11,17 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { page as domPage } from './dom.mjs';
+import { overGround } from './fixtures/land-rigs.mjs';
 import { SWING_PIVOT, createRig } from '../../../bins/svolderd/web/themes/voidgarden/motion.js';
 import {
   CLICK, FLOOD, SWING, createFlood, createPointer, createSwing, listen, swingScale,
 } from '../../../bins/svolderd/web/themes/voidgarden/pointer.js';
 import { levelsOf } from '../../../bins/svolderd/web/themes/voidgarden/tsl/post.js';
+import { cases, n } from './tally.mjs';
 
-let n = 0;
 /** The old flight, no shots: the swing's own cases read the drag alone. */
 const PLAIN = { shot: 'plain' };
-const ok = async (name, fn) => { await fn(); n++; console.log('ok', name); };
+const { okLater: ok } = cases(process.argv[2]);
 const near = (got, want, eps, what) =>
   assert.ok(Math.abs(got - want) <= eps, `${what}: ${got} is not within ${eps} of ${want}`);
 
@@ -357,7 +358,6 @@ await ok('live_input_never_enters_a_seeds_frame_the_rig_with_no_pointer_is_the_r
 await ok('a_full_swing_keeps_the_flights_clearance_over_the_real_terrain_seeds_1_to_40', async () => {
   const { createTerrain } = await import('../../../bins/svolderd/web/themes/voidgarden/layers/land.js');
   const swings = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, 1], [1, -1], [-1, -1]];
-  const ring = [[3, 0], [-3, 0], [0, 3], [0, -3], [2.1, 2.1], [-2.1, -2.1], [2.1, -2.1], [-2.1, 2.1]];
   const worst = { wall: -99, occl: -99, under: 99 };
   let moved = 0;
   for (let seed = 1; seed <= 40; seed++) {
@@ -373,19 +373,7 @@ await ok('a_full_swing_keeps_the_flights_clearance_over_the_real_terrain_seeds_1
       if (Math.hypot(rig.cam.x - rest.cam.x, rig.cam.z - rest.cam.z) > 3) moved++;
       const c = rig.cam;
       assert.ok(Number.isFinite(c.x + c.y + c.z + c.lookX + c.lookY + c.lookZ), `finite, seed ${seed}`);
-      worst.under = Math.min(worst.under, c.y - Math.max(terrain.height(c.x, c.z), 0));
-      for (const [ox, oz] of ring) {
-        worst.wall = Math.max(worst.wall, Math.max(terrain.height(c.x + ox, c.z + oz), 0) - c.y);
-      }
-      // the hero (size 2) on its anchor: rock over the line from the camera
-      const az = c.anchorZ - 23;
-      const hx = (terrain.flightX ?? terrain.riverX)(az);
-      const hy = Math.max(Math.max(terrain.height(hx, az), 0) + 4.1, c.anchorY * 0.35 + 4.1) + 0.6;
-      for (let k = 1; k < 20; k++) {
-        const t = k / 20;
-        const o = Math.max(terrain.height(c.x + (hx - c.x) * t, c.z + (az - c.z) * t), 0) - (c.y + (hy - c.y) * t);
-        worst.occl = Math.max(worst.occl, o);
-      }
+      overGround(worst, c, terrain);
     }
   }
   assert.ok(moved > 1000, `the swing still moves the camera: ${moved} frames`);

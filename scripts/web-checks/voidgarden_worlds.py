@@ -13,7 +13,7 @@ WebGPU switches); every cell is the software renderer.
                                the layers the world hides (the sky and space hide the land, the river and the
                                flora; the grid the flora; the rest none); the stub worlds draw nothing of their
                                own, so a world that hides nothing gives the ground's frame and one that hides
-                               layers gives another; one still of each in /tmp/svolder/2.1/stills (for looking)
+                               layers gives another; one still of each in target/web-checks/stills/worlds (for looking)
   every_journey_changes_the_world
                                `?vg-debug=journey:<kind>` for each of the seven journeys: it fires on a downbeat,
                                the world changes in its middle (a reseed with `jump`, then the driver's world
@@ -30,8 +30,8 @@ WebGPU switches); every cell is the software renderer.
   a_forced_world_is_built_once   `?vg-debug=world:tunnel`: the layers' build count stays still over 40 steps (the scene
                                compares the kind asked, not the forced one it shows)
   the_chain_takes_a_world_hook_and_a_cover
-                               a journey's cover is clear at k 0 and 1, the cover's colour over the picture at k 0.5,
-                               in between at k 0.35; a world's post hook is drawn through a pass of its own (a
+                               a journey's cover is clear at k 0 and 1, all there is to see at k 0.5 (banks of cloud in the
+                               scene's colours, with light and dark of their own and never a white screen), in between at k 0.35; a world's post hook is drawn through a pass of its own (a
                                hook that halves the picture halves it; one that returns its input is the same
                                picture), and the identity puts the plain composite back
 Usage: python3 voidgarden_worlds.py chromium|firefox [webgl2,webgpu] [--record] [--only=<check function>]
@@ -49,7 +49,7 @@ from voidgarden_base import DRIVER, check, load, poll
 CELLS = ([a for a in sys.argv[2:] if not a.startswith('--')] or ['webgl2,webgpu'])[0].split(',')
 RECORD = '--record' in sys.argv
 ONLY = next((a.split('=', 1)[1] for a in sys.argv if a.startswith('--only=')), None)
-OUT = '/tmp/svolder/2.1/stills'
+OUT = common.stills('worlds')
 
 SEEDS = [[7, 20], [8, 2], [3, 9]]
 FRAMES = f"""(async () => {{ const d = {DRIVER}; d.freeze(); d.hold(0, 60); const out = [];
@@ -57,46 +57,39 @@ FRAMES = f"""(async () => {{ const d = {DRIVER}; d.freeze(); d.hold(0, 60); cons
   return out; }})()"""
 ONE_FRAME = f"""(async () => {{ const d = {DRIVER}; d.freeze(); d.hold(0, 60); const f = await d.frame(7, 20);
   return {{ mean: f.mean, luma: f.luma, lit: f.lit }}; }})()"""
-# the frame statistics of the three seeds, per engine and tier (recorded with `--record`: seeds 7 and 3
-# fly the plains form, 8 the offset one; their first worlds are twin rivers, braided delta and crystal gorge country;
-# the centre piece of a still is the section's pick (the sphere, ribbon, monolith or landbars); the firefox rows are recorded on llvmpipe)
-# 3.6's slab: the flash bolt starts at the slab's centre record, so seeds 7 and 3 (a slab pick) moved, 8 is exact;
-# controller look 12-18
-# wave 4's land objects (4.3 beacons and crystals, 4.4 spires) are in the ground's frames, recorded at release-0.46.0 909ef247b
-# recorded again with the shorter shots (motion.js SHOT_BARS): seeds 7 and 3 are in another shot by then, 8 (at 2 s) is exact
-# the near trees stand upright (flora.js's profiles) in the frames
-# seed 8 looks at a sun behind a hill: its land no longer glows through the hill, so it is darker (seeds 7 and 3 are exact)
+# the frame statistics of the three seeds, per engine and tier, recorded with `--record` on the software renderers (Firefox's on llvmpipe). The scenes draft
+# their own colours and sky; seeds 7 and 3 show the centre's glass body bent and split into leaves, 8 and 3 stone and metal where crystals may stand
 BASE = {
     ('chromium', 'webgl2'): [
-        {'mean': [5.891, 4.716, 29.685], 'luma': 6.769, 'lit': 963},
-        {'mean': [44.566, 15.710, 8.604], 'luma': 21.332, 'lit': 7029},
-        {'mean': [8.154, 64.710, 74.196], 'luma': 53.371, 'lit': 10751},
+        {'mean': [14.600, 12.633, 9.015], 'luma': 12.790, 'lit': 2927},
+        {'mean': [38.128, 14.510, 16.167], 'luma': 19.651, 'lit': 6853},
+        {'mean': [15.578, 9.010, 11.539], 'luma': 10.589, 'lit': 2244},
     ],
     ('chromium', 'webgpu'): [
-        {'mean': [5.894, 4.718, 29.686], 'luma': 6.771, 'lit': 965},
-        {'mean': [44.572, 15.712, 8.608], 'luma': 21.335, 'lit': 7030},
-        {'mean': [8.152, 64.695, 74.179], 'luma': 53.359, 'lit': 10751},
+        {'mean': [14.595, 12.630, 9.015], 'luma': 12.787, 'lit': 2918},
+        {'mean': [38.132, 14.512, 16.170], 'luma': 19.654, 'lit': 6853},
+        {'mean': [15.578, 9.012, 11.541], 'luma': 10.590, 'lit': 2245},
     ],
     ('firefox', 'webgl2'): [
-        {'mean': [5.913, 4.737, 29.716], 'luma': 6.790, 'lit': 969},
-        {'mean': [44.598, 15.709, 8.640], 'luma': 21.340, 'lit': 7032},
-        {'mean': [8.151, 64.690, 74.168], 'luma': 53.354, 'lit': 10747},
+        {'mean': [14.569, 12.613, 9.007], 'luma': 12.768, 'lit': 2919},
+        {'mean': [38.178, 14.506, 16.176], 'luma': 19.660, 'lit': 6851},
+        {'mean': [15.557, 9.004, 11.530], 'luma': 10.579, 'lit': 2244},
     ],
     ('firefox', 'webgpu'): [
-        {'mean': [5.915, 4.737, 29.723], 'luma': 6.792, 'lit': 970},
-        {'mean': [44.600, 15.710, 8.640], 'luma': 21.341, 'lit': 7031},
-        {'mean': [8.151, 64.692, 74.171], 'luma': 53.356, 'lit': 10747},
+        {'mean': [14.572, 12.614, 9.007], 'luma': 12.770, 'lit': 2922},
+        {'mean': [38.180, 14.508, 16.177], 'luma': 19.661, 'lit': 6851},
+        {'mean': [15.558, 9.004, 11.530], 'luma': 10.579, 'lit': 2245},
     ],
 }
 MEAN_TOL = 0.02
 LIT_TOL = 8
 
 KINDS = ['ground', 'sky', 'space', 'underwater', 'tunnel', 'grid', 'mirror', 'data']
-HIDES = {'sky': ['land', 'river', 'flora'], 'space': ['sky', 'land', 'river', 'flora'],  # 0.43.0 2.5 hook: space hides the sky layer too
+HIDES = {'sky': ['land', 'river', 'flora'], 'space': ['sky', 'land', 'river', 'flora'],  # space hides the sky layer too
          'grid': ['flora'],
-         'tunnel': ['river', 'flora', 'beacons', 'marks', 'objects'],  # 0.43.0 2.7 hook
-         'underwater': ['sky', 'river', 'flora'],  # 0.43.0 2.6 hook
-         'data': ['flora']}  # 0.43.0 2.8 hook: the data world hides the flora
+         'tunnel': ['river', 'flora', 'beacons', 'marks', 'objects'],
+         'underwater': ['sky', 'river', 'flora'],
+         'data': ['flora']}  # the data world hides the flora
 # the world each journey ends in (a forced journey goes to the module that owns it)
 JOURNEYS = [('climb', 'sky'), ('climb-further', 'space'), ('dive', 'underwater'), ('approach', 'tunnel'),
             ('dissolve', 'grid'), ('flip', 'mirror'), ('glyph-rise', 'data')]
@@ -123,8 +116,8 @@ def start(b, d, words, cell):
     if 'tunnel' in words and 'tube:' not in words:
         words += ',tube:land'
     load(b, d, f'?theme=voidgarden&vg-debug={words}')
-    tier = poll(lambda: b.page(f'{DRIVER}.tier()'), 40.0, 0.3)
-    ok = tier == cell and poll(lambda: b.page(f'{DRIVER}.perf().draws') > 2, 30.0)
+    tier = poll(lambda: b.page(f'{DRIVER}.tier()'), vb.START_S, 0.3)
+    ok = tier == cell and poll(lambda: b.page(f'{DRIVER}.perf().draws') > 2, vb.START_S)
     return ok
 
 
@@ -162,7 +155,7 @@ def every_world_kind_is_reachable(b, d, cell):
     os.makedirs(OUT, exist_ok=True)
     frames = {}
     for kind in KINDS:
-        # 0.44.0 2.3 hook (a seeded atmosphere would change the mirror's frame); the centre piece is pinned to the sphere: the slab's
+        # (a seeded atmosphere would change the mirror's frame); the centre piece is pinned to the sphere: the slab's
         # wear followed the page's history, and the pin keeps this case about the mirror
         ok = start(b, d, f'world:{kind},atmo:none,centre:sphere', cell)
         world = b.page(f'{DRIVER}.perf().world') if ok else None
@@ -259,8 +252,10 @@ CHAIN = f"""(async () => {{
   const out = {{ base: mean(N) }};
   out.k0 = diff(N, draw(journey('climb', 0)));
   out.k1 = diff(N, draw(journey('climb', 1)));
-  out.mid = mean(draw(journey('climb', 0.5)));
-  out.part = mean(draw(journey('climb', 0.35)));
+  const sd = (a) => {{ const m = mean(a); let s = 0; for (let i = 0; i < a.length; i += 4) s += ((a[i] + a[i + 1] + a[i + 2]) / 3 - m) ** 2; return Math.sqrt(s / (a.length / 4)); }};
+  const white = (a) => {{ let s = 0; for (let i = 0; i < a.length; i += 4) if (Math.min(a[i], a[i + 1], a[i + 2]) >= 184) s++; return s / (a.length / 4); }};
+  const M = draw(journey('climb', 0.5));
+  Object.assign(out, {{ mid: mean(M), sd: sd(M), white: white(M), far: diff(N, M), near: diff(N, draw(journey('climb', 0.3))) }});
   draw(neutral);
   // the world's post hook: a pass of its own
   out.rest = (ctx.world.post === IDENTITY);
@@ -277,8 +272,9 @@ def the_chain_takes_a_world_hook_and_a_cover(b, d, cell):
     check(f'[{cell}] the scene is on the {cell} tier and drew', start(b, d, 'vj:off,atmo:none', cell))
     r = b.page(CHAIN)
     check(f'[{cell}] a journey\'s cover is clear at k 0 and 1 (the picture is the plain one)', r['k0'] < 0.5 and r['k1'] < 0.5, r)
-    check(f'[{cell}] at k 0.5 the picture is the cover\'s colour (the cloud: about 225 of 255)', r['mid'] > 200, r)
-    check(f'[{cell}] at k 0.35 it is between the picture and the cover', r['base'] + 5 < r['part'] < r['mid'], r)
+    check(f'[{cell}] at k 0.5 the picture is the cover: banks of cloud with light and dark, and no white screen (mean {r["mid"]:.0f} of 255, sd {r["sd"]:.0f}, near white {r["white"]:.2f})',
+          40 < r['mid'] < 170 and r['sd'] > 14 and r['white'] < 0.33 and r['far'] > 20, r)
+    check(f'[{cell}] at k 0.3 it is between the picture and the cover', 2 < r['near'] < r['far'], r)
     check(f'[{cell}] the post hook is the identity at rest', r['rest'], r)
     check(f'[{cell}] a hook that halves the picture is drawn (the pass of its own)', 0.4 * r['base'] < r['half'] < 0.6 * r['base'], r)
     check(f'[{cell}] a hook that returns its input gives the same picture', r['same'] < 1.5, r)

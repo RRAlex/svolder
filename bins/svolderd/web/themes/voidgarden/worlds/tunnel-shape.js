@@ -28,6 +28,8 @@
 // and what is on show then ends; Calm's `level` 0.5 halves every launch.
 
 import { GRID_BARS } from '../layers/lens.js';
+import { clamp, near, smooth } from '../num.js';
+import { hash2, seedKey } from '../rng.js';
 
 export const FORMS = Object.freeze(['round', 'square', 'hex', 'flower']);
 
@@ -78,32 +80,14 @@ export const SHAPE = Object.freeze({
   morphBars: [1, 2], easeBars: 0.7,
 });
 
-const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
-const smooth = (v) => {
-  const x = clamp(v, 0, 1);
-  return x * x * (3 - 2 * x);
-};
-
-/** A number 0 to 1 from two whole numbers (a murmur finaliser chained). */
-const h2 = (a, b) => {
-  let x = (Math.imul(a | 0, 0x9e3779b1) ^ Math.imul(b | 0, 0x85ebca6b)) | 0;
-  x ^= x >>> 16;
-  x = Math.imul(x, 0x85ebca6b);
-  x ^= x >>> 13;
-  x = Math.imul(x, 0xc2b2ae35);
-  x ^= x >>> 16;
-  return (x >>> 0) / 4294967296;
-};
-const seedOf = (seed) => Math.floor(seed * 4096) | 0;
-
 /** The side bore of the plan's cell `cell` (`{ on, z, ang, half, len }`; `on` always, a fork in each cell): the angle is on a
  * side wall (the section's `phi`, either side). */
 export function forkCell(seed, cell, out) {
-  const s = seedOf(seed);
-  const side = h2(s, cell * 7 + 1) < 0.5 ? -1 : 1;
+  const s = seedKey(seed);
+  const side = hash2(s, cell * 7 + 1) < 0.5 ? -1 : 1;
   out.on = true;
-  out.z = (cell + 0.25 + 0.5 * h2(s, cell * 7 + 2)) * SHAPE.forkCell;
-  out.ang = side * (1.05 + 0.35 * h2(s, cell * 7 + 3));
+  out.z = (cell + 0.25 + 0.5 * hash2(s, cell * 7 + 2)) * SHAPE.forkCell;
+  out.ang = side * (1.05 + 0.35 * hash2(s, cell * 7 + 3));
   out.half = 0.55;
   out.len = 15;
   return out;
@@ -122,13 +106,13 @@ export function forkAt(seed, z, out) {
 
 /** The forced window `slot` (`tubewin:on`): `{ on, z, ang, half, len }` (its angle and size from the seed; the shape puts it ahead of the camera). */
 export function winCell(seed, cell, out) {
-  const s = seedOf(seed);
-  const side = h2(s, cell * 11 + 4) < 0.5 ? -1 : 1;
+  const s = seedKey(seed);
+  const side = hash2(s, cell * 11 + 4) < 0.5 ? -1 : 1;
   out.on = true;
   out.z = 0;
-  out.ang = side * (0.5 + 1.7 * h2(s, cell * 11 + 6));
-  out.half = 0.38 + 0.17 * h2(s, cell * 11 + 7);
-  out.len = 22 + 14 * h2(s, cell * 11 + 8);
+  out.ang = side * (0.5 + 1.7 * hash2(s, cell * 11 + 6));
+  out.half = 0.38 + 0.17 * hash2(s, cell * 11 + 7);
+  out.len = 22 + 14 * hash2(s, cell * 11 + 8);
   return out;
 }
 
@@ -185,7 +169,7 @@ export function createShape() {
     },
     reset(seed) {
       st.raw = seed;
-      st.seed = seedOf(seed);
+      st.seed = seedKey(seed);
       st.bar = -2;
       st.pre = 0;
       st.barS = 2;
@@ -213,7 +197,7 @@ export function createShape() {
       self.rampD.fill(0);
       self.form = 0;
       self.phrases = 0;
-      self.hasWindows = h2(st.seed, 77) < SHAPE.visitOdds;
+      self.hasWindows = hash2(st.seed, 77) < SHAPE.visitOdds;
       self.ringE.fill(0);
       self.streakOn.fill(0);
       self.openK.fill(0);
@@ -236,7 +220,7 @@ export function createShape() {
       // the flight's own speed, from the camera's depth (a still frame, with no step, keeps the last)
       if (st.lastZ !== null && dt > 0) {
         const v = Math.abs(camZ - st.lastZ) / dt;
-        if (v > 1 && v < 2000) st.speed += (v - st.speed) * (1 - Math.exp(-dt * 4));
+        if (v > 1 && v < 2000) st.speed += (v - st.speed) * near(dt, 4);
       }
       st.lastZ = camZ;
       const go = live && level > 0;
@@ -244,6 +228,14 @@ export function createShape() {
       if (go && events) {
         for (let i = 0; i < events.length; i++) {
           const e = events[i];
+          // the streaks go with the beats, or with the hits of the world's cable; the bars are counted by the beats
+          if (e.type === (inp.cabled ? 'patch' : 'beat')) {
+            st.beatAcc += level;
+            if (st.beatAcc >= 1) {
+              st.beatAcc -= 1;
+              launchStreaks(camZ, inp.loud ?? 0.3);
+            }
+          }
           if (e.type === 'kick') {
             st.kickAcc += level;
             if (st.kickAcc >= 1) {
@@ -252,11 +244,6 @@ export function createShape() {
             }
           } else if (e.type === 'beat') {
             if (Number.isFinite(e.bpm) && e.bpm > 30) st.barS = clamp(240 / e.bpm, 1, 4);
-            st.beatAcc += level;
-            if (st.beatAcc >= 1) {
-              st.beatAcc -= 1;
-              launchStreaks(camZ, inp.loud ?? 0.3);
-            }
             // the bars count from the section's entry, as the lenses' do (the entry is bar -1, the first bar start after it bar 0);
             // until a section has come the bar starts are only counted: the GRID_BARSth is taken as the entry (a track that
             // never leaves 'intro' raises no section event and would never change)
@@ -327,42 +314,42 @@ export function createShape() {
       if (slot < 0) return;
       const n = ++st.beats * 5 + k;
       self.streakOn[slot] = 1;
-      self.streakZ[slot] = camZ - SHAPE.ahead * (0.6 + 0.4 * h2(st.seed, n * 3 + 1));
-      self.streakTheta[slot] = (h2(st.seed, n * 3 + 2) * 2 - 1) * 2.6;
+      self.streakZ[slot] = camZ - SHAPE.ahead * (0.6 + 0.4 * hash2(st.seed, n * 3 + 1));
+      self.streakTheta[slot] = (hash2(st.seed, n * 3 + 2) * 2 - 1) * 2.6;
       // rushing toward the camera: the flight's speed times one plus the loudness, with a spread
-      self.streakV[slot] = st.speed * (1 + loud) * (0.85 + 0.3 * h2(st.seed, n * 3 + 3));
+      self.streakV[slot] = st.speed * (1 + loud) * (0.85 + 0.3 * hash2(st.seed, n * 3 + 3));
     }
   }
 
   function onPhrase(camZ) {
     self.phrases++;
     const p = self.phrases;
-    if (self.forced < 0 && h2(st.seed, p * 13 + 1) < SHAPE.formOdds) {
-      const next = (self.form + 1 + Math.floor(h2(st.seed, p * 13 + 2) * 3)) % 4;
-      const bars = SHAPE.morphBars[0] + Math.floor(h2(st.seed, p * 13 + 3) * (SHAPE.morphBars[1] - SHAPE.morphBars[0] + 1));
+    if (self.forced < 0 && hash2(st.seed, p * 13 + 1) < SHAPE.formOdds) {
+      const next = (self.form + 1 + Math.floor(hash2(st.seed, p * 13 + 2) * 3)) % 4;
+      const bars = SHAPE.morphBars[0] + Math.floor(hash2(st.seed, p * 13 + 3) * (SHAPE.morphBars[1] - SHAPE.morphBars[0] + 1));
       st.from.set(self.w);
       for (let i = 0; i < 4; i++) st.to[i] = i === next ? 1 : 0;
       st.morphK = 0;
       st.morphS = bars * st.barS;
       self.form = next;
     }
-    if (self.hasWindows && self.forcedWin === null && h2(st.seed, p * 13 + 4) < SHAPE.windowOdds) {
+    if (self.hasWindows && self.forcedWin === null && hash2(st.seed, p * 13 + 4) < SHAPE.windowOdds) {
       for (let s = 0; s < SHAPE.windows; s++) {
         if (st.slotOn[s] || self.openK[s] > 0.001) continue;
-        const u = h2(st.seed, p * 13 + 5);
-        const side = h2(st.seed, p * 13 + 6) < 0.5 ? -1 : 1;
+        const u = hash2(st.seed, p * 13 + 5);
+        const side = hash2(st.seed, p * 13 + 6) < 0.5 ? -1 : 1;
         self.openZ[s] = camZ - 150 - 90 * u;
-        self.openAng[s] = side * (0.5 + 1.7 * h2(st.seed, p * 13 + 7));
-        self.openHalf[s] = 0.38 + 0.17 * h2(st.seed, p * 13 + 8);
-        self.openLen[s] = 24 + 16 * h2(st.seed, p * 13 + 9);
-        const bars = SHAPE.stayBars[0] + Math.floor(h2(st.seed, p * 13 + 10) * (SHAPE.stayBars[1] - SHAPE.stayBars[0] + 1));
+        self.openAng[s] = side * (0.5 + 1.7 * hash2(st.seed, p * 13 + 7));
+        self.openHalf[s] = 0.38 + 0.17 * hash2(st.seed, p * 13 + 8);
+        self.openLen[s] = 24 + 16 * hash2(st.seed, p * 13 + 9);
+        const bars = SHAPE.stayBars[0] + Math.floor(hash2(st.seed, p * 13 + 10) * (SHAPE.stayBars[1] - SHAPE.stayBars[0] + 1));
         st.slotLeft[s] = bars * st.barS;
         st.slotOn[s] = 1;
         break;
       }
     }
     // a turn of the bend: from `lead` units ahead (beyond the fill's window) over `ramp` units; with two turns still on their way the boundary lets it be
-    if (h2(st.seed, p * 13 + 11) < SHAPE.bendOdds && self.rampN < 2) {
+    if (hash2(st.seed, p * 13 + 11) < SHAPE.bendOdds && self.rampN < 2) {
       const to = st.bendEnd > 0.5 ? 0 : 1;
       self.rampZ[self.rampN] = camZ - BEND.lead;
       self.rampD[self.rampN] = to - st.bendEnd;

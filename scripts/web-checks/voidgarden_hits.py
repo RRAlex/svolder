@@ -8,8 +8,9 @@ one engine at one tier (`webgl2`: the stock browser; `webgpu`: the engine's WebG
   hit:white                   luma up by more than 60 % of what is left to white
   hit:black                   lit pixels under 15 % of the picture
   hit:blackout                the fog of war's dim copy: not flat black (mean luma over 2) and under 65 % of the plain picture's
-  hit:negative, hit:inverse   the mean channels flip within 10 % of full scale
-  hit:plug                    at its middle the picture is a line: lit rows under 10 %; it is whole at its start
+  hit:negative, hit:inverse   another picture (over 12 % of full scale from the plain one), under 2 % of it near white, with light and dark of its own
+  hit:plug                    whole at its start; at its smallest the picture stands in a band in the middle, as light as it was, and round it is the scene's
+                              light, darker than the picture and no black
   hit:strobe                  two draws a strobe's half period apart alternate light and dark
   hit:tear                    a share of the rows is shifted sideways, the rest are untouched
   freeze_skips_draws          the scene's guard with `holdOf`: the canvas stays equal for each hold's draws
@@ -31,7 +32,7 @@ SHOTS = os.environ.get('WEB_CHECK_SHOTS')
 CASES = vb.page_js("""(async (shots) => {
   __IMPORTS__
   const { createV } = await import(base + 'vj/state.js');
-  const { freezePattern, holdOf, PATTERN_SIZE } = await import(base + 'tsl/hits.js');
+  const { freezePattern, holdOf, PATTERN_SIZE, PLUG } = await import(base + 'tsl/hits.js');
   const { createHoldGuard } = await import(base + 'scene-wire.js');
   const W = 640, H = 400;
   const out = { shots: {} };
@@ -76,11 +77,21 @@ CASES = vb.page_js("""(async (shots) => {
   { const g = await at('white', 0.06); kinds.white = stats(g.px); }
   { const g = await at('black', 0.5); kinds.black = stats(g.px); }
   { const g = await at('blackout', 0.5, 1, 'moment'); kinds.blackout = stats(g.px); }
-  { const g = await at('negative', 0.5); kinds.negative = stats(g.px); }
-  { const g = await at('inverse', 0.5, 1, 'moment'); kinds.inverse = stats(g.px); }
+  const turned = (g) => { const l = []; let white = 0;
+    for (let i = 0; i < g.px.length; i += 4) { const [r, gr, b] = [g.px[i], g.px[i + 1], g.px[i + 2]]; if (Math.min(r, gr, b) >= 184) white++; l.push(0.2126 * r + 0.7152 * gr + 0.0722 * b); }
+    l.sort((x, y) => x - y);
+    return { ...stats(g.px), white: white / l.length, spread: l[Math.floor(l.length * 0.95)] - l[Math.floor(l.length * 0.05)], from: diff(none.px, g.px) }; };
+  { const g = await at('negative', 0.5); kinds.negative = turned(g); }
+  { const g = await at('inverse', 0.5, 1, 'moment'); kinds.inverse = turned(g); }
   { const g0 = await at('plug', 0.02); kinds.plugStart = { ...stats(g0.px), same: diff(none.px, g0.px) };
-    const g = await at('plug', 0.5); kinds.plug = stats(g.px);
-    const g2 = await at('plug', 0.98); kinds.plugEnd = stats(g2.px); }
+    await at('plug', 0.4);
+    const g = await at('plug', 0.98); const sum = { in: 0, out: 0 }; const count = { in: 0, out: 0, black: 0 };
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const [dx, dy] = [Math.abs((x + 0.5) / W - 0.5) * 2 - PLUG.least[0], Math.abs((y + 0.5) / H - 0.5) * 2 - PLUG.least[1]];
+      const v = lumaAt(g.px, (y * W + x) * 4);
+      if (dx < -0.02 && dy < -0.02) { sum.in += v; count.in++; } else if (dx > 0.02 || dy > 0.02) { sum.out += v; count.out++; if (v < 8) count.black++; }
+    }
+    kinds.plug = { inside: sum.in / count.in, outside: sum.out / count.out, black: count.black / count.out }; }
   { const on = await draw(vOf('strobe', 1.0, 2)); const off = await draw(vOf('strobe', 1.0625, 2));
     kinds.strobe = { on: stats(on.px).luma, off: stats(off.px).luma }; save('strobe-on', on); save('strobe-off', off); }
   { const g = await at('tear', 0.4); let changed = 0;
@@ -138,15 +149,15 @@ def cases(b, cell):
     check(f'[{cell}] hit:blackout is the dim copy of the scene (mean luma over 2, under 65 % of the picture\'s)',
           2 < bo['luma'] < 0.65 * bl, [bo['luma'], bl])
     for name in ('negative', 'inverse'):
-        flip = [255 - c for c in base['ch']]
-        worst = max(abs(a - c) for a, c in zip(k[name]['ch'], flip))
-        check(f'[{cell}] hit:{name} flips the mean channels within 10 % of full scale', worst < 25.5, [k[name]['ch'], flip])
+        t = k[name]
+        check(f'[{cell}] hit:{name} is another picture with light and dark of its own and no white one (from the plain one {t["from"]:.1f}, near white {t["white"]:.3f}, luma {t["luma"]:.1f} of {bl:.1f}, spread {t["spread"]:.1f})',
+              t['from'] > 30 and t['white'] < 0.02 and t['luma'] < 153 and t['spread'] > 40, t)
     # at its start the plug squeezes the picture by under 1 % of its height, so the difference is the picture's own
-    # vertical detail: the slab adds some (2.61 with it in both browsers, under 2.5 at the merge before it), so 3;
-    # the plug's middle is a line
+    # vertical detail: the slab adds some (2.61 with it in both browsers, under 2.5 at the merge before it), so 3
     check(f'[{cell}] hit:plug is the whole picture at its start', k['plugStart']['same'] < 3, k['plugStart'])
-    check(f'[{cell}] hit:plug is a line at its middle (lit rows under 10 %)', k['plug']['rows'] < 0.10, k['plug'])
-    check(f'[{cell}] hit:plug is a dot just before its end', k['plugEnd']['lit'] < 0.01, k['plugEnd'])
+    pl = k['plug']
+    check(f'[{cell}] hit:plug leaves the picture in the middle, as light as it was (within a quarter)', abs(pl['inside'] - bl) < 0.25 * bl, [pl, bl])
+    check(f'[{cell}] and round it the scene\'s own light, darker than the picture and no black', pl['black'] < 0.05 and 8 < pl['outside'] < 0.85 * pl['inside'], pl)
     st = k['strobe']
     check(f'[{cell}] hit:strobe alternates light and dark draws', st['on'] > st['off'] + 100, st)
     te = k['tear']
