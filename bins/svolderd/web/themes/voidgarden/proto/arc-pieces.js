@@ -17,12 +17,14 @@
 import { faceNormal, sstOf, turnedBy } from '../tsl/lib.js';
 import { ALL, geometryOf } from '../shapes.js';
 
-export const KIND = Object.freeze({ stone: 0, crystal: 1, metal: 2, book: 3, drop: 4, rock: 5, shell: 6 }); // (a shell is half a ball of metal, its flat side down)
+export const KIND = Object.freeze({ stone: 0, crystal: 1, metal: 2, book: 3, drop: 4, rock: 5, shell: 6, mirror: 7, glass: 8, ring: 9 }); // (a shell is half a ball of metal, its flat side down; a mirror is a ball set with small flat mirrors, a glass one of clear glass with a fire in it; a ring lies round y, `hx` wide, `hy` half as high as it is and `hz` half as thick)
+/** The rows of mirrors a ball has from pole to pole. */
+export const MIRRORS = 24;
 
 /** `x`, `y`, `z` its middle, `own` its own number (0 to 1), `qx` to `qw` how it is turned; `hx`, `hy`, `hz` half its size (y runs from its foot to its top), `bevel` how wide its
  * worn edges are; `sides` 3, 4, 6, 8 or 24 (round); `tip` and `foot` how much of its length draws in to a point above and below, `tipR` how wide it still is at its top; `narrow`
  * how much of its width it loses on the way up, `wedge` how much longer it is on its +x side, `twist` how far its top is turned against its foot, `slant` how far its top is broken
- * off slantwise, `chip` how rough its outline is (metres); `r`, `g`, `b` its light; `down`, `up` how bright its ends are, `seam` its cracks, `heart` its inside; `dark` how
+ * off slantwise, `chip` how rough its outline is (metres); `r`, `g`, `b` its light; `down`, `up` how bright its ends are, `seam` its cracks, `heart` its inside (of a ball of mirrors: `heart` its lamps, `seam` the few that flash, `up` which; of glass: `heart` its fire; of a ring: `heart` the light that runs in it, `up` how far round it is, `seam` all of its groove); `dark` how
  * much light its lower end gets (1 all). */
 export const PIECE = Object.freeze({
   x: 0, y: 0, z: 0, own: 0, qx: 0, qy: 0, qz: 0, qw: 1, hx: 1, hy: 1, hz: 1, bevel: 0.1, sides: 4, tip: 0, foot: 0, tipR: 0.04, narrow: 0, wedge: 0, twist: 0, slant: 0, chip: 0,
@@ -134,7 +136,7 @@ export function createPieces(ctx, { name, most, around = 24, rings = 5, PX, THIC
       const at = (p, q) => vec3(sin(p).mul(cos(q)), cos(p).negate(), sin(p).mul(sin(q)));
       const d = at(ring, turn).toVar();
       const size = vec3(hx, hy, hz);
-      If(kind.greaterThan(5.5), () => {
+      If(kind.greaterThan(5.5).and(kind.lessThan(6.5)), () => {
         // half a ball: its flat side first, hollow in the middle, then its dome
         const part0 = ring.div(Math.PI).toVar();
         const under = S.step(part0, 0.3).toVar();
@@ -143,7 +145,7 @@ export function createPieces(ctx, { name, most, around = 24, rings = 5, PX, THIC
         l.assign(vec3(r.mul(cos(turn)), mix(sin(w), r.oneMinus().mul(0.3), under), r.mul(sin(turn))).mul(size));
         n.assign(mix(normalize(vec3(cos(w).mul(cos(turn)), sin(w), cos(w).mul(sin(turn)))), vec3(0, -1, 0), under));
         flatEnd.assign(under);
-      }).ElseIf(kind.greaterThan(4.5), () => {
+      }).ElseIf(kind.greaterThan(4.5).and(kind.lessThan(5.5)), () => {
         const p0 = d.mul(rockAt(d, own)).toVar();
         const t1 = normalize(cross(d, vec3(0.31, 0.2, 0.93))).toVar();
         const t2 = cross(d, t1).toVar();
@@ -152,6 +154,14 @@ export function createPieces(ctx, { name, most, around = 24, rings = 5, PX, THIC
         const c = cross(d1.mul(rockAt(d1, own)).sub(p0), d2.mul(rockAt(d2, own)).sub(p0)).toVar();
         n.assign(normalize(c.mul(S.sign(dot(c, d))).div(size)));
         l.assign(p0.mul(size));
+      }).ElseIf(kind.greaterThan(8.5), () => {
+        // a ring: a band with rounded edges, once round
+        const [cx, sx] = [cos(ring.mul(2)).toVar(), sin(ring.mul(2)).toVar()];
+        const soft = (v1) => S.sign(v1).mul(pow(abs(v1).add(1e-5), 0.45));
+        const wide1 = hx.add(soft(cx).mul(hz)).toVar();
+        l.assign(vec3(wide1.mul(cos(turn)), soft(sx).mul(hy), wide1.mul(sin(turn))));
+        const [no, nu] = [S.sign(cx).mul(pow(abs(cx), 1.55)).div(hz).toVar(), S.sign(sx).mul(pow(abs(sx), 1.55)).div(hy).toVar()];
+        n.assign(normalize(vec3(no.mul(cos(turn)), nu, no.mul(sin(turn)))));
       }).Else(() => { l.assign(d.mul(size)); n.assign(normalize(d.div(size))); });
       edge.assign(0);
     }).Else(() => {
@@ -167,9 +177,9 @@ export function createPieces(ctx, { name, most, around = 24, rings = 5, PX, THIC
       });
     });
     vN.assign(spin(Q, n));
-    vL.assign(vec4(l.x, S.select(kind.greaterThan(5.5), l.y.mul(2).sub(hy), l.y), l.z, own));
+    vL.assign(vec4(l.x, S.select(kind.greaterThan(5.5).and(kind.lessThan(6.5)), l.y.mul(2).sub(hy), l.y), l.z, own));
     vH.assign(vec4(hx, hy, hz, kind.add(max(rise0, fall0).mul(0.25))));
-    vU.assign(vec4(per, flatEnd, edge, mix(M.y, float(1), S.saturate(v.mul(1.4)))));
+    vU.assign(S.select(kind.greaterThan(6.5).and(kind.lessThan(7.5)), Q, vec4(per, flatEnd, edge, mix(M.y, float(1), S.saturate(v.mul(1.4)))))); // (a ball has no sides: its mirrors have to know how it is turned)
     vC.assign(vec4(C.xyz, S.select(corner.greaterThan(0.5), s.negate(), t).mul(abs(out.x).mul(hz).add(abs(out.y).mul(hx)))));
     vG.assign(vec4(C.w, L.x, L.y, L.z));
     const p = A.xyz.add(spin(Q, l)).toVar();
@@ -180,13 +190,112 @@ export function createPieces(ctx, { name, most, around = 24, rings = 5, PX, THIC
 
   const LUMA = vec3(0.3, 0.55, 0.15);
   const seen = skySeen(S, env, 24, 0.7);
+  /**
+   * A ball of small flat mirrors in rows, each set a little askew. Each shows one piece of what is round it: the sky over it, the dark ground under it, and now and then one of the lamps that
+   * go round the place, in the scene's colours; then it flashes. Where a mirror is too small for the picture it gives way to a smooth ball, so nothing flickers.
+   */
+  const mirrors = (vd, n0, px, own, c) => {
+    const d = normalize(vL.xyz).toVar();
+    const rows = float(MIRRORS);
+    const lat = S.asin(S.clamp(d.y, -1, 1)).div(Math.PI).add(0.5).mul(rows).toVar();
+    const row = floor(lat).toVar();
+    const up = row.add(0.5).div(rows).sub(0.5).mul(Math.PI).toVar();
+    const many = max(floor(cos(up).mul(rows).mul(2).add(0.5)), 3).toVar();
+    const shift = lib.h11(row.add(own.mul(13)));
+    const lon = fract(S.atan(d.z, d.x).div(Math.PI * 2).add(0.5).add(shift)).mul(many).toVar();
+    const col = floor(lon).toVar();
+    const luck = lib.h11(row.mul(7.13).add(col.mul(1.37)).add(own.mul(91))).toVar();
+    const askew = lib.h11(luck.mul(57.3).add(col)).sub(0.5).mul(0.09).toVar();
+    const [a, b] = [col.add(0.5).div(many).sub(shift).sub(0.5).mul(Math.PI * 2).add(askew.div(max(cos(up), 0.2))).toVar(), up.add(luck.sub(0.5).mul(0.08)).toVar()];
+    const flat = spin(vU, vec3(cos(b).mul(cos(a)), sin(b), cos(b).mul(sin(a)))).toVar();
+    // how large one is in the picture, and how far its edge is, metres
+    const cell = vH.x.mul(Math.PI).div(rows).toVar();
+    const nv = max(dot(n0, vd.negate()), 0.04).toVar();
+    const pixel = px.div(max(nv, 0.25)).toVar();
+    const whole = sst(1.4, 3, cell.div(pixel)).toVar();
+    const edge = min(min(fract(lon), fract(lon).oneMinus()).mul(cos(up)).mul(rows).mul(2).div(many), min(fract(lat), fract(lat).oneMinus())).mul(cell).toVar();
+    const gap = cell.mul(0.055).toVar();
+    const joint = sst(gap.add(pixel.mul(0.7)), gap.mul(0.5), edge).mul(min(gap.mul(2.4).div(pixel), 1)).mul(whole).toVar();
+    const n = normalize(mix(n0, flat, whole)).toVar();
+    const r = S.reflect(vd, n).toVar();
+    const patch = sh.nd2(vec2(r.x.mul(2.6).sub(r.z.mul(1.9)).add(own.mul(3)), r.y.mul(2.4).add(r.x.mul(0.7)))).x.toVar();
+    const sky = seen(r).toVar();
+    const under = env.albT.mul(0.5).add(0.12).mul(env.ambC.mul(0.5).add(env.zenC.mul(0.16))).toVar();
+    const base = mix(under, mix(sky, vec3(dot(sky, LUMA)), 0.25), sst(-0.16, 0.06, r.y)).mul(sst(0.28, 0.72, patch).mul(1.15).add(0.12)).mul(mix(float(1), luck.mul(0.75).add(0.6), whole)).toVar();
+    // the lamps: three in the scene's colours and the bar's own light, each on its way round
+    const power = vG.w.mul(1.2).add(0.8).toVar();
+    for (const [k, tint, high] of [[0, c, 0.5], [1, u.colA, 0.15], [2, u.colB, 0.75], [3, c.mul(0.35).add(0.5), -0.1]]) {
+      const at = u.time.mul(0.11 + k * 0.03).add(k * 1.63).add(own.mul(6)).toVar();
+      base.addAssign(tint.mul(sst(0.955, 0.988, dot(r, normalize(vec3(sin(at), high, cos(at)))))).mul(power).mul(k === 3 ? 1.5 : 2.3));
+    }
+    // and with every beat a few of them, others each time, catch the light at once
+    base.addAssign(mix(vec3(1), c, 0.45).mul(sst(0.945, 0.95, fract(luck.add(vG.y)))).mul(vG.z).mul(whole).mul(2.6));
+    return mix(base.mul(nv.mul(0.25).add(0.8)), env.zenC.mul(0.03).add(0.004), joint);
+  };
+  /**
+   * A ball of clear glass: what is behind it stands upside down in it, coloured veils lie in it, and in its middle a small fire burns that is as large and as bright as the music's bass. The glass
+   * draws it wide and parts its colours toward the rim.
+   */
+  const glass = (vd, n0, own, c) => {
+    const nv = max(dot(n0, vd.negate()), 0.02).toVar();
+    const flat = nv.mul(nv).oneMinus().toVar();
+    // the way through it: in, past the middle, out on the other side
+    const r = S.refract(vd, n0, 0.69).toVar();
+    const half = dot(n0, r).negate().toVar();
+    const mid = n0.add(r.mul(half)).toVar();
+    const out = n0.add(r.mul(half.mul(2))).toVar();
+    const on = S.refract(r, out.negate(), 1.45).toVar();
+    const patch = sh.nd2(vec2(on.x.mul(2.2).sub(on.z.mul(1.7)).add(own.mul(3)), on.y.mul(2.6))).x.toVar();
+    const lum = max(dot(c, LUMA), 0.05).toVar();
+    const tint = mix(vec3(1), c.div(lum).mul(0.45), 0.35).toVar();
+    const behind = mix(env.albT.mul(env.ambC).mul(0.4), seen(on), sst(-0.2, 0.1, on.y)).mul(sst(0.3, 0.7, patch).mul(0.85).add(0.1)).mul(tint).mul(mix(0.12, 0.8, sst(0.05, 0.6, nv))).toVar();
+    // the veils
+    const turn = u.time.mul(0.13).add(own.mul(20));
+    const veil = sh.nd2(vec2(mid.x.mul(cos(turn)).add(mid.z.mul(sin(turn))).mul(2.4).add(own.mul(11)), mid.y.mul(1.5).add(patch.mul(0.6)))).x.toVar();
+    const line = sst(0.09, 0.02, abs(veil.sub(0.52))).mul(sst(1, 0.5, length(mid))).toVar();
+    behind.addAssign(mix(u.colA, u.colB, sst(0.3, 0.7, patch)).mul(line.mul(0.65).add(sst(0.5, 0.8, veil).mul(0.1))));
+    // the fire, how far each colour of it passes from the middle
+    const fire = vG.w.toVar();
+    const wide = fire.mul(0.0032).add(0.002).toVar();
+    const near = vec3(flat.div(1.9), flat.div(2.1), flat.div(2.36)).toVar();
+    const core = exp(near.div(wide.mul(3)).negate()).toVar();
+    const halo = exp(near.div(wide.mul(15)).negate()).toVar();
+    behind.addAssign(mix(c, vec3(lum.mul(1.6)), 0.55).mul(core).mul(fire.mul(2.2).add(0.6)).add(c.mul(halo).mul(fire.mul(0.55).add(0.06))));
+    // the sun drawn together on the far side, and the fire once more in the rim
+    behind.addAssign(env.sunC.mul(env.sunI).mul(pow(max(dot(out, env.sunDir.negate()), 0), 26)).mul(0.55));
+    behind.addAssign(c.mul(sst(0.3, 0.12, nv)).mul(sst(0, 0.1, nv)).mul(fire.mul(0.8).add(0.08)));
+    return behind;
+  };
+  /** A ring of bright metal, turned on a lathe, with a groove round its outside and its inside in which the light runs: a head and what it leaves behind (`up` says how far round it is), and marks as on an instrument. */
+  const hoop = (vd, n0, px, own, c, alb, rough) => {
+    const l = vL.xyz;
+    const round = S.atan(l.z, l.x).div(Math.PI * 2).add(0.5).toVar();
+    const up = abs(l.y).div(vH.y).toVar();
+    const side = sst(0.55, 0.8, up).oneMinus().toVar();
+    const pixel = px.div(vH.y).toVar();
+    const groove = sst(float(0.34).add(pixel), 0.26, up).toVar();
+    const tick = S.step(fract(round.mul(48)), 0.16).mul(sst(0.42, 0.46, up)).mul(side).mul(sst(0.02, 0.012, px.div(vH.x))).toVar();
+    const lathe = lib.h11(floor(l.y.div(vH.y).mul(9)).add(own.mul(31))).sub(0.5).mul(0.25).toVar();
+    alb.assign(mix(vec3(0.055), u.colBase.mul(0.2).add(0.03), 0.5).mul(lathe.add(1)).mul(groove.mul(0.8).oneMinus()).mul(tick.mul(0.85).oneMinus()));
+    rough.assign(0.24);
+    const r = S.reflect(vd, n0).toVar();
+    const about = sh.nd2(vec2(r.x.mul(2.8).sub(r.z.mul(2.1)).add(own.mul(3)), r.y.mul(2.2))).x.toVar();
+    const shine = mix(env.albT.mul(0.12), seen(r), sst(-0.3, 0.15, r.y)).mul(sst(0.3, 0.7, about).mul(1.1).add(0.12)).mul(groove.oneMinus()).mul(tick.mul(0.7).oneMinus()).toVar();
+    const back = fract(vG.y.sub(round)).toVar();
+    const run = exp(back.mul(-3.2)).add(exp(back.mul(-50)).mul(1.5)).toVar();
+    const lum = dot(c, LUMA).toVar();
+    const hot = mix(c, vec3(lum.mul(1.5)), sst(0.05, 0, back).mul(0.7)).toVar();
+    return shine.mul(1.25).add(hot.mul(groove).mul(run.mul(vG.w.mul(4.2).add(1.1)).add(vG.z.mul(1.1)).add(0.12))).add(c.mul(exp(up.mul(-2.8)).mul(run).mul(vG.w.add(0.2)).mul(0.5)));
+  };
   const painted = Fn(() => {
     const V = vP.sub(cameraPosition).toVar();
     const dist = length(V).toVar();
     const vd = V.div(dist).toVar();
     const flat = faceNormal(S, vE).toVar();
     flat.mulAssign(S.select(dot(flat, vd).greaterThan(0), float(-1), float(1)));
-    const kind = S.select(vH.w.greaterThan(5.5), float(2), vH.w).toVar();
+    const ball = vH.w.greaterThan(6.5).toVar();
+    const kind = S.select(ball, floor(vH.w.add(0.5)), S.select(vH.w.greaterThan(5.5), float(2), vH.w)).toVar();
+    const U = S.select(ball, vec4(0, 0, 0, 1), vU).toVar();
     const own = vL.w;
     const l = vL.xyz;
     const near = sst(70, 8, dist).toVar();
@@ -195,16 +304,16 @@ export function createPieces(ctx, { name, most, around = 24, rings = 5, PX, THIC
     // (only a pointed or a round one needs its faces' own direction: a thin edge is too narrow to tell one)
     n0.mulAssign(S.select(dot(n0, flat).lessThan(-0.2).and(fract(vH.w).greaterThan(0.1).or(vH.w.greaterThan(3.5))), float(-1), float(1)));
     n0.assign(normalize(mix(n0, flat, sst(0.92, 0.82, dot(n0, flat)).mul(S.step(0.1, fract(vH.w))))).add(vec3(1e-6, 0, 0)));
-    const onEnd = sst(0.5, 0.9, vU.y).toVar();
+    const onEnd = sst(0.5, 0.9, U.y).toVar();
     // the place on its skin, metres; a small piece has its grain as fine as a large one
-    const uv = S.select(vH.w.greaterThan(3.5).and(vH.w.lessThan(5.5)), vec2(dot(l, vec3(0.8, 0.3, 0.5)), dot(l, vec3(-0.4, 0.85, 0.35))).mul(float(2.1).div(vH.x)), mix(vec2(vU.x, l.y), l.xz, S.step(0.5, vU.y)).mul(max(float(0.85).div(S.sqrt(vH.x.mul(vH.z))), 1))).toVar();
+    const uv = S.select(vH.w.greaterThan(3.5).and(vH.w.lessThan(5.5)), vec2(dot(l, vec3(0.8, 0.3, 0.5)), dot(l, vec3(-0.4, 0.85, 0.35))).mul(float(2.1).div(vH.x)), mix(vec2(U.x, l.y), l.xz, S.step(0.5, U.y)).mul(max(float(0.85).div(S.sqrt(vH.x.mul(vH.z))), 1))).toVar();
     const t1 = normalize(cross(vec3(0.02, 1, 0.013), n0)).toVar();
     const t2 = normalize(cross(n0, t1)).toVar();
     const c = vC.xyz.toVar();
     const lum = dot(c, LUMA).toVar();
     const hot = (k) => mix(c, c.mul(0.5).add(lum.mul(0.75)), S.saturate(k.sub(0.7).mul(0.7))).mul(k);
     const sun = env.sunC.mul(env.sunI).toVar();
-    const edge = vU.z;
+    const edge = U.z;
 
     // what it is made of
     const alb = vec3(0.1).toVar();
@@ -212,14 +321,14 @@ export function createPieces(ctx, { name, most, around = 24, rings = 5, PX, THIC
     const rough = float(0.8).toVar();
     const gloss = float(0.12).toVar();
     const glow = vec3(0).toVar(); // light of its own
-    const ao = vU.w.toVar();
+    const ao = U.w.toVar();
     const crack = float(0).toVar();
     const big = sh.nd2(uv.mul(plain ? 0.8 : 0.55).add(own.mul(43))).toVar();
     const mid = plain ? big : still.toVar();
-    if (!plain) If(kind.lessThan(0.5).or(kind.greaterThan(1.5)).or(onEnd.greaterThan(0)), () => { mid.assign(sh.nd2(uv.mul(1.9).add(vec2(big.x.mul(0.9), own.mul(71))))); });
+    if (!plain) If(ball.not().and(kind.lessThan(0.5).or(kind.greaterThan(1.5)).or(onEnd.greaterThan(0))), () => { mid.assign(sh.nd2(uv.mul(1.9).add(vec2(big.x.mul(0.9), own.mul(71))))); });
     const fine = still.toVar();
     const close = sst(34, 8, dist).toVar();
-    if (!plain) If(close.greaterThan(0.01), () => { fine.assign(sh.nd2(uv.mul(6.7).add(own.mul(29)))); });
+    if (!plain) If(close.greaterThan(0.01).and(ball.not()), () => { fine.assign(sh.nd2(uv.mul(6.7).add(own.mul(29)))); });
     // how far the joint at either end is, metres, and the light that comes out of it
     const reach = float(-2.2).div(vH.y.mul(0.35).add(0.1).min(0.7)).toVar();
     const joint = exp(vH.y.sub(l.y).mul(reach)).mul(vG.y).add(exp(vH.y.add(l.y).mul(reach)).mul(vG.x)).mul(onEnd.oneMinus()).toVar();
@@ -227,7 +336,7 @@ export function createPieces(ctx, { name, most, around = 24, rings = 5, PX, THIC
     const hole = length(vec2(l.x.div(vH.x), l.z.div(vH.z))).toVar();
     const ends = onEnd.mul(S.select(l.y.greaterThan(0), vG.y, vG.x)).mul(sst(0.2, 0.75, mid.x.mul(0.9).add(big.x.mul(0.35)).sub(hole.mul(0.85))).mul(1.5).add(exp(hole.mul(-2.6)).mul(0.22))).toVar();
 
-    If(kind.lessThan(0.5).or(kind.greaterThan(4.5)), () => {
+    If(kind.greaterThan(8.5), () => { glow.assign(hoop(vd, n0, px, own, c, alb, rough)); gloss.assign(1); }).ElseIf(kind.greaterThan(7.5), () => { glow.assign(glass(vd, n0, own, c)); alb.assign(vec3(0.01)); gloss.assign(0.9); rough.assign(0.06); }).ElseIf(ball, () => { glow.assign(mirrors(vd, n0, px, own, c)); alb.assign(vec3(0.01)); gloss.assign(0); }).ElseIf(kind.lessThan(0.5).or(kind.greaterThan(4.5)), () => {
       // stone: broad stains, a worn rim, cracks
       const rock = S.step(4.5, kind).toVar();
       const b = big;
@@ -335,7 +444,7 @@ export function createPieces(ctx, { name, most, around = 24, rings = 5, PX, THIC
       glow.addAssign(seen(vec3(r.x, r.y.negate(), r.z)).mul(0.75).mul(mix(vec3(1), c.div(max(lum, 0.05)).mul(0.5), 0.5)).add(hot(vG.w.mul(rim.oneMinus().mul(0.8).add(0.3)))));
     });
     // light out of the joints, on the faces beside them and on the ends themselves
-    If(kind.lessThan(0.5).or(kind.greaterThan(1.5)), () => {
+    If(ball.not().and(kind.lessThan(0.5).or(kind.greaterThan(1.5))), () => {
       const skin = alb.mul(1.9).add(0.05).mul(dot(n, n0).mul(2.2).sub(1.25).max(0.2)).toVar();
       glow.addAssign(c.mul(joint).mul(skin).mul(1.5).add(hot(ends)));
     });

@@ -218,8 +218,8 @@ one of eight patterns the song picks for each section from its seed and how nois
 *chase* (a front runs off down the river), *strobe* (three bars of light flash in place ahead of the flight),
 *spread* (one solid ring opens from the river's centre, 40 units ahead of the camera, nearer than the marks' beat lights) and *ripples* (a train of rings, as close together as the flux asks, opens from the
 sphere's reflection on the water; the rings run about 110 units out, twice the first look's reach, and fade out along the way rather than stop). Four more: *wave* (one broad slow front a beat, for a quiet water), *converge* (fronts start far ahead and run back toward the camera, for a build), *scatter* (two solid rings a beat at seeded spots ahead, for a noisy drop) and *heartbeat* (one big slow solid ring on the bass beats only). While the light rig's laser cue runs (`ctx.lightRig().cue`), every beat is three thin fast fronts staggered along the river whatever the pattern. A section's entry asks the pick again; nothing is on a bar clock. The
-flux sets the ripples' density. The pool is eight pulses; the budget's water steps shed it (four at 0.5,
-none at 0), and a Calm level has no strobe, half the strength and a slower front. With no director's events
+flux sets the ripples' density. The pool is eight pulses; the budget's water steps shed it (four at 0.5
+and at a desktop's last, none at a phone's 0), and a Calm level has no strobe, half the strength and a slower front. With no director's events
 (a still) the beats are the scene's 120 a minute replayed from the time, so a seed and a time give the same
 pulses. The marks layer's beat lights float on this water as points; the pulses are the water's surface
 light, so the two do not double. `?vg-debug=river:chase|strobe|spread|ripples|wave|converge|scatter|heartbeat` keeps one pattern on; the readout always names the pattern in force (`river <pattern>`).

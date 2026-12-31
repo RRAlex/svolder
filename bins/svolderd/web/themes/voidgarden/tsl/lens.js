@@ -20,20 +20,24 @@
 //                                  `LENS_SLOTS` (index 0 unused: slot 1 reads the scalars) with `amt` (each
 //                                  slot's strength) and `more` (the largest of slots 2 and 3, 0 at rest)
 //   LENS_SLOTS                     the lenses drawn at once, at most (3)
-//   createLens(parts)              `apply(toned, amount, uv, slot, style)` (the lens in slot `slot`: a loop index
+//   createLens(parts)              `apply(toned, amount, reads, uv, slot, style)` (`reads`: how the program that is written reads
+//                                  the picture, `readsOf` in tsl/post.js; the lens in slot `slot`: a loop index
 //                                  node, a plain slot number, or none for slot 1; `style` a style's number to
 //                                  write that style alone, none for the chain over every style) and `strips(toned, amount, uv)`
-//                                  (the barcode accent): the nodes the composite calls with its
+//                                  (the barcode accent) and `hides(style)` (whether slot 1's lens now covers all of the picture, so what
+//                                  lies under it need not be drawn; null for a style that shows any of it): the nodes the composite calls with its
 //                                  display-referred colour variable and the picture's uv (`screenUV`
 //                                  unless the VJ's stages warp it); `parts` are the composite's own
 //                                  helpers (see there)
 
 import { IKEDA_PURE_ALPHA } from '../layers/lens.js';
-import { STYLES } from '../layers/lens.js';
+import { SHAPES, STYLES } from '../layers/lens.js';
 import { LOOKS } from '../layers/lens-looks.js';
 import { createLooks, createLooksUniforms } from './lens-looks.js';
 import { createGlyphUniforms, typeStyle } from './lens-type.js';
 import { asciiStyle } from './lens-ascii.js';
+import { createMosaicUniforms, mosaicReader, mosaicStyle } from './lens-mosaic.js';
+import { panesStyle } from './lens-panes.js';
 import { bandsEnd, bandsSd, createBandsUniforms, createStrips, createThreads } from './bands.js';
 import { barNode, createPrints } from './lens-print.js';
 import {
@@ -52,6 +56,9 @@ export const LENS_SLOTS = 3;
 /** The liquid lens: its style's number; the width of its bent edge (in its size) and how far that bends (in that width); its
  * waves' reach (heights) and what a full beat adds; how far the red and the blue part; how much of the scene's colours it takes. */
 const LIQUID = Object.freeze({ style: STYLES.indexOf('liquid'), edge: 0.34, lift: 1.15, wave: 0.017, beat: 0.022, part: 0.14, tint: 0.2 });
+/** The mosaic's number, and the strength from which a lens over the whole picture that shows none of it itself leaves nothing of it to see. */
+const MOSAIC = STYLES.indexOf('mosaic');
+const HIDES = 0.995;
 /** How far a lens's colour is from the picture's where its rim begins to show, and where it stands whole. */
 const RIM = Object.freeze([0.06, 0.3]);
 
@@ -69,6 +76,7 @@ export function createLensUniforms(T, S, atlas = null) {
     looks: createLooksUniforms(S),
     glyph: createGlyphUniforms(T, S, atlas),
     form: createFormUniforms(T, S, LENS_SLOTS),
+    mosaic: createMosaicUniforms(T, S, LENS_SLOTS),
     bands: createBandsUniforms(T, S),
     style: uniform(1),
     shape: uniform(8),
@@ -83,12 +91,12 @@ export function createLensUniforms(T, S, atlas = null) {
 }
 
 /**
- * `parts`: `S`, `lib`, `u`, `L` (the uniforms), `st` (the strengths), `sceneTex`, `prevTex`, `bloomTex`,
- * `res`, `px`, `tone`, `encode`, `lum`, `bayer4`, `at`, `barSeed` (the accent's pattern seed).
+ * `parts`: `S`, `lib`, `u`, `L` (the uniforms), `st` (the strengths), `sceneTex`, `prevTex`, `res`, `px`, `encode`, `lum`,
+ * `bayer4`, `at`, `barSeed` (the accent's pattern seed).
  */
 export function createLens(parts) {
   const {
-    S, lib, u, L, st, sceneTex, prevTex, bloomTex, res, px, tone, encode, lum, bayer4, at, barSeed,
+    S, lib, u, L, st, sceneTex, res, px, encode, lum, at, barSeed,
   } = parts;
   const {
     vec2, vec3, float, mix, clamp, abs, floor, fract, step, smoothstep, sin, cos, mod, select, If,
@@ -139,7 +147,7 @@ export function createLens(parts) {
    * the style is read from a uniform), a plain number (that slot's uniforms, no loop), or null (slot 1). `style`,
    * a style's number, makes it a compile-time constant: only that style's code is written, with no branch.
    */
-  function apply(toned, amount, suv = screenUV, slot = null, style0 = null) {
+  function apply(toned, amount, reads, suv = screenUV, slot = null, style0 = null) {
     // the picture the styles read (`picture`): the lens's own copy, folded by the cover's glass kaleidoscope while it shows
     const picture = toned.toVar();
     // slot 1 reads the scalars; the loop's other slots their arrays (a slot's Ikeda is never pure)
@@ -325,12 +333,10 @@ export function createLens(parts) {
       return shift;
     };
     const glassShift = glassAt(suv);
-    const tcb = (p0) => {
-      const p = vec2(wrap(p0.x.add(glassShift.x)), wrap(p0.y.add(glassShift.y)));
-      return encode(tone(at(sceneTex, p).rgb.add(at(bloomTex, p).rgb.mul(st.bloom))));
-    };
-    // the last picture (raw, with no bloom) at a point, moved by the same shift
-    const prevAt = (p) => encode(tone(at(prevTex, vec2(wrap(p.x.add(glassShift.x)), wrap(p.y.add(glassShift.y)))).rgb));
+    const moved = (p) => vec2(wrap(p.x.add(glassShift.x)), wrap(p.y.add(glassShift.y)));
+    const tcb = (p) => reads.now(moved(p));
+    // the last picture at a point, moved by the same shift (`lit`: with its bloom)
+    const prevAt = (p, lit = 0) => reads.was(moved(p), float(lit));
     // the folded picture inside the shape, eased in with the fold's share
     If(glassOn.greaterThan(0.5).and(sd.lessThan(reach)), () => {
       picture.assign(mix(toned, tcb(suv), smoothstep(0, 0.15, fold)));
@@ -492,22 +498,25 @@ export function createLens(parts) {
       lc.assign(src.mul(scan).mul(mk).mul(roll).mul(1.2).mul(inFrame));
     });
 
-    // the pixel sort: bright pixels smear along their column
+    // the pixel sort: bright pixels smear along their column. The brightest of ten is looked for in the bare scene, and it alone is read as
+    // the picture shows it
     styleIf(8, () => {
       const cx = floor(sp.x.div(px.mul(3)));
       const act = step(0.45, lib.h11(cx.mul(0.37).add(P.seed.mul(9))));
       const reach = float(0.2).mul(lib.h11(cx.add(P.seed)).mul(0.6).add(0.4)).mul(float(0.5).add(P.pulse));
-      const best = picture.toVar();
+      const along = (f) => vec2(suv.x, suv.y.add(f.mul(reach).mul(sgn)));
       const bestL = lum(picture).toVar();
+      const far = float(0).toVar();
       Loop(10, ({ i }) => {
         const f = float(i).add(1).div(10);
-        const s = tcb(vec2(suv.x, suv.y.add(f.mul(reach).mul(sgn))));
-        const sl = lum(s).mul(float(1).sub(f.mul(0.5)));
+        const sl = lum(reads.bare(moved(along(f)))).mul(float(1).sub(f.mul(0.5)));
         If(sl.greaterThan(bestL), () => {
           bestL.assign(sl);
-          best.assign(s.mul(float(1).sub(f.mul(0.35))));
+          far.assign(f);
         });
       });
+      const best = picture.toVar();
+      If(far.greaterThan(0), () => { best.assign(tcb(along(far)).mul(float(1).sub(far.mul(0.35)))); });
       lc.assign(mix(picture, best, act.mul(smoothstep(0.05, 0.25, bestL))));
     });
 
@@ -614,15 +623,11 @@ export function createLens(parts) {
       ));
     });
 
-    // voronoi glass: the picture in flat cells of a jittered grid, lit along the cell walls
+    // voronoi: the picture behind a window of irregular coloured panes that the music moves and lights (tsl/lens-panes.js)
     styleIf(20, () => {
-      const cenB = vec2(0, 0).toVar();
-      const gap = shards(0.09, [29, 5], [0.8, 0.1], (cen) => { cenB.assign(cen); });
-      const edge = float(1).sub(smoothstep(0.02, 0.09, gap));
-      // a cell reads one point: its centre under the glass's shift there (not this pixel's, which `tcb` adds)
-      const cell = toUV(cenB.x.mul(0.09), cenB.y.mul(0.09));
-      const src = tcb(cell.add(glassAt(cell)).sub(glassShift));
-      lc.assign(src.mul(float(1).sub(edge.mul(0.55))).add(light.mul(edge.mul(0.14))));
+      panesStyle({
+        S, U: L.mosaic, slot, d, suv, asp, toUV, lc, folded: (p) => p.add(glassAt(p)).sub(glassShift), read: tcb,
+      });
     });
 
     // neon edge: the picture's outlines glowing in the palette's two colours over a dark ground
@@ -664,16 +669,11 @@ export function createLens(parts) {
       lc.assign(max(picture, max(e1.mul(0.75), max(e2.mul(0.55), e3.mul(0.38)))));
     });
 
-    // mosaic: square tiles of the picture's colour with a thin grout
-    styleIf(25, () => {
-      const cz = px.mul(14);
-      const cid = floor(sp.div(cz));
-      // a tile reads one point, as a voronoi cell does
-      const tile = cid.add(0.5).mul(cz).div(res);
-      const src = tcb(tile.add(glassAt(tile)).sub(glassShift));
-      const g = fract(sp.div(cz));
-      const grout = step(0.07, g.x).mul(step(0.07, g.y));
-      lc.assign(src.mul(mix(float(0.5), float(1), grout)));
+    // mosaic: the picture in square tiles that the music splits, turns over and lifts (tsl/lens-mosaic.js)
+    styleIf(MOSAIC, () => {
+      mosaicStyle({
+        S, at: mosaicReader(S, L.mosaic, slot), all: L.mosaic.all, sp, lc, folded: (p) => p.add(glassAt(p)).sub(glassShift), read: tcb,
+      });
     });
 
     // ripple: rings spreading from the lens's centre bend the picture
@@ -706,7 +706,7 @@ export function createLens(parts) {
     });
 
     // the look lenses (tsl/lens-looks.js): colour split, datamosh, VHS and prism
-    const lookFrame = { toned: picture, lc, suv, sp, P, sdv, asp, sgn, yy, d, dl, tcb, wrap, glassShift };
+    const lookFrame = { toned: picture, lc, suv, sp, P, sdv, asp, sgn, yy, d, dl, tcb, prevAt, glassShift };
     for (const name of LOOKS) styleIf(STYLES.indexOf(name), () => looks[name](lookFrame));
 
     });
@@ -725,5 +725,7 @@ export function createLens(parts) {
 
   const strips = createStrips({ S, res, threads, barSeed, U: L.bands });
 
-  return { apply, strips };
+  const hides = (style) => (style === MOSAIC ? st.lens.greaterThan(HIDES).and(L.shape.equal(SHAPES.indexOf('full'))) : null);
+
+  return { apply, strips, hides };
 }

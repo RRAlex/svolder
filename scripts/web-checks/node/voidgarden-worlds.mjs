@@ -832,7 +832,7 @@ ok('the_world_and_journey_words', () => {
 });
 
 ok('the_abstract_worlds_have_a_rung_on_a_phones_ladder_and_none_on_a_desktops', () => {
-  assert.equal(BUDGET.version, 11);
+  assert.equal(BUDGET.version, 12);
   assert.equal(ladderOf(1).some((s) => s.what === 'wfx' || s.what === 'vjfx'), false, 'a desktop keeps every effect');
   const lad = ladderOf(1, true);
   const at = lad.findIndex((s) => s.what === 'wfx');

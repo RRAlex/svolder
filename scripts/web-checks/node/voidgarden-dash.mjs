@@ -975,12 +975,25 @@ await ok('the_counters_line_names_the_scene_and_what_is_in_it_now', async () => 
   assert.deepEqual(seenOf({ world: { kind: 'ground' }, fold: { on: true } }, null), ['river valley', 'folding land']);
   assert.deepEqual(seenOf({ world: { kind: 'ground' }, coverLand: { staged: true } }, { warp: 'zoom' }), ['river valley', 'cover as a land', 'endless zoom']);
   assert.deepEqual(seenOf(null, null), []);
+  // what plays inside a scene: the tunnel's other kind, what stands in the sky, the stones' ring by its body, the liquid blobs, a molten ground
+  const { SPONGE_TUBE } = await import('../../../bins/svolderd/web/themes/voidgarden/worlds/tunnel-sponge.js');
+  assert.deepEqual(seenOf({ world: { kind: 'tunnel' }, terrain: { tube: SPONGE_TUBE } }, null), ['carved tunnel']);
+  assert.deepEqual(seenOf({ world: { kind: 'tunnel' }, terrain: { tube: { a: 5 } } }, null), ['tunnel']);
+  const plain = { world: { kind: 'ground' }, sky: { shows: [] }, arc: { ring: null }, liquid: { age: -1 }, melt: { lifting: false } };
+  assert.deepEqual(seenOf(plain, null), ['river valley']);
+  assert.deepEqual(seenOf({ ...plain, sky: { shows: ['aur', 'blood'] }, arc: { ring: 'mirror' }, liquid: { age: 0.4 }, melt: { lifting: true } }, null),
+    ['river valley', 'aurora', 'red moon', 'mirror ball', 'liquid blobs', 'melting land']);
+  assert.deepEqual(seenOf({ ...plain, coverLand: { up: true, staged: true }, melt: { lifting: true } }, null), ['river valley', 'cover as a land'], 'the ground goes under the cover');
   // every scene, weather, guest and moment has a name of its own
   const { PLACES } = await import('../../../bins/svolderd/web/themes/voidgarden/proto/places.js');
   const { WORLD_KINDS } = await import('../../../bins/svolderd/web/themes/voidgarden/worlds/index.js');
   const { ATMOS } = await import('../../../bins/svolderd/web/themes/voidgarden/layers/atmosphere-kinds.js');
   const { CALLS } = await import('../../../bins/svolderd/web/themes/voidgarden/proto/guests.js');
   const { MOMENTS, WARPS } = await import('../../../bins/svolderd/web/themes/voidgarden/vj/state.js');
+  const { EFFECTS } = await import('../../../bins/svolderd/web/themes/voidgarden/layers/sky-kinds.js');
+  const { buildsOf } = await import('../../../bins/svolderd/web/themes/voidgarden/proto/arc-build.js');
+  for (const name of EFFECTS) assert.ok(NAMES.sky[name], `in the sky ${name}`);
+  for (const place of [...Object.keys(PLACES), ...WORLD_KINDS]) for (const name of buildsOf(place, false).moons) assert.ok(NAMES.ring[name], `the ring of ${name}`);
   for (const name of [...Object.keys(PLACES), ...WORLD_KINDS]) assert.ok(NAMES.scene[name], `the scene ${name}`);
   for (const name of [...ATMOS, ...Object.keys(CALLS)]) assert.ok(NAMES.air[name], `the weather or guest ${name}`);
   for (const name of [...MOMENTS, ...WARPS]) assert.ok(NAMES.moment[name], `the moment ${name}`);

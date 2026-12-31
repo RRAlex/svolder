@@ -97,9 +97,9 @@ export function lookOf(h, no, detail = 1, ear = null) {
   return [a, b, c];
 }
 
-/** `parts`: the lens's `STYLES`, `SHAPES`, `FORM_SHAPES` and `startForm`, and `createForm`'s records come with the states. */
+/** `parts`: the lens's `STYLES`, `SHAPES`, `FORM_SHAPES`, `startForm` and `fitShape`, and `createForm`'s records come with the states. */
 export function createLensPlay({
-  STYLES, SHAPES, FORM_SHAPES, startForm,
+  STYLES, SHAPES, FORM_SHAPES, startForm, fitShape = () => {},
 }) {
   const plans = [new Int8Array(3).fill(-1), new Int8Array(3).fill(-1)];
   const own = {
@@ -147,6 +147,7 @@ export function createLensPlay({
     st.shape = SHAPES.indexOf(l.shape);
     st.pure = 0;
     st.sd = l.sd;
+    fitShape(st, l.shape, l.r, l.sd);
     startForm(st.form, FORM_SHAPES.includes(l.shape) ? l.shape : null, l.sd, 64);
     st.fold = 1;
   }

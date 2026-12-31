@@ -2,7 +2,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 // How a song builds its scene. It begins as it is, with nothing held back; then every new part of it puts one thing on top, and that stays. A drop that falls while nothing is on
 // top yet brings the first one with it. Each thing plays one voice of the music that nothing else on top plays. When there are as many as a picture carries, the next part gives one
-// of them its next form instead.
+// of them its next form instead. One thing is a guest: it comes for the part that calls for it most, beside those that stay, and leaves with the next (`GUEST`).
 //
 //   VOICES   the things, each with what it plays (a measure of ./arc-parts.js) and the music that calls it:
 //     waves    the kick: light that runs over whatever the ground is made of, a pattern in its wake
@@ -10,15 +10,16 @@
 //     sparks   the hats: a field of small lights on every surface, others with each hat
 //     bows     the bass: great bows behind the centre, as many alight as there is bass
 //     tune     the melody: a line in the sky that draws it
-//     moons    the bar: companions of the centre piece that step round it
+//     moons    the bar: companions of the centre piece that step round it; the guest
 //   Which comes is what the new part brought (what of its voices rose), then the song's mood; the seed only breaks ties. A part heard before adds nothing: its own
 //   thing steps to the front, at once. Where the player tells how long the song is, everything is there by `ARC.by` of it, so a short song adds faster and a page
 //   opened in the middle, or whose player jumps on, begins with as much as belongs there; a stream goes by the parts alone. Another scene keeps the count and which voices play, and draws them its own way.
 //
 //   createArc()   `step({ dt, parts, score, seed, at, length, count })` (`at` and `length` the player's place and the song's length in seconds, or null; `count` how many things
-//                 were there at this place the last time the song was heard, or null, ./arc-known.js), and then
-//     `things`   `[{ voice, step, came, key, front }]` in the order they came: `step` its form counted from 0, `came` the beat it (or its form) came on, `front` whether the
-//                part that plays is the one that brought it
+//                 were there at this place the last time the song was heard, or null, `guest` whether the guest was there as the part that plays now began, or null, ./arc-known.js), and then
+//     `things`   `[{ voice, step, came, key, front, left }]` in the order they came, the guest last: `step` its form counted from 0, `came` the beat it (or its form) came on, `front`
+//                whether the part that plays is the one that brought it, `left` the beat the guest left on (it is there for `GUEST.go` beats more), null for all that is there
+//     `kept`     how many of them stay; `visit` whether the guest is there and has not left
 //     `unison`   0 to 1: how far all of them play as one (a drop's first beats, twice as long at the biggest drop yet); `answer` after that, 0 to 1: they take turns beat by beat
 //     `added`    the thing that came in this step, or null
 //     `reset()`
@@ -50,6 +51,12 @@ export const ARC = Object.freeze({
   weigh: Object.freeze({ rise: 1, there: 0.35, mood: 0.7, seed: 0.06, had: 0.5 }),
 });
 
+/** The thing that comes and goes. A drop calls it, and a part that is as loud as the song has been (`loud` of its loudest) and louder than the one before: by `rise` when it has just
+ * been there, by less the longer it was away; after `away` beats any phrase as loud as that will do. It is away for `rest` beats at the least. It leaves with the first part that
+ * begins once it has been there for `least` beats (a drop keeps it), after `most` beats with the phrase, with the bar after `long` seconds at any speed, after
+ * `still` where no beat is heard, and takes `go` beats to be gone. */
+export const GUEST = Object.freeze({ voice: 'moons', loud: 0.9, rise: 0.15, away: 192, rest: 48, least: 32, most: 64, long: 45, still: 30, go: 4 });
+
 const voice = (plays, by) => Object.freeze({ plays, by: Object.freeze(by) });
 export const VOICES = Object.freeze({
   waves: voice('kick', { bass: 1, dense: 0.8, tune: 0.2 }),
@@ -65,21 +72,26 @@ export const NAMES = Object.freeze(Object.keys(VOICES));
 const tie = (seed, i, n) => { const x = Math.sin(seed * 12.9898 + i * 78.233 + n * 37.719) * 43758.5453; return x - Math.floor(x); };
 
 export function createArc() {
-  const out = { things: [], unison: 0, answer: 0, added: null };
+  const out = { things: [], kept: 0, visit: false, unison: 0, answer: 0, added: null };
   const s = {};
+  const guest = { voice: GUEST.voice, step: -1, came: 0, key: 0, front: false, left: null };
   function reset() {
     out.things.length = 0;
-    Object.assign(out, { unison: 0, answer: 0, added: null });
-    Object.assign(s, { songs: null, no: 0, last: 0, idle: 0, n: 0, begun: false, heard: 0, fell: 0, dropAt: -1e9, loud: 0, best: 0, big: false, pos: null, from: null, at: null });
+    Object.assign(out, { kept: 0, visit: false, unison: 0, answer: 0, added: null });
+    Object.assign(guest, { step: -1, came: 0, left: null });
+    Object.assign(s, { peak: 0, away: null, since: 0, songs: null, no: 0, last: 0, idle: 0, n: 0, begun: false, heard: 0, fell: 0, dropAt: -1e9, loud: 0, best: 0, big: false, pos: null, from: null, at: null });
   }
   reset();
+  const here = () => out.things[out.things.length - 1] === guest;
+  const kept = () => out.things.length - (here() ? 1 : 0);
 
   /** Which voice a part that brought `rise` calls: one that is not there yet, or, when the picture is full, one that is and changes. */
   function choose(parts, mood, seed) {
-    const full = out.things.length >= ARC.full;
+    const full = kept() >= ARC.full;
     let best = null;
     let most = -Infinity;
     NAMES.forEach((name, i) => {
+      if (name === GUEST.voice) return;
       const there = out.things.find((x) => x.voice === name);
       if (full ? !there : there) return;
       const { plays, by } = VOICES[name];
@@ -96,45 +108,97 @@ export function createArc() {
     s.n++;
     const there = out.things.find((x) => x.voice === name);
     if (there) Object.assign(there, { step: there.step + 1, came: pos, key: parts.key });
-    else out.things.push({ voice: name, step: 0, came: pos, key: parts.key, front: true });
-    out.added = there ?? out.things[out.things.length - 1];
+    const made = there ?? { voice: name, step: 0, came: pos, key: parts.key, front: true, left: null };
+    if (!there) out.things.splice(kept(), 0, made);
+    out.added = made;
   }
 
-  function step({ parts, score, seed = 0, at = null, length = null, count = null }) {
+  /** The guest comes (`ago` beats back), and goes. */
+  function invite(parts, score, ago = 0) {
+    const { pos } = score;
+    s.since = score.now ?? 0;
+    if (!here()) out.things.push(guest);
+    Object.assign(guest, { step: guest.step + 1, came: pos - ago, key: parts.key, left: null });
+    out.visit = true;
+  }
+  function part(pos) {
+    guest.left = pos;
+    s.away = pos;
+    out.visit = false;
+  }
+  /** Whether this moment calls the guest, or sends it away: a part `began`, a drop `fell`, a phrase begins (`line`). Where the song was heard before the record says whether it
+   * was there as a part began (`had`); what falls inside a part is heard as at a first play. */
+  function host(parts, score, had, began, fell, line) {
+    const { pos } = score;
+    const told = began && !fell && had !== null;
+    const { loud = 0 } = parts.voices;
+    s.peak = Math.max(s.peak, loud);
+    if (out.visit) {
+      const been = pos - guest.came;
+      if ((told ? !had : began && !fell && been >= GUEST.least) || (line && been >= GUEST.most)) part(pos);
+      else {
+        const long = (score.now ?? 0) - s.since;
+        if (score.beat > 0.5 ? long >= GUEST.long && Math.floor(pos / 4) !== Math.floor((s.pos ?? pos) / 4) : long >= GUEST.still) part(pos); // (no beat, no line to wait for)
+      }
+      return;
+    }
+    if (here() && pos - guest.left >= GUEST.go) out.things.pop();
+    const away = pos - s.away;
+    if (!out.things.length || away < GUEST.rest * (told ? 0.5 : 1)) return;
+    if (told) { if (had) invite(parts, score); return; }
+    const need = GUEST.rise * (1 - away / GUEST.away);
+    if (fell || (loud >= s.peak * GUEST.loud && ((began && parts.rise.loud > Math.max(need, 0)) || (line && need <= 0)))) invite(parts, score);
+  }
+
+  function step({ parts, score, seed = 0, at = null, length = null, count = null, guest: had = null }) {
     out.added = null;
     if (s.songs !== score.songs) { reset(); s.songs = score.songs; }
     const pos = score.pos;
-    if (score.slip) { s.last += score.slip; s.dropAt += score.slip; for (const x of out.things) x.came += score.slip; }
+    if (score.slip) {
+      s.last += score.slip; s.dropAt += score.slip;
+      if (s.away !== null) s.away += score.slip;
+      if (guest.left !== null) guest.left += score.slip;
+      for (const x of out.things) x.came += score.slip;
+    }
+    s.away ??= pos;
     // where in the song the page was opened, or where its player jumped to (a page that was away comes back at another place too)
     if (at !== null) {
-      if (s.from === null || Math.abs(at - s.at) > ARC.jump) { s.from = at; s.begun = false; }
+      if (s.from === null || Math.abs(at - s.at) > ARC.jump) { s.from = at; s.begun = false; if (out.visit) part(pos); }
       s.at = at;
     }
     const place = at !== null && length > 30 ? clamp(at / length) : null;
     const wanted = place === null ? null : Math.floor((place / ARC.by) * ARC.full + 0.35);
     if (score.beat > 0.3 || parts.no) s.heard = Math.max(s.heard, parts.no);
+    const phrase = score.beat > 0.5 && Math.floor(pos / ARC.phrase) !== Math.floor((s.pos ?? pos) / ARC.phrase);
+    const fell = score.fell.on && score.fell.no !== s.fell;
+    const began = s.begun && parts.began && parts.no !== s.no;
     // a page opened in the middle of a song has what that place would have
     if (!s.begun && parts.no) {
       s.begun = true;
       s.no = parts.no;
       s.last = pos;
-      if (place !== null && s.from > 25) while (out.things.length < Math.min(count ?? wanted, ARC.full)) add(parts, score, seed, pos - 64);
+      if (place !== null && s.from > 25) {
+        while (kept() < Math.min(count ?? wanted, ARC.full)) add(parts, score, seed, pos - 64);
+        if (had && out.things.length) invite(parts, score, GUEST.least);
+      }
       out.added = null;
-    } else if (parts.began && parts.no !== s.no) {
+    } else if (began) {
       s.no = parts.no;
       const behind = wanted === null ? 0 : wanted - s.n;
       let n = parts.back ? (wanted === null ? (++s.idle > ARC.idle ? 1 : 0) : behind > 0 ? 1 : 0) : 1 + (behind > 1 ? 1 : 0);
       if (n) { s.idle = 0; s.last = pos; }
       for (n = Math.min(n, ARC.atOnce); n > 0; n--) add(parts, score, seed, pos);
-    } else if (s.begun && pos - s.last >= ARC.long / (wanted === null ? 1 : clamp(wanted - s.n, 0.5, 3)) && Math.floor(pos / ARC.phrase) !== Math.floor((s.pos ?? pos) / ARC.phrase) && score.beat > 0.5) {
+    } else if (s.begun && pos - s.last >= ARC.long / (wanted === null ? 1 : clamp(wanted - s.n, 0.5, 3)) && phrase) {
       s.last = pos;
       add(parts, score, seed, pos);
     }
     // a drop: all as one, and then in turns; one that falls while nothing is on top brings the first thing with it
-    if (score.fell.on && score.fell.no !== s.fell) {
+    const bare = kept() === 0;
+    if (fell) {
       s.fell = score.fell.no; s.dropAt = pos; s.loud = 0; s.big = false;
-      if (!out.things.length) { s.last = pos; add(parts, score, seed, pos); }
+      if (bare) { s.last = pos; add(parts, score, seed, pos); }
     }
+    if (!bare) host(parts, score, had, began, fell, phrase);
     for (const x of out.things) x.front = x.key === parts.key;
 
     const since = pos - s.dropAt;
@@ -147,6 +211,7 @@ export function createArc() {
     out.unison = on && since < one ? 1 : 0;
     out.answer = on && since >= one && since < one + ARC.answer ? 1 : 0;
     s.pos = pos;
+    out.kept = kept();
     return out;
   }
   return Object.assign(out, { step, reset });

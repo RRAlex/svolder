@@ -28,6 +28,7 @@
 //                               for a front along the river, 1 for a ring)
 //   BANDS                       'bass', 'mid', 'high': a pulse's band is its place here
 //   MAX_PULSES                  the pool's size
+//   pulsesAt(water)             how many of them the budget's water detail leaves
 //   pickPattern(input)          the pattern of a seed, a section's number and the music
 //   rankPatterns(input)         the patterns in the seeded order of a pick, `pickPattern`'s first
 //   bandOf(input)               the band a beat is drawn in
@@ -44,6 +45,9 @@ export const BANDS = Object.freeze(['bass', 'mid', 'high']);
 
 /** The pool's size: the shader reads this many, the budget's water steps use fewer of them. */
 export const MAX_PULSES = 8;
+
+/** The pulses the river has at the budget's water detail `water` (1 to 0): none at 0, a phone's last. */
+export const pulsesAt = (water) => (water > 0.75 ? MAX_PULSES : water > 0 ? MAX_PULSES / 2 : 0);
 
 /** How many beats a step with no events looks back (a still starts from nothing). */
 const REPLAY_BEATS = 12;

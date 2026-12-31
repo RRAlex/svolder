@@ -36,8 +36,6 @@ import { ease } from '../num.js';
 /** The draws of a scene before its copies are compiled, and the seconds the streets take to light. */
 const SETTLE_DRAWS = 60;
 const LIGHT_S = 5;
-/** The land's step of the budget under which nothing folds: its far ring is too coarse to stand as a wall. */
-const LEAST_RINGS = 0.6;
 
 export const foldLayer = (ctx) => {
   const { T } = ctx;
@@ -62,7 +60,6 @@ export const foldLayer = (ctx) => {
   let still = true;
   let draws = 0;
   let worn = false;
-  let paid = true;
   let lit = 0;
   let state = clock.state;
   let forced = null;
@@ -81,9 +78,6 @@ export const foldLayer = (ctx) => {
   };
   const takes = (seed, kind) => kind === 'ground' && !coarse && word !== 'off' && (asked || foldDraw(seed))
     && !pickLiquid(seed, kind, true, tier).shown && (asked || pickCity(seed, kind).on) && low(seed);
-
-  // (a folding city costs no more than the city it stands for: only the land's own step ends it)
-  const pays = (budget) => asked || !budget || (budget.rings ?? 1) >= LEAST_RINGS;
 
   /** Compile the meshes of `twins` beside the frame; a still draws them as they are. */
   function compile(twins, entry) {
@@ -120,6 +114,11 @@ export const foldLayer = (ctx) => {
 
   const draw = (mesh) => mesh.visible && (mesh.count === undefined || mesh.count > 0);
 
+  /** A copy for everything in sight that has none. */
+  const copyAll = () => {
+    for (const rack of racks) if (draw(rack.mesh) && rack.mesh.material !== rack.worn?.material) copyOf(rack, rack.mesh.material);
+  };
+
   function make() {
     makeNodes();
     racks ??= [...(ctx.riders ?? []), ...(ctx.standing ?? []).filter((s) => s.mesh)].map(({ mesh, at = null, water = false }) => ({
@@ -132,7 +131,7 @@ export const foldLayer = (ctx) => {
     const twins = ctx.land.placeBars(set);
     for (const twin of twins) twin.layers.set(BACK_LAYER);
     compile(twins, land);
-    for (const rack of racks) if (draw(rack.mesh)) copyOf(rack, rack.mesh.material);
+    copyAll();
   }
 
   const ready = () => land?.ready === true && racks.every((r) => !draw(r.mesh) || r.mesh.material === r.worn?.material
@@ -183,7 +182,7 @@ export const foldLayer = (ctx) => {
     worn = false;
   }
 
-  const ok = () => visit && worn && paid && ctx.city === true && ctx.land.melting === true && !ctx.barsWaiting;
+  const ok = () => visit && worn && ctx.city === true && ctx.land.melting === true && !ctx.barsWaiting;
 
   /** Move the centre piece and its swarm with the ground under them. */
   function carry() {
@@ -277,8 +276,7 @@ export const foldLayer = (ctx) => {
     },
     update(frame) {
       if (!visit || !ctx.land?.warmMelt) return;
-      paid = pays(frame.budget);
-      if (ctx.city !== true || ctx.land.bars || (!paid && !state.on)) {
+      if (ctx.city !== true || ctx.land.bars) {
         release();
         return;
       }
@@ -290,6 +288,7 @@ export const foldLayer = (ctx) => {
     /** After every layer's update: what one of them changed is dressed again, and the CPU's pieces follow the ground. */
     late() {
       if (nodes) nodes.uni.traced.value = ctx.atmo?.name === 'blacklight' || ctx.lensTraces ? 1 : 0;
+      if (land && !worn) copyAll(); // (what came into sight since the first copies: `ready` waits for it)
       if (land && (worn || ready())) dressAll();
       carry();
     },

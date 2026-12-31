@@ -14,9 +14,9 @@ engine's WebGPU switches); every cell is the software renderer.
                                the four `spongeform:` words draw four different corridors on the same seed (one weight set to 1), and the pass's steps follow the tier
   the_steps_follow_the_ladders_backdrop_share
                                held at the ladder's rungs the corridor takes 64 steps at the share 1, 40 at 0.75 and 24 at 0.5 (read from the uniform the pass
-                               draws with) and is lit across the picture with no hole, on the tier's own budget; past the backdrop's last share the live visit
-                               builds the land tube
-  a_still_picks_from_its_own_budget
+                               draws with) and is lit across the picture with no hole, on the tier's own budget; at the ladder's last rung a visit is the
+                               corridor too, at 24 steps
+  a_still_picks_by_its_seed
                                a still of a sponge seed is the same picture whatever step the live budget is held at before it
   a_visit_leaves_no_render_objects
                                seven sponge visits (the world made ahead and taken, then left) never leave the renderer more render objects than the first left
@@ -202,14 +202,14 @@ STEP_SHOT = f"""(async (step, seed = 7) => {{ const d = {DRIVER}; d.freeze(); d.
 def the_steps_follow_the_ladders_backdrop_share(b, d, cell):
     check(f'[{cell}] world:tunnel,tube:sponge: the scene is on the {cell} tier and drew', start(b, d, 'world:tunnel,tube:sponge', cell))
     rungs = ladder_rungs(b)
-    # the first rung of each share the sponge is drawn at, and the last rung with the rings above their last step
+    # the first rung of each share, and the last rung with the rings above their last step (past it the frame is small and the steps are the fewest)
     first = {}
     for step, back, rings in rungs:
         if rings > 0.4 + 1e-6 and back not in first:
             first[back] = step
     last_sponge = max(step for step, back, rings in rungs if rings > 0.4 + 1e-6 and back >= 0.5)
-    land = next(step for step, back, rings in rungs if rings <= 0.4 + 1e-6)
-    print(f'[{cell}] ladder: {len(rungs)} rungs, the first rung of each share {first}, the last sponge rung {last_sponge}, the first land-tube rung {land}')
+    last = rungs[-1][0]
+    print(f'[{cell}] ladder: {len(rungs)} rungs, the first rung of each share {first}, the backdrop\'s last share up to rung {last_sponge}')
     want = {1: 64, 0.75: 40, 0.5: 24}
     shares = {}
     for back, steps in want.items():
@@ -226,36 +226,32 @@ def the_steps_follow_the_ladders_backdrop_share(b, d, cell):
     print(f'[{cell}] lit share of the picture at shares 1, 0.75, 0.5: {shares}')
     check(f'[{cell}] no hole at the fewer steps: the corridor is lit across the picture at 0.75 and 0.5 as at 1 ({shares})',
           all(v > 0.5 and v > shares[1] - 0.25 for v in shares.values()), shares)
-    # past the backdrop's last share a visit is the land tube
-    # a seed the pick makes the sponge (11), built at the rung before it and at it: the corridor, then the land tube (no `tube:` word forces one)
+    # a seed the pick makes the sponge (11), built at the ladder's last rung (no `tube:` word forces it)
     check(f'[{cell}] world:tunnel: the scene is on the {cell} tier and drew', start(b, d, 'world:tunnel', cell))
-    b.page(STEP_SHOT + f'({land - 1}, 11)')
-    before = b.page(INFO)
-    b.page(STEP_SHOT + f'({land}, 12)')
-    b.page(STEP_SHOT + f'({land}, 11)')
+    b.page(STEP_SHOT + f'({last}, 12)')
+    b.page(STEP_SHOT + f'({last}, 11)')
     info = b.page(INFO)
-    check(f'[{cell}] seed 11 at rung {land - 1} is the corridor and at the rung {land} (the rings at their last step) the land tube: no corridor mesh, the land shown',
-          before['mesh'] and not info['mesh'] and 'land' not in info['world']['off'], [before, info])
+    check(f'[{cell}] seed 11 at the last rung {last} is the corridor too, at the fewest steps ({info["steps"]})',
+          info['mesh'] and info['steps'] == 24 and 'land' in info['world']['off'], info)
     found = vb.logs(b)
     check(f'[{cell}] no console error or warning, no CSP violation, no page error', found == [], found[:4])
 
 
-def a_still_picks_from_its_own_budget(b, d, cell):
-    # the tunnel at seed 11 is the sponge by the seed's pick; the live budget is held at a rung with the rings at their last step (the land
-    # tube for a live build), then back at the top: the still, which reads its own budget, is the same picture
+def a_still_picks_by_its_seed(b, d, cell):
+    # the tunnel at seed 11 is the sponge by the seed's pick; the live budget is held at its last rung, then back at the top: the still, which
+    # has its own budget, is the same picture
     check(f'[{cell}] world:tunnel: the scene is on the {cell} tier and drew', start(b, d, 'world:tunnel', cell))
-    rungs = ladder_rungs(b)
-    land = next(step for step, back, rings in rungs if rings <= 0.4 + 1e-6)
+    last = ladder_rungs(b)[-1][0]
     # the live loop keeps drawing at the held rung (three draws) before the still is made: its frames are the last the pick could have read
     frame = f"""(async (step, seed) => {{ const d = {DRIVER}; d.hold(step, 60); const n = d.perf().draws; const t0 = performance.now();
       while (d.perf().draws < n + 3 && performance.now() - t0 < 40000) await new Promise((r) => setTimeout(r, 100));
       const f = await d.frame(seed, 20);
       return {{ lit: f.lit, places: f.places, luma: f.luma }}; }})"""
     a = b.page(frame + '(0, 11)')
-    low = b.page(frame + f'({land}, 11)')
+    low = b.page(frame + f'({last}, 11)')
     again = b.page(frame + '(0, 11)')
     other = b.page(frame + '(0, 7)')
-    check(f'[{cell}] a still of seed 11 is the same after the live budget was held at rung {land}, and after a still of another seed (lit {a["lit"]}, {low["lit"]}, {again["lit"]})',
+    check(f'[{cell}] a still of seed 11 is the same after the live budget was held at rung {last}, and after a still of another seed (lit {a["lit"]}, {low["lit"]}, {again["lit"]})',
           a['places'] == low['places'] == again['places'] and a['lit'] == low['lit'] == again['lit'], [a, low, again])
     check(f'[{cell}] and it is the sponge (seed 7 is the land tube and differs: lit {a["lit"]} against {other["lit"]})', a['places'] != other['places'], [a, other])
     found = vb.logs(b)
@@ -329,7 +325,7 @@ def one_cell(cell):
     b = vb.make(cell)
     try:
         for step in (the_sponge_draws_and_differs_from_the_land_tube, the_sponge_writes_depth, the_sections_differ_and_the_steps_follow_the_tier,
-                     the_steps_follow_the_ladders_backdrop_share, a_still_picks_from_its_own_budget, a_visit_leaves_no_render_objects):
+                     the_steps_follow_the_ladders_backdrop_share, a_still_picks_by_its_seed, a_visit_leaves_no_render_objects):
             if ONLY is None or ONLY == step.__name__:
                 step(b, d, cell)
     finally:

@@ -11,19 +11,19 @@ raymarch pass. The kind is a seeded pick; `?vg-debug=tube:sponge` and `tube:land
 
 ## The kind of a visit
 
-`kindOf(seed)` (`worlds/tunnel-sponge.js`) takes `SHARE` = 0.5 of the seeds. The pick is the sponge only when the budget affords
-it (`affords`): not a phone (`(pointer: coarse)`), the backdrop's share of the resolution at 0.5 or more and none of the ladder's
-rungs past the backdrop's last share given up (the land's rings at their last step, 0.4, and every rung after: the particles, the post
-chain, the hero, the frame's own resolution), a shader to draw it, and no fall-back held. A page paced at 30 is no reason: a weak
-desktop has the sponge, at 24 steps. The pick reads the levels the last live frame left (`noteFrame`); a still reads its own budget
-(`stillBegin`) and never the live frames or the governor, so a still of a seed is the same whatever was drawn before it. The tunnel's `build` asks `createSponge(...).build`; for a sponge visit the
+`kindOf(seed)` (`worlds/tunnel-sponge.js`) takes `SHARE` = 0.5 of the seeds. A phone (`(pointer: coarse)`) has the land tube, and so has a
+page with no shader to draw the sponge or with the fall-back held. No step of the budget is a reason: a weak desktop has the sponge, at 24
+steps (past the backdrop's own steps too, where a small frame draws its backdrop at a larger share: `stepsOf`). A still (`stillSpan`) never
+asks the fall-back, so a still of a seed is the same whatever was drawn before it. The tunnel's `build` asks `createSponge(...).build`; for a sponge visit the
 tube's own build, fill and walls do nothing (the module's `off` adds the land, its `fill` is null, the flight line, the roam's
 dims and the seam are the sponge's) and the visit's own dispose puts everything back. A world made ahead keeps its pick for the
 real build of that seed.
 
 **The fall-back to the land tube** (`createGovernor`): a median draw cost (the budget's own read, the larger of the CPU's and the GPU's
-ms: `noteDrawMs`, fed only while a sponge visit shows; never the frame's `dt`, which is 33 ms on a paced page) over 22 ms for 2 s at the
+ms: `noteDrawMs`, fed only while a sponge visit shows; never the frame's `dt`, which is 33 ms on a paced page) over 45 ms for 2 s at the
 backdrop's share of 0.6 or less holds the land tube from the next visit, for 300 s; the visit on show is never changed, and the hold never trips twice.
+The limit is far over what thirty a second leaves: a draw a little too slow is the budget's to mend, with a smaller picture (at 2560x1440 at a density
+of 1.5 on an integrated card the sponge takes 19 ms at step 22, the land tube 24).
 
 ## The pass
 
@@ -82,7 +82,7 @@ multiplier at 0.8 or 1.5, the ends of the drift's band; the sponge).
 
 ## Numbers the user never chose
 
-Each is my number, your call: `SHARE` 0.5 (Q3), the fall-back's 22 ms / 2 s / 300 s / 0.6 (Q4), steps 64 / 40 / 24 and the least share 0.5
+Each is my number, your call: `SHARE` 0.5 (Q3), the fall-back's 45 ms / 2 s / 300 s / 0.6 (Q4), steps 64 / 40 / 24
 (Q5), the morph's chance 0.5 over 1 or 2 bars (Q6), the ring's 3 alive, 1.2 s and the ripple's 0.12 (Q7), `RADIUS` 8, the tile's half-size
 3 units times the cell, the 34 units a second of a ring and the lattice's 1.4 to 12 units a second of flow.
 
@@ -92,6 +92,6 @@ Each is my number, your call: `SHARE` 0.5 (Q3), the fall-back's 22 ms / 2 s / 30
 drift, the sections' boundaries on the lens's grid, the rings and ripple at Still and in silence, the camera link, the module's hook, the opening's forms,
 nothing per step allocating), `node/voidgarden-cave-mouth.mjs` (the camera inside a sponge opening), `voidgarden_sponge.py` (the
 corridor draws on both engines and tiers, differs from the land tube, writes depth that hides a quad behind its walls, four forms),
-`voidgarden_sponge.py` also holds the ladder's rungs (64, 40 and 24 steps, no hole, the land tube past the last share), a still's own pick and
+`voidgarden_sponge.py` also holds the ladder's rungs (64, 40 and 24 steps, no hole, the corridor at the last rung too), a still's own pick and
 seven visits that leave the renderer's render objects as the first left them. `voidgarden_cave_mouth.py` (the take into a sponge opening) and `voidgarden_prepare_pipelines.py` (the world-take cell: no pipeline of the
 sponge's pass made twice).

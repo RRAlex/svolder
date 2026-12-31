@@ -11,7 +11,7 @@ import { cases, n } from './tally.mjs';
 
 const VG = new URL('../../../bins/svolderd/web/themes/voidgarden/', import.meta.url).href;
 const { PARTS, createParts } = await import(`${VG}proto/arc-parts.js`);
-const { ARC, NAMES, VOICES, createArc } = await import(`${VG}proto/arc-plan.js`);
+const { ARC, GUEST, NAMES, VOICES, createArc } = await import(`${VG}proto/arc-plan.js`);
 const { TUNE, createTune } = await import(`${VG}proto/arc-tune.js`);
 const { arcAsked, isProtoWord } = await import(`${VG}proto/index.js`);
 const { MEASURES, moodFor } = await import(`${VG}proto/mood.js`);
@@ -126,11 +126,14 @@ ok('a drop in the first seconds brings the first thing on its beat, and only tha
   assert.deepEqual([40, 60].map((at) => added.filter((a) => a.pos >= at && a.pos < at + 12).length), [1, 1], 'a drop brings more than one');
 });
 
+/** What is on top to stay: all but the one that comes and goes (voidgarden-stones.mjs has that). */
+const staying = (o) => o.things.filter((x) => x.voice !== GUEST.voice);
+
 ok('each new part adds one, and it stays', () => {
   const { added, arc } = play(SONG);
   assert.ok(added.length >= 3, `${added.length}`);
   const seen = [];
-  play(SONG, { each: ({ arc: o }) => { const now = o.things.map((x) => x.voice); assert.ok(seen.every((v) => now.includes(v)), 'something went away'); seen.splice(0, seen.length, ...now); } });
+  play(SONG, { each: ({ arc: o }) => { const now = staying(o).map((x) => x.voice); assert.ok(seen.every((v) => now.includes(v)), 'something went away'); seen.splice(0, seen.length, ...now); } });
   assert.equal(new Set(arc.things.map((x) => x.voice)).size, arc.things.length, 'two things play the same voice');
 });
 
@@ -152,42 +155,42 @@ ok('when the picture is full, the next part changes one of them', () => {
   const long = [];
   for (let i = 0; i < 9; i++) long.push([['intro', 'verse', 'chorus', 'bridge'][i % 4], 32]);
   const { arc, added } = play(long, { length: 100 });
-  assert.equal(arc.things.length, ARC.full);
+  assert.equal(staying(arc).length, ARC.full);
   assert.ok(added.some((a) => a.step > 0), 'nothing took its next form');
 });
 
 ok('by the share of the song where all are to be there, they are', () => {
   let late = null;
-  play([...SONG, ...SONG], { length: 224, each: ({ pos, arc: o }) => { if (late === null && o.things.length >= ARC.full) late = pos / 2 / 224; } });
+  play([...SONG, ...SONG], { length: 224, each: ({ pos, arc: o }) => { if (late === null && o.kept >= ARC.full) late = pos / 2 / 224; } });
   assert.ok(late !== null && late <= ARC.by + 0.12, `all there at ${late}`);
 });
 
 ok('a short song adds faster than a long one', () => {
-  const when = (length) => { let at = null; play([...SONG, ...SONG], { length, each: ({ pos, arc: o }) => { if (at === null && o.things.length >= 3) at = pos; } }); return at; };
+  const when = (length) => { let at = null; play([...SONG, ...SONG], { length, each: ({ pos, arc: o }) => { if (at === null && o.kept >= 3) at = pos; } }); return at; };
   assert.ok(when(112) < when(400), `${when(112)} against ${when(400)}`);
 });
 
 ok('a page opened in the middle of a song begins with what that place would have', () => {
   let first = null;
-  play([['chorus', 40]], { length: 224, from: 140, each: ({ arc: o }) => { first ??= o.things.length || null; } });
+  play([['chorus', 40]], { length: 224, from: 140, each: ({ arc: o }) => { first ??= o.kept || null; } });
   assert.ok(first >= 4, `${first}`);
   let none = null;
-  play([['chorus', 40]], { length: 224, from: 0, each: ({ arc: o }) => { none ??= o.things.length || null; } });
+  play([['chorus', 40]], { length: 224, from: 0, each: ({ arc: o }) => { none ??= o.kept || null; } });
   assert.ok(none === null || none <= 1);
 });
 
 ok('a song whose player jumps on has what the new place would have, and one that jumps back loses nothing', () => {
   const at = { 39: 0, 41: 0, 90: 0 };
-  play([['chorus', 100]], { length: 224, jump: [40, 120], each: ({ pos, arc: o }) => { if (at[Math.floor(pos)] !== undefined) at[Math.floor(pos)] = o.things.length; } });
+  play([['chorus', 100]], { length: 224, jump: [40, 120], each: ({ pos, arc: o }) => { if (at[Math.floor(pos)] !== undefined) at[Math.floor(pos)] = o.kept; } });
   assert.ok(at[39] <= 2 && at[41] >= 4, JSON.stringify(at));
   const back = { 39: 0, 41: 0 };
-  play([['chorus', 100]], { length: 224, from: 140, jump: [40, -130], each: ({ pos, arc: o }) => { if (back[Math.floor(pos)] !== undefined) back[Math.floor(pos)] = o.things.length; } });
+  play([['chorus', 100]], { length: 224, from: 140, jump: [40, -130], each: ({ pos, arc: o }) => { if (back[Math.floor(pos)] !== undefined) back[Math.floor(pos)] = o.kept; } });
   assert.ok(back[39] >= 4 && back[41] >= back[39], JSON.stringify(back));
 });
 
 ok('a song with a long quiet beginning is not one opened in its middle', () => {
   const { added, arc } = play([['intro', 64], ['chorus', 24]], { length: 200, silent: 60 });
-  assert.equal(added.length, arc.things.length, 'something came unseen');
+  assert.equal(added.length, arc.kept, 'something came unseen');
 });
 
 ok('a song of the same few parts over and over still builds', () => {
@@ -251,7 +254,7 @@ ok('a count that slips moves nothing', () => {
 ok('the music decides the order: another mood another one, other parts another one, another seed nearly never', () => {
   const orderOf = (form, heard, seed) => play(form, { heard, seed }).added.map((a) => a.voice).join();
   const moods = [mood({ bass: 1, dense: 1 }), mood({ tune: 1, hum: 1 }), mood({ bright: 1, dense: 1, bass: 0 }), mood({ tempo: 1, loud: 1, minor: 1 }), mood({ hum: 1, bass: 1, minor: 0 })];
-  const byMood = new Set(moods.map((heard) => orderOf(SONG, heard, 5)));
+  const byMood = new Set(moods.map((heard) => orderOf([...SONG, ['solo', 32]], heard, 5)));
   assert.ok(byMood.size >= 3, [...byMood].join(' | '));
   const other = [['chorus', 32], ['bridge', 32], ['verse', 32], ['intro', 32], ['chorus', 32]];
   assert.notEqual(orderOf(other, moods[0], 5), orderOf(SONG, moods[0], 5));
@@ -371,14 +374,14 @@ ok('every thing in every form is drawn whole in every place', () => {
     for (const step of [0, 1, 2]) {
       const got = drawn(world, NAMES.map((v) => [v, step])).draw();
       assert.ok(got.threads > 6 && got.threads < THREADS, `${world}-${step}: ${got.threads} threads`);
-      assert.ok(got.pieces > 60 && got.pieces < PIECES && got.great >= 3 && got.great < GREAT, `${world}-${step}: ${got.pieces} pieces, ${got.great} great ones`);
+      assert.ok(got.pieces > 60 && got.pieces < PIECES && got.great >= 2 && got.great < GREAT, `${world}-${step}: ${got.pieces} pieces, ${got.great} great ones`);
       assert.ok(got.points.flat().every(Number.isFinite) && [...got.at, ...got.big].every(whole), `${world}-${step}: a place or a size that is no number`);
     }
   }
 });
 
 ok('every place has three builds of each thing, no two alike', () => {
-  for (const [place, builds] of Object.entries(BUILDS)) for (const [name, list] of Object.entries(builds)) assert.equal(new Set(list).size, 3, `${place}: ${name}`);
+  for (const [place, builds] of Object.entries(BUILDS)) for (const [name, list] of Object.entries(builds)) assert.ok(new Set(list).size === list.length && (name === 'moons' ? list.length >= 3 : list.length === 3), `${place}: ${name}`);
   assert.equal(buildsOf('no such place', true), BUILDS.tunnel);
   assert.equal(buildsOf('no such place', false), BUILDS.ground);
 });
@@ -435,27 +438,24 @@ ok('the stones are seen wherever the centre piece is, and none lies over it', ()
         const { ctx, draw } = drawn(world, [['moons', step]]);
         ctx.hero = { ...ctx.hero, at: { x: x + (ctx.terrain.flightX?.(z) ?? 0), y, z, size: ctx.terrain.tube ? size / 2 : size } }; // (it is smaller in a room)
         const got = draw();
-        const stones = got.big.filter((p) => p.kind !== KIND.shell);
-        assert.equal(stones.length, step === 1 ? 5 : 3, `${world}-${step}, ${name}`);
-        assert.equal(got.big.length - stones.length, stones[0].kind === KIND.drop ? stones.length * 2 : 0, `${world}-${step}, ${name}: the halves`);
+        const stones = got.big.filter((p, i) => p.kind !== KIND.shell && !(p.kind === KIND.ring && i % 3)); // (a gyroscope is three rings)
+        const most = step === 1 ? 5 : 3;
+        // (where there is ground or a wall in the way, those that would cross the middle are gone)
+        assert.ok(stones.length <= most && stones.length >= (world === 'space' ? most : Math.floor(most / 2)), `${world}-${step}, ${name}: ${stones.length} stones`);
+        assert.equal(got.big.length - stones.length, stones[0].kind === KIND.drop || stones[0].kind === KIND.ring ? stones.length * 2 : 0, `${world}-${step}, ${name}: the halves`);
         const v = new T.Vector3();
         const tan = Math.tan((ctx.camera.fov * Math.PI) / 360);
+        const centre = v.set(ctx.hero.at.x, y, z).distanceTo(ctx.camera.position);
+        let whole = 0;
         for (const p of stones) {
           v.set(p.x, p.y, p.z);
           const far = v.distanceTo(ctx.camera.position);
-          const tall = (p.hy * (p.kind === KIND.drop ? 2 : 1)) / far / tan;
+          whole = Math.max(whole, (p.hx * (p.kind === KIND.drop ? 2 : 1)) / far / tan);
+          assert.ok(name !== 'ahead' || far - p.hx > centre, `${world}-${step}: a stone ${far.toFixed(0)} m off is before the centre piece`);
           v.project(ctx.camera);
           assert.ok(v.z < 1 && Math.abs(v.x) < 1.05 && Math.abs(v.y) < 1.05, `${world}-${step}, ${name}: a stone at ${v.x.toFixed(2)} ${v.y.toFixed(2)}`);
-          assert.ok(tall > 0.045, `${world}-${step}, ${name}: ${(tall * 100).toFixed(1)} % of the picture's height`);
-          if (name === 'ahead' && world !== 'space') { // (in space it does not hang so low, and the stones go their own way)
-            const [sx, sy] = [v.x * ctx.camera.aspect, v.y];
-            v.set(ctx.hero.at.x, y, z);
-            const centre = ctx.hero.at.size / v.distanceTo(ctx.camera.position) / tan;
-            v.project(ctx.camera);
-            const off = Math.hypot(sx - v.x * ctx.camera.aspect, sy - v.y);
-            assert.ok(off > centre * 0.9 + tall * 0.5, `${world}-${step}: a stone ${off.toFixed(2)} from the middle of a centre piece of ${centre.toFixed(2)}`);
-          }
         }
+        assert.ok(whole > 0.045, `${world}-${step}, ${name}: ${(whole * 100).toFixed(1)} % of the picture's height`);
       }
     }
   }

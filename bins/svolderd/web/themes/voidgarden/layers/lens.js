@@ -11,6 +11,7 @@
 //   shapeSdf(shape, x, y, p)       the signed distance (screen heights, negative inside) of a shape at
 //                                  the picture's point `x, y` (0 to 1 each, y up) with `p`: `{ cx, cy,
 //                                  r, rot, ph, sd, asp }`
+//   fitShape(out, shape, r, sd)    how wide a shape's narrowest usual part is and how far it reaches (`out.narrow`, `out.far`)
 //   spiralOf(sd)                   the spiral's look for a use's seed `sd` (0 to 1, the lens's `sd`): `{ arms
 //                                  1 to 6, dir 1 / -1 (the sense of the turn), tw (how closely the arms wind
 //                                  at most), w (the arm's half width, a share of its period when wound),
@@ -47,12 +48,13 @@
 //                                  carries `form` (layers/lens-forms.js: the outline the soft shapes draw, its
 //                                  morph on the beats), `axes` (the kaleidoscope's 1 to 6: drawn at a section's entry
 //                                  and a pick's start, eased over a beat), `axesGoal` and `fold` (0 to 1: how far the
-//                                  picture is folded, 0 while the axes change); `holdMorph(on)` keeps the forms morphing with no beat (`formmorph:1`)
+//                                  picture is folded, 0 while the axes change) and `tiles` (layers/lens-mosaic.js: what the music does to the mosaic's
+//                                  tiles) and `panes` (layers/lens-panes.js: the same for the panes of `voronoi`); `holdMorph(on)` keeps the forms morphing with no beat (`formmorph:1`)
 
 import { hashStr, mulberry } from '../rng.js';
 import { LOOKS } from './lens-looks.js';
-import { bandsSdf } from './bands.js';
-import { barSdf } from './lens-print.js';
+import { LENS_W, bandsSdf } from './bands.js';
+import { barOf, barSdf } from './lens-print.js';
 import { TEXT_STYLES } from './glyph-lens.js';
 import { TUNING as CADENCE, createBurst, isGlitchStyle } from '../vj/cadence.js';
 import { DROP, within } from '../vj/drop-room.js';
@@ -60,6 +62,9 @@ import { createLensPlay } from './lens-rhythm.js';
 import {
   FORM_FLOATS, FORM_SHAPES, createForm, formFill, formOutline, holdForm, outlineR, rv, startForm, stepForm,
 } from './lens-forms.js';
+import { densityOf } from '../vj/surprise.js';
+import { createTiles, stepTiles } from './lens-mosaic.js';
+import { createPanes, stepPanes } from './lens-panes.js';
 import { clamp, frac as fract, near as nearTo } from '../num.js';
 
 /** The styles: the number of each is its place (the shader's `lensStyle`). */
@@ -246,6 +251,38 @@ export function shapeSdf(shape, x, y, p) {
     }
     default: return 1;
   }
+}
+
+/** How wide a bar of each of its forms (layers/lens-print.js `BARS`) is, in half widths. */
+const BAR_WIDE = Object.freeze([2, 1.2, 0.8, 1.5, 1.7]);
+
+/**
+ * How wide the narrowest usual part of `shape` is, and how far it reaches from its centre, both in screen heights, for the size `r` and a use's
+ * seed `sd`: `out.narrow`, `out.far` (what is laid out in a lens goes by them: the mosaic's tiles, the panes).
+ */
+export function fitShape(out, shape, r, sd) {
+  let narrow = 1;
+  let far = 1.5;
+  switch (shape) {
+    case 'ring': narrow = 0.6; far = 1.3; break;
+    case 'circle': case 'sphere': narrow = 2; far = 1; break;
+    case 'hexagon': narrow = 2; far = 1.16; break;
+    case 'triangle': narrow = 1.15; far = 1.16; break;
+    case 'band': { const bar = barOf(sd); narrow = BAR_WIDE[bar.form] * bar.half; far = bar.reach; break; }
+    case 'spiral': { const sp = spiralOf(sd); narrow = (1.8 * sp.w) / sp.tw; far = 2.2; break; }
+    case 'diagonal': narrow = 0.4; far = 4; break;
+    case 'concentric': narrow = 0.36; far = 2.7; break;
+    case 'strips': narrow = LENS_W; far = Infinity; break;
+    case 'letterbox': narrow = 1.4; far = Infinity; break;
+    case 'full': narrow = 1 / r; far = Infinity; break;
+    case 'blob': narrow = 1.7; break;
+    case 'leaf': narrow = 1.15; break;
+    case 'smoke': narrow = 1.4; break;
+    case 'arms': narrow = 0.34; break; // (an arm's)
+    default: break; // the flower, the ink, the shards: about their size
+  }
+  out.narrow = narrow * r;
+  out.far = far * r;
 }
 
 /** How noisy and dense the music reads (0 to 1): the spectral flatness, with the flux's share. */
@@ -619,13 +656,16 @@ function turnOf(st, m, b, c, dir) {
   return steady + c * 6.28 + m.jr;
 }
 
+/** How fast the lenses' measure of the music's density follows it (e-folds a second: about a bar). */
+const DENSE_RATE = 0.8;
+
 /** How long an extra slot rests between lenses, in bars: `[least, most]`. */
 const EXTRA_REST = [1, 3];
 
 /** What a lens tells the shader, with none on show. */
 const atRest = () => ({
   style: 1, shape: 8, amt: 0, pure: 0, r: 0.2, cx: 0.5, cy: 0.5, rot: 0, ph: 0, pulse: 0, sd: 0,
-  on: false, name: null, shapeName: null, form: createForm(), axes: 1, axesGoal: 1, fold: 1,
+  on: false, name: null, shapeName: null, form: createForm(), axes: 1, axesGoal: 1, fold: 1, tiles: createTiles(), panes: createPanes(), narrow: 1, far: Infinity,
 });
 
 /**
@@ -648,6 +688,7 @@ export function createLens() {
     },
     bar: [],
     lastText: null,
+    dense: null, loudIn: { flux: 0 }, hitsIn: { energy: 0.5, kick: 0 },
   };
   // slots 2 and 3: each a lens of its own (state as the shader reads it), its run counted in bars
   const makeExtra = (slot) => ({
@@ -659,7 +700,7 @@ export function createLens() {
   const extras = [makeExtra(1), makeExtra(2)];
   // the passages in which the lens plays the beat (layers/lens-rhythm.js)
   const beatPlay = createLensPlay({
-    STYLES, SHAPES, FORM_SHAPES, startForm,
+    STYLES, SHAPES, FORM_SHAPES, startForm, fitShape,
   });
   let hushed = false;
   let clearedFor = 0; // the drop (vj/drop-room.js) the lenses made way for
@@ -756,6 +797,7 @@ export function createLens() {
     run.b = rnd();
     run.c = rnd();
     state.sd = rnd();
+    fitShape(state, pick.shape, pick.r, state.sd);
     seedMotion(run.m, motion);
     run.formRnd = rngFor('lens-form');
     startFormOf(state, pick.shape, run.formRnd);
@@ -817,6 +859,7 @@ export function createLens() {
     x.b = rnd();
     x.c = rnd();
     st.sd = rnd();
+    fitShape(st, pick.shape, pick.r, st.sd);
     x.formRnd = mulberry(hashStr(`lensx-form:${run.seed}:${x.slot}:${index}`) + 1);
     startFormOf(st, pick.shape, x.formRnd);
     if (st.form.on) noteForm(x, st.form);
@@ -939,11 +982,13 @@ export function createLens() {
     reset(seed = 0) {
       Object.assign(run, {
         seed, index: 0, lastText: null, section: null, bars: 0, rest: 0, restPlan: 0, since: 0, age: 0, noisy: 0.3, gridBar: -1, pending: null,
-        lastForm: null, lastForm2: null, formRnd: null, detail: 1,
+        lastForm: null, lastForm2: null, formRnd: null, detail: 1, dense: null,
       });
       run.axes = 1 + Math.floor(mulberry(hashStr(`lens-axes0:${seed}`))() * 6);
       latchAxes(state, 0);
       state.form.on = false;
+      state.tiles.on = false;
+      state.panes.on = false;
       run.burst.reset();
       Object.assign(state, { amt: 0, on: false, pulse: 0, name: null, shapeName: null });
       run.count = 1;
@@ -953,6 +998,8 @@ export function createLens() {
           bars: 0, rest: 0, index: 0, age: 0, lastForm: null, lastForm2: null, formRnd: null,
         });
         x.state.form.on = false;
+        x.state.tiles.on = false;
+        x.state.panes.on = false;
         latchAxes(x.state, x.slot);
         Object.assign(x.state, { amt: 0, on: false, pulse: 0, name: null, shapeName: null });
       }
@@ -1009,12 +1056,14 @@ export function createLens() {
      * build's tension tightens the shape, its fresh-first choice and swaps pick the style) and `events`
      * (this step's, for the VJ's `vj-swap` of `lens`; the forms read the `kick` and `beat` events) and `rung` (the budget's `lenses` rung: no
      * extra starts at a slot past it), `bass` (0 to 1: the drop's wobble), `mid` (0 to 1: the forms' breathing), `detail` (0 or 1, `detailOf` the world on show) and `t` (the frame's time, for `holdMorph` only),
+     * `hits` (the events the mosaic's tiles and the panes answer: the song's own kicks and snares, also while `events` are a cable's), `height` the
+     * picture's in pixels (what is laid in whole pixels goes by it; 0: not known),
      * `rhythm` (vj/rhythm.js's `out`, or null: none): its passages take the lenses over, in a picture `aspect` times as wide as tall.
      */
     step(dt, {
       rhythm = null, aspect = 1.6,
       section = 'build', bpm = 120, energy = 0.5, flat = 0.2, flux = 0, entered = false, bar = false,
-      calm = false, mute = false, kick = 0, sphere = null, vj = null, events = null, rung = 3, bass = 0.3, mid = 0.3, detail = 1, t = 0, main = false,
+      calm = false, mute = false, kick = 0, sphere = null, vj = null, events = null, hits = events, height = 0, rung = 3, bass = 0.3, mid = 0.3, detail = 1, t = 0, main = false,
     }) {
       run.rung = rung;
       run.detail = detail;
@@ -1193,6 +1242,7 @@ export function createLens() {
         state.cy = sphere.y;
         if (state.shapeName === 'ring') run.r = Math.max(0.15, sphere.r * 1.75);
         else run.r = Math.max(0.05, sphere.r * 1.05);
+        fitShape(state, state.shapeName, run.r, state.sd);
       } else if (run.anchor) {
         state.cx = run.anchor.x;
         state.cy = run.anchor.y;
@@ -1224,6 +1274,18 @@ export function createLens() {
       // the lens's own voice in a passage, over what the director left (nothing: it made way)
       const voice = hush && !kept ? voiceOfLens(rhythm) : null;
       if (voice !== null && voice.n >= 0 && live && k > 0) beatPlay.play(state, extras[0].state, voice, dt, run.rung, aspect);
+      // the mosaic's tiles and the cells' panes, whoever put the lens on: how dense the music is, over the last bar or so, says how fine they are
+      run.loudIn.flux = flux;
+      run.hitsIn.energy = energy;
+      run.hitsIn.kick = clamp(kick);
+      const dense = densityOf(run.loudIn, run.hitsIn);
+      if (Number.isFinite(dense)) run.dense = run.dense === null ? dense : run.dense + (dense - run.dense) * nearTo(dt, DENSE_RATE);
+      stepTiles(state.tiles, state, dt, run.dense, bar, bpm, hits, live ? k : 0, aspect, height);
+      stepPanes(state.panes, state, dt, run.dense, bar, bpm, hits, live ? k : 0, aspect, energy);
+      for (const x of extras) {
+        stepTiles(x.state.tiles, x.state, dt, run.dense, bar, bpm, hits, live ? k : 0, aspect, height);
+        stepPanes(x.state.panes, x.state, dt, run.dense, bar, bpm, hits, live ? k : 0, aspect, energy);
+      }
       return state;
     },
   };

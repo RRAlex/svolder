@@ -108,16 +108,18 @@ await ok('datamosh_reads_the_kept_picture_while_the_chain_keeps_it_else_one_tap_
   const sh = read('tsl/lens-looks.js');
   assert.match(sh, /If\(L\.looks\.fx\.greaterThan\(0\.5\)[\s\S]*prevAt[\s\S]*\.Else\(/);
   const fb = sh.slice(sh.indexOf('.Else('), sh.indexOf('function vhs'));
-  assert.ok(!/prevAt|prevLit|prevTex/.test(fb), 'the fallback never touches the previous picture');
-  assert.equal((fb.match(/\bat\(/g) || []).length, 1, 'the fallback is one tap');
+  assert.ok(!/prevAt|prevTex/.test(fb), 'the fallback never touches the previous picture');
+  assert.equal((fb.match(/\btcb\(/g) || []).length, 1, 'the fallback is one read of this frame');
+  assert.ok(!/\bat\(/.test(fb), 'and none past it');
   const fast = sh.slice(sh.indexOf('.then') > 0 ? 0 : 0, sh.indexOf('.Else('));
-  const prevTaps = (fast.slice(fast.indexOf('function datamosh')).match(/prevAt\(|prevLit\(|at\(prevTex/g) || []).length;
+  const prevTaps = (fast.slice(fast.indexOf('function datamosh')).match(/prevAt\(|at\(prevTex/g) || []).length;
   assert.ok(prevTaps >= 3 && prevTaps <= 4, `the history read is ${prevTaps} taps of the half-size copy`);
   // the held block and the change are measured on the same pictures: the change scene against scene, the held block lit like the chain's own
   // (both at this pixel, moved by the cover's glass kaleidoscope while it shows)
   assert.match(sh, /const from = suv\.add\(glassShift\)/);
   assert.match(sh, /at\(sceneTex, from\)[\s\S]*at\(prevTex, from\)/);
-  assert.match(sh, /bloomTex[\s\S]*st\.bloom/);
+  assert.match(sh, /prevAt\(centre, 1\)/);
+  assert.match(read('tsl/post.js'), /was: read\('keptAt'[\s\S]*?at\(prevTex, p\)[\s\S]*?If\(lit\.greaterThan\(0\), \(\) => \{ c\.addAssign\(glow\(p\)\); \}\)/, 'with its bloom where it is asked for');
 });
 
 await ok('prism_samples_the_copies_it_draws_and_a_shared_node_is_a_var_before_its_ifs', async () => {

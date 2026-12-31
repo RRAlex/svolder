@@ -1380,7 +1380,10 @@ dark only, and it needs WebGPU or WebGL2). Its controls stay out of the scene's 
   picture, a snare cuts to the next group of words and a drop turns the layout (it takes the whole frame, and is never
   the accent lens); *ascii* draws the picture as a grid of small characters, heavier where it is brighter. Colour split pulls
   red, green and blue apart, datamosh holds blocks still on kicks while the rest smears, VHS wobbles and rolls
-  a band, and prism makes three to six copies with rainbow edges. At most every two minutes the album cover may
+  a band, and prism makes three to six copies with rainbow edges. The mosaic is laid in small tiles: a snare turns them over in a wave,
+  a kick lifts a few, and they split into finer ones as the music gets denser. Voronoi is a stained-glass window of irregular panes that
+  are never still: they swing on at each bar, a kick lights single ones from behind, a snare sends light through them, and more and smaller
+  ones open as the music gets denser. At most every two minutes the album cover may
   show inside the moving lens instead of the scene, as a duotone, a halftone, tiles that shuffle on the beat or a
   turning kaleidoscope, or tint the whole picture with its colours, or lie reflected in the ground and the tunnel walls
   (it is skipped for a track with no cover). The soft lens forms are one outline that morphs from one form to

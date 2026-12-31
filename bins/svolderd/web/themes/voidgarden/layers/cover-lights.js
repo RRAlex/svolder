@@ -5,10 +5,10 @@
 // a pass: the lights, the few that run ahead as ribbons (one material), the glass, and the light all of it throws on the
 // world, drawn into the air's target after the scene's depth exists (`ctx.air.light`). Nothing is allocated in a frame: the
 // tables are written when the effect begins (homes, seats, panes) and the lights' once more at the burst (where each comes to
-// rest). It shows in `LIGHTS.share` of the visits with a city or stars, once, on a build; `?vg-debug=coverlights:on` repeats
-// it, `:off` keeps it away, `:<seconds>` holds that moment. Everything is made and compiled beside the frame in a chosen visit
-// only, and let go at the next one that is not. While it is up the scene's light is turned down (`ctx.u.fade`, which is
-// written afresh every frame).
+// rest). It shows in `LIGHTS.share` of the visits with a city or stars, once, on a build or, in a song that only goes on, on a
+// phrase line; `?vg-debug=coverlights:on` repeats it, `:off` keeps it away, `:<seconds>` holds that moment. Everything is made
+// and compiled beside the frame in a chosen visit only, and let go at the next one that is not. While it is up the scene's
+// light is turned down (`ctx.u.fade`, which is written afresh every frame).
 //
 //   coverLightsLayer(ctx)   the factory; reads `ctx.coverArt` (the track's cover as a canvas; none: never),
 //                           `ctx.cityStanding()` (the towers on show) and `ctx.shading` (the stars, the sky's colours)
@@ -80,6 +80,7 @@ export const coverLightsLayer = (ctx) => {
   let chosen = false;
   let seed = 0;
   let draws = 0;
+  let born = null; // the bar this visit came in
   let count = 0;
   let seated = false;
   let landed = false;
@@ -476,6 +477,7 @@ export const coverLightsLayer = (ctx) => {
       clock.cut();
       seated = false;
       after = 0;
+      born = null;
       gone();
       const kind = ctx.world?.kind ?? 'ground';
       // (a drawn place has no windows and a sky of its own: they keep off it)
@@ -501,6 +503,7 @@ export const coverLightsLayer = (ctx) => {
         return;
       }
       draws++;
+      born ??= Math.floor((frame.director?.beat ?? 0) / 4);
       if (!open || (!chosen && forced === null)) {
         gone();
         return;
@@ -545,8 +548,10 @@ export const coverLightsLayer = (ctx) => {
         && (V?.sceneLeft ?? LIGHTS.wait) >= LIGHTS.wait && frame.turns?.lights !== false; // (vj/turns.js: another show had this scene)
       let beat = frame.director?.beat ?? 0;
       let pending = frame.director?.pending ?? null;
+      let goes = V?.part === 'groove' && Math.floor(beat / 4) - born >= LIGHTS.settles && V.sceneLeft >= LIGHTS.whole;
       if (word === 'on') {
         ok = !hold;
+        goes = false;
         pending = null;
         const { state } = clock;
         if (state.phase === 'idle') part = 'build';
@@ -562,7 +567,7 @@ export const coverLightsLayer = (ctx) => {
         beat = state.t * 2;
       }
       const state = clock.step({
-        dt, beat, part, pending, ok, hold, abort: !pays || (word === null && busy),
+        dt, beat, part, pending, ok, hold, goes, grid: V?.sceneGrid ?? null, abort: !pays || (word === null && busy),
       });
       pose.tear.value = state.soft || light < 1 ? 0.22 : 1;
       draw(state, frame.camera, throws);

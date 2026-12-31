@@ -10,8 +10,9 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  BANDS, MAX_PULSES, PATTERNS, TRAIN_STRETCH, bandOf, createRiverPulses, pickPattern, pulseNow, trainOf,
+  BANDS, MAX_PULSES, PATTERNS, TRAIN_STRETCH, bandOf, createRiverPulses, pickPattern, pulseNow, pulsesAt, trainOf,
 } from '../../../bins/svolderd/web/themes/voidgarden/layers/river-pulse.js';
+import { BUDGET } from '../../../bins/svolderd/web/themes/voidgarden/budget.js';
 import { debugOf, readoutLines } from '../../../bins/svolderd/web/themes/voidgarden/debug.js';
 
 import { vOf, swap, digestOf } from './fixtures/vj-parts.mjs';
@@ -305,7 +306,8 @@ ok('the layer reads the flux (ripple density) and sheds the pulses with the wate
     new URL('../../../bins/svolderd/web/themes/voidgarden/layers/river.js', import.meta.url), 'utf8',
   );
   assert.ok(/u\.flux/.test(src), 'the water reads u.flux');
-  assert.ok(/detail\.greaterThan\(0\.25\)/.test(src), 'the pulses are shed at the last water step');
+  assert.ok(/detail\.greaterThan\(0\)/.test(src) && /pulseIn\.cap = stilled \? 0 : pulsesAt\(detail\.value\)/.test(src), 'the pulses go with the water detail');
+  assert.deepEqual([1, 0.5, BUDGET.waterLeast, 0].map(pulsesAt), [MAX_PULSES, MAX_PULSES / 2, MAX_PULSES / 2, 0], 'half of them down to a desktop\'s last water step, none at a phone\'s');
   assert.ok(/ASKED\?\.river/.test(src));
   const pulse = readFileSync(
     new URL('../../../bins/svolderd/web/themes/voidgarden/layers/river-pulse.js', import.meta.url), 'utf8',

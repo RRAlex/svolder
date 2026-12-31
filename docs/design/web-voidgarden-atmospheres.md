@@ -249,7 +249,11 @@ kind (`KINDS` in `layers/shafts.js`: density, cap, the sky's horizon band), and 
 the white flash, the blackout, the dip to black, the vignette, the folds of the mirror world and the lens kaleidoscope, the edge pass
 (FXAA and SMAA), the grain and the dither all come after the air: a black or white frame is black or white whatever the world, a fold
 folds the haze with the picture, and the haze's steps are smoothed with the rest. `layers/shafts.js` only writes the numbers each frame
-(a layer with no scene object); a lens's interior re-reads the scene and is unhazed but consistent.
+(a layer with no scene object).
+
+A lens reads the scene again, bent, and a hit's smeared blocks read the picture before it, so those reads take the air along: `air.over` lays the haze by the depth at the point that is read, what
+flashes in it and the shafts over the colour, one read each (the light the song throws on the ground stays out: too dear for a thing read many
+times). Without it a lens showed the bare scene, which in a flash of light in the haze is a fifth as bright: a black window.
 
 The haze eases off on bright pixels (`LIGHT` in `tsl/shafts.js`: whole under a linear luminance of 0.1, gone at 0.5), so a light (a beam, laser, star or glyph, drawn additively with no depth write) is not veiled by the far field behind it.
 

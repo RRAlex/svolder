@@ -40,7 +40,7 @@ the mids and highs, the reflection's roughness breathes and its picture drifts.
   centre (mirrored the way the cover is, the seams at `turn`): `glassOf` gives the count, the share `k` and the turn; the layer
   puts them on `ctx.lensState.glass`, and `writeForms` (tsl/lens-forms.js) carries them in slot 1's mix vec4, whose `axes` and
   `fold` are then the count and `k` and whose free `w` is `GLASS_ON` (10) plus the turn. In tsl/lens.js the pixel is folded once about the lens's centre by `k` (a shift added to every read of the picture, `tcb`, and
-  the lens's copy of `toned` inside the shape), so thermal stays thermal, folded, and a style that reads off its own pixel moves with it (mosaic and voronoi take the shift at their cell's centre, so a cell stays flat); a style 4
+  the lens's copy of `toned` inside the shape), so thermal stays thermal, folded, and a style that reads off its own pixel moves with it (mosaic and voronoi take the shift at the middle of a tile or a pane, so each stays one whole piece); a style 4
   lens keeps its own fold, unchanged, with the glass pieces lying over it. `k` follows the cover's strength in and out and goes down to 0 and up again across a change of
   count, so nothing snaps. With no kaleido `w` is 0 and the lens's pixels are as they were. No uniform buffer or texture is added to
   the post composite: the carrier is a component of a uniform that already existed.
@@ -120,6 +120,8 @@ than it has room for, and what finds none falls on the ground or the water and r
   they were. It is left out when the budget drops the worlds' effects.
 - **When.** One visit in eight of the ground, mirror and cloud worlds, with a city or a starry mood, once, starting on a
   build or the director's warning of a drop; no drop within seven seconds of hanging and it goes on the next bar line.
+  Where a song only goes on it starts on a phrase line (`LIGHTS.settles` bars into the visit or later, with `LIGHTS.whole`
+  bars of the scene left) and bursts half a phrase later; a drop that is coming by then has it instead.
   Never with no cover, silent, paused, muted, at Still, a transition, a heavy moment, blobs up or the
   ground molten; the liquid and the melt wait while it is up, and the lenses fade out for it as for any main moment
   (`main` in the lens director's input). It counts as a heavy moment for the budget's VJ rung.

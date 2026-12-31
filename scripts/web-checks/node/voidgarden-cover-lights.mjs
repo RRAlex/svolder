@@ -20,6 +20,7 @@ const { formGeometry } = await import(new URL('tsl/city.js', WEB).href);
 const { poseUniforms } = await import(new URL('tsl/cover-lights.js', WEB).href);
 const { createCoverGlassNodes } = await import(new URL('tsl/cover-glass.js', WEB).href);
 const { FORMS } = await import(new URL('layers/city-plan.js', WEB).href);
+const { createV } = await import(new URL('vj/state.js', WEB).href);
 
 const { ok } = cases(process.argv[2]);
 
@@ -297,6 +298,58 @@ ok('the clock: a build gathers, the drop bursts, once', () => {
   assert.equal(c.state.soft, true);
 });
 
+/** Bar after bar of a song without a build, on its phrase grid from `grid` on: the state when `bars` have gone by. */
+function goesOn(c, bars, { grid = 0, bpm = 120, ...input } = {}, seen = null) {
+  const DT = 1 / 60;
+  let beat = 0.01;
+  c.step({ dt: DT, beat, grid, ok: true, ...input });
+  while (beat < bars * 4 - 1e-9) {
+    beat += (DT * bpm) / 60;
+    c.step({ dt: DT, beat, grid: grid + Math.floor(beat / 4), ok: true, goes: true, ...input });
+    seen?.(c.state, beat / 4);
+  }
+  return c.state;
+}
+
+ok('a song without a build: a phrase line gathers it, half a phrase later it bursts', () => {
+  for (const bpm of [84, 100, 128, 174]) {
+    const c = P.createLights();
+    let from = null;
+    let burst = null;
+    goesOn(c, 24, { bpm }, (state, bar) => {
+      if (from === null && state.phase !== 'idle') from = bar;
+      if (burst === null && state.phase === 'burst') burst = bar;
+      if (state.phase === 'burst') assert.equal(state.soft, false);
+    });
+    assert.ok(Math.abs(from - 8) < 0.05, `${bpm}: it began at bar ${from}`);
+    assert.ok(Math.abs(burst - 12) < 0.05, `${bpm}: it burst at bar ${burst}`);
+    assert.equal(c.state.phase, 'done', 'once a visit');
+  }
+  // very slow music: the picture hangs no longer than it may
+  const slow = P.createLights();
+  let burst = null;
+  goesOn(slow, 24, { bpm: 60 }, (state, bar) => { if (burst === null && state.phase === 'burst') burst = bar; });
+  assert.ok(Math.abs(burst - 11) < 0.05, `${burst}`);
+});
+
+ok('a phrase line gathers it only where the song goes on', () => {
+  assert.equal(goesOn(P.createLights(), 24, { goes: false }).phase, 'idle', 'a breakdown, or a scene about to end');
+  assert.equal(goesOn(P.createLights(), 24, { ok: false }).phase, 'idle');
+  assert.equal(goesOn(P.createLights(), 24, { hold: true }).phase, 'idle');
+  // no grid is known: it waits for a build
+  const c = P.createLights();
+  for (let beat = 0; beat < 96; beat += 0.1) c.step({ dt: 0.05, beat, ok: true, goes: true });
+  assert.equal(c.state.phase, 'idle');
+  // a drop is coming by the time the half phrase is over: it waits for that
+  const d = P.createLights();
+  goesOn(d, 11);
+  assert.equal(d.state.phase, 'hang');
+  d.step({ dt: 1 / 60, beat: 48.01, grid: 12, pending: 'drop', ok: true });
+  assert.equal(d.state.phase, 'hang');
+  d.step({ dt: 1 / 60, beat: 50, grid: 12, part: 'drop', ok: true });
+  assert.equal(d.state.phase, 'burst');
+});
+
 ok('a drop that comes early waits for the picture', () => {
   const c = P.createLights();
   c.step({ dt: 0.1, beat: 0, part: 'build' });
@@ -342,30 +395,32 @@ const { ctx } = layers;
 const layer = layers.list.find((l) => l.name === 'coverlights');
 
 const DT = 1 / 20;
-/** A visit of `seed`: 40 s of a track with a build at 6 s and a drop at 13 s; `art` the cover. */
-async function visit(seed, art, extra = {}) {
+/** A visit of `seed`: 40 s of a track with a build at 6 s and a drop at 13 s, or, with `phrases(bar)` (what the song seam tells of that
+ * bar), of one that only goes on; `art` the cover. */
+async function visit(seed, art, extra = {}, phrases = null) {
   const rig = createRig({ seed });
   const director = { section: 'intro', beat: 0, bpm: 120, pending: null, seed, sections: 0, hits: [0, 0, 0], groove: { energy: 0.5 }, morph: 0, state: {} };
   ctx.coverArt = art;
   layers.build(seed, 'ground');
   ctx.drawn = true;
-  const seen = { up: 0, least: 1, phases: new Set() };
+  const seen = { up: 0, least: 1, phases: new Set(), at: {} };
   for (let i = 0; i < 40 / DT; i++) {
     const t = i * DT;
     director.beat += DT * 2;
     rig.step(DT, { motion: 'full', features: {}, cues: {}, director, events: [], aspect: 1.6, terrain: ctx.terrain ?? undefined });
     const events = [];
-    if (i === Math.round(6 / DT)) events.push({ type: 'vj-part', part: 'build' });
-    if (i === Math.round(13 / DT)) events.push({ type: 'vj-part', part: 'drop' });
+    if (!phrases && i === Math.round(6 / DT)) events.push({ type: 'vj-part', part: 'build' });
+    if (!phrases && i === Math.round(13 / DT)) events.push({ type: 'vj-part', part: 'drop' });
     aimCamera(ctx.camera, rig.cam);
     layers.update({
       t, dt: DT, looping: true, cam: rig.cam, u: { ...rig.u, fade: 1, light: 1 }, budget: { vjfx: true, wfx: true, water: 1 },
-      seed, director, events, cues: {}, section: director.section, ...extra,
+      seed, director, events, cues: {}, section: director.section, ...extra, ...(phrases && { vj: phrases(Math.floor(director.beat / 4)) }),
     });
     if (i < 2) await null;
     await null;
     const p = layer.probe();
     seen.phases.add(p.state.phase);
+    seen.at[p.state.phase] ??= director.beat / 4;
     if (p.up) seen.up++;
     seen.least = Math.min(seed === -1 ? 1 : seen.least, ctx.u.fade.value);
     if (i === Math.round(9 / DT)) { seen.lights = p.up ? p.lights : 0; seen.panes = p.panes; }
@@ -391,6 +446,25 @@ ok('a chosen visit shows it on a build and lets the scene back after the drop', 
   assert.equal(ctx.u.fade.value, 1);
   assert.equal(ctx.coverLights.up, false);
   assert.equal(ctx.air?.light ?? null, null, 'the light on the land stays');
+});
+
+// a song with no build: the seam's bars in the phrase from `grid` on, and the scene's bars left, as vj/conductor.js tells them
+const flowing = (grid, left, part = 'groove') => {
+  const V = createV();
+  return (bar) => Object.assign(V, { part, sceneGrid: grid + bar, sceneLeft: left - bar, level: 1 });
+};
+const art = { width: 512, height: 512 };
+const line = await visit(ran, art, {}, flowing(0, 20));
+const young = await visit(ran, art, {}, flowing(5, 24));
+const late = await visit(ran, art, {}, flowing(0, 15));
+const rests = await visit(ran, art, {}, flowing(0, 20, 'break'));
+ok('a chosen visit of a song without a build shows it from a phrase line on, once the scene stands and while it lasts', () => {
+  assert.ok(Math.abs(line.at.gather - 8) < 0.2 && Math.abs(line.at.burst - 12) < 0.2, JSON.stringify(line.at));
+  assert.ok(line.phases.has('done') && line.up > 100, [...line.phases].join());
+  // the line at the visit's bar 3 is too early
+  assert.ok(Math.abs(young.at.gather - 11) < 0.2, JSON.stringify(young.at));
+  assert.equal(late.up, 0, 'the scene ends too soon for all of it');
+  assert.equal(rests.up, 0, 'not in a breakdown');
 });
 
 Object.defineProperty(ctx.fold, 'visit', { configurable: true, get: () => true });

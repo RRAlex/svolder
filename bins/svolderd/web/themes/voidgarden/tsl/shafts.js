@@ -18,7 +18,8 @@
 //   LIGHT                       the veil's ease on bright pixels (`from`, `to`: linear luminance)
 //   linearDepth(S, d, near, far)  the eye distance of a depth value `d` (0..1) of a perspective camera
 //   createAir({ T, S, depthTex, near, far, sound })
-//                               `{ uniforms, target, apply(c, uv), draw }`: the composite's air. `uniforms`: `level` (0..1, the
+//                               `{ uniforms, target, apply(c, uv), over(c, uv), draw }`: the composite's air, and the same for a
+//                               colour a lens reads anywhere in the picture. `uniforms`: `level` (0..1, the
 //                               haze), `colour` (linear, the haze's colour), `density`, `cap`, `sky`, `band`, `horizon`, `ownFog`
 //                               (a land world's own fog, per unit: the haze leaves out what it gives), `shaftOn` (1 while the
 //                               shafts' target is drawn this frame), and the light that flashes in a place (proto/lights-answer.js)
@@ -140,6 +141,17 @@ export function createAir({
   const uniforms = {
     level, colour, density, cap, sky, band, horizon, ownFog, shaftOn, shaftPx, turned, ...flashed.uniforms, ...ground.uniforms,
   };
+  /** `out` veiled by what lies between it and the eye: `d` its depth, `z` its distance, `y` its height in the level picture. */
+  const veiled = (out, c, d, z, y) => {
+    const isSky = smoothstep(0.9999975, 0.9999995, d);
+    // far geometry thickens toward the cap (less where the world's own fog already veils it); the sky keeps a band
+    // of it about the horizon (flat where `band` is 0)
+    const skyBand = exp(abs(y.sub(horizon)).mul(band).negate());
+    const land = float(1).sub(exp(z.mul(density).negate())).mul(exp(z.mul(ownFog).negate()));
+    const lit = S.dot(c, vec3(0.2126, 0.7152, 0.0722));
+    const veil = mix(land, skyBand.mul(sky), isSky).mul(cap).mul(level).mul(float(1).sub(smoothstep(LIGHT.from, LIGHT.to, lit)));
+    out.assign(mix(out, vec3(colour), veil));
+  };
   const target = new T.RenderTarget(1, 1, { type: T.HalfFloatType, depthBuffer: false });
   let held = false; // a compile runs
   let next = null; // the size asked for meanwhile
@@ -163,15 +175,7 @@ export function createAir({
       ground.add(out, uv, () => linearDepth(S, depthTex.sample(uv).level(0).x, near, far));
       If(level.greaterThan(0), () => {
         const d = depthTex.sample(uv).level(0).x;
-        const z = linearDepth(S, d, near, far);
-        const isSky = smoothstep(0.9999975, 0.9999995, d);
-        // far geometry thickens toward the cap (less where the world's own fog already veils it); the sky keeps a band
-        // of it about the horizon (flat where `band` is 0)
-        const skyBand = exp(abs(upright.uv.y.sub(horizon)).mul(band).negate());
-        const ground = float(1).sub(exp(z.mul(density).negate())).mul(exp(z.mul(ownFog).negate()));
-        const lit = S.dot(c, vec3(0.2126, 0.7152, 0.0722));
-        const veil = mix(ground, skyBand.mul(sky), isSky).mul(cap).mul(level).mul(float(1).sub(smoothstep(LIGHT.from, LIGHT.to, lit)));
-        out.assign(mix(out, vec3(colour), veil));
+        veiled(out, c, d, linearDepth(S, d, near, far), upright.uv.y);
       });
       // what flashes in the place lights the haze behind it, whatever veil the place has
       flashed.add(out, uv, () => linearDepth(S, depthTex.sample(uv).level(0).x, near, far));
@@ -179,6 +183,20 @@ export function createAir({
         // four reads a texel apart: the pass's dither (four texels wide) goes, the streaks are far softer than that
         const read = (x, y) => S.texture(target.texture, uv.add(shaftPx.mul(S.vec2(x, y)))).level(0).rgb;
         out.addAssign(sound(read(-1, -1).add(read(1, -1)).add(read(-1, 1)).add(read(1, 1)).mul(0.25)));
+      });
+      return out;
+    },
+    /** The same for the scene's colour `c` a lens reads at `uv`, wherever in the picture that is: what lies in the haze is as bright in
+     * the lens as beside it. A lens reads many times, so the depth and the shafts cost it one read each, and the light the song's
+     * additions throw on the ground is left out. The full composite has about 45 such reads, each written out whole by a driver: one
+     * branch a read, for a scene without air (with five, software renderers took twice as long to build it). */
+    over(c, uv) {
+      const out = c.toVar();
+      If(level.add(shaftOn).add(float(flashed.uniforms.flashOn)).greaterThan(0), () => {
+        const d = depthTex.sample(uv).level(0).x.toVar();
+        const z = linearDepth(S, d, near, far).toVar();
+        veiled(out, c, d, z, uprightOf(S, turned, uv).uv.y);
+        out.addAssign(flashed.of(uv, z).add(sound(S.texture(target.texture, uv).level(0).rgb).mul(shaftOn)));
       });
       return out;
     },

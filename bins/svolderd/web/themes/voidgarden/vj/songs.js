@@ -8,8 +8,8 @@
 //                            that covers more stays), `load(beside)` drops everything where the key `beside` is gone from the storage (its owner cleared it), `clear()`, `size()`
 //   covered(record)          the seconds of the song it knows
 //
-// A record: `{ len, cover: [[from, to]], parts: [{ at, key, back, sizes, beat, count, rise, voices }], drops: [{ at, sizes, beat }], line }`, places in seconds, `beat` the seconds of a beat
-// there, `back` whether it was heard as one that comes back, `sizes` how big the change is after two, four and eight beats, `count` the things on top by then, `line` a Uint8Array of how loud each tenth of a second is, 0 to 14
+// A record: `{ len, cover: [[from, to]], parts: [{ at, key, back, sizes, beat, count, guest, rise, voices }], drops: [{ at, sizes, beat }], line }`, places in seconds, `beat` the seconds of a beat
+// there, `back` whether it was heard as one that comes back, `sizes` how big the change is after two, four and eight beats, `count` the things on top by then that stay, `guest` whether the one that comes and goes was there (null in a record older than it), `line` a Uint8Array of how loud each tenth of a second is, 0 to 14
 // (15: not heard). Stored as JSON in whole numbers under `PREFIX` and the hash, the order of the last plays under `ORDER`.
 
 import { hashStr } from '../rng.js';
@@ -50,7 +50,7 @@ function openLine(text, n) {
 
 const pack = (rec) => JSON.stringify({
   v: 1, len: c(rec.len), cover: rec.cover.map(([a, b]) => [c(a), c(b)]),
-  parts: rec.parts.slice(0, SONGS.parts).map((p) => [c(p.at), p.key, p.back ? 1 : 0, ...p.sizes.map(c), Math.round(p.beat * 1e4), p.count, ...VOICE_NAMES.map((k) => c(p.rise[k])), ...VOICE_NAMES.map((k) => c(p.voices[k]))]),
+  parts: rec.parts.slice(0, SONGS.parts).map((p) => [c(p.at), p.key, (p.back ? 1 : 0) + ((p.guest ?? null) === null ? 0 : p.guest ? 6 : 4), ...p.sizes.map(c), Math.round(p.beat * 1e4), p.count, ...VOICE_NAMES.map((k) => c(p.rise[k])), ...VOICE_NAMES.map((k) => c(p.voices[k]))]),
   drops: rec.drops.slice(0, SONGS.parts).map((d) => [c(d.at), ...d.sizes.map(c), Math.round(d.beat * 1e4)]),
   line: packLine(rec.line),
 });
@@ -65,7 +65,7 @@ function open(text) {
     if (![doc.cover, doc.parts, doc.drops].every(Array.isArray) || typeof doc.line !== 'string') return null;
     if (!doc.cover.length || !doc.cover.every((x) => numbers(x, 2)) || !doc.parts.every((x) => numbers(x, 20)) || !doc.drops.every((x) => numbers(x, 5))) return null;
     const line = openLine(doc.line, Math.ceil(doc.len / 10));
-    const parts = doc.parts.map((p) => ({ at: p[0] / 100, key: p[1], back: p[2] === 1, sizes: [p[3] / 100, p[4] / 100, p[5] / 100], beat: p[6] / 1e4, count: p[7], rise: voices(p.slice(8, 14)), voices: voices(p.slice(14)) }));
+    const parts = doc.parts.map((p) => ({ at: p[0] / 100, key: p[1], back: (p[2] & 1) === 1, guest: p[2] & 4 ? (p[2] & 2) === 2 : null, sizes: [p[3] / 100, p[4] / 100, p[5] / 100], beat: p[6] / 1e4, count: p[7], rise: voices(p.slice(8, 14)), voices: voices(p.slice(14)) }));
     const drops = doc.drops.map((d) => ({ at: d[0] / 100, sizes: [d[1] / 100, d[2] / 100, d[3] / 100], beat: d[4] / 1e4 }));
     return line && inOrder(parts) && inOrder(drops) ? { len: doc.len / 100, cover: doc.cover.map(([a, b]) => [a / 100, b / 100]), parts, drops, line } : null;
   } catch {

@@ -13,9 +13,9 @@
 // Where the record does not reach (a song half heard) what is heard counts, and is added to it.
 //
 //   createKnown({ songs })   `step({ bands, loud, events, score, song, place, track, had })`, once a frame: as createParts().step, which it calls, and returns the same kind of object;
-//                            `place` the player's `{ at, length, on, even, now }`, `track` its `{ headline, artist }`, `had` how many things are on top
+//                            `place` the player's `{ at, length, on, even, now }`, `track` its `{ headline, artist }`, `had` how many things are on top to stay, `guest` whether the guest is
 //     `drop`    in how many beats a remembered drop falls, while it is less than a bar away, or null (./score.js `tellDrop`)
-//     `count`   how many things were on top at this place the last time, or null
+//     `count`   how many things were on top at this place the last time, or null; `guest` whether the guest of ./arc-plan.js was there as the part that plays began, or null where that was not written down
 //     `save()`  writes down what was heard so far; `tell()` what is believed, for the checks
 
 import { BANDS } from '../../../core/viz-model.js';
@@ -126,7 +126,7 @@ export function createKnown({ songs = null } = {}) {
   const when = new Float64Array(HELD);
   const s = { songs: null, title: null, artist: null, length: null, track: null };
   const out = { no: 0, key: 0, began: false, back: false, known: false, at: 0, rise: { ...ear.out.rise }, voices: { ...ear.out.voices } };
-  const api = { step, save, tell, out, drop: null, count: null };
+  const api = { step, save, tell, out, drop: null, count: null, guest: null };
 
   /** When, by the page's clock, the player last came to another place. */
   let came = -Infinity;
@@ -140,6 +140,7 @@ export function createKnown({ songs = null } = {}) {
     });
     api.drop = null;
     api.count = null;
+    api.guest = null;
   }
   begin(null);
 
@@ -275,7 +276,7 @@ export function createKnown({ songs = null } = {}) {
     if (s.parts.some((p) => p.seg === seg && Math.abs(p.at - at) < 6 * seg.beat)) return;
     const now = ear.voicesOver(best, best + 8, {});
     const was = ear.voicesOver(Math.max(seg.first, best - 8), best, {});
-    s.parts.push(Object.assign(mark, { key: w.key, back: w.back, count: w.count ?? 0, voices: now, rise: Object.fromEntries(VOICE_NAMES.map((v) => [v, clamp(now[v] - was[v], -1, 1)])) }));
+    s.parts.push(Object.assign(mark, { key: w.key, back: w.back, count: w.count ?? 0, guest: w.guest ?? false, voices: now, rise: Object.fromEntries(VOICE_NAMES.map((v) => [v, clamp(now[v] - was[v], -1, 1)])) }));
   }
 
   /** What waits for its next beats is judged by those there are. */
@@ -338,13 +339,13 @@ export function createKnown({ songs = null } = {}) {
   }
 
   /** What was heard is written down by its beat. */
-  function note(p, score, had) {
+  function note(p, score, had, guest) {
     const n = ear.beats();
     const beat = Math.floor(score.pos);
-    for (const w of s.wait) if (!w.drop) w.count ??= had;
+    for (const w of s.wait) if (!w.drop) { w.count ??= had; w.guest ??= guest; }
     if (p.began) {
-      if (p.no > 1) s.wait.push({ k: n - (beat - p.at), key: p.key, back: p.back, count: null });
-      else if (s.seg.from < KNOWN.starts) s.parts.push({ at: Math.max(0, s.at - (score.pos - p.at) / score.bps), sizes: [0, 0, 0], beat: 1 / score.bps, seg: s.seg, key: p.key, back: false, count: 0, voices: { ...p.voices }, rise: { ...p.rise } });
+      if (p.no > 1) s.wait.push({ k: n - (beat - p.at), key: p.key, back: p.back, count: null, guest: null });
+      else if (s.seg.from < KNOWN.starts) s.parts.push({ at: Math.max(0, s.at - (score.pos - p.at) / score.bps), sizes: [0, 0, 0], beat: 1 / score.bps, seg: s.seg, key: p.key, back: false, count: 0, guest: false, voices: { ...p.voices }, rise: { ...p.rise } });
     }
     if (p.known) { const w = s.wait.findLast((x) => !x.drop) ?? s.parts.at(-1); if (w) w.key = p.key; }
     const f = score.fell;
@@ -377,7 +378,7 @@ export function createKnown({ songs = null } = {}) {
   }
 
   function step(frame) {
-    const { score, place = null, track = null, bands = null, had = 0 } = frame;
+    const { score, place = null, track = null, bands = null, had = 0, guest = false } = frame;
     follow(place, track);
     const was = ear.beats();
     const p = ear.step(frame);
@@ -397,14 +398,17 @@ export function createKnown({ songs = null } = {}) {
         s.frames++;
       }
       if (ear.beats() !== was) onBeat(score);
-      note(p, score, had);
+      note(p, score, had, guest);
       if (s.state === 'led') lead(score);
       if (s.rec) {
         const known = inside(there());
         // (just after a jump the change that is heard is the jump's)
         hears = p.no === 1 || !(known && (s.state === 'led' || (s.state === 'again' && s.sinceJump < KNOWN.hush)));
-        api.count = known ? s.rec.parts.findLast((q) => q.at <= there())?.count ?? 0 : null;
-      } else api.count = null;
+        const q = known ? s.rec.parts.findLast((x) => x.at <= there()) : null;
+        api.count = known ? q?.count ?? 0 : null;
+        // (a part that is told by its beat may be a moment ahead of its place)
+        api.guest = (known && s.state === 'led' ? s.rec.parts[s.next - 1] : q)?.guest ?? null;
+      } else { api.count = null; api.guest = null; }
     }
     if (hears && p.began && !out.began && Math.abs(s.last - p.at) > (s.state === 'led' ? 8 : 0)) {
       Object.assign(out, { no: out.no + 1, key: p.key, began: true, back: p.back, at: p.at });
@@ -412,6 +416,8 @@ export function createKnown({ songs = null } = {}) {
       s.last = p.at;
     }
     if (hears && p.known && !out.began) { out.key = p.key; out.back = true; out.known = true; }
+    // (until the song has proved itself the record says only what was there where the page was opened)
+    if (out.no > 1 && s.state !== 'led' && s.state !== 'again') api.guest = null;
     return out;
   }
 
@@ -443,7 +449,7 @@ export function createKnown({ songs = null } = {}) {
       if (at < 0 || at > len || (adds && rec.cover.some(([a, b]) => at >= a && at <= b)) || list.some((y) => Math.abs(y.at - at) < 6 * x.beat)) return;
       list.push({ at, sizes: x.sizes, beat: x.beat, ...more?.() });
     };
-    for (const p of parts) add(next.parts, p, () => { if (!names.has(p.key)) names.set(p.key, ++newest); return { key: names.get(p.key), back: p.back, count: p.count, rise: p.rise, voices: p.voices }; });
+    for (const p of parts) add(next.parts, p, () => { if (!names.has(p.key)) names.set(p.key, ++newest); return { key: names.get(p.key), back: p.back, count: p.count, guest: p.guest, rise: p.rise, voices: p.voices }; });
     for (const d of mine(s.drops)) add(next.drops, d);
     next.parts.sort((a, b) => a.at - b.at);
     next.drops.sort((a, b) => a.at - b.at);

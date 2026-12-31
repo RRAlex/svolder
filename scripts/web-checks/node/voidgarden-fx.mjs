@@ -267,31 +267,39 @@ ok('every effect has a strength and the lists name effects that exist', () => {
   for (const name of [...GRIT, ...BLOOM2]) assert.ok(EFFECTS.includes(name), name);
 });
 
-ok('the budget turns the bloom\'s second octave off first, then the grit effects: the look goes last', () => {
-  const budget = createBudget();
-  budget.size(1920, 1080, 1);
-  budget.forceDrawMs(40);
-  let seconds = 0;
-  const seen = [];
-  for (let i = 0; i < 900; i++) {
-    seconds += 1 / 30;
-    budget.sample({ ms: 20, seconds });
-    const input = base();
-    input.budget = { grit: budget.grit, bloom2: budget.bloom2 };
-    input.accents = { barcode: 1, mosh: 1, vhs: 1, sort: 1, flare: 0, ca: 0 };
-    input.u.frost = 1;
-    const { strengths } = levelsOf(input);
-    seen.push([budget.step, budget.grit, budget.bloom2,
-      GRIT.every((k) => strengths[k] === 0) && strengths.grain === 1 && strengths.dither > 0,
-      strengths.halation > 0]);
+ok('the_budget_turns_the_bloom_s_second_octave_off_and_the_grit_effects_only_on_a_phone', () => {
+  for (const coarse of [false, true]) {
+    const budget = createBudget({ coarse });
+    if (coarse) budget.size(390, 844, 3);
+    else budget.size(1920, 1080, 1);
+    budget.forceDrawMs(40);
+    let seconds = 0;
+    const seen = [];
+    for (let i = 0; i < 2400; i++) {
+      seconds += 1 / 30;
+      budget.sample({ ms: 20, seconds });
+      const input = base();
+      input.budget = { grit: budget.grit, bloom2: budget.bloom2 };
+      input.accents = { barcode: 1, mosh: 1, vhs: 1, sort: 1, flare: 0, ca: 0 };
+      input.u.frost = 1;
+      const { strengths } = levelsOf(input);
+      seen.push([budget.step, budget.grit, budget.bloom2,
+        GRIT.every((k) => strengths[k] === 0) && strengths.grain === 1 && strengths.dither > 0,
+        strengths.halation > 0]);
+    }
+    assert.equal(budget.step, budget.steps, 'the whole ladder');
+    assert.deepEqual(seen[0].slice(1), [true, true, false, true]);
+    const first = seen.find((s) => !s[2]);
+    assert.deepEqual(first.slice(1), [true, false, false, false], 'halation off, the grit still drawn');
+    assert.ok(first[0] > 1, 'after the quiet steps');
+    const second = seen.find((s) => !s[1]);
+    if (!coarse) {
+      assert.equal(second, undefined, 'a desktop draws its grit down to the last step');
+      continue;
+    }
+    assert.deepEqual(second.slice(1), [false, false, true, false], 'then a phone\'s grit off');
+    assert.ok(second[0] > first[0]);
   }
-  const first = seen.find((s) => !s[2]);
-  assert.deepEqual(first.slice(1), [true, false, false, false], 'halation off first, the grit still drawn');
-  assert.ok(first[0] > 1, 'after the quiet steps');
-  const second = seen.find((s) => !s[1]);
-  assert.deepEqual(second.slice(1), [false, false, true, false], 'then the grit off');
-  assert.ok(second[0] > first[0]);
-  assert.deepEqual(seen[0].slice(1), [true, true, false, true]);
 });
 
 ok('Calm draws no accent and no pumping; Full does', () => {
@@ -747,10 +755,12 @@ ok('the lean composite leaves out every effect\'s code, and the latch watches ev
   assert.ok(/const vuv = lean \? screenUV : moments\.uv\(hits\.uv\(screenUV\)\);/.test(body), 'the lean one reads the screen\'s own coordinates');
   const effect = /hole\.|holeRemap|st\.(haze|vhs|mosh|sort|barcode|dither|lens)\b|u\.tear|drift\.color|moments\.color|hits\.color|lens\.(apply|strips)|lensU\.more|prevTex/;
   let inLean = false;
+  let deep = '';
   let guarded = 0;
   for (const line of body.split('\n')) {
-    if (line === '    if (!lean) {') { inLean = true; continue; }
-    if (inLean && line === '    }') { inLean = false; continue; }
+    const opens = /^( +)if \(!lean\) \{$/.exec(line);
+    if (opens) { inLean = true; [, deep] = opens; continue; }
+    if (inLean && line === `${deep}}`) { inLean = false; continue; }
     if (effect.test(line)) {
       assert.ok(inLean, `an effect outside the lean guard: ${line.trim()}`);
       guarded++;

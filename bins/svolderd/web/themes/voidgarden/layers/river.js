@@ -25,7 +25,7 @@ import { WATER_LEVEL, terrainNodes } from './land.js';
 import { ASKED } from '../debug.js';
 import { noisyOf } from './lens.js';
 import {
-  MAX_PULSES, TRAIN_STRETCH, createRiverPulses, pulseNow,
+  MAX_PULSES, TRAIN_STRETCH, createRiverPulses, pulseNow, pulsesAt,
 } from './river-pulse.js';
 import { riverPlay } from '../tsl/pattern-things.js';
 import { patternShare, plays } from '../tsl/pattern.js';
@@ -198,8 +198,8 @@ export const riverLayer = (ctx) => {
       const t = u.time.mul(style.y.mul(0.6).add(0.7));
       const r1 = nd2(vec2(fp.x.mul(0.5), fp.y.mul(0.18).add(t.mul(0.8))));
       const r2 = nd2(vec2(fp.x.mul(1.6).add(3), fp.y.mul(0.7).add(t.mul(1.6))));
-      // the finer ripples follow the budget's water detail (1, 0.5, 0): the finest goes at 0.5, the
-      // next at 0, each standing in at its mean (a value of 0.5, no slope)
+      // the finer ripples follow the budget's water detail (1, 0.5, then 0.25 or 0): the finest goes at
+      // 0.5, the next after it, each standing in at its mean (a value of 0.5, no slope)
       const ripple = (above, at) => {
         const r = vec3(0.5, 0, 0).toVar();
         If(detail.greaterThan(above), () => {
@@ -245,7 +245,7 @@ export const riverLayer = (ctx) => {
       // the music's light: the pulses on the beat (a front along the river, or a ring), the colour of
       // their band; the flux packs the rings closer
       const glowP = vec3(0, 0, 0).toVar();
-      If(detail.greaterThan(0.25), () => {
+      If(detail.greaterThan(0), () => {
         const midC = mix(u.colA, u.colB, 0.5);
         const highC = mix(u.colA, vec3(1, 1, 1), 0.35);
         const spacing = float(3.2).sub(u.flux.mul(2.2));
@@ -501,8 +501,7 @@ export const riverLayer = (ctx) => {
       pulseIn.hero = ctx.hero?.at && !(ctx.hero.at.size <= 0) ? ctx.hero.at : null; // size 0 is no centre
       pulseIn.riverX = terrain.riverX;
       pulseIn.calm = (rig.calm ?? 0) > 0.5;
-      pulseIn.cap = stilled || detail.value <= 0.25 ? 0
-        : detail.value > 0.75 ? MAX_PULSES : MAX_PULSES / 2;
+      pulseIn.cap = stilled ? 0 : pulsesAt(detail.value);
       pulses.step(pulseIn);
       for (let i = 0; i < MAX_PULSES; i++) {
         pulseNow(pulses.pulses[i], frame.t, pulseTmp);

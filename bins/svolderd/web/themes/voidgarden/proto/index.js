@@ -17,8 +17,8 @@ export const PROTO_LANDS = Object.freeze(['waves', 'pipes', 'grooves', 'garden',
 const LIGHTS = /^lights:(?:auto|(live)|(bars|frames|panels)(?:-(row|stair|fan|ring|nave|nest|gates|swing|screen|leaves))?(?:-(jump|run|answer|breathe|stack|cross))?)$/;
 export const isLightsWord = (word) => LIGHTS.test(word);
 
-/** What a song puts on top of the scene (./arc-plan.js): `arc:on` as in a live set, `arc:off` none of it; `arc:all` or one thing's name stands there for good, with `-1` and so on in a later form. */
-const ARC = /^arc:(?:(on)|(off)|(?:(all)|(waves|rows|sparks|bows|tune|moons))(?:-(\d))?)$/;
+/** What a song puts on top of the scene (./arc-plan.js): `arc:on` as in a live set, `arc:off` none of it; `arc:all` or one thing's name stands there for good, with `-1` and so on in a later form; `arc:moons-mirror` the stones made of that (./arc-build.js `BODIES`). */
+const ARC = /^arc:(?:(on)|(off)|(?:(all)|(waves|rows|sparks|bows|tune|moons))(?:-(\d)|(?<=moons)-(rock|crystal|metal|mirror|glass|gyro))?)$/;
 export const isArcWord = (word) => ARC.test(word);
 
 export const isProtoWord = (word) => (word.startsWith('land:') && PROTO_LANDS.includes(word.slice(5))) || isLightsWord(word) || isArcWord(word);
@@ -37,8 +37,8 @@ export function lightsAsked(search) {
 export function arcAsked(search) {
   const word = askedWords(search).find(isArcWord);
   if (!word) return null;
-  const [, on, off, all, voice = null, step = 0] = ARC.exec(word);
-  return { on: Boolean(on), off: Boolean(off), all: Boolean(all), voice, step: Number(step) };
+  const [, on, off, all, voice = null, step = 0, body = null] = ARC.exec(word);
+  return { on: Boolean(on), off: Boolean(off), all: Boolean(all), voice, step: Number(step), body };
 }
 
 /** The code of the light `asked` for, or null. */

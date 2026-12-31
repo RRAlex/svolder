@@ -77,8 +77,8 @@ Still stops every moment, hit, warp and drift. Void Garden keeps no flash limit.
   longest of the last 6 intervals (a loop that jitters by 30 % almost never passes 100 ms: worst about 111 ms at 24 a second, rare). The events of a skipped
   draw go on to the next painted one (layers read their swaps, cues and the title from painted frames). The
   draw a new seed was built on is not sampled by the budget either.
-- **The ladder** (`budget.js`): a slow card gives up size and detail, never an effect. On a desktop the group `vj` is the drift at half size alone:
-  every transition, moment, lens and scene effect can come at every step (at 2560x1440 each holds 28 to 30 draws a second on an integrated card).
+- **The ladder** (`budget.js`): a slow card gives up size and detail, never an effect. On a desktop the group `vj` is the drift at half size alone, and
+  every transition, moment, lens, glitch and scene effect can come at every step (at 2560x1440 each holds 28 to 30 draws a second on an integrated card).
   A phone has five more rungs, shed from its start (one backdrop step down, the sky at 0.5): the drift off, the heavy frame moments (`vjfx`), the abstract
   worlds' effects (`wfx`, [web-voidgarden-worlds.md](web-voidgarden-worlds.md)), the lenses at once 2 and 1. These rungs give no rate while `V` rests, so they
   are not steps of the 60 and 30 chases. A rung given up applies at the next start, never in the middle of an effect.

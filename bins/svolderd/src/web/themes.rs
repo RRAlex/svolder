@@ -264,6 +264,8 @@ pub(crate) static THEMES: &[Theme] = &[
             js "layers/lens-forms.js", js "tsl/lens-forms.js",
             js "layers/lens-looks.js", js "tsl/lens-looks.js",
             js "layers/lens-print.js", js "tsl/lens-print.js",
+            js "layers/lens-mosaic.js", js "tsl/lens-mosaic.js",
+            js "layers/lens-panes.js", js "tsl/lens-panes.js",
             js "tsl/lib.js", js "tsl/quads.js", js "tsl/held.js", js "tsl/sprite.js", js "tsl/post.js",
             js "tsl/drift.js", js "tsl/hits.js", js "tsl/moments.js",
             js "vj/state.js", js "vj/categories.js", js "vj/grammar.js", js "vj/surprise.js", js "vj/memory.js", js "vj/songs.js",

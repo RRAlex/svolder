@@ -14,9 +14,9 @@
 // Run: node voidgarden-sponge.mjs [part of a case's name]
 import assert from 'node:assert/strict';
 import {
-  BACK_LEAST, CELLS, DRIFT, FORMS, GOVERN, RADIUS, RING, RIPPLE, SEEN, SHARE, SPONGE_TUBE, STEPS, UPCOMING, affords, askedCell, createGovernor,
+  CELLS, DRIFT, FORMS, GOVERN, RADIUS, RING, RIPPLE, SEEN, SHARE, SPONGE_TUBE, STEPS, UPCOMING, askedCell, createGovernor,
   createRings, createSchedule, createSponge, driftAt, governor, isSpongeWord, kindOf, noteDrawMs, noteFrame, pickKind, retiredCount, stepsOf,
-  stillBegin, stillEnd, stillSpan, tierOf, visitOf,
+  stillSpan, tierOf, visitOf,
 } from '../../../bins/svolderd/web/themes/voidgarden/worlds/tunnel-sponge.js';
 import { BUDGET, createBudget } from '../../../bins/svolderd/web/themes/voidgarden/budget.js';
 import { budgetView } from '../../../bins/svolderd/web/themes/voidgarden/scene-wire.js';
@@ -33,9 +33,8 @@ const ROOT = process.env.VOIDGARDEN ?? '../../../bins/svolderd/web/themes/voidga
 const asked = (words) => { globalThis.location = { search: words ? `?vg-debug=${words}` : '' }; };
 const reset = () => {
   asked('');
-  Object.assign(SEEN, { back: 1, rings: 1, coarse: undefined, t: 0 });
+  Object.assign(SEEN, { back: 1, t: 0 });
   delete globalThis.matchMedia;
-  stillEnd();
   governor.reset();
 };
 
@@ -66,7 +65,7 @@ ok('kind: the share over 200 seeds is in the 0.40-0.60 band, the same seed picks
   const share = sponge / 200;
   assert.ok(share >= 0.4 && share <= 0.6, `share ${share}`);
   assert.equal(SHARE, 0.5);
-  // the pick a visit gets is the seed's while the budget affords the sponge
+  // the pick a visit gets is the seed's
   for (let i = 0; i < 50; i++) assert.equal(pickKind(i, ''), kindOf(i));
 });
 
@@ -88,9 +87,16 @@ ok('fallback: the steps and the share of resolution per tier are tabled', () => 
   for (const [back, tier, steps] of rows) {
     assert.equal(tierOf(back), tier, `tier at ${back}`);
     assert.equal(stepsOf(back), steps, `steps at ${back}`);
+    assert.equal(stepsOf(back, BUDGET.ringsLast), 24, `past the backdrop's steps the fewest, whatever share the small frame draws it at (${back})`);
   }
-  assert.equal(BACK_LEAST, 0.5);
 });
+
+/** The tunnel on show drew too slowly for long enough: the governor holds the land tube from the next visit. */
+const trip = () => {
+  governor.feed(GOVERN.limitMs * 2, GOVERN.lowBack, SEEN.t);
+  governor.feed(GOVERN.limitMs * 2, GOVERN.lowBack, SEEN.t + GOVERN.windowS + 0.5);
+  assert.ok(governor.held(SEEN.t), 'held');
+};
 
 // the budget's own ladder: the levels a held step gives, as the layers see them (a real budget through `budgetView`)
 const levelsAt = (step, coarse = false) => {
@@ -99,38 +105,22 @@ const levelsAt = (step, coarse = false) => {
   return { b, view: budgetView(b) };
 };
 
-ok('fallback: driven through the real ladder, the sponge is drawn from the top to the backdrop\'s last share, the land tube past it', () => {
+ok('fallback: driven through the real ladder, a desktop has the sponge at every step', () => {
   reset();
   let seed = 0;
   while (kindOf(seed) !== 'sponge') seed++;
   const total = createBudget().steps;
-  const seen = [];
-  let firstLand = -1;
-  for (let step = 0; step <= total; step++) {
-    const { b, view } = levelsAt(step);
-    noteFrame({ budget: view, t: step });
-    const kind = pickKind(seed, '');
-    seen.push([step, b.back, b.rings, kind]);
-    // the rule, read from the levels: the share 0.5 or more and the rings above their last step
-    const want = view.back >= BACK_LEAST && view.rings > BUDGET.ringsLast + 1e-6 ? 'sponge' : 'land';
-    assert.equal(kind, want, `step ${step}: back ${view.back} rings ${view.rings}`);
-    if (kind === 'land' && firstLand < 0) firstLand = step;
-    if (firstLand >= 0) assert.equal(kind, 'land', `step ${step}: once the land tube, it stays`);
-    // a desktop paced at 30 has the sponge as long as the ladder allows it: no wfx or cap term
+  const backs = new Set();
+  for (const fps of [60, 30]) {
+    for (let step = 0; step <= total; step++) {
+      const { b } = levelsAt(step);
+      b.hold(step, fps);
+      noteFrame({ budget: budgetView(b), t: step });
+      assert.equal(pickKind(seed, ''), 'sponge', `step ${step} of ${total} at ${fps}: back ${b.back} rings ${b.rings}`);
+      backs.add(b.back);
+    }
   }
-  assert.equal(seen[0][3], 'sponge', 'the top');
-  assert.ok(firstLand > 0 && firstLand < total, `the first land-tube rung ${firstLand} of ${total}`);
-  const rung = createBudget();
-  rung.hold(firstLand, 60);
-  console.log(`   (the land tube starts at ladder step ${firstLand} of ${total}: rings ${rung.rings} after the backdrop's last share ${BUDGET.rounds.at(-1).back.at(-1)})`);
-  // the visit can start at any share down to 0.5: every backdrop rung of the ladder
-  const backs = seen.filter((r) => r[3] === 'sponge').map((r) => r[1]);
-  assert.ok(Math.min(...backs) === BACK_LEAST && backs.includes(0.75) && backs.includes(1), `backs ${[...new Set(backs)]}`);
-  const held = levelsAt(firstLand - 1);
-  held.b.hold(firstLand - 1, 30);
-  noteFrame({ budget: budgetView(held.b), t: 99 });
-  assert.equal(held.b.capped, true);
-  assert.equal(pickKind(seed, ''), 'sponge', 'a desktop paced at 30 at the last backdrop share has the sponge');
+  assert.ok(Math.min(...backs) === 0.5 && backs.has(0.75) && backs.has(1), `every share of the backdrop was seen: ${[...backs]}`);
   reset();
 });
 
@@ -151,30 +141,25 @@ ok('fallback: the phone class picks the land tube at every rung of its ladder; a
   reset();
 });
 
-ok('still: a still picks from its own budget; the live frames, a tripped governor and the stills before it change nothing', () => {
+ok('still: a still picks by its seed; the live frames, a tripped governor and the stills before it change nothing', () => {
   reset();
   const seeds = [];
   for (let k = 0; seeds.length < 3; k++) if (kindOf(k) === 'sponge') seeds.push(k);
-  const top = budgetView(createBudget());
   const weak = { back: 0.5, rings: BUDGET.ringsLast };
-  const kindStill = (seed, budget) => { stillBegin(budget); const k = pickKind(seed, ''); stillEnd(); return k; };
-  const alone = seeds.map((x) => kindStill(x, top));
+  const kindStill = (seed) => stillSpan(() => pickKind(seed, ''));
+  const alone = seeds.map(kindStill);
   assert.deepEqual(alone, ['sponge', 'sponge', 'sponge']);
   // a live loop that gave up the rungs, and a tripped governor
   noteFrame({ budget: weak, t: 400 });
   governor.feed(60, 0.5, 100);
   governor.feed(60, 0.5, 100 + GOVERN.windowS + 0.5);
   assert.equal(governor.held(400), true);
-  assert.equal(pickKind(seeds[0], ''), 'land', 'a live build reads the live budget');
-  assert.deepEqual(seeds.map((x) => kindStill(x, top)), alone, 'the stills do not');
-  // the other way: a still of the weakest budget is the land tube whatever the live frames were
+  assert.equal(pickKind(seeds[0], ''), 'land', 'a live build asks the governor');
+  assert.deepEqual(seeds.map(kindStill), alone, 'the stills do not');
   governor.reset();
-  noteFrame({ budget: top, t: 1 });
-  assert.equal(kindStill(seeds[0], weak), 'land');
+  noteFrame({ budget: budgetView(createBudget()), t: 1 });
   // a still's own update does not note its frame (its time would set the governor's clock)
-  stillBegin(top);
-  noteFrame({ budget: weak, t: 20 });
-  stillEnd();
+  stillSpan(() => noteFrame({ budget: weak, t: 20 }));
   assert.equal(SEEN.t, 1);
   assert.equal(SEEN.back, 1);
   // after the still the live reading stands as it was
@@ -182,10 +167,10 @@ ok('still: a still picks from its own budget; the live frames, a tripped governo
   reset();
 });
 
-ok('a throw inside a still span leaves no still budget set', () => {
+ok('a throw inside a still span leaves no still behind', () => {
   reset();
   noteFrame({ budget: budgetView(createBudget()), t: 1 });
-  assert.throws(() => stillSpan(budgetView(createBudget()), () => { throw new Error('build failed'); }), /build failed/);
+  assert.throws(() => stillSpan(() => { throw new Error('build failed'); }), /build failed/);
   noteFrame({ budget: { back: 0.5, rings: BUDGET.ringsLast }, t: 20 });
   assert.equal(SEEN.t, 20, 'a live frame after the throw is noted');
   assert.equal(SEEN.back, 0.5);
@@ -198,18 +183,19 @@ ok('fallback: a draw cost over the limit trips once, holds 300 s, and never flap
   let now = 100;
   // `ms` a draw, a draw every 30 ms of page time, for `secs`
   const feed = (ms, back, secs) => { for (let i = 0; i < Math.round(secs / 0.03); i++) { g.feed(ms, back, now); now += 0.03; } };
-  feed(30, 1, 6); // slow, but not at the lowest share: never counts
+  const slow = GOVERN.limitMs * 1.3;
+  feed(slow, 1, 6); // slow, but not at the lowest share: never counts
   assert.equal(g.held(now), false);
   feed(16, GOVERN.lowBack, 6); // fast at the lowest share
   assert.equal(g.held(now), false);
-  feed(30, GOVERN.lowBack, 1.5); // slow for less than the window
+  feed(slow, GOVERN.lowBack, 1.5); // slow for less than the window
   assert.equal(g.held(now), false);
   feed(16, GOVERN.lowBack, 3); // a fast stretch restarts the window's reading
-  feed(30, GOVERN.lowBack, 2.5);
-  assert.equal(g.held(now), true, 'held after a median over 22 ms for 2 s');
+  feed(slow, GOVERN.lowBack, 2.5);
+  assert.equal(g.held(now), true, `held after a median over ${GOVERN.limitMs} ms for ${GOVERN.windowS} s`);
   assert.equal(g.tripped, 1);
   const at = now;
-  feed(30, GOVERN.lowBack, 60); // still slow: it does not trip again while held
+  feed(slow, GOVERN.lowBack, 60); // still slow: it does not trip again while held
   assert.equal(g.tripped, 1);
   feed(16, GOVERN.lowBack, 30);
   assert.equal(g.held(now), true, 'a recovery does not release it early');
@@ -220,6 +206,23 @@ ok('fallback: a draw cost over the limit trips once, holds 300 s, and never flap
   const h = createGovernor();
   for (let i = 0; i < 240; i++) h.feed(i % 10 === 0 ? 200 : 16, GOVERN.lowBack, 500 + i * 0.016);
   assert.equal(h.tripped, 0);
+  // a draw somewhat too slow for thirty a second is the budget's to mend, with a smaller picture: the tunnel stays
+  for (let i = 0; i < 600; i++) h.feed(38, GOVERN.lowBack, 600 + i * 0.038);
+  assert.equal(h.tripped, 0);
+});
+
+ok('fallback_the_ladder_s_last_steps_count_as_the_lowest_share_whatever_the_share_says', () => {
+  const b = createBudget();
+  b.size(2560, 1440, 1.5);
+  for (const [step, slow] of [[0, false], [b.steps - 2, true], [b.steps, true]]) {
+    governor.reset();
+    b.hold(step, 30);
+    noteFrame({ budget: budgetView(b), t: 0 });
+    for (let t = 0; t < 4; t += 0.05) governor.feed(GOVERN.limitMs * 1.6, SEEN.back, t);
+    assert.equal(governor.tripped > 0, slow, `step ${step}, the backdrop's share ${b.back}`);
+  }
+  governor.reset();
+  noteFrame({ budget: budgetView(createBudget()), t: 0 });
 });
 
 ok('fallback: the governor reads the budget\'s draw ms, never the frame\'s dt; the land tube holds from the next visit, the visit on show keeps its corridor', () => {
@@ -241,7 +244,7 @@ ok('fallback: the governor reads the budget\'s draw ms, never the frame\'s dt; t
   for (let i = 0; i < 300; i++) {
     t += 0.033;
     s.update({ terrain: null }, frameOf({ t, dt: 0.033, budget: low }));
-    noteDrawMs(30);
+    noteDrawMs(GOVERN.limitMs * 1.3);
   }
   assert.equal(governor.tripped, 1, 'tripped');
   assert.equal(s.live, true, 'never mid-visit');
@@ -249,7 +252,7 @@ ok('fallback: the governor reads the budget\'s draw ms, never the frame\'s dt; t
   governor.reset();
   // with no sponge visit on show the draws are the land tube's and feed nothing
   s.dispose();
-  for (let i = 0; i < 300; i++) { t += 0.033; noteFrame({ budget: low, t }); noteDrawMs(30); }
+  for (let i = 0; i < 300; i++) { t += 0.033; noteFrame({ budget: low, t }); noteDrawMs(GOVERN.limitMs * 1.3); }
   assert.equal(governor.tripped, 0);
   reset();
 });
@@ -499,12 +502,12 @@ ok('module hook: the world made ahead keeps its pick for the real build of the s
   assert.equal(m.probe().kind, 'sponge');
   stage.taken = true; // worlds/index.js sets it before the module's dispose when the real build takes the world
   m.dispose(stage);
-  noteFrame({ budget: { back: 0.5, rings: BUDGET.ringsLast } }); // the budget moved on
+  trip(); // the tunnel on show was too slow
   const real = { S: {}, gpu: { renderer: {} }, terrain: seam, scene: { add() {}, remove() {} }, world: {}, fill: { free() {} } };
   m.build(real, seed);
   assert.equal(m.probe().kind, 'sponge', 'the take is the corridor it prepared');
   m.dispose(real);
-  assert.equal(pickKind(seed, ''), 'land', 'a later visit reads the budget again');
+  assert.equal(pickKind(seed, ''), 'land', 'a later visit asks again');
   reset();
 });
 
@@ -560,15 +563,15 @@ ok('steps: the uniform follows the budget\'s share live: 64 at 1, 40 at 0.75, 24
   const total = createBudget().steps;
   for (let step = 0; step <= total; step++) {
     const { b, view } = levelsAt(step);
-    if (!(view.back >= BACK_LEAST && view.rings > BUDGET.ringsLast + 1e-6)) continue;
     s.update(ctx, frameOf({ budget: view, t: step }));
-    rows.push([b.back, U.dyn.value.y, s.probe().steps]);
+    rows.push([b.back, U.dyn.value.y, s.probe().steps, b.rings]);
   }
-  for (const [back, y, probed] of rows) {
-    assert.equal(y, stepsOf(back), `uniform at back ${back}`);
+  for (const [back, y, probed, rings] of rows) {
+    assert.equal(y, stepsOf(back, rings), `uniform at back ${back}, rings ${rings}`);
     assert.equal(probed, y, 'the probe reads the uniform');
   }
-  const by = new Map(rows.map((r) => [r[0], r[1]]));
+  assert.equal(rows.at(-1)[1], 24, 'the smallest frame: the fewest steps');
+  const by = new Map(rows.filter((r) => r[3] > BUDGET.ringsLast).map((r) => [r[0], r[1]]));
   assert.equal(by.get(1), 64);
   assert.equal(by.get(0.75), 40);
   assert.equal(by.get(0.5), 24);
@@ -711,27 +714,26 @@ ok('memo: a world made ahead and dropped untaken leaves no pick; one taken keeps
   asked('world:tunnel');
   let seed = 0;
   while (kindOf(seed) !== 'sponge') seed++;
-  const weak = { back: 0.5, rings: BUDGET.ringsLast };
   const s = meshSponge();
   const stage = meshCtx({ live: true });
   assert.equal(s.build(stage, seed), true);
   s.dispose(stage); // dropped, not taken
-  noteFrame({ budget: weak }); // the budget has moved on
-  assert.equal(s.build(meshCtx(), seed), false, 'a later cold build reads the budget, not the dropped pick');
+  trip(); // the governor holds the land tube by now
+  assert.equal(s.build(meshCtx(), seed), false, 'a later cold build asks again, it does not take the dropped pick');
   s.dispose(meshCtx());
   // a land pick made ahead and dropped untaken does the same
   const stage2 = meshCtx({ live: true });
   assert.equal(s.build(stage2, seed), false);
   s.forget(stage2);
-  noteFrame({ budget: { back: 1, rings: 1 } });
+  governor.reset();
   assert.equal(s.build(meshCtx(), seed), true);
   s.dispose(meshCtx());
-  // taken: the pick stands whatever the budget is by then
+  // taken: the pick stands whatever the governor says by then
   const stage3 = meshCtx({ live: true });
   assert.equal(s.build(stage3, seed), true);
   stage3.taken = true;
   s.dispose(stage3);
-  noteFrame({ budget: weak });
+  trip();
   assert.equal(s.build(meshCtx(), seed), true);
   reset();
 });

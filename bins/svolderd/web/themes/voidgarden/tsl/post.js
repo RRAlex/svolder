@@ -645,8 +645,25 @@ export function createPost({
     return bay2(mod(p, 2)).mul(4).add(bay2(floor(p.div(2)))).div(16).add(1 / 32);
   };
   const st = strengths;
+  // the picture at any point of it, as a lens reads it: the scene in its air with the bloom over it, toned and encoded (`now`), the same
+  // without the air (`bare`: for a look-up that reads many times and shows one), and the kept one before it (`was`; its bloom only where
+  // `lit` is 1). Functions of the shader, for the lenses read at more than thirty places; and made anew for each program: the renderer keeps
+  // the text of a named function, and a uniform's place differs between two programs
+  const readsOf = () => {
+    const glow = (p) => at(b1, p).rgb.mul(st.bloom);
+    const read = (name, inputs, body) => S.Fn(body).setLayout({ name, type: 'vec3', inputs: [{ name: 'p', type: 'vec2' }, ...inputs] });
+    return {
+      now: read('shownAt', [], ([p]) => encode(tone(air.over(at(sceneTex, p).rgb, p).add(glow(p))))),
+      bare: read('bareAt', [], ([p]) => encode(tone(at(sceneTex, p).rgb.add(glow(p))))),
+      was: read('keptAt', [{ name: 'lit', type: 'float' }], ([p, lit]) => {
+        const c = air.over(at(prevTex, p).rgb, p).toVar();
+        If(lit.greaterThan(0), () => { c.addAssign(glow(p)); });
+        return encode(tone(c));
+      }),
+    };
+  };
   const lens = createLens({
-    S, lib, u, L: lensU, st, sceneTex, prevTex, bloomTex: b1, res, px, tone, encode, lum, bayer4, at, barSeed,
+    S, lib, u, L: lensU, st, sceneTex, prevTex, res, px, encode, lum, bayer4, at, barSeed,
   });
 
   const drawPlan = lensPlanDraw({ S, lens, st, lensU });
@@ -659,6 +676,7 @@ export function createPost({
       .mul(mix(float(0.026), float(0.018), u.grain)).mul(u.flat.mul(0.8).add(0.6)).mul(st.grain).mul(weight);
   };
   const compositeOf = (lean, plan = null) => S.Fn(() => {
+    const reads = readsOf();
     const asp = vec2(res.x.div(res.y), 1);
     const cc0 = screenUV.sub(0.5).mul(asp);
     const r2 = dot(cc0, cc0);
@@ -705,69 +723,77 @@ export function createPost({
       });
     }
     const uvw = p;
-    // the chromatic split
-    const dir = cc0.div(r2.sqrt().add(1e-4)).div(asp);
-    const ca = st.chroma.mul(r2.mul(1.6).add(0.15)).mul(0.006);
-    const c = vec3(
-      at(sceneTex, uvw.add(dir.mul(ca))).r,
-      at(sceneTex, uvw).g,
-      at(sceneTex, uvw.sub(dir.mul(ca))).b,
-    ).toVar();
-    if (!lean) {
-      // the drift: the scene's colour through the motion image drift
-      const drifted = drift.color(c, uvw);
-      if (drifted !== c) c.assign(drifted);
-      // the pixel sort: bright pixels smear along a column
-      If(st.sort.greaterThan(0.005), () => {
-        const cx = floor(frag.x.div(px.mul(3)));
-        const gx = floor(frag.x.div(px.mul(27)));
-        const sd = floor(barSeed.mul(7));
-        const y0 = lib.h11(gx.mul(1.37).add(sd).add(3));
-        const act = step(float(1).sub(st.sort.mul(0.6)), lib.h11(gx.mul(0.731).add(sd)))
-          .mul(step(0.25, lib.h11(cx.mul(0.37).add(sd).add(0.5))))
-          .mul(step(y0, vuv.y))
-          .mul(step(vuv.y, y0.add(0.25).add(lib.h11(gx.mul(2.1).add(sd)).mul(0.5))));
-        If(act.greaterThan(0), () => {
-          const best = c.toVar();
-          const bestL = lum(c).toVar();
-          const reach = st.sort.mul(0.22).mul(lib.h11(cx.add(sd)).mul(0.6).add(0.4));
-          Loop(19, ({ i }) => {
-            const f = float(i).add(1).div(19);
-            const s = at(sceneTex, vec2(uvw.x, uvw.y.add(f.mul(reach)))).rgb;
-            const sl = lum(s).mul(float(1).sub(f.mul(0.5)));
-            If(sl.greaterThan(bestL), () => {
-              bestL.assign(sl);
-              best.assign(s.mul(float(1).sub(f.mul(0.4))));
+    /** The scene as the screen shows it, before any lens. */
+    const painted = () => {
+      // the chromatic split
+      const dir = cc0.div(r2.sqrt().add(1e-4)).div(asp);
+      const ca = st.chroma.mul(r2.mul(1.6).add(0.15)).mul(0.006);
+      const c = vec3(
+        at(sceneTex, uvw.add(dir.mul(ca))).r,
+        at(sceneTex, uvw).g,
+        at(sceneTex, uvw.sub(dir.mul(ca))).b,
+      ).toVar();
+      if (!lean) {
+        // the drift: the scene's colour through the motion image drift
+        const drifted = drift.color(c, uvw);
+        if (drifted !== c) c.assign(drifted);
+        // the pixel sort: bright pixels smear along a column
+        If(st.sort.greaterThan(0.005), () => {
+          const cx = floor(frag.x.div(px.mul(3)));
+          const gx = floor(frag.x.div(px.mul(27)));
+          const sd = floor(barSeed.mul(7));
+          const y0 = lib.h11(gx.mul(1.37).add(sd).add(3));
+          const act = step(float(1).sub(st.sort.mul(0.6)), lib.h11(gx.mul(0.731).add(sd)))
+            .mul(step(0.25, lib.h11(cx.mul(0.37).add(sd).add(0.5))))
+            .mul(step(y0, vuv.y))
+            .mul(step(vuv.y, y0.add(0.25).add(lib.h11(gx.mul(2.1).add(sd)).mul(0.5))));
+          If(act.greaterThan(0), () => {
+            const best = c.toVar();
+            const bestL = lum(c).toVar();
+            const reach = st.sort.mul(0.22).mul(lib.h11(cx.add(sd)).mul(0.6).add(0.4));
+            Loop(19, ({ i }) => {
+              const f = float(i).add(1).div(19);
+              const s = at(sceneTex, vec2(uvw.x, uvw.y.add(f.mul(reach)))).rgb;
+              const sl = lum(s).mul(float(1).sub(f.mul(0.5)));
+              If(sl.greaterThan(bestL), () => {
+                bestL.assign(sl);
+                best.assign(s.mul(float(1).sub(f.mul(0.4))));
+              });
             });
+            c.assign(mix(c, best, smoothstep(0.05, 0.25, bestL)));
           });
-          c.assign(mix(c, best, smoothstep(0.05, 0.25, bestL)));
         });
+      }
+      // the depth of field's blur of the scene, by the circle of confusion each pixel carries
+      If(st.dof.greaterThan(0), () => {
+        const blurred = at(dof, uvw);
+        c.assign(mix(c, blurred.rgb, blurred.a.mul(st.dof)));
       });
-    }
-    // the depth of field's blur of the scene, by the circle of confusion each pixel carries
-    If(st.dof.greaterThan(0), () => {
-      const blurred = at(dof, uvw);
-      c.assign(mix(c, blurred.rgb, blurred.a.mul(st.dof)));
-    });
-    c.assign(air.apply(c, uvw)); // the air: the haze by the scene's depth, and the shafts' light, in linear before bloom and tone
-    // the light: bloom, halation tinted toward warm, the anamorphic streak in the palette's light
-    const anaC = mix(u.colA, vec3(1, 1, 1), 0.55);
-    c.addAssign(at(b1, uvw).rgb.mul(st.bloom));
-    If(st.halation.greaterThan(0), () => {
-      c.addAssign(at(b2, uvw).rgb.mul(st.halation).mul(vec3(1, 0.5, 0.35)));
-    });
-    c.addAssign(at(an, uvw).rgb.mul(st.anamorphic).mul(anaC));
-    // from here on the picture is display-referred: the tone's output is encoded, and the steps
-    // that follow (the S-curve, scanlines, the grade, the grain and the dither) work on the
-    // encoded values, one 8-bit step being what they are sized in
-    const toned = encode(tone(c)).toVar();
-    toned.assign(mix(toned, toned.mul(toned).mul(float(3).sub(toned.mul(2))), 0.3));
-    toned.assign(mix(toned, gradeOf(toned), st.grade));
-    // the colour drained toward grey (the build's tension: long spells, one mix, so the lean one has it too)
-    If(drain.notEqual(0), () => {
-      toned.assign(mix(toned, vec3(lum(toned)), drain).max(0));
-    });
-    if (plan) drawPlan(plan, toned, vuv);
+      c.assign(air.apply(c, uvw)); // the air: the haze by the scene's depth, and the shafts' light, in linear before bloom and tone
+      // the light: bloom, halation tinted toward warm, the anamorphic streak in the palette's light
+      const anaC = mix(u.colA, vec3(1, 1, 1), 0.55);
+      c.addAssign(at(b1, uvw).rgb.mul(st.bloom));
+      If(st.halation.greaterThan(0), () => {
+        c.addAssign(at(b2, uvw).rgb.mul(st.halation).mul(vec3(1, 0.5, 0.35)));
+      });
+      c.addAssign(at(an, uvw).rgb.mul(st.anamorphic).mul(anaC));
+      // from here on the picture is display-referred: the tone's output is encoded, and the steps
+      // that follow (the S-curve, scanlines, the grade, the grain and the dither) work on the
+      // encoded values, one 8-bit step being what they are sized in
+      const toned = encode(tone(c)).toVar();
+      toned.assign(mix(toned, toned.mul(toned).mul(float(3).sub(toned.mul(2))), 0.3));
+      toned.assign(mix(toned, gradeOf(toned), st.grade));
+      // the colour drained toward grey (the build's tension: long spells, one mix, so the lean one has it too)
+      If(drain.notEqual(0), () => {
+        toned.assign(mix(toned, vec3(lum(toned)), drain).max(0));
+      });
+      return toned;
+    };
+    // a lens that covers it all leaves nothing of it to see: it is not worked out then
+    const hidden = plan && plan[0] >= 0 ? lens.hides(plan[0]) : null;
+    const toned = hidden === null ? painted() : vec3(0, 0, 0).toVar();
+    if (hidden !== null) If(hidden.not(), () => { toned.assign(painted()); });
+    if (plan) drawPlan(plan, toned, reads, vuv);
     if (!lean) {
       // VHS: the colour bleeds sideways and the scanlines darken
       If(st.vhs.greaterThan(0), () => {
@@ -780,7 +806,7 @@ export function createPost({
       // the datamosh: blocks hold the previous picture, shifted
       If(st.mosh.greaterThan(0), () => {
         const mv = vec2(lib.h11(bh.mul(7.1)), lib.h11(bh.mul(13.3))).sub(0.5).mul(0.05);
-        const held = encode(tone(at(prevTex, vuv.add(mv)).rgb));
+        const held = reads.was(vuv.add(mv), float(0));
         toned.assign(mix(toned, held, st.mosh.mul(step(0.55, bh)).mul(0.85)));
         toned.assign(mix(
           toned,
@@ -804,7 +830,7 @@ export function createPost({
         Loop({ start: 0, end: LENS_SLOTS, name: 'slot' }, ({ slot }) => {
           const amount = select(slot.equal(0), st.lens, lensU.slots.amt.element(slot));
           If(amount.greaterThan(0.002), () => {
-            lens.apply(toned, amount, vuv, slot);
+            lens.apply(toned, amount, reads, vuv, slot);
           });
         });
       });

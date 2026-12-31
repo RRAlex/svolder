@@ -9,7 +9,7 @@
 //     light(m)   what they add to a point of a drawn land (`kit.light` asks), `wash({ p, n, alb })` the same for a surface of which only the picture is known
 //   answerOf(ctx)               the one of the page's own ground, walls and seabed, made at its first asking
 //   answerRgb(ctx, rgb, p, n, rd)   `rgb` of such a surface at `p` (`n` its normal, either side, `rd` the way there from the eye) with that light on it, or `share` of it
-//   createAirFlash(S, T)        the haze's part for the post composite (../tsl/shafts.js): `{ uniforms, add(out, uv, distance) }`
+//   createAirFlash(S, T)        the haze's part for the post composite (../tsl/shafts.js): `{ uniforms, add(out, uv, distance), of(uv, z) }`
 //   tellAnswer(ctx, burns)      once a frame: what burns, `[{ p, c }]` (a place in the world, its light), or null
 
 import { sstOf } from '../tsl/lib.js';
@@ -25,7 +25,7 @@ const FAR = 4;
 /** A short list of plain numbers: a shader may read twelve buffers and no more, and the land's and the composite's have theirs already. */
 function looseList(S, T, n) {
   const own = Array.from({ length: n }, () => S.uniform(new T.Vector4()));
-  return { array: own.map((o) => o.value), element: (i) => own.slice(0, -1).reduceRight((rest, o, k) => S.select(i.equal(k), o, rest), own[n - 1]) };
+  return { own, array: own.map((o) => o.value), element: (i) => own.slice(0, -1).reduceRight((rest, o, k) => S.select(i.equal(k), o, rest), own[n - 1]) };
 }
 
 export function createThrown({ S, T }, loose = false) {
@@ -98,6 +98,15 @@ export function createAirFlash(S, T) {
         out.addAssign(sum.mul(S.float(1).sub(S.exp(distance().mul(-HAZE.thick)))));
       });
     },
+    /** What `add` adds, with no branch and no loop (a `select` is written as a branch): for a colour that a program reads at dozens of places. */
+    of(uv, z) {
+      const lit = uniforms.flashAt.own.map((at, i) => {
+        const d = uv.sub(at.xy).mul(S.vec2(at.w, 1));
+        const on = S.clamp(S.float(uniforms.flashOn).sub(i), 0, 1);
+        return uniforms.flashC.own[i].xyz.mul(S.exp(S.dot(d, d).mul(at.z).negate()).add(HAZE.all)).mul(on);
+      });
+      return lit.reduce((a, b) => a.add(b)).mul(S.float(1).sub(S.exp(z.mul(-HAZE.thick))));
+    },
   };
 }
 
@@ -110,6 +119,7 @@ export function tellAnswer(ctx, burns) {
     spot ??= new ctx.T.Vector3();
     for (const { p, c } of burns) {
       if (n >= HAZES) break;
+      if (!Number.isFinite(c[0] + c[1] + c[2])) continue;
       spot.set(p[0], p[1], p[2]).project(ctx.camera);
       if (!(spot.z < 1) || Math.abs(spot.x) > 2.5 || Math.abs(spot.y) > 2.5) continue;
       un.flashAt.array[n].set(spot.x * 0.5 + 0.5, 0.5 - spot.y * 0.5, HAZE.wide, ctx.camera.aspect ?? 1.6);

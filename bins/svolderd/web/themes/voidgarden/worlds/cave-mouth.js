@@ -38,7 +38,7 @@
 
 import { hashStr, mulberry } from '../rng.js';
 import { faceNormal } from '../tsl/lib.js';
-import { UPCOMING, noteFrame } from './tunnel-sponge.js'; // the sponge visit's first form cuts the opening, and the budget it reads
+import { UPCOMING, noteFrame } from './tunnel-sponge.js'; // the sponge visit's first form cuts the opening
 import { hash2 as latticeHash } from '../proto/noise.js';
 import { clamp, ease, mod, near, sst as smooth } from '../num.js';
 import { geometryOf } from '../shapes.js';
@@ -430,7 +430,7 @@ export function caveMouthLayer(ctx) {
       if (!MOUTH.planted) dress(seed);
     },
     update(frame) {
-      noteFrame(frame); // the budget the next tunnel visit's pick reads
+      noteFrame(frame); // the clock the next tunnel visit's pick reads
       // the opening is cut for the next tunnel visit's first form while the hillside is not seen (hidden, or just appearing)
       if ((mesh.count === 0 || U.appear.value < 0.04) && made !== null && MOUTH.shape.form !== formNow()) dress(made);
       const J = frame.vj?.journey ?? null;

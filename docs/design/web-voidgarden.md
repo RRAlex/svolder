@@ -316,9 +316,14 @@ no such step. Then:
    own resolution (.9, .82, .75, then .67, .6, .55, .5);
 2. the particles (.7, .5, .3);
 3. the post chain's cost (its bloom drawn at half its size);
-4. the effects (the bloom's second octave and the depth of field, then the grit, then the edge smoothing);
+4. the effects (the bloom's second octave and the depth of field, then the edge smoothing);
 5. the hero's particles (.6, .35);
 6. the rest of the frame's resolution (by 0.82 a step down to 0.3; a phone 0.75), as the last resort.
+
+No step of a desktop's takes an effect away: a slow card shows the same scenes, lenses and moments, smaller. So its sky keeps `skyLeast` of
+its detail (the clouds at their fewest octaves; at 0 the aurora, the nebula, the second sun, the eclipse and the red moon would go), and its
+river `waterLeast` (at 0 the music's light on it would go). A phone
+has a `grit` step in the place of the edge smoothing's: its lenses, glitches, marks and objects.
 
 The land's rings are not dropped by default beyond those rounds: at half the vertices a mesa's terraces
 turn jagged. A density above one pixel per CSS pixel on a hi-DPI screen goes with the backdrop's first
@@ -337,34 +342,36 @@ hold their floor, so a clearly idle GPU is back at full detail from the end of t
 that was too much. While the target is 60 only the backdrop's steps are spent for it.
 
 **Reading the rate.** Draws that come late while the frame's own cost does not explain it (they are further
-apart than `chaseApart` (1.25) times that cost and a display's frame, or it is under its limit) are a
-*chase* of the rate: others have the card or the processors, or the browser tells no GPU time. On a card
-that others use a frame waits its turn, so a cheaper one does come sooner, though less than its own cost
-says: on a Radeon beside one other page a heavy place went from 12 draws a second to 15 at the end of the
-quiet steps and to 20 with all but the frame's own size given up, and the frame's size gave nothing more.
-One step is not seen in the rate, so a chase goes down by stops (`stopsOf`): halfway and at the end of the
-quiet steps, all but the frame's own size, then two steps of that size at a time, the look not before the
-quiet end had `lowLookS` (4 s). The quiet steps together must raise the rate by `chaseGain` (1.1 times),
-each stop past them by `chaseGainLook` (1.2 times); a stop that does not is taken back, what helped is
-kept, and a chase that raised nothing gives everything back (busy processors: about 4 s with something
-given up, once more after `lookAgainS` (15 s), because what the others take wanders and one reading may
-miss it, then the rule rests 300 s, doubling to 1200 s, `rateOffMaxS`; the rate falling under `restShare`
-(0.75) of what it was ends the rest at once, as a load on the card then does). It ends at the least stop
-that holds 30. Once the draws have held their floor for `backS` (4 s) what a chase took comes back, each
-part on trial for `backTrialS` (2.5 s): stop by stop, then halving down to the step that is too much, then
-one step after a wait that doubles to 32 s; each that holds is followed at once by twice as many. At the
-step it began at, the target it began with is tried too: once in 600 s (`vain60S`) with the whole way down
-the quiet steps, as on a first visit, else on trial. So a load that ends gives the picture back in half a
-minute or so (on that Radeon the whole picture was tried 3 to 11 s after the other page had closed, and
-what the place holds alone stood after 20 to 27 s), and 60 is tried again. Where the floor is not quite
-held without the load either (busy processors), a rate that rose by `chaseGainLook` starts the way back
-(not in the first 15 s of a chase: a page that starts draws late too, and gets quicker by itself), and it
-goes on for as long as the draws come as often without what was kept (within `chaseSame`, 5 %). A load that
-comes again within `againS` (60 s) of what came back doubles the wait, to 240 s: one that comes and goes
-every few seconds is met at its depth, and what comes back for a try does so less and less often. A step
-that held its rate and then lost a quarter of it says that the load is back, not that the step was too
-much: nothing comes back for `cameBackS` (8 s) then, four times as long each time (beside a page that draws
-and stands still for 5 s in turn, about three such tries in the first two minutes).
+apart than `chaseApart` (1.25) times that cost and a display's frame, or it is under its limit) are a *chase*
+of the rate: others have the card or the processors, or the browser tells no GPU time. On a card that others
+use a frame waits its turn, so a cheaper one does come sooner, though less than its own cost says: on a Radeon
+beside one other page a heavy place went from 12 draws a second to 15 at the end of the quiet steps and to 20
+with all but the frame's own size given up, and the frame's size gave nothing more. One step is not seen in
+the rate, so a chase goes down by stops (`stopsOf`): halfway and at the end of the quiet steps, all but the
+frame's own size, then two steps of that size at a time, the look not before the quiet end had `lowLookS`
+(4 s). The quiet steps together must raise the rate by `chaseGain` (1.1 times), each stop past them by
+`chaseGainLook` (1.2 times); a stop that does not is taken back, what helped is kept, and a chase that raised
+nothing gives everything back (busy processors: about 4 s with something given up, once more after
+`lookAgainS` (15 s), because what the others take wanders and one reading may miss it, then the rule rests
+300 s, doubling to 1200 s, `rateOffMaxS`; under 30, in a browser that tells no GPU time, the frame's own size
+is tried before that, since the details can be the small part of what costs: 6 s each time, and one that helps
+at its first stop and not at the next was the others' share; the rate falling under `restShare` (0.75) of what
+it was ends the rest at once, as a load on the card then does). It ends at the least stop that holds 30. Once
+the draws have held their floor for `backS` (4 s) what a chase took comes back, each part on trial for
+`backTrialS` (2.5 s): stop by stop, then halving down to the step that is too much, then one step after a wait
+that doubles to 32 s; each that holds is followed at once by twice as many. At the step it began at, the
+target it began with is tried too: once in 600 s (`vain60S`) with the whole way down the quiet steps, as on a
+first visit, else on trial. So a load that ends gives the picture back in half a minute or so (on that Radeon
+the whole picture was tried 3 to 11 s after the other page had closed, and what the place holds alone stood
+after 20 to 27 s), and 60 is tried again. Where the floor is not quite held without the load either (busy
+processors), a rate that rose by `chaseGainLook` starts the way back (not in the first 15 s of a chase: a page
+that starts draws late too, and gets quicker by itself), and it goes on for as long as the draws come as often
+without what was kept (within `chaseSame`, 5 %). A load that comes again within `againS` (60 s) of what came
+back doubles the wait, to 240 s: one that comes and goes every few seconds is met at its depth, and what comes
+back for a try does so less and less often. A step that held its rate and then lost a quarter of it says that
+the load is back, not that the step was too much: nothing comes back for `cameBackS` (8 s) then, four times as
+long each time (beside a page that draws and stands still for 5 s in turn, about three such tries in the first
+two minutes).
 
 60 is tried again on trial whenever its wait is over and the draws hold 30, for as long as the page holds 30: the
 wait is 60 s doubling to 240 s, each moved by up to a quarter (`retry60Jitter`, seeded), and where 60 has held

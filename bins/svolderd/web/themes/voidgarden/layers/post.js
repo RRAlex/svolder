@@ -24,6 +24,8 @@ import {
   EFFECTS, AA, FOCUS_DEFAULT, REST_EPS, aaLevelOf, createMix, cueOf, createPost, eventsOf, grooveOf, levelsOf,
 } from '../tsl/post.js';
 import { createLens, detailOf, prepareAhead } from './lens.js';
+import { writeMosaic } from '../tsl/lens-mosaic.js';
+import { writePanes } from '../tsl/lens-panes.js';
 import { writeForms } from '../tsl/lens-forms.js';
 import { moshFx } from './lens-looks.js';
 import { planOfLevels } from '../tsl/lens-plans.js';
@@ -191,6 +193,16 @@ export const postLayer = (ctx) => {
     rhythm: null, aspect: 1.6,
   };
   const lensPlan = new Int8Array(3);
+  const pixels = new T.Vector2();
+  /** The mosaic's tiles, in whole pixels of the picture's size, and the panes (after the chain's update, which takes it). */
+  const tileFrame = { w: 1, h: 1, colours: [u.colA.value, u.colB.value, u.colAccent.value] };
+  function layTiles() {
+    const { res, lens: to } = post.uniforms;
+    tileFrame.w = res.value.x;
+    tileFrame.h = res.value.y;
+    writeMosaic(to.mosaic, lens.state, lens.slots, tileFrame);
+    writePanes(to.mosaic, lens.state, lens.slots, tileFrame);
+  }
   const glyphFeed = createGlyphFeed();
   const glyphIn = { live: false, level: 1, events: null, title: null, artist: null, sd: -1 };
   const seen = { peak: 0 };
@@ -323,6 +335,8 @@ export const postLayer = (ctx) => {
       lensIn.sphere = placed;
       lensIn.vj = frame.vj ?? null;
       lensIn.events = glassEvents;
+      lensIn.hits = events;
+      lensIn.height = gpu.renderer.getDrawingBufferSize(pixels).y;
       lensIn.rung = budget?.lenses ?? 3;
       lensIn.bass = glass?.u.bass ?? rig.bass ?? 0.3;
       lensIn.mid = glass?.u.mid ?? rig.mid ?? 0.3;
@@ -388,6 +402,7 @@ export const postLayer = (ctx) => {
       post.setDrift(budget?.drift ?? 1);
       post.setVj(frame.vj ?? null, frame);
       post.update(levels, beat ? codeOf(frame.rhythm) : accents.seed); // one code for a whole passage
+      layTiles();
       // the lens composite of the lenses drawn now is built and compiled from their pick on
       planOfLevels(levels, lensPlan);
       if (lensPlan[0] >= 0 || lensPlan[1] >= 0 || lensPlan[2] >= 0) post.prepareLens(lensPlan);
@@ -406,7 +421,9 @@ export const postLayer = (ctx) => {
     /** The canvas changed size: the chain's size uniforms and history follow, at the last
      * levels. */
     refit() {
-      if (levels) post.update(levels, accents.seed);
+      if (!levels) return;
+      post.update(levels, accents.seed);
+      layTiles();
     },
     dispose() {
       ctx.render = null;

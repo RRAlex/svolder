@@ -354,8 +354,9 @@ await ok('each_draw_samples_the_budget_and_a_forced_draw_time_steps_it_down_then
   for (let i = 0; i < 6; i++) frames(60 * 9);
   const down = wired.driver.perf();
   assert.ok(down.step >= 14, `stepped down to ${down.step}`);
-  assert.equal(down.grit, false);
-  assert.equal(f.log.updates.at(-1).budget.grit, false, 'the layers are told');
+  assert.equal(down.bloom2, false);
+  assert.equal(f.log.updates.at(-1).budget.bloom2, false, 'the layers are told');
+  assert.equal(down.grit, true, 'the lenses and the glitches stay');
   assert.ok(f.log.updates.at(-1).budget.q < 1);
   assert.ok(f.log.updates.at(-1).budget.rings < 1, 'the land is told its ring share');
   assert.deepEqual(r.prefs.tier, { v: BUDGET.version, key: 'webgl2||35+1', step: down.step, fps: 30 }, 'the tier that held is kept, keyed by the tier, the GPU and the size class');
@@ -363,7 +364,7 @@ await ok('each_draw_samples_the_budget_and_a_forced_draw_time_steps_it_down_then
   for (let i = 0; i < 60; i++) frames(60 * 9);
   // (the SMAA rung is shed for good on this tier; the drift's own waits on its trial until one drew)
   assert.equal(wired.driver.perf().step, 1, 'and all the way back up');
-  assert.equal(wired.driver.perf().grit, true);
+  assert.equal(wired.driver.perf().bloom2, true);
 });
 
 await ok('the_cues_get_the_daemons_clock_from_the_hello_so_a_weak_reading_turns_stale_with_no_new_facts', async () => {

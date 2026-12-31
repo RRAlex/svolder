@@ -9,7 +9,7 @@
 //   LENS_ON                          the strength over which a lens is drawn (the shader's own test)
 //   planOfLevels(levels, out)        the styles of the lenses a frame draws, per slot (-1: none), from the
 //                                    levels `levelsOf` made: the plan the draw will want
-//   lensPlanDraw(parts)              `(plan, toned, vuv)`: the lenses of a plan written into a composite
+//   lensPlanDraw(parts)              `(plan, toned, reads, vuv)`: the lenses of a plan written into a composite
 //   createLensPlans(parts)           the cache of pipelines: `keyNow()`, `choose(forced, rest)`, `prepare(styles)`,
 //                                    `ready(styles)`, `setHook(hook)`, `warm(hook)`, `release()`, `size`, `dispose()`
 //
@@ -40,12 +40,12 @@ export function lensPlanDraw({
   S, lens, st, lensU,
 }) {
   const { If } = S;
-  return (plan, toned, vuv) => {
+  return (plan, toned, reads, vuv) => {
     plan.forEach((style, slot) => {
       if (style < 0) return;
       const amount = slot === 0 ? st.lens : lensU.slots.amt.element(slot);
       If(amount.greaterThan(LENS_ON), () => {
-        lens.apply(toned, amount, vuv, slot, style);
+        lens.apply(toned, amount, reads, vuv, slot, style);
       });
     });
     // the barcode accent plays beside a lens (the full composite's order: the lenses, then the strips)

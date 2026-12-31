@@ -14,7 +14,7 @@ import { ASKED } from '../debug.js';
 import { crystalSource, growsCrystals } from '../crystals.js';
 import { worldKinds } from './beacons.js';
 import { createKnown } from '../proto/arc-known.js';
-import { NAMES, createArc } from '../proto/arc-plan.js';
+import { ARC, GUEST, NAMES, createArc } from '../proto/arc-plan.js';
 import { FEET, LAMPS, WAVES, noLamps, setLamp } from '../proto/arc-ground.js';
 import { arcAsked } from '../proto/index.js';
 import { voicesOf } from '../proto/lights.js';
@@ -42,7 +42,7 @@ const WATER = Object.freeze({ arches: 1.25, clouds: 0.35, waves: -Infinity, spac
 const OVER = Object.freeze({ arches: 1.2, clouds: 1.6, waves: 0.6 });
 /** The music that calls for what a thing is made of, and for a form of it (../proto/arc-plan.js `VOICES` has the measures): among several the one that fits it best comes first. */
 const FITS = Object.freeze({
-  stone: { bass: 1, minor: 0.7 }, metal: { tempo: 0.9, loud: 1 }, book: { tune: 1, bright: 0.3 }, crystal: { bright: 0.9, minor: 0.1 }, rock: { bass: 1, loud: 0.8 },
+  stone: { bass: 1, minor: 0.7 }, metal: { tempo: 0.9, loud: 1 }, book: { tune: 1, bright: 0.3 }, crystal: { bright: 0.9, minor: 0.1 }, rock: { bass: 1, loud: 0.8, dense: 0.2, tempo: 0.4 }, mirror: { dense: 0.85, tempo: 0.9, loud: 0.85 }, glass: { hum: 0.8, dense: 0.2, tempo: 0.2 }, gyro: { tempo: 0.6, bright: 0.7, tune: 0.6 },
   gas: { hum: 1, dense: 0.6 }, water: { tune: 1, dense: 0.3 }, swarm: { bright: 1, dense: 1 }, stack: { loud: 1 }, fork: { tempo: 0.7 }, rib: { bass: 0.8 }, cluster: { dense: 0.8 },
   round: { hum: 1, minor: 0 }, pointed: { bright: 1, minor: 1 }, horseshoe: { bass: 1, loud: 1 },
   four: { bass: 1, loud: 1 }, six: { bright: 1, dense: 1 }, eight: { tune: 1, hum: 1 },
@@ -57,6 +57,10 @@ const RUNS = Object.freeze(['rings', 'along', 'tiles']);
 const LINES = Object.freeze(['far', 'near']);
 /** How far back the bass is kept, seconds, and in how many steps: an arch hears it later the farther it stands. */
 const PAST = Object.freeze({ long: 1, many: 90 });
+/** The stones' ring (../proto/arc-build.js `MOONS`), metres: `near` how far off it begins where no centre piece stands, else `behind` of its radii behind its middle (`beside` in a room), `far` how far off that may be,
+ * `least` how near it comes in a room; `over` how high its middle is over the ground at the least. `off` how far of the half picture it is drawn to the centre piece at the most, `turn` the
+ * seconds it takes to follow the view, `lag` how far behind it stays at the most (a radian); the view is cut when it turns further than `cut` (a cosine) from one picture to the next. */
+const RING = Object.freeze({ near: 24, least: 18, behind: 1.05, beside: 0.75, far: 52, off: 0.1, over: 6, turn: 0.35, lag: 0.12, cut: 0.94 });
 
 export const arcLayer = (ctx) => {
   const { T, S, lib, u } = ctx;
@@ -95,11 +99,12 @@ export const arcLayer = (ctx) => {
   /** A small or a far piece has a coarser body (which has no eight sides, and no middle to six). */
   const put = (p) => {
     const { x, y, z } = ctx.camera.position;
-    const coarse = p.sides !== 8 && !(p.sides === 6 && p.kind === KIND.metal) && p.kind !== KIND.drop && p.kind !== KIND.rock && Math.max(p.hx, p.hy, p.hz) < 0.033 * Math.hypot(p.x - x, p.y - y, p.z - z);
+    const coarse = p.sides !== 8 && !(p.sides === 6 && p.kind === KIND.metal) && p.kind !== KIND.drop && p.kind !== KIND.rock && p.kind < KIND.mirror && Math.max(p.hx, p.hy, p.hz) < 0.033 * Math.hypot(p.x - x, p.y - y, p.z - z);
     return (coarse ? made.far : made.pieces).put(p);
   };
   const lampsOf = [];
-  function lamp(x, y, z, reach, c, k) { if (k > 0.03) lampsOf.push({ x, y, z, reach, c, k }); }
+  /** `keeps`: it has its lamp whatever else lights one, so it never blinks (the fewest of them: LAMPS less one). */
+  function lamp(x, y, z, reach, c, k, keeps = false) { if (k > 0.03) lampsOf.push({ x, y, z, reach, c, k, keeps }); }
   const feetOf = [];
   const foot = (x, y, z, wide) => { feetOf.push({ x, y, z, wide }); };
   const build = createBuild({ put, thread, lamp, foot, PIECE, KIND });
@@ -108,6 +113,7 @@ export const arcLayer = (ctx) => {
   const lie = {
     room: false, a: 0, b: 0, free: 1, bold: 1, airy: false, x: (z) => 0, y: (z) => 0, ground: (x, z) => 0, base: (z) => 0, // `base`: what an arch over the way stands on, or hangs round
     wide: 0, high: 0, floats: false, folded: false, round: false, way: (z) => 0, stand: (x, z) => 0, // `wide`, `high`: a room's own half width and height, where the flight's are less; `floats`: whether nothing there ever hides a foot; `folded`: whether the far part of the picture is a mirror of the near; `round`: whether it is a tunnel; `way`: how high the flight goes there, by the land alone; `stand`: what a crystal grows out of, the ground or the top of the clouds itself
+    floor: (x, z) => { const y = lie.ground(x, z); return Number.isFinite(y) ? y : -1e4; }, // (the ground of a place that is not ready is no number)
     wet: (x, z) => !lie.room && !ctx.terrain.floorAt && ctx.terrain.height(x, z) <= (WATER[at.place] ?? 0),
   };
   const topOfSea = (x, z) => ctx.terrain.floorAt(x, z) - SEA.puff; // (it is told at the top of its billows: between them it lies so much lower)
@@ -160,12 +166,12 @@ export const arcLayer = (ctx) => {
     return words.reduce((sum, w) => sum + (mood ? fitOf(FITS[w], mood) : 0.5), 0) / words.length;
   };
   const fittest = (list) => list.reduce((a, b) => (fitted(b) > fitted(a) ? b : a));
-  /** A thing's three builds where the visit's crystals are not the song's: in a crystal build's place the one the music fits best of those the thing has not, or, for
-   * the stones (rock or metal and no third), of the two it has. */
+  /** A thing's three builds where the visit's crystals are not the song's: in a crystal build's place the one the music fits best of those the thing has not. (The
+   * stones have enough without it.) */
   function bareOf(builds) {
     return builds.map((name) => {
       if (!name.includes('crystal')) return name;
-      const all = name === 'crystal' ? (builds.includes('rock') ? [] : ['water', 'swarm', 'stone', 'metal']) : ['stack-stone', 'stack-metal', 'rib-stone', 'rib-metal', 'fork-stone', 'fork-metal'];
+      const all = name === 'crystal' ? ['water', 'swarm', 'stone', 'metal'] : ['stack-stone', 'stack-metal', 'rib-stone', 'rib-metal', 'fork-stone', 'fork-metal'];
       const spare = all.filter((other) => !builds.includes(other));
       return fittest(spare.length ? spare : builds.filter((other) => !other.includes('crystal')));
     });
@@ -193,10 +199,10 @@ export const arcLayer = (ctx) => {
     const pillars = !ctx.world.off.includes('beacons') && worldKinds(at.seed, frame.director?.world ?? 0).includes(0);
     return Boolean(asked) || (crystalSource(at.seed, at.place, pillars) === 'arc' && !growsCrystals(ctx.terrain, z - 60));
   }
-  /** Which of its three builds a thing has: the first as above, then the next with every new form. */
+  /** Which of its builds a thing has: the first as above, then the next with every new form. */
   const buildOf = (x, builds) => {
-    const list = st.crystals ? builds : bareOf(builds);
-    return list[(firstOf(x.voice, list) + x.step) % 3];
+    const list = st.crystals ? builds : builds.includes('rock') ? builds.filter((name) => name !== 'crystal') : bareOf(builds);
+    return list[(firstOf(x.voice, list) + x.step) % list.length];
   };
   /** What the song decides of its crystals (../proto/arc-build.js `WILD.by`), as it is heard when they are first drawn, and kept for the visit; the seed parts only what is alike. */
   const wildOf = () => (st.wild ??= sized(WILD.by, amongSongs(moodOf(ctx.score, at.seed)), mulberry(hashStr(`wild:${at.seed}`)), {}, { loose: TURN.alike }));
@@ -351,45 +357,66 @@ export const arcLayer = (ctx) => {
     },
 
     moons(x, c, d, hit, come, cam, score) {
-      const middle = middleOf(cam);
-      const l = Math.hypot(cam.x - middle.x, cam.z - middle.z) || 1;
       const { moons } = buildsOf(at.place, lie.room);
+      arc.ring = x.body ?? buildOf(x, moons);
       build.moons({
-        build: buildOf(x, moons), lie, come, t: st.t, colours: [c, d, colours[2]], hit, middle, many: 3 + (x.step % 2) * 2,
-        first: Math.exp(-Math.max(score.pos - x.came, 0) / 2.5), eye: [(cam.x - middle.x) / l, (cam.z - middle.z) / l],
+        build: arc.ring, lie, come, t: st.t, colours: [c, d, colours[2]], hit, kick: hitOf('waves', 0, score), beat: score.pos, bass: st.bass, ring: ringOf(cam), many: 3 + (x.step % 2) * 2, first: Math.exp(-Math.max(score.pos - x.came, 0) / 2.5),
       }, made.great.put);
     },
   };
   const splinter = { ...PIECE };
 
-  // The stones circle the centre piece while it stands well in the picture; else a point of the air ahead that goes along with the view.
-  const own = { set: false, x: 0, y: 0, z: 0, share: 0, out: { x: 0, y: 0, z: 0, size: 3, far: 24 } };
+  // The stones' ring lies round the middle of the picture, drawn a little to where the centre piece stands, and begins behind it; without one, in the air ahead. It follows the view as something
+  // heavy does; where the picture is cut it is there at once.
+  const ring = { set: false, x: 0, y: 0, z: 0, dx: 0, dy: 0, dz: -1, rx: 1, rz: 0, ux: 0, uy: 1, uz: 0, near: RING.near, lens: 0.55, now: 0.55, aspect: 1.78, lift: 0 };
+  const view = new T.Vector3();
+  const last = new T.Vector3(0, 0, -1); // the view of the picture before
   const spot = new T.Vector3();
-  function middleOf(cam) {
+  /** How much of the way a thing goes that takes `s` seconds for the most of it. */
+  const by = (s) => (ring.set ? 1 - Math.exp(-st.dt / s) : 1);
+  function ringOf(cam) {
     const { camera, hero } = ctx;
-    const at = hero?.at?.size > 0 ? hero.at : null;
-    let far = 0;
-    let seen = false;
-    if (at) {
-      spot.set(at.x, at.y, at.z);
-      far = spot.distanceTo(camera.position);
-      spot.project(camera);
-      seen = far < 46 && spot.z < 1 && Math.abs(spot.x) < 0.72 && Math.abs(spot.y) < 0.62 && at.y > lie.ground(at.x, at.z) + at.size * 0.4;
-    }
-    spot.set(0, 0, -1).applyQuaternion(camera.quaternion);
+    const lens = Math.tan((camera.fov * Math.PI) / 360);
+    view.set(0, 0, -1).applyQuaternion(camera.quaternion);
     // (looking down it stays above the ground)
-    const ahead = Math.min(24, spot.y < -0.05 && !lie.room ? Math.max((cam.y - lie.ground(cam.x, cam.z)) / -spot.y * 0.7, 9) : 24);
-    if (lie.room) spot.set(lie.x(cam.z - 20), (lie.y(cam.z - 20) + cam.y) / 2, cam.z - 20); else spot.multiplyScalar(ahead).add(camera.position);
-    const k = own.set ? 1 - Math.exp(-st.dt / 0.5) : 1;
-    own.x = lerp(own.x, spot.x, k); own.y = lerp(own.y, spot.y, k); own.z = lerp(own.z, spot.z, own.set ? 1 - Math.exp(-st.dt / 0.12) : 1);
-    own.share = clamp(own.share + ((seen ? 1 : -1) * st.dt) / 0.8);
-    if (!own.set && seen) own.share = 1;
-    own.set = true;
-    const s = at ? smooth(own.share) : 0;
-    const { out } = own;
-    out.x = lerp(own.x, at?.x ?? 0, s); out.y = lerp(own.y, at?.y ?? 0, s); out.z = lerp(own.z, at?.z ?? 0, s);
-    out.size = lerp(3, at?.size ?? 3, s); out.far = lerp(ahead, far, s);
-    return out;
+    let near = view.y < -0.05 && !lie.room ? clamp(((camera.position.y - lie.floor(cam.x, cam.z)) / -view.y) * 0.7, 9, RING.near) : RING.near;
+    const at = hero?.at?.size > 0 ? hero.at : null;
+    let k = 0;
+    if (at) {
+      spot.set(at.x, at.y, at.z).sub(camera.position);
+      const far = spot.length();
+      const along = spot.dot(view);
+      // (none where it is behind the eye, far to the side, far off or hardly there)
+      k = smooth((along / far - 0.55) / 0.25) * smooth((RING.far - far) / 8) * clamp(at.size);
+      // (a room has no place for a ring that is wide enough to be seen far behind it: there it lies as near behind it as it may, close by the walls)
+      near = lerp(near, lie.room ? Math.max(far + at.size * RING.beside, RING.least) : Math.max(near, far + at.size * RING.behind), k);
+      if (k > 0) {
+        spot.multiplyScalar(1 / along).sub(view);
+        spot.multiplyScalar((k * RING.off * lens) / (RING.off * lens + spot.length()));
+      }
+    }
+    if (k > 0) spot.add(view).normalize(); else spot.copy(view);
+    if (last.dot(view) < RING.cut) ring.set = false;
+    last.copy(view);
+    const behind = Math.acos(clamp(ring.dx * spot.x + ring.dy * spot.y + ring.dz * spot.z, -1, 1));
+    const turn = Math.max(by(RING.turn), 1 - RING.lag / Math.max(behind, RING.lag));
+    spot.set(lerp(ring.dx, spot.x, turn), lerp(ring.dy, spot.y, turn), lerp(ring.dz, spot.z, turn)).normalize();
+    ring.dx = spot.x; ring.dy = spot.y; ring.dz = spot.z;
+    const level = Math.hypot(spot.x, spot.z);
+    if (level > 0.05) { ring.rx = -spot.z / level; ring.rz = spot.x / level; }
+    ring.ux = -ring.rz * spot.y; ring.uy = ring.rz * spot.x - ring.rx * spot.z; ring.uz = ring.rx * spot.y;
+    // (it makes room at once and comes back slowly: the centre piece leaps at every kick)
+    ring.near = lerp(ring.near, near, by(near > ring.near ? 0.2 : 2));
+    ring.lens = lerp(ring.lens, lens, by(0.35));
+    ring.now = lens;
+    ring.x = camera.position.x; ring.y = camera.position.y; ring.z = camera.position.z;
+    ring.aspect = Math.min(camera.aspect || 1.78, 2.4);
+    // (its middle stays over the ground, however far down the view looks)
+    const far = ring.near * 1.4;
+    const under = lie.room || lie.airy ? 0 : Math.max(lie.floor(ring.x + ring.dx * far, ring.z + ring.dz * far) + RING.over - ring.y - ring.dy * far, 0);
+    ring.lift = lerp(ring.lift, under, by(0.6));
+    ring.set = true;
+    return ring;
   }
 
   /** The bass as the arches hear it: with the beat where all play as one; and how they ring after it, as a spring does. */
@@ -427,15 +454,14 @@ export const arcLayer = (ctx) => {
     un.arcPx.value = k * 0.0022; // about a pixel at 900 lines
   }
   /** What the address asks to stand there for good: `[{ voice, step }]`, null when the song decides. */
-  const asked = !word || word.on ? null : (word.all ? NAMES : [word.voice]).filter(Boolean).map((v) => ({ voice: v, step: word.step, came: -99, key: 0, front: true }));
+  const asked = !word || word.on ? null : (word.all ? NAMES : [word.voice]).filter(Boolean).map((v) => ({ voice: v, step: word.step, body: word.body, came: -99, key: 0, front: true }));
 
   return {
     name: 'arc', group: 'air', object,
     build(seed, still) {
       if (!made && !word?.off) make();
       rest();
-      own.set = false;
-      own.share = 0;
+      ring.set = false;
       at.place = ctx.world.place ?? ctx.world.kind;
       at.seed = seed;
       at.still = still;
@@ -455,10 +481,12 @@ export const arcLayer = (ctx) => {
       const live = frame.live ?? null;
       const played = frame.place ?? null;
       known ??= frame.known ?? createKnown();
-      const p = known.step({ bands: live?.bands ?? null, loud: live?.raw?.loud ?? 0, events: frame.events ?? live?.events ?? [], score, song: live?.song ?? null, place: played, track: frame.track ?? null, had: arc.things.length });
+      const p = known.step({ bands: live?.bands ?? null, loud: live?.raw?.loud ?? 0, events: frame.events ?? live?.events ?? [], score, song: live?.song ?? null, place: played, track: frame.track ?? null, had: arc.kept, guest: arc.visit });
       if (known.drop !== null) score.tellDrop(known.drop);
-      arc.step({ parts: p, score, seed: hashStr(`song:${score.songs}:${frame.track?.headline ?? ''}`) % 1000, at: played?.at ?? null, length: played?.length ?? null, count: known.count });
+      arc.step({ parts: p, score, seed: hashStr(`song:${score.songs}:${frame.track?.headline ?? ''}`) % 1000, at: played?.at ?? null, length: played?.length ?? null, count: known.count, guest: known.guest });
+      arc.ring = null; // the body of the ring on the picture (../seen.js)
       const things = asked ?? arc.things;
+      if (!things.some((x) => x.voice === GUEST.voice)) ring.set = false; // (it begins where the view is when they come again)
       if (!things.length || !(score.level > 0)) { rest(); return; }
       const un = ground();
       const cam = frame.cam;
@@ -487,16 +515,19 @@ export const arcLayer = (ctx) => {
       const low = things.findIndex((x) => x.voice === 'bows');
       if (low >= 0) listen(dt, hitOf('bows', low, score));
       if (un?.arcOn) { un.arcDots.value.y = 0; un.arcWaveK.value.set(0, 0, 0); noLamps(un); }
-      things.forEach((x, i) => {
+      things.forEach((x, n) => {
+        // (the guest changes nobody's colour and nobody's turn; it grows out of nothing and goes into it)
+        const guest = x.voice === GUEST.voice && !asked;
+        const i = guest ? ARC.full : n;
         const age = score.pos - x.came;
-        const come = smooth(clamp(age / 1.5 + 0.15)) * calm;
+        const come = smooth(clamp(age / 1.5 + (guest ? 0 : 0.15))) * (guest && (x.left ?? null) !== null ? 1 - smooth((score.pos - x.left) / GUEST.go) : 1) * calm;
         const hit = hitOf(x.voice, i, score);
         // it comes with a flash of its own, and stands in front while the part plays that brought it
         const k = (x.front ? 1.2 : 1) * (1 + 0.8 * Math.exp(-Math.max(age, 0) / 1.5));
         hit.k = Math.min(hit.k, 1) * k;
         draw[x.voice](x, colours[i % 3], colours[(i + 1) % 3], hit, come, cam, score, un?.arcOn ? un : null);
       });
-      lampsOf.sort((a, b) => b.k - a.k);
+      lampsOf.sort((a, b) => b.keeps - a.keeps || (a.keeps ? 0 : b.k - a.k));
       if (un?.arcOn) {
         for (; nl < Math.min(LAMPS, lampsOf.length); nl++) { const l = lampsOf[nl]; setLamp(un, nl, l, l.reach, l.c.r * l.k * 2.2, l.c.g * l.k * 2.2, l.c.b * l.k * 2.2); }
         const near = (f) => (f.x - cam.x) ** 2 + (f.z - cam.z) ** 2;

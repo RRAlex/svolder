@@ -98,10 +98,10 @@ function play(what, { page: { known }, title = 'Blue Lantern', artist = 'The Qui
     if (first && on) { if (a.kick) events.push({ type: 'kick' }); if (a.snare && beat % 2 === 1) events.push({ type: 'snare' }); for (let k = 0; k < a.hat; k++) events.push({ type: 'hat' }); }
     if (ticks && (!read || wall - read.wall >= ticks || Math.abs(x - read.x - (wall - read.wall)) > 1)) read = { x, wall };
     const place = tells ? { at: ticks ? Math.floor(read.x) + (on ? wall - read.wall : 0) : Math.max(0, x - off), length, on, now: wall } : null;
-    const p = known.step({ bands, loud: on ? a.loud * swing : 0, events, score, place, track, had: arc.things.length });
+    const p = known.step({ bands, loud: on ? a.loud * swing : 0, events, score, place, track, had: arc.kept, guest: arc.visit });
     if (p.began) began.push({ x: x - (pos - p.at) / what.bps, late: pos - p.at, back: p.back, key: p.key, no: p.no, at: x });
     if (known.drop !== null && drops.at(-1) !== Math.round(beatAt + known.drop)) drops.push(Math.round(beatAt + known.drop));
-    const o = arc.step({ parts: p, score, seed: 5, at: place?.at ?? null, length: place?.length ?? null, count: known.count });
+    const o = arc.step({ parts: p, score, seed: 5, at: place?.at ?? null, length: place?.length ?? null, count: known.count, guest: known.guest });
     if (o.added) added.push({ x, voice: o.added.voice, step: o.added.step });
     each?.({ x, pos, parts: p, arc: o, known, score, beat: beatAt });
   }
@@ -226,7 +226,7 @@ ok('after a jump the count is right at once, and what comes next is on its first
   const there = (x) => one.added.filter((a) => a.x < x && !a.step).length;
   const [from, to] = [SONG.at(2) + 4, SONG.at(5) + 5.3];
   let count = null;
-  const two = play(SONG, { page: p, moves: [[from, to]], each: ({ x, arc }) => { if (x >= to && x < to + 0.1) count = arc.things.length; } });
+  const two = play(SONG, { page: p, moves: [[from, to]], each: ({ x, arc }) => { if (x >= to && x < to + 0.1) count = arc.kept; } });
   assert.equal(count, there(to), 'the count after the jump');
   assert.ok(!two.began.some((b) => b.at > to && b.at < SONG.at(6) - 0.1), `the jump is no part: ${show(two.began)}`);
   assert.ok(found(SONG, two.began, to).every(({ hit }) => hit?.late < 0.1), show(two.began));
@@ -237,9 +237,28 @@ ok('a page opened in the middle has the count of that place at once, and is on t
   const one = play(SONG, { page: p });
   const from = SONG.at(3) + 6.4;
   let count = null;
-  const { began } = play(SONG, { page: p, from, each: ({ parts, arc }) => { if (parts.no && count === null) count = arc.things.length; } });
+  const { began } = play(SONG, { page: p, from, each: ({ parts, arc }) => { if (parts.no && count === null) count = arc.kept; } });
   assert.equal(count, one.added.filter((a) => a.x < from && !a.step).length);
   assert.ok(found(SONG, began, from).slice(1).every(({ hit }) => hit?.late < 0.1), show(began));
+});
+
+ok('the guest of a song heard before comes with the same parts, and is there at once on a page opened while it was', () => {
+  const p = page(storage());
+  const visits = (more = {}) => { const list = []; let on = false; play(SONG, { page: p, ...more, each: ({ x, arc }) => { if (arc.visit !== on) { on = arc.visit; if (on) list.push([x, Infinity]); else list.at(-1)[1] = x; } } }); return list; };
+  const one = visits();
+  const two = visits();
+  assert.ok(one.length >= 1, 'it never comes');
+  assert.equal(two.length, one.length);
+  // (a part is known sooner now, two bars at the most)
+  one.forEach(([a, b], i) => assert.ok(a - two[i][0] >= -0.1 && a - two[i][0] < 4.2 && (b === two[i][1] || Math.abs(b - two[i][1]) < 4.2), `first ${one}, then ${two}`));
+  const [a, b] = two[0];
+  const from = a + 6;
+  assert.ok(from < b - 4);
+  const [first] = visits({ from });
+  assert.ok(first[0] < from + 8, `opened at ${from.toFixed(1)}, it comes at ${first[0].toFixed(1)}`);
+  const out = SONG.at(1) + 3;
+  assert.ok(two.every(([c, d]) => out < c || out > d));
+  assert.ok((visits({ from: out })[0]?.[0] ?? Infinity) > out + 8, 'it is there where it was not');
 });
 
 ok('a pause changes nothing', () => {

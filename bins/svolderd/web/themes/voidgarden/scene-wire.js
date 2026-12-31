@@ -1605,7 +1605,7 @@ export function wireScene(vg, {
     // built first: the land layer sets the seed's terrain then, and the probe's camera flies
     // over it
     const stillBudget = budgetView(onCanvas ? budget : createBudget());
-    stillSpan(stillBudget, () => { // a still's tunnel kind is picked from its own budget, never the live frames' or the governor's; a throw in the span leaves no still budget set
+    stillSpan(() => { // a still's tunnel kind is its seed's, whatever the governor holds
       layers.build(Number(seed));
       for (let i = 0; i < steps; i++) {
         probe.step(1 / FRAME_STEPS_PER_S, {

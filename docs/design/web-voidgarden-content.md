@@ -77,7 +77,7 @@ is tinted to the palette and part transparent with the land through it, and pure
 on a drop of a noisy track; the pure black and white and the side strips never pass half opaque, whatever the
 amount (the first look run: only the harsh barcodes were too much), while the tinted Ikeda keeps 0.88. The toon
 style stays about half as long as the others (busy for long), per song and seed like the rest. The old barcode accent is the same field in the side strips, drawn on its own after the lens so both
-play together (it keeps its strength, its accent family and its place in the grit step), and the budget sheds a lens with the grit
+play together (it keeps its strength, its accent family and its place in the grit step), and a phone sheds a lens with the grit
 step. The side bands (layers/bands.js, tsl/bands.js) are the field's rectangles at the picture's sides, for the barcode accent and the
 `strips` lens shape alike: four forms (a thin band, a split pair, a sweep that travels across, a beat column that steps to a new
 place and height on each beat event, none without one), a side, a height and a width drawn per appearance from its seed, and a
@@ -110,8 +110,8 @@ turns its layout and scales its lines by up to 12 % either way. The letters are 
 
 - **Fifteen more styles** (30 in all before the four looks, in `STYLES` after the shatter, so the old numbers stand): feedback trails (the
   last picture dragged toward the lens's centre), liquid warp, pixel melt (blocks dripping down their columns),
-  ascii (the scene as a grid of atlas characters), scanline tear, voronoi glass, neon edge, infrared,
-  tunnel zoom, echo copies, mosaic, ripple, emboss, duotone and swirl. All sit in the composite's one slot loop; a
+  ascii (the scene as a grid of atlas characters), scanline tear, voronoi glass (a window of irregular panes that plays the music, there too), neon edge, infrared,
+  tunnel zoom, echo copies, mosaic (its tiles play the music: [web-voidgarden-lenses.md](web-voidgarden-lenses.md)), ripple, emboss, duotone and swirl. All sit in the composite's one slot loop; a
   style is a branch on a uniform, and every branch is in the composite's graph whether picked or not.
 - **Five more shapes** (14): a spiral (below), a five-point star, diagonal bars, concentric rings and a letterbox (the
   bars of the top and the bottom edge, the thin sizes of the side strips). `shapeSdf` and the shader write each twice.
@@ -193,8 +193,8 @@ shadow disc plus a lens: the layer projects its place and radius to the screen (
 post chain's composite pulls the picture in around it (a point at radius rho shows what lies r^2 / rho
 nearer the hole, falling away by five radii), apart from the one-lens director. Every object reads the
 beat's pulse (it starts on a beat event and is gone a beat later: nothing pumps in silence, pause, mute or Still) and the
-loudness for its scale, light and motion. The layer sheds as a whole at the effects
-rung (`budget.grit`; the song's place in the plan is kept) and its lights thin with the particles' rung
+loudness for its scale, light and motion. A phone sheds the layer as a whole at its effects
+rung (`budget.grit`; the song's place in the plan is kept), and its lights thin with the particles' rung
 (`budget.q`). `?vg-debug=obj:<name>` (a kind's name, for example `obj:blackhole`) keeps one in view and
 starts it again when it ends; `noobjects` turns the layer off. `node/voidgarden-objects.mjs` proves each
 rule.

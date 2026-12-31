@@ -2,11 +2,12 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 // Node harness for the ground that folds up (themes/voidgarden/layers/fold-plan.js, fold.js, tsl/fold.js, and the city that
 // goes with it, city-plan.js `blocksOf`): the bend keeps lengths and shapes and leaves the ground at the camera alone; a
-// fold begins on a build's downbeat, is up in eight bars, goes flat within a quarter second of the drop, past level once,
-// and lies down when no drop comes; Calm raises a wall and no more, Still nothing; a pause, a hidden tab and a scene's end
-// leave no bent land; the camera never jumps but on the drop; the scene stays for its fold; one city visit in six folds,
-// none with the blobs; the bent copies add no texture and no binding to any layer, on both renderers' shaders; and a visit
-// without a fold makes nothing. Run: node voidgarden-fold.mjs [part of a case's name]
+// fold begins on a build's downbeat, or on a phrase line of a song that has none, is up in eight bars, goes flat within a
+// quarter second of the drop or of the next line, past level once, and lies down when no drop comes; Calm raises a wall and no
+// more, Still nothing; a pause, a hidden tab and a scene's end leave no bent land; the camera never jumps but on the drop; the
+// scene stays for its fold; one city visit in six folds, none with the blobs; the bent copies add no texture and no binding to
+// any layer, on both renderers' shaders; and a visit without a fold makes nothing.
+// Run: node voidgarden-fold.mjs [part of a case's name]
 import assert from 'node:assert/strict';
 import { bareGpu, writerOf } from './fixtures/bare-gpu.mjs';
 import { songOf, stepFeed } from './fixtures/vj-songs.mjs';
@@ -18,6 +19,7 @@ const P = await import(`${ROOT}/layers/fold-plan.js`);
 const C = await import(`${ROOT}/layers/city-plan.js`);
 const { pickLiquid } = await import(`${ROOT}/layers/liquid-kinds.js`);
 const { createTerrain } = await import(`${ROOT}/layers/land.js`);
+const { BUDGET } = await import(`${ROOT}/budget.js`);
 const { FOLD } = P;
 
 const { okLater: ok } = cases(process.argv[2]);
@@ -184,6 +186,115 @@ await ok('it_begins_only_where_it_can_end', () => {
   assert.equal(late.state.on, false, 'late');
 });
 
+/** A groove on a phrase grid: the visit begins `from` bars into a phrase; `seen` tells what is asked of each step. */
+function phrased(from = 0, over = {}) {
+  const d = driver(over);
+  const step = d.fold.step;
+  d.fold.step = (input) => step({ ...input, grid: Math.floor(input.beat / 4) + from });
+  return d;
+}
+
+await ok('a_song_without_a_build_folds_it_from_one_phrase_line_to_the_next', () => {
+  const d = phrased();
+  d.until(31.9);
+  assert.equal(d.state.on, false, 'not before a phrase line');
+  d.until(32.1);
+  assert.equal(d.state.phase, 'rise', 'it begins on the line');
+  assert.ok(d.state.owns, 'the scene stays');
+  d.until(63.8);
+  assert.equal(d.state.phase, 'rise');
+  assert.ok(d.state.turn > FOLD.peak * 0.9, `it is up at the end of the phrase: ${d.state.turn}`);
+  assert.equal(d.state.hush, 0, 'no drop is coming: the windows stay lit');
+  d.until(64.02);
+  assert.equal(d.state.phase, 'snap', 'the next line brings it down');
+  assert.ok(d.state.flash > 0.9);
+  d.until(64 + FOLD.after * 4 - 2);
+  assert.ok(d.state.owns, 'the scene stays for what follows');
+  d.until(200);
+  assert.equal(d.state.owns, false);
+  assert.equal(d.state.folds, 1, 'once a visit');
+});
+
+await ok('it_falls_after_eight_bars_where_the_phrases_count_has_lost_one_too', () => {
+  // (that count goes by the beats that were heard, and now and then a bar line has none)
+  const d = driver();
+  const { step } = d.fold;
+  d.fold.step = (input) => {
+    const at = Math.floor(input.beat / 4);
+    return step({ ...input, grid: at < 11 ? at : at - 1 });
+  };
+  d.until(32.1);
+  assert.equal(d.state.phase, 'rise');
+  d.until(63.8);
+  assert.equal(d.state.phase, 'rise');
+  d.until(64.02);
+  assert.equal(d.state.phase, 'snap');
+});
+
+await ok('a_phrase_line_takes_it_only_where_it_can_be_seen_whole', () => {
+  // not in the visit's first bars: the next line has it
+  const d = phrased(8 - FOLD.settles + 1);
+  d.until((FOLD.settles - 1) * 4 + 0.1);
+  assert.equal(d.state.on, false, 'the scene has only just come');
+  d.until((FOLD.settles + 7) * 4 + 0.1);
+  assert.equal(d.state.phase, 'rise');
+  for (const [what, no] of Object.entries({
+    room: { room: FOLD.room - 1 }, ready: { ok: false }, busy: { busy: true }, still: { level: 0 }, quiet: { quiet: true }, pending: { pendingDrop: true },
+    breakdown: { part: 'break' }, opening: { part: 'newtrack' },
+  })) {
+    const e = phrased(0, no);
+    e.until(100);
+    assert.equal(e.state.on, false, what);
+  }
+  // a page that hears no grid waits for a build
+  const e = driver();
+  e.until(100);
+  assert.equal(e.state.on, false);
+});
+
+await ok('what_the_song_does_meanwhile_takes_it_over', () => {
+  // a build: it stays up for the drop
+  const d = phrased();
+  d.until(44);
+  d.until(80, build);
+  assert.equal(d.state.phase, 'rise', 'no phrase line brings it down in a build');
+  d.until(80.05, drop);
+  assert.equal(d.state.phase, 'snap');
+  // (and that build has had its fold: what lays it down does not let another begin in it)
+  const again = phrased();
+  again.until(44);
+  again.until(46, build);
+  again.until(52, { ...build, ok: false });
+  assert.equal(again.state.on, false);
+  again.until(80, build);
+  assert.equal(again.state.folds, 1);
+  // that build ends without a drop, or a breakdown comes: it lies down
+  const e = phrased();
+  e.until(44);
+  e.until(56, build);
+  e.until(56.1);
+  assert.equal(e.state.phase, 'lay');
+  const f = phrased();
+  f.until(48);
+  f.until(48.1, { part: 'break' });
+  assert.equal(f.state.phase, 'lay');
+  // a drop at once
+  const g = phrased();
+  g.until(50);
+  g.until(50.05, drop);
+  assert.equal(g.state.phase, 'snap');
+  // a line that comes too early (the grid begins anew with a section) leaves it to rise
+  const h = phrased();
+  h.until(40);
+  let { q } = h.state;
+  assert.ok(q < 0.3);
+  const { step } = h.fold;
+  step({ dt: DT, beat: 44.01, bpm: BPM, part: 'groove', partBars: 2, room: 12, ok: true, level: 1, grid: 0 });
+  assert.equal(h.state.phase, 'rise');
+  ({ q } = h.state);
+  assert.ok(q > 0.2);
+});
+
 await ok('without_a_drop_it_lies_down', () => {
   const d = driver();
   d.until(4.1);
@@ -345,11 +456,12 @@ await ok('only_the_towers_by_water_are_reflected', () => {
   assert.ok(wets > 0 && wets < all * 0.8, `${wets} of ${all}`);
 });
 
-await ok('the_scene_stays_for_its_fold', async () => {
+/** Songs of `kind` through the page's own feed, every scene a visit that can fold. */
+async function played(kind, songs, bars) {
   const { createFeed } = await import(`${ROOT}/scene-wire.js`);
-  const tally = { folds: 0, snaps: 0, cut: 0, laid: 0 };
-  for (let seed = 1; seed <= 12; seed++) {
-    const song = songOf('edm', { seed, bars: 144 });
+  const tally = { scenes: 1, folds: 0, snaps: 0, cut: 0, stood: 0, laid: 0 };
+  for (let seed = 1; seed <= songs; seed++) {
+    const song = songOf(kind, { seed, bars });
     const feed = createFeed({ force: null });
     const fold = P.createFold();
     const input = {};
@@ -359,7 +471,9 @@ await ok('the_scene_stays_for_its_fold', async () => {
       const events = stepFeed(feed, step, { keep: fold.state.owns });
       if (scene !== null && scene !== state.seed) {
         if (fold.state.on) tally.cut++;
+        if (fold.state.on && fold.state.phase !== 'lay') tally.stood++;
         fold.cut();
+        tally.scenes++;
       }
       scene = state.seed;
       P.foldInput({ dt: step.dt, director: state, events, vj: feed.vj.V, u: { loud: 0.5 }, cues: {} }, input);
@@ -372,10 +486,24 @@ await ok('the_scene_stays_for_its_fold', async () => {
       if (fold.state.phase !== was && fold.state.phase === 'lay') tally.laid++;
     }
   }
+  return tally;
+}
+
+await ok('the_scene_stays_for_its_fold', async () => {
+  const tally = await played('edm', 12, 144);
   console.log('   ', JSON.stringify(tally));
   assert.ok(tally.folds >= 8, 'builds fold');
   assert.ok(tally.snaps >= tally.folds * 0.7, 'most end on their drop');
   assert.equal(tally.cut, 0, 'no scene ends under a fold');
+});
+
+await ok('a_song_that_only_goes_on_folds_too', async () => {
+  const tally = await played('flat', 6, 160);
+  console.log('   ', JSON.stringify(tally));
+  assert.ok(tally.folds >= tally.scenes * 0.4, 'many of its scenes do');
+  // (its first bars pass for a build that no drop ends: one fold a song lies down as its scene goes)
+  assert.ok(tally.snaps >= tally.folds - 6, 'and it falls on the next phrase line');
+  assert.equal(tally.stood, 0, 'no scene ends under a standing land');
 });
 
 /** The layers in node, on three's own shader builders: a visit driven for `frames` frames. */
@@ -490,6 +618,28 @@ for (const tier of ['webgpu', 'webgl2']) {
   });
 }
 
+await ok('what_comes_into_sight_while_the_copies_are_compiled_gets_one_too', async () => {
+  const { T, layers, ctx, run, fold } = await stage('webgpu');
+  layers.build(FOLDS, 'ground');
+  await run(FOLDS, 10);
+  // a tree out of sight as the first copies are made, and a card that takes its time over them
+  const own = new T.MeshStandardNodeMaterial();
+  const tree = new T.Mesh(new T.BoxGeometry(1, 1, 1), own);
+  tree.visible = false;
+  ctx.riders.push({ mesh: tree });
+  let done = null;
+  const held = new Promise((resolve) => { done = resolve; });
+  ctx.gpu.compile = () => held;
+  await run(FOLDS, 70);
+  assert.ok(fold.probe().compiles > 0 && !fold.probe().worn, 'they are on their way');
+  tree.visible = true;
+  await run(FOLDS, 3);
+  done();
+  await run(FOLDS, 5);
+  assert.ok(fold.probe().worn, 'the land does not wait for the tree for good');
+  assert.ok(tree.material !== own && tree.material.contextNode, 'and the tree bends with it');
+});
+
 await ok('nothing_folds_on_a_phone', async () => {
   const was = globalThis.matchMedia;
   globalThis.matchMedia = (q) => ({ matches: q === '(pointer: coarse)', addEventListener() {}, removeEventListener() {} });
@@ -504,7 +654,7 @@ await ok('nothing_folds_on_a_phone', async () => {
   } finally { globalThis.matchMedia = was; }
 });
 
-await ok('it_stays_while_the_heavy_moments_are_shed_and_goes_with_the_lands_rings', async () => {
+await ok('it_folds_at_every_step_of_the_budget_also_with_the_lands_rings_at_their_last', async () => {
   const { layers, run, fold } = await stage('webgpu');
   const budget = { wfx: false, vjfx: false, water: 0, rings: 0.7, flora: 0.7 };
   layers.build(FOLDS, 'ground');
@@ -513,6 +663,6 @@ await ok('it_stays_while_the_heavy_moments_are_shed_and_goes_with_the_lands_ring
   layers.build(PLAIN, 'ground');
   await run(PLAIN, 3);
   layers.build(FOLDS, 'ground');
-  await run(FOLDS, 90, { budget: { ...budget, rings: 0.4 } });
-  assert.ok(!fold.probe().worn, 'a land this coarse does not stand up');
+  await run(FOLDS, 90, { budget: { ...budget, rings: BUDGET.ringsLast } });
+  assert.ok(fold.probe().worn, 'a coarse land stands up too: a slow card draws it smaller, it does not go without');
 });

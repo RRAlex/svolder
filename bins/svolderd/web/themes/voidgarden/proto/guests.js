@@ -45,7 +45,7 @@ export const CALLS = Object.freeze({
   ash: call({ minor: 1, bright: 0, loud: 0.3 }),
   sandstorm: call({ loud: 1, hum: 0.9 }),
   lanterns: call({ tune: 1, loud: 0.2 }),
-  birds: call({ tune: 1, bright: 1, loud: 0.7 }),
+  birds: call({ tune: 1, bright: 1, loud: 0.7 }, { sooner: 0.08 }),
   noir: call({ minor: 1, bright: 0.1, loud: 0.8 }, { sooner: 0.08 }),
 });
 
@@ -55,7 +55,7 @@ const OURS = Object.freeze({
   clouds: takes('storm', 'snow', 'ash', 'lanterns'),
   garden: Object.freeze({ ...takes('snow', 'ash', 'lanterns'), storm: Object.freeze({ out: 'winter' }) }),
   grooves: takes('snow', 'ash', 'sandstorm'),
-  pipes: takes('storm', 'snow', 'ash', 'lanterns'),
+  pipes: takes('storm', 'snow', 'ash', 'lanterns', 'birds'),
   stairs: takes('storm', 'snow', 'sandstorm', 'lanterns'),
   waves: takes('storm', 'ash', 'sandstorm', 'lanterns', 'birds'),
   whirl: takes('storm', 'snow', 'lanterns'),

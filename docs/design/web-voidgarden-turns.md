@@ -222,7 +222,7 @@ call they answer best, and none where nothing answers well, so about one visit i
 | `ash` | a dark, minor and rather quiet song | `clouds`, `garden`, `grooves`, `pipes`, `waves` |
 | `sandstorm` | a loud song whose bass never stops | `arches`, `grooves`, `stairs`, `waves` |
 | `lanterns` | clear chords and notes in a quiet song | `arches`, `clouds`, `garden`, `pipes`, `stairs`, `waves`, `whirl`, the library's `ruin` |
-| `birds` | clear chords and notes in a bright, livelier song | `arches`, `waves` |
+| `birds` | clear chords and notes in a bright, livelier song | `arches`, `pipes`, `waves` |
 
 It is not there when the visit begins. It comes over four bars while the song still calls it, goes over four when the song turns away, and
 comes back with it (`ctx.guests.level`); at none of it nothing is drawn. No place has the same guest twice running, nor have two places one after the

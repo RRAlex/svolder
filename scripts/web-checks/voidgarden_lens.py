@@ -9,8 +9,10 @@ GPU's against layers/lens.js `shapeSdf`). A cell is one engine at one tier (as v
   the_ikeda_moves_fast                 two frames 1/30 s apart differ a lot inside the Ikeda, and its mean light stays steady
   the_budget_drops_the_lens            the grit step takes the lens off the picture
   lenses:3 keeps slots 2 and 3 on and drawn; the lenses rung cuts them
+  what lies in the haze                is as bright in a lens as beside it (the styles that show the picture's own light, the air made thick and bright)
   the look lenses                      colour split, datamosh, VHS and prism differ from the bare picture and from each other; datamosh draws from the kept previous picture, and as one tap of this frame while the chain keeps none (the bisect's `mosh` off)
-  the lens composite                   built for the styles in force, it draws what the full composite draws (twelve styles and three lenses), and draws when only lenses are in force
+  the lens composite                   built for the styles in force, it draws what the full composite draws (thirteen styles in a circle, the mosaic over the whole picture too, where it leaves out what lies under it,
+                                       and three lenses), and draws when only lenses are in force
   the_next_lens_is_made_ahead          WebGPU: a seeded run where the director picks a lens (nothing forced, no word): the plan `lens.next` names a bar
                                        early is prepared and compiled. Either way the first shown frame builds no node and no pipeline; without the
                                        prepare (the control: the chain is never handed `lens.next`) the pick's first frames draw the full composite until
@@ -164,6 +166,31 @@ CASES = vb.page_js("""(async (withShots) => {
   post.post.strengths.barcode.value = 0;
   const side = (x) => x < 14 || x >= W - 14;
   out.accent = { sides: diff(lensOnly[1], both[1], (x) => side(x)), middle: diff(lensOnly[1], both[1], (x) => x > 0.3 * W && x < 0.7 * W) };
+  // a lens shows what lies in the haze as the picture beside it does: with the air made thick and bright, each of these styles over the
+  // whole picture is about as bright as the same moment without it (`slit` and `datamosh` show the picture before this one too, as the blocks
+  // do that a hit smears: `mosh`). Drawn by the full composite: no queue of lens composites for the cases below
+  const air = layers.ctx.air.uniforms;
+  const thin = [['level', 1], ['cap', 1], ['sky', 1], ['band', 0], ['density', 1]].map(([k, v]) => [k, v, air[k].value]);
+  const thinColour = air.colour.value.clone();
+  const inAir = async (style, off, mosh = 0) => {
+    await full(style, 'full', {}, false, off);
+    const smear = post.post.strengths.mosh, rest = smear.value;
+    if (mosh) smear.value = mosh;
+    for (const [k, v] of thin) air[k].value = v;
+    air.colour.value.setRGB(0.5, 0.5, 0.5);
+    layers.draw(); const g = grab(); await tick();
+    for (const [k, , was] of thin) air[k].value = was;
+    air.colour.value.copy(thinColour);
+    smear.value = rest;
+    return mean(g[1]);
+  };
+  post.post.forceVariant('full');
+  out.air = { thin: mean((await full('melt', 'full', {}, false, true))[1]), thick: await inAir('melt', true), lens: {} };
+  out.air.mosh = (await inAir('melt', true, 1)) / out.air.thick;
+  for (const style of ['kaleidoscope', 'mirror', 'split', 'slit', 'fisheye', 'shatter', 'melt', 'tear', 'voronoi', 'tunnel', 'mosaic', 'ripple', 'swirl', 'sort', 'liquid', 'colorsplit', 'datamosh', 'vhs', 'prism']) {
+    out.air.lens[style] = (await inAir(style, false)) / (await inAir(style, true));
+  }
+  post.post.forceVariant(null);
   // the four look lenses (colour split, datamosh, VHS, prism): each differs from the bare picture (the loop above) and from the
   // others; datamosh reads the previous picture while the chain keeps it (a thermal frame drawn just before is what it smears and holds)
   // and draws a one-tap smear of this frame without it, a picture of its own
@@ -192,28 +219,35 @@ CASES = vb.page_js("""(async (withShots) => {
   // the lens composite (the lean one built for the styles in force, each style a constant) draws what the full
   // composite draws: the chain's pixels, over the same frame
   const P = post.post;
+  // (asked for again at each look, as the page does at each frame: a cache full of programs still being built takes no other in)
   const ready = async (plan) => {
-    P.prepareLens(plan);
-    for (let i = 0; i < 900 && !P.lensReady(plan); i++) await new Promise((r) => setTimeout(r, 100));
+    for (let i = 0; i < 900 && !P.lensReady(plan); i++) { P.prepareLens(plan); await new Promise((r) => setTimeout(r, 100)); }
     return P.lensReady(plan);
   };
   out.comp = {};
-  const plans = { tunnel: 23, echo: 24, mosaic: 25, type: 3, halftone: 12, kaleidoscope: 4, ikeda: 0, thermal: 1, colorsplit: 30, datamosh: 31, vhs: 32, prism: 33 };
+  const plans = { tunnel: 23, echo: 24, mosaic: 25, voronoi: 20, type: 3, halftone: 12, kaleidoscope: 4, ikeda: 0, thermal: 1, colorsplit: 30, datamosh: 31, vhs: 32, prism: 33 };
   const webgpu = gpu.tier === 'webgpu';
   // on WebGL2 no lens composite is built: a forced one reports the full composite, a lens keeps the full one
+  if (webgpu) await ready([1, -1, -1]);
   { P.forceVariant('lens'); await full('thermal', 'circle'); out.gl2 = { forced: P.variant, plans: P.lensReady([1, -1, -1]) }; P.forceVariant(null); }
-  for (const [style, id] of webgpu ? Object.entries(plans) : []) {
+  // (the mosaic over the whole picture too: its lens composite leaves out the picture under it, at full strength only)
+  for (const [name, id, style = name, shape = 'circle'] of webgpu ? [...Object.entries(plans), ['mosaic-full', 25, 'mosaic', 'full']] : []) {
     const plan = [id, -1, -1];
-    P.forceVariant('full'); const f = await full(style, 'circle'); const fv = P.variant;
+    P.forceVariant('full'); const f = await full(style, shape); const fv = P.variant;
     P.forceVariant(null);
     const rdy = await ready(plan);
-    const unforced = await full(style, 'circle'); const uv = P.variant;
-    const off = await clean(style, 'circle'); const ov = P.variant;
+    const unforced = await full(style, shape); const uv = P.variant;
+    const off = await clean(style, shape); const ov = P.variant;
     const later = []; for (let i = 0; i < 3; i++) { layers.draw(); later.push(P.variant); await tick(); } // lean stays, not one frame
-    P.forceVariant('lens'); const l = await full(style, 'circle'); const lv = P.variant;
-    P.forceVariant(null); const n = await full(style, 'circle'); const nv = P.variant;
-    out.comp[style] = { diff: diff(f[1], l[1]), fv, lv, nv, rdy, changes: diff(off, f[1]), uv, ov, later };
-    if (withShots) { out.comp[style].full = f[0].toDataURL('image/png'); out.comp[style].lens = l[0].toDataURL('image/png'); }
+    P.forceVariant('lens'); const l = await full(style, shape); const lv = P.variant;
+    if (shape === 'full') {
+      const strength = P.strengths.lens; const whole = strength.value;
+      strength.value = 0.5; layers.draw(); const lh = grab(); await tick(); P.forceVariant('full'); layers.draw(); const fh = grab(); await tick();
+      strength.value = whole; out.half = { whole, diff: diff(fh[1], lh[1]), changes: diff(fh[1], f[1]) };
+    }
+    P.forceVariant(null); const n = await full(style, shape); const nv = P.variant;
+    out.comp[name] = { diff: diff(f[1], l[1]), fv, lv, nv, rdy, changes: diff(off, f[1]), uv, ov, later };
+    if (withShots) { out.comp[name].full = f[0].toDataURL('image/png'); out.comp[name].lens = l[0].toDataURL('image/png'); }
   }
   // the barcode accent beside a lens: the lens composite draws the strips too
   if (webgpu) {
@@ -338,6 +372,10 @@ def cases(b, cell):
         check(f'[{cell}] shape {shape}: the lens draws inside its sdf and not outside it',
               s['nIn'] > 100 and s['nOut'] > 100 and s['inside'] > 1.5 and s['outside'] < 0.5
               and s['inside'] > 6 * max(s['outside'], 0.01), s)
+    ar = got['air']
+    print(f'info [{cell}] the picture\'s mean light {ar["thin"]:.0f}, in thick haze {ar["thick"]:.0f}; the smeared blocks {ar["mosh"]:.2f} of it, each lens there against the picture without it:', {k: round(v, 2) for k, v in ar['lens'].items()})
+    check(f'[{cell}] what lies in the haze is as bright in a lens as beside it', ar['thick'] > 1.5 * ar['thin'] and all(v > (0.9 if k == 'datamosh' else 0.7) for k, v in ar['lens'].items()), ar)
+    check(f'[{cell}] and so are the blocks of the picture before it that a hit smears', ar['mosh'] > 0.9, ar['mosh'])
     lk = got['looks']
     for pair, dv in lk['pair'].items():
         check(f'[{cell}] the look lenses {pair} draw different pictures', dv > 0.5, dv)
@@ -382,6 +420,9 @@ def cases(b, cell):
                 with open(f'{SHOTS}/lens-{engine}-{cell}-{style}-{kind}-composite.png', 'wb') as f:
                     f.write(base64.b64decode(c[kind].split(',')[1]))
     if cell == 'webgpu':
+        h = got['half']
+        check(f'[{cell}] the mosaic over the whole picture stands at full strength, and at half strength the lens composite shows the picture through it as the full one does',
+              h['whole'] > 0.995 and h['diff'] < 0.6 and h['changes'] > 0.3, h)
         cb = got['compBar']
         check(f'[{cell}] the lens composite draws the barcode accent beside a lens as the full composite does',
               cb['diff'] < 0.6 and cb['variant'] == 'lens', cb)

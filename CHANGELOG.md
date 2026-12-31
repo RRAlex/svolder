@@ -8,6 +8,34 @@ SPDX-License-Identifier: GPL-3.0-or-later
 Each version below becomes the top of its release notes. 0.25.4 is the first version with
 downloads; the versions before it were source only.
 
+## 0.51.2
+
+- **Void Garden: the stones that circle the centre piece are guests now.** They stood in front for most of a
+  song. Now they come with a drop or a loud part, for about half a minute, and leave again. They look smaller
+  and stay round and behind the centre piece.
+- **They can be mirror balls**, whose spots of light jump over the ground with the kick, **glass balls** with a
+  fire that follows the bass, or **gyroscopes** that step on ring by ring with the beat.
+- **The mosaic lens plays the music.** Its tiles are small and flat. They turn over in a wave on the snare,
+  some light up on the kick, and they split into finer ones as the music gets denser.
+- **The stained-glass lens plays it too.** Its panes are small and irregular, in thin dark lead. They drift all
+  the time, slide on to a new pattern on every bar and light up from behind on the kick and the snare, and
+  more of them open as the music gets denser.
+- **More of it in one evening.** The land that folds up and the cover made of the city's lights waited for a
+  build-up, and most scenes never hear one. Now they also come in a song that just goes on. The great flock
+  of birds comes more often, and to the stone organ too.
+- **Nothing is left out on a slower card any more.** Where the picture asks a lot of the card, as on a 4K
+  screen, 0.51.1 still kept some things back: every lens and glitch at its lowest settings, the land that
+  folds up, the carved tunnel, and in the sky the aurora, the nebula, the second sun, the eclipse and the red
+  moon, and the music's light on the river. Now they all come, and the picture gets smaller instead. A phone
+  leaves the heavy ones out as before.
+- **A lens shows the haze, too.** Where lights flash in haze or fog, what a lens showed was almost black. Now it
+  is as bright as the picture beside it.
+- **A slow page gets smaller in every browser.** Firefox without WebGPU does not say how long the graphics card
+  takes. There a slow page could stay at its full size and a few frames a second: the details it gave up first
+  did not help, and it took that for an answer. Now it tries a smaller picture as well.
+- **The frame counter names more**: the carved tunnel, what stands in the sky, the stones and mirror balls,
+  the liquid blobs and the melting land.
+
 ## 0.51.1
 
 Void Garden shows everything it has on a slower graphics card too, and stays smooth.

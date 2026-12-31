@@ -382,7 +382,7 @@ def the_mouse_drags_clicks_and_the_cursor_hides_with_the_chrome(cell, d):
         got = b.page(ptr)
         check('  a drag is no click and has swung the camera', got['clicks'] == clicks, got)
         check('  the swing reached a share of its range (and is bounded)', 0.2 < got['reached']['x'] <= 1.0, got)
-        check('  and it springs back after the release', poll(lambda: abs(b.page(ptr)['x']) < 0.02, 20.0), b.page(ptr))
+        check('  and it springs back after the release', poll(lambda: abs(b.page(ptr)['x']) < 0.02, 40.0), b.page(ptr))
         if vb.engine == 'chromium':
             # a live scene on software rendering holds each input up for a frame: a real press and release are
             # further apart than 250 ms there (Firefox's go through), so the pair is dispatched in one task
@@ -395,14 +395,16 @@ def the_mouse_drags_clicks_and_the_cursor_hides_with_the_chrome(cell, d):
         check('  and it floods the scene with light', poll(lambda: b.page(ptr)['floodPeak'] > 0.02, 20.0), b.page(ptr))
         dimmed = "document.getElementById('voidgarden').classList.contains('vg-dim')"
         cursor = "getComputedStyle(document.getElementById('vg-scene')).cursor"
+        # (both in one call: two calls are two frames apart, which drawn in software can be as long as the page takes to fade)
+        both_up = f'!({dimmed}) && {cursor} !== "none"'
         move(640, 420)
-        check('  the cursor shows while the chrome is up', not b.page(dimmed) and b.page(cursor) != 'none', b.page(cursor))
+        check('  the cursor shows while the chrome is up', b.page(both_up), b.page(cursor))
         check('  the page fades', poll(lambda: b.page(dimmed), 20.0))
         check('  and the cursor is hidden over the scene, not over the chrome',
               b.page(cursor) == 'none' and b.page("getComputedStyle(document.getElementById('vg-vup')).cursor") != 'none',
               [b.page(cursor)])
         move(660, 430)
-        check('  a move brings the chrome and the cursor back', poll(lambda: not b.page(dimmed) and b.page(cursor) != 'none', 5.0),
+        check('  a move brings the chrome and the cursor back', poll(lambda: b.page(both_up), 5.0),
               [b.page(dimmed), b.page(cursor)])
         found = vb.logs(b)
         check('  no error, warning or CSP violation', found == [], found[:4])

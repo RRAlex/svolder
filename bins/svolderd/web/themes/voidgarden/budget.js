@@ -9,9 +9,10 @@
 // detail in two rounds (the sky's, the water's, the land's detail normals and rings, the trees'
 // density, then the backdrop's share of the resolution: the sky, the land, the river and the trees
 // drawn smaller and laid under the rest), then the particles, then the post chain's cost (its bloom
-// drawn smaller), then the effects (the bloom's second octave, the grit layers, the end of the chain's edge smoothing), then the hero's
+// drawn smaller), then the effects (the bloom's second octave, a phone's grit layers, the end of the chain's edge smoothing), then the hero's
 // particles, and only then the whole frame's resolution (to what the reference build's budget
-// reached), the one step that softens the sphere. While the target is 60 only the backdrop's steps
+// reached), the one step that softens the sphere. No step of a desktop's takes an effect away: a slow card shows the same scenes,
+// lenses and moments, smaller. While the target is 60 only the backdrop's steps
 // are spent chasing it; when the last of them has not held 60, the target becomes 30 and the
 // budget goes back to the least step that holds 30 (the costs it read on the way down name it).
 // The draws a second are the verdict as much as the times are (the GPU time leaves out the
@@ -89,6 +90,11 @@ export const BUDGET = Object.freeze({
       back: Object.freeze([0.67, 0.6, 0.55, 0.5]),
     }),
   ]),
+  /** The least of the sky's detail on a desktop: the clouds at their fewest octaves, and what stands in the sky stays (an aurora, a
+   * nebula, a second sun; a phone's 0 drops them). */
+  skyLeast: 0.25,
+  /** The least of the river's detail on a desktop: its finer ripples gone, the music's light on it stays (a phone's 0 drops that too). */
+  waterLeast: 0.25,
   /** The land's last ring step, after the second round's backdrop share (the least density the
    * land keeps). */
   ringsLast: 0.4,
@@ -219,7 +225,7 @@ export const BUDGET = Object.freeze({
   /** How long a probe reads fast, seconds. */
   probeS: 2,
   /** The kept tier's format version, and the most steps it may name. */
-  version: 11,
+  version: 12,
   maxStep: 44,
 });
 
@@ -268,8 +274,8 @@ export function tierKey(device, base, cuts = 0) {
   return `${device ?? ''}|${Math.round(base * 20)}${cuts ? `+${cuts}` : ''}`;
 }
 
-/** The live VJ's rung on a desktop: the drift's image at half size. No step there switches an effect off: which transitions, moments,
- * lenses and scene effects can come is the same on every card, and what a slow one gives up is size and detail. */
+/** The live VJ's rung on a desktop: the drift's image at half size. No step of a desktop's ladder switches an effect off: which transitions,
+ * moments, lenses and scene effects can come is the same on every card, and what a slow one gives up is size and detail. */
 const DESK_LADDER = Object.freeze([Object.freeze({ what: 'drift', value: 0.5 })]);
 /** A phone's, all shed from its start: the drift at half size, off, the heavy frame moments off, the abstract worlds' own effects off. */
 const VJ_LADDER = Object.freeze([
@@ -304,7 +310,7 @@ export const groupOfStep = (step) => step?.group ?? groupOf(step?.what);
 
 /** The steps of the ladder for a base scale `base`, in order: `{ what, value }`, `what` one of
  * `drift` (the motion image drift's size), `vjfx` (the heavy frame moments), `wfx` (the abstract worlds' own effects), `sky`, `water`, `det`, `rings`, `flora`, `back` (the backdrop's share of the resolution), `q`
- * (the particles), `post` (the bloom's share), `bloom2`, `grit`, `fxaa` (the chain's edge smoothing), `hero` (the hero's particles),
+ * (the particles), `post` (the bloom's share), `bloom2`, `grit` (a phone's: the lenses, the glitches, the marks), `fxaa` (the chain's edge smoothing), `hero` (the hero's particles),
  * `scale` (the whole frame's backing pixels per CSS pixel). The backdrop's two rounds come first (each the
  * sky, the water, the land, the trees, then the backdrop's share), then the particles, the post
  * chain's cost, the effects, the hero's particles, and the frame's resolution last of all. A phone
@@ -331,10 +337,9 @@ export function ladderOf(base, coarse = false, megapixels = 0) {
     if (scale < 1.05) scale = 1;
     dense.push({ what: 'scale', value: scale, group: 'backdrop' });
   }
+  const least = coarse ? {} : { sky: BUDGET.skyLeast, water: BUDGET.waterLeast };
   BUDGET.rounds.forEach((round, i) => {
-    for (const what of ['sky', 'water', 'det', 'rings', 'flora']) {
-      out.push({ what, value: round[what] });
-    }
+    for (const what of ['sky', 'water', 'det', 'rings', 'flora']) out.push({ what, value: Math.max(round[what], least[what] ?? 0) });
     if (i === 0) out.push(...dense);
     for (const value of round.back) if (value >= backFloor - EPS) out.push({ what: 'back', value });
   });
@@ -344,8 +349,7 @@ export function ladderOf(base, coarse = false, megapixels = 0) {
   }
   for (const value of BUDGET.q) out.push({ what: 'q', value });
   for (const value of BUDGET.post) out.push({ what: 'post', value });
-  out.push({ what: 'bloom2', value: 0 }, { what: 'grit', value: 0 });
-  if (!coarse) out.push({ what: 'fxaa', value: 0 });
+  out.push({ what: 'bloom2', value: 0 }, { what: coarse ? 'grit' : 'fxaa', value: 0 });
   for (const value of BUDGET.hero) out.push({ what: 'hero', value });
   if (coarse) {
     for (const value of BUDGET.phoneScaleLast) out.push({ what: 'scale', value });
@@ -778,7 +782,7 @@ export function createBudget({
       // a rest that ended early, by a fall of the rate: another load
       if (seconds < rateOffUntil) vainOnce = false;
       chase = {
-        from: n, fps: target, kept: n, rate, rates: [], deep: 0, bad: null, wait: backWait, stride: 0, eased: null, at: seconds,
+        from: n, fps: target, kept: n, before: n, tried: null, rate, rates: [], deep: 0, bad: null, wait: backWait, stride: 0, eased: null, at: seconds,
       };
     }
     // the load is back before all of it was given back: to where it was held, at once
@@ -792,23 +796,52 @@ export function createBudget({
     }
     chase.rates[n] = rate;
     const end = quiet();
+    let vain = false;
     if (n === chase.kept) chase.rate = Math.min(chase.rate, rate);
     else if (n >= Math.min(end, total())) {
-      if (rate < (n > end ? BUDGET.chaseGainLook : BUDGET.chaseGain) * chase.rate) return giveUpChase(seconds, f30);
-      chase.kept = n;
-      chase.rate = rate;
+      // (against the better reading, where the stop before this one gave nothing either: the others' share wanders)
+      const was = Math.max(chase.rate, untold(seconds) ? chase.rates[chase.bad] : 0);
+      vain = rate < (n > end ? BUDGET.chaseGainLook : BUDGET.chaseGain) * was;
+      // (under 30 what the details give is no verdict on the frame's own size, where that is whole: it is tried before all comes back)
+      if (vain && !(rate < f30 && sizeNext(seconds) > n)) return giveUpChase(seconds, f30);
+      if (!vain) {
+        chase.kept = n;
+        chase.rate = rate;
+      }
     }
     if (target === 60 && n >= end && rate >= f30) return settle30(seconds);
     let to = n < end || (more && n < total()) ? stops.find((x) => x > n) : n;
+    if (vain) {
+      to = sizeNext(seconds);
+      Object.assign(chase, { before: chase.kept, tried: to });
+    }
     // on the way back, just under the floor: a few steps are enough
     if (chase.deep && rate > BUDGET.nearShare * f30) to = Math.min(to, n + BUDGET.backFine);
     // the frame's own size gave nothing lately: it is not tried again, whoever has the card
     if (seconds < sizeUntil && ladder[to - 1]?.what === 'scale' && groupOfStep(ladder[to - 1]) === 'hero') to = n;
     if (to === n && target === 30) return rest(seconds, rate);
-    // the look goes only where the quiet steps have had their time
-    if (n >= end && seconds - freshAt < BUDGET.lowLookS) return false;
+    // the look goes only where the quiet steps have had their time (one reading said that they gave nothing: no waiting for one by chance that differs)
+    if (!vain && n >= end && seconds - freshAt < BUDGET.lowLookS) return false;
     chase.bad = n;
     return n >= end && target === 60 ? giveUp60(seconds, to) : move(seconds, to);
+  }
+
+  /** Whether this stop is the frame's own size, tried after details that gave nothing, in a browser that tells no GPU time (see `late`). */
+  function untold(seconds) {
+    return seconds - gpuLastAt > BUDGET.costKeepS && chase.bad !== null && chase.bad >= quiet() && chase.bad > chase.kept;
+  }
+
+  /** Whether the first stop of the frame's own size seemed to help in such a try and the next gave nothing: a size that costs goes on helping,
+   * so it was the others' share that wandered. */
+  function byChance(seconds, f30) {
+    return seconds - gpuLastAt > BUDGET.costKeepS && chase.tried !== null && chase.kept === chase.tried && chase.bad === chase.tried && chase.rate < f30;
+  }
+
+  /** The first stop of the frame's own size, where the browser tells no GPU time (which would say whether the size is what costs), none
+   * of the size is given up yet and it has not lately given nothing (0: none). */
+  function sizeNext(seconds) {
+    if (seconds - gpuLastAt <= BUDGET.costKeepS || level().scale < base - EPS || seconds < sizeUntil) return 0;
+    return stops.find((x) => ladder[x - 1].what === 'scale' && groupOfStep(ladder[x - 1]) === 'hero') ?? 0;
   }
 
   /** The load is back after it let go (see `cameBackS`). */
@@ -842,15 +875,18 @@ export function createBudget({
 
   /** The steps since the last stop that helped gave nothing: back to it, or as far as the frame's own cost allows. */
   function giveUpChase(seconds, f30) {
-    const { from, kept, rate } = chase;
-    // (the frame's own size is seen: it is not given up a second time to make sure)
-    const sure = level().scale < base - EPS;
+    const { from, fps, rate } = chase;
+    const blind = untold(seconds) || byChance(seconds, f30);
+    const kept = blind ? chase.before : chase.kept;
+    // (the frame's own size is seen: it is not given up a second time to make sure, but where one long wait may have spoiled the only reading)
+    const sure = level().scale < base - EPS && (!blind || vainOnce);
     if (sure) sizeUntil = seconds + BUDGET.retryStepS;
-    const back = Math.min(n, Math.max(kept, stepFor30(n, seconds)));
+    // (what a draw's own script takes says nothing of a size that gave nothing)
+    const back = blind ? kept : Math.min(n, Math.max(kept, stepFor30(n, seconds)));
     if (back <= from) chase = null;
     else Object.assign(chase, { kept: back, bad: null });
     if (rate < f30) rest(seconds, rate, sure);
-    if (target === 60 && chase === null) vainUntil = seconds + BUDGET.vain60S;
+    if ((target === 60 || (blind && fps === 60)) && chase === null) vainUntil = seconds + BUDGET.vain60S;
     return target === 60 ? giveUp60(seconds, back) : move(seconds, back);
   }
 
@@ -881,6 +917,8 @@ export function createBudget({
     else if (bad !== null) to = n - bad > BUDGET.backFine ? (n + bad) >> 1 : n - 1;
     chase.kept = n;
     chase.rate = Infinity;
+    // (a size that held its floor has shown that it is what costs)
+    chase.tried = null;
     // held for so long, this step is where the load is met
     chase.deep = chase.wait > BUDGET.backS ? n : Math.max(chase.deep, n);
     return tryBack(seconds, Math.max(from, to));
@@ -1053,8 +1091,8 @@ export function createBudget({
     /** Whether a step is held for the checks (what is held is not what this screen settled on). */
     get held() { return mode === 'hold'; },
 
-    /** The sky's, the water's and the land's detail (1, 0.5, 0), the share of the land's ring
-     * cells and of the trees that is drawn. */
+    /** The sky's, the water's and the land's detail (1, 0.5, then a desktop's sky and water 0.25 and all else 0), the share of the
+     * land's ring cells and of the trees that is drawn. */
     get sky() { return level().sky; },
     get water() { return level().water; },
     get det() { return level().det; },

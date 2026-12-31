@@ -13,6 +13,7 @@
 //                              hy are the half sizes in heights, a negative hx is no rectangle. `s` in [0, 1) is the
 //                              appearance's seed, `life` in [0, 1] how far through it the band is, `w` the base width
 //                              in heights, `beat` the beat events counted since it began, `spark` the hats' sparkle
+//   sideOf(s), girthOf(s)       the side an appearance stands on (0 left, 1 right), and how wide it is, in base widths
 //   bandsSdf(x, y, p)          the signed distance (heights, negative inside) of a lens `strips` shape at (x, y), y up
 //   playAt(out, h, no, look, amp, edge)   the rectangles of a rhythm passage's cue (vj/rhythm.js), written at out[0..7]
 //   `edge` (of both)           in a drop's first beats the scene has the picture (vj/drop-room.js `clear`): a band that would travel, step,
@@ -55,6 +56,10 @@ export function seedOfForm(f, turn = false) {
 /** Whether the appearance seeded `s` turns from a column into a bar (or back) during its life. */
 export const turns = (s) => unit(s, 6) < SWAP_SHARE;
 
+/** The side of the picture the appearance seeded `s` stands at (0 left, 1 right), and how wide it is, in base widths. */
+export const sideOf = (s) => (unit(s, 1) < 0.5 ? 0 : 1);
+export const girthOf = (s) => 0.7 + 0.9 * unit(s, 2);
+
 /** The form of the appearance seeded `s`. */
 export const formOf = (s) => Math.min(3, Math.floor(unit(s, 0) * 4));
 
@@ -89,8 +94,8 @@ export function idle(out, o) {
 
 export function bandsAt(out, o, s, life, w, beat = 0, spark = 0, tall = 0.16, edge = false) {
   const form = formOf(s);
-  const side = unit(s, 1) < 0.5 ? 0 : 1;
-  let a = 0.5 * w * (0.7 + 0.9 * unit(s, 2)) * (1 + 0.6 * spark);
+  const side = sideOf(s);
+  let a = 0.5 * w * girthOf(s) * (1 + 0.6 * spark);
   let b = tall + (0.5 - tall) * unit(s, 3);
   let ay = unit(s, 4);
   const dir = unit(s, 5) < 0.5 ? -1 : 1;

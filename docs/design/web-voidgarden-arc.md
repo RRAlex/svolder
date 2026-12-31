@@ -4,7 +4,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 -->
 # Void Garden: what a song builds
 
-A song begins with the scene as it is, at full strength; nothing is held back for later. Then every new part of the song puts one thing on top, and it stays.
+A song begins with the scene as it is, at full strength; nothing is held back for later. Then every new part of the song puts one thing on top, and it stays; the stones alone are a guest that comes and goes.
 Each thing plays one voice of the music that nothing else on top plays, so the longer a song goes on the more of it can be seen. `layers/arc.js` draws,
 `proto/arc-parts.js` hears where the parts begin, `proto/arc-known.js` knows them when the song was heard before, `proto/arc-plan.js` decides what comes, `proto/arc-tune.js` follows the melody, `proto/arc-build.js` lays the arches, the
 columns and the stones, `proto/arc-pieces.js` and `proto/arc-threads.js` draw what is solid and what is long, and `proto/arc-ground.js` throws the light.
@@ -35,7 +35,7 @@ A change is written down where it is biggest when one looks back at it, not wher
 place is sought again and then leads at once; the count of things there is the one of the last play, also for a page opened in the middle, before the place is found.
 What was not heard before is heard as at a first play and added; a short listen takes nothing away. No place, no length, a length over 20 minutes or another speed: no record.
 
-**What is kept** (`vj/songs.js`): per song the places of its parts, which one comes back, what each brings, its drops, the beat there, the seconds heard, and the line. Only
+**What is kept** (`vj/songs.js`): per song the places of its parts, which one comes back, what each brings, whether the guest was there, its drops, the beat there, the seconds heard, and the line. Only
 numbers, about 3500 characters a song, 200 songs, the one not heard for longest goes first. The key is a 32-bit hash of title, artist and length; neither name is stored and no
 time of a play is. A hash hides a name from who looks, not from who tries a list of names against it. Nothing leaves the browser. It lives beside the VJ's memory: `memory:off`
 turns off both, and where `vg-memory-v1` is gone from the storage the songs go too.
@@ -49,10 +49,10 @@ turns off both, and where `vg-memory-v1` is gone from the storage the songs go t
 | `sparks` | the hats | small lights on every surface, all of them for the first bar, then others with each hat; in a room and where there is no ground splinters hang in the air (crystal in the visits whose crystals are the song's, else chips of stone or metal) | bright, dense |
 | `bows` | the bass | arches over the way, one behind the other, that the flight goes through: the bass runs up them from the feet and on to the next one, lifts the stones off each other and lets the light out between them | hum, bass |
 | `tune` | the melody | a tube of burning gas in the sky with a cloth of light under it that draws the melody of the last two bars; more lines in its later forms | melody |
-| `moons` | the bar | great stones with a train of chips that step round the centre piece on every one, more of them in the second form; their ring leans to the eye, under the centre piece before it and over it behind it, so none covers it; while the centre piece is away, behind the view, far off or in the ground, they circle a point of the air ahead (`middleOf`), and the greatest is about a seventh of the picture high, however far off they are, up to 4 m | the rest |
+| `moons` | the bar | great stones with a train of chips that step round the centre piece on every one, more of them in the second form; they come for a part of the song and go again ([below](#the-guest)) | a drop, a part that is louder than the one before |
 
 - **Which comes** is what rose with the part, then how much of the voice there is, then the song's mood; the seed only breaks ties (`ARC.weigh`).
-- **Five are there at most** (`ARC.full`); one voice is always left out. A new part then gives one of them its next form.
+- **Five stay at most** (`ARC.full`), the bar's is none of them. A new part then gives one of them its next form.
 - **A part that comes back** adds nothing: its own thing steps to the front at once (a fifth brighter). In a break what plays is as quiet as the music, since every
   thing follows its voice, and it is there again with the first beat after it.
 - **A drop before anything is there** brings the first thing on its beat, however early it falls.
@@ -63,16 +63,40 @@ turns off both, and where `vg-memory-v1` is gone from the storage the songs go t
   a part; for 48 or 32 when the song is behind, for 192 when it is ahead.
 - **A change of scene** keeps the count and which voices play; the next place draws them its own way (`BUILDS`, `AIRY`).
 
+## The guest
+
+The stones take a place in the middle of the picture, so they are not there for good (`GUEST` in `proto/arc-plan.js`): over 130 real songs a quarter of the time, two or three times a song, for
+25 seconds as a rule. They come beside the five that stay, so nothing else has to go for them, and nothing else changes its colour or its turn.
+
+- **They come** on a drop, or with a part that is as loud as the song has been (nine tenths of its loudest) and louder than the one before it: by 0.15 when they have just been there, by less the
+  longer they were away, and after 192 beats with any phrase that is as loud. For 48 beats after they left nothing calls them.
+- **They go** with the first part that begins once they were there for 32 beats, unless it is a drop; after 64 beats with the next phrase of 16, or after 45 seconds with the bar, and after 30 seconds where no beat is heard. It takes them a bar: they fly outward and grow small.
+  They come out of nothing the same way, each time in their next form.
+- **A song heard before** has them with the same parts again, from the record (`guest`: whether they were there as a part began; what calls them inside a part is heard again); a page opened while they were there has them at once. A record without it leaves it to the ear.
+- **Where they are** (`ringOf` in the layer, `MOONS` in the build): on a ring round the middle of the picture, two thirds of the way to its edge, however wide the lens is. It is drawn a little to where the centre
+  piece stands and begins behind it: its lowest point is the nearest, its highest the farthest, so nothing passes between the eye and the centre piece. The greatest is about an eighth of the
+  picture high. Where the ground leaves no room below, a stone goes over the slopes and grows small and is gone before it would cross the middle, as a moon sets, and comes up on the other
+  side. In a room they go round the centre piece close by the walls and set the same way; the size goes by the room's height.
+- **What they are**: rock, crystal, metal shells round a burning core, balls of mirrors or of glass, or gyroscopes. The music chooses among what the place has (`BUILDS`, four to six each), the next visit has the next one.
+  `arc:moons-mirror` and so on asks for one. **A ball of mirrors** has 24 rows of small flat ones, each a little askew (`mirrors` in `proto/arc-pieces.js`): each shows one piece of the sky over
+  it or of the dark ground, and flashes where it meets one of four lamps that go round the place in the scene's colours; with every beat a few others flash. It turns slowly and goes on a little
+  with each beat. A mirror under one and a half to three pixels gives way to a smooth ball. Its three spots of light on the ground or the walls keep three of the place's four lamps; they wander and jump
+  with the kick. It comes to loud, fast, busy music, not under water nor in the cave and the garden.
+  **A ball of glass** (`glass`) shows the sky behind it upside down, has veils of the scene's colours in it and a small fire in its middle that is as large and bright as the bass; the way through the
+  ball is followed in and out, so the fire is drawn wide and its colours part toward the rim. It comes to calm music, in all places but those of metal.
+  **A gyroscope** is three rings of bright metal inside each other round a small burning ball, each hung in the one before it (`gyro` in the build). With every beat another one steps on; light runs
+  round in their grooves and all of it lights up on the bar's one. It stands in the places of metal, in space, in the library and among the pipes.
+
 ## Drawing
 
 Everything is made with the page's first build and never again. **Threads** are bands through up to 48 points, 80 at most, placed by a data texture and turned to the eye;
 each is a line, a cloth, a glass tube with burning gas in it, a jet of water or a stream of sparks. **Pieces** are one body of 24 corners and 11 rings, 460 at most, in one
-interleaved buffer: its numbers cut it to a block, a drum, a prism, a book, a rock or half a ball, and say what it is made of (`KIND`: stone, crystal, metal, book, drop, rock).
+interleaved buffer: its numbers cut it to a block, a drum, a prism, a book, a rock, a ball or half a one, and say what it is made of (`KIND`: stone, crystal, metal, book, drop, rock, mirror, glass, ring).
 The scene's sun, sky and fog light it; the music's light comes out of its joints, cracks and seams and falls on the faces beside them. **Great pieces**, 16 at most, are the same
 with a finer body, for the stones that are looked at closely; what is small or far off has a coarser one. An edge is worn at least two and a half pixels wide and mirrors evenly, so it never crawls. They are drawn before the place, which then costs nothing where they stand in front of it.
 
 `BUILDS` gives every place three builds of each of the three: stone, metal, books, crystal, gas, water or sparks for its arches, stacks, clusters, ribs or forks of stone, metal,
-crystal or books for its columns, rock, crystal or metal for its stones. The one that fits the music best comes first (`FITS` in the layer), the next form of the thing is the next build. In a visit whose crystals are not the song's (`themes/voidgarden/crystals.js`), a crystal build is replaced by one without crystal that the thing has not (the stones, which have no third, take the other of rock and metal).
+crystal or books for its columns, rock, crystal, metal, mirrors, glass or a gyroscope for its stones (four to six builds). The one that fits the music best comes first (`FITS` in the layer), the next form of the thing is the next build. In a visit whose crystals are not the song's (`themes/voidgarden/crystals.js`), a crystal build is replaced by one without crystal that the thing has not (the stones go without it).
 **The crystals of `rows`** (`cluster-crystal`, `WILD` in `proto/arc-build.js`) are the one build that does not stand in even pairs. They follow each other along the way: each has a stretch of it
 for itself and stands somewhere in its middle half, on a side that never goes by turns for long, near the way, further off or far back, with 2 to 7 blocks that each have their own lean and length. About
 one in six is knee-high and stands near, one in 4 to 7 towers over the rest and stands back, never two in a row. The song decides how many there are (5 to 7 in view, more with busy drums), how often one
@@ -100,4 +124,4 @@ lights, four lamps and the shade round eight feet. The waves lie in one vector a
 `Vector4`s, since the ground's own material has no uniform buffer left on WebGPU. The colours are the scene's three voices (`voicesOf`).
 
 At Motion Calm everything is at 55 %, at Still nothing is on top. `?vg-debug=arc:off` leaves it out, `arc:on` is the page as it is, `arc:all` and `arc:<thing>`
-stand there from the start, `-<n>` in its form `n`: `arc:rows-1`. `node/voidgarden-arc.mjs` holds the rules, `node/voidgarden-crystals-wild.mjs` those of the crystals, `node/voidgarden-parts.mjs` those of a song heard before.
+stand there from the start, `-<n>` in its form `n`: `arc:rows-1`; `arc:moons-<body>` the stones of that body. `node/voidgarden-arc.mjs` holds the rules, `node/voidgarden-stones.mjs` those of the guest, `node/voidgarden-crystals-wild.mjs` those of the crystals, `node/voidgarden-parts.mjs` those of a song heard before.

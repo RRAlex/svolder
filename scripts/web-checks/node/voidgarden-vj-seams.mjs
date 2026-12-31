@@ -156,7 +156,7 @@ await ok('ladder_sheds_vj_first', async () => {
   assert.equal(groupOf('drift'), 'vj');
   assert.equal(groupOf('vjfx'), 'vj');
   assert.equal(groupOf('wfx'), 'vj');
-  assert.equal(BUDGET.version, 11);
+  assert.equal(BUDGET.version, 12);
   const phone = createBudget({ coarse: true });
   phone.size(390, 844, 3);
   assert.deepEqual([phone.drift, phone.vjfx, phone.wfx, phone.levels.drift], [0, false, false, 0], 'a phone starts with every vj rung shed');
@@ -184,13 +184,13 @@ await ok('the_lens_and_the_strips_read_the_pictures_uv', async () => {
   // inside the lens and the strips the picture is read at the uv they are handed (`vuv` once the VJ's
   // stages warp it), never at `screenUV`, which is only their default
   const body = lens.slice(lens.indexOf('function apply('));
-  assert.match(body, /function apply\(toned, amount, suv = screenUV, slot = null, style0 = null\)/);
+  assert.match(body, /function apply\(toned, amount, reads, suv = screenUV, slot = null, style0 = null\)/);
   const bands = readFileSync(new URL(`${THEME}/tsl/bands.js`, import.meta.url), 'utf8');
   assert.match(bands, /return function strips\(toned, amount, suv = S\.screenUV\)/);
   assert.equal(body.replace(/suv = screenUV/g, '').includes('screenUV'), false, 'no screenUV in the lens');
   assert.equal(bands.slice(bands.indexOf('return function strips')).replace(/suv = S\.screenUV/g, '').includes('screenUV'), false, 'no screenUV in the strips');
-  assert.match(post, /lens\.apply\(toned, amount, vuv, slot\)/);
-  assert.match(readFileSync(new URL(`${THEME}/tsl/lens-plans.js`, import.meta.url), 'utf8'), /lens\.apply\(toned, amount, vuv, slot, style\)/);
+  assert.match(post, /lens\.apply\(toned, amount, reads, vuv, slot\)/);
+  assert.match(readFileSync(new URL(`${THEME}/tsl/lens-plans.js`, import.meta.url), 'utf8'), /lens\.apply\(toned, amount, reads, vuv, slot, style\)/);
   assert.match(post, /lens\.strips\(toned, st\.barcode, vuv\)/);
 });
 

@@ -12,7 +12,8 @@ slots of `V`, the VJ's events and the wall time since the step before.
                                    `moment:<each>` (with a hit and a part forced beside it), `hit:<each>`,
                                    `part:<each>`, `warp:<each>` and `title`: the slot shows the word on a step
                                    where the bar changed, and clears again on a step less than 1 s after the one
-                                   before (an end by a gap does not count), a moment on a downbeat; a part shows as `V.part`; the title
+                                   before (an end by a gap does not count: the word comes again two bars later, and that
+                                   time is read), a moment on a downbeat; a part shows as `V.part`; the title
                                    event comes once; a warp's world change arrives (a `reseed` with `jump`)
   never_a_moment_with_a_warp       in every session: never a moment and a warp (or a moment and a drift it did
                                    not start) on one step; a forced moment starves a forced warp (same downbeat)
@@ -96,10 +97,6 @@ def first(records, slot, kind, after=0):
     return None
 
 
-def cleared(records, slot, kind, since):
-    return any(records[i][slot] != kind for i in range(since, len(records)))
-
-
 def clearing(records, slot, kind, since):
     """The first step after `since` where the slot no longer shows `kind` (None if it never clears)."""
     for i in range(since, len(records)):
@@ -108,8 +105,25 @@ def clearing(records, slot, kind, since):
     return None
 
 
+def whole(records, slot, kind):
+    """The steps `kind` shows on first and is cleared on, of the first time it ends by itself. A step over 1 s after the one before (a
+    software renderer that builds a program, 7 to 12 s for the longest) ends every effect by the gap, and a forced word comes again
+    two bars after its end. Where no time ends by itself: those of the first time it shows (None for what never comes)."""
+    once = None
+    i = first(records, slot, kind)
+    while i is not None:
+        j = clearing(records, slot, kind, i)
+        once = once or (i, j)
+        if j is None:
+            break
+        if records[j]['gap'] < 1000:
+            return i, j
+        i = first(records, slot, kind, j)
+    return once or (None, None)
+
+
 def wanted(records, want):
-    """Whether every (slot, kind) of `want` has shown and cleared in `records`."""
+    """Whether every (slot, kind) of `want` has shown and ended by itself in `records`."""
     for slot, kind in want:
         if slot == 'part':
             if first(records, 'part', kind) is None:
@@ -119,14 +133,14 @@ def wanted(records, want):
             if not any('vj-title:' in e for r in records for e in r['ev']):
                 return False
             continue
-        i = first(records, slot, kind)
-        if i is None or not cleared(records, slot, kind, i):
+        j = whole(records, slot, kind)[1]
+        if j is None or records[j]['gap'] >= 1000:
             return False
     return True
 
 
 def session(b, d, cell, words, want):
-    """Load `words`, wait for every `want` to show and clear; returns the records."""
+    """Load `words`, wait for every `want` to show and end by itself; returns the records."""
     ready = start(b, d, words, cell)
     check(f'[{cell}] {words}: the scene is on the {cell} tier and drew', ready)
     poll(lambda: wanted(rec(b), want), WAIT, 0.5)
@@ -143,15 +157,16 @@ def judge(cell, words, records, want):
             check(f'[{cell}] {words}: the part {kind} shows', first(records, 'part', kind) is not None,
                   [r['part'] for r in records[-3:]])
             continue
-        i = first(records, slot, kind)
+        i, j = whole(records, slot, kind)
         check(f'[{cell}] {words}: {slot} {kind} fires', i is not None, [r[slot] for r in records[-3:]])
         if i is None:
             continue
         # a pulled plug begins before the downbeat, so that the picture is back on it
+        # (each time it came up to the one that is read: the ones a gap cut off began on the beat too)
+        off = [k for k in range(i + 1) if records[k][slot] == kind and (k == 0 or records[k - 1][slot] != kind) and not records[k]['down']]
         if kind != 'plug':
             check(f'[{cell}] {words}: {slot} {kind} fires on a downbeat (the bar changed on its first step)',
-                  records[i]['down'], records[max(0, i - 1):i + 1])
-        j = clearing(records, slot, kind, i)
+                  not off, records[max(0, (off or [i])[0] - 1):(off or [i])[0] + 1])
         check(f'[{cell}] {words}: {slot} {kind} ends', j is not None, len(records) - i)
         if j is None:
             continue

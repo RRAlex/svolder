@@ -6,6 +6,7 @@
 // Through a build the country ahead of the camera, with its river, trees, towers and streets, hinges up round a wide arc:
 // first the horizon lifts, then the land stands as a wall, and by the last bars it hangs upside down over the camera. The
 // windows go out in the last beats before the drop; the drop snaps the land flat and a wave runs out through the ground.
+// A song that only goes on has no build to offer: there it rises from a phrase line on, and falls eight bars later as if a drop had come.
 //
 // The bend is one function of a place on the flat land. The land is a sheet that leaves the level `FOLD.hinge` units ahead of
 // the camera, follows an arc of radius `FOLD.radius` through the angle `turn` and goes straight on from there; a point's
@@ -43,6 +44,7 @@ export const FOLD = Object.freeze({
   bars: 8, // from flat to the full angle
   room: 8, // the scene has at least this many bars left when a fold begins: a build is 8 to 16
   late: 6, // a fold begins in the first bars of a build only
+  settles: 6, // without a build it begins on the first phrase line after so many bars of the visit
   heave: 0.12, // how far each beat pushes it ahead of an even rise, radians (at most 0.4 of this)
   creep: 0.05, // the slow sway at the top, radians
   layBars: 2, // a fold without a drop lies down over this
@@ -54,7 +56,7 @@ export const FOLD = Object.freeze({
   wave: Object.freeze({ speed: 150, height: 6.5, decay: 1.5, width: 11, lasts: 3.2 }),
   after: 8, // bars after the drop the scene stays for
   quietS: 1.5, // this long without music lets the land down
-  gapS: 1, // a step longer than this (a hidden tab) ends it at once
+  gapS: 1, // a step longer than this ends it at once (the page's own are a tenth of a second at most)
   look: Object.freeze({ pitch: 0.5, fov: 80, calmPitch: 0.24, roll: 0.05 }),
 });
 
@@ -240,6 +242,9 @@ export function createFold() {
   let part = null;
   let hurry = false;
   let level = 1;
+  let age = 0; // bars of the visit
+  let phrased = false; // it falls after its eight bars, no build runs
+  let began = 0; // the bar of the visit it began on
 
   const enter = (phase) => {
     state.phase = phase;
@@ -269,8 +274,11 @@ export function createFold() {
       quiet = 0;
       done = false;
       part = null;
+      age = 0;
+      phrased = false;
     },
-    /** One step: `{ dt, beat, bpm, part, pendingDrop, dropped, partBars, room, ok, busy, quiet, level }`. */
+    /** One step: `{ dt, beat, bpm, part, pendingDrop, dropped, partBars, grid, room, ok, busy, quiet, level }`, `grid` the bar in
+     * the phrases (null: not known). */
     step(input) {
       const { dt } = input;
       if (dt > FOLD.gapS) {
@@ -284,6 +292,8 @@ export function createFold() {
       const at = Math.floor(input.beat / 4);
       const down = bar !== null && at !== bar;
       bar = at;
+      if (down) age++;
+      const line = down && (input.grid ?? null) !== null && input.grid % FOLD.bars === 0;
       if (input.part !== part) {
         part = input.part;
         if (part === 'build') done = false;
@@ -298,9 +308,12 @@ export function createFold() {
 
       if (state.phase === 'rest') {
         if (state.owns && state.bars > FOLD.after) state.owns = false;
-        if (down && !done && part === 'build' && !input.pendingDrop && input.ok && !input.busy && !input.quiet && input.level > 0
-          && input.partBars <= FOLD.late && input.room >= FOLD.room) {
+        const builds = !done && part === 'build' && input.partBars <= FOLD.late;
+        const goesOn = line && part === 'groove' && age >= FOLD.settles && state.folds === 0;
+        if (down && (builds || goesOn) && !input.pendingDrop && input.ok && !input.busy && !input.quiet && input.level > 0 && input.room >= FOLD.room) {
           done = true;
+          phrased = !builds;
+          began = age;
           level = input.level;
           state.t = 0;
           state.on = true;
@@ -312,10 +325,12 @@ export function createFold() {
       }
       if (state.phase === 'rise') {
         const peak = peakOf(level);
-        if (input.dropped || (input.pendingDrop && down)) {
+        if (part !== 'groove') phrased = false;
+        if (part === 'build') done = true;
+        if (input.dropped || (input.pendingDrop && down) || (phrased && down && age - began >= FOLD.bars)) {
           enter('snap');
           state.flash = 1;
-        } else if ((part !== 'build' && !input.pendingDrop) || !input.ok || quiet > FOLD.quietS || input.level === 0) {
+        } else if ((part !== 'build' && !phrased && !input.pendingDrop) || !input.ok || quiet > FOLD.quietS || input.level === 0) {
           lay(!input.ok || quiet > 0 || input.level === 0);
         } else {
           // no music, no rise: it waits where it stands
@@ -382,6 +397,7 @@ export function foldInput(frame, out = {}) {
     const e = events[i];
     if (e.type === 'section' && e.section === 'drop') out.dropped = true;
   }
+  out.grid = V?.sceneGrid ?? null;
   out.room = V?.sceneLeft ?? Infinity;
   out.busy = Boolean((d?.pending && d.pending !== 'drop') || V?.warp?.kind || V?.journey?.kind || V?.moment?.kind || V?.drift?.on) || frame.turns?.fold === false;
   out.quiet = Boolean(frame.cues?.pause || frame.cues?.mute || d?.still) || (frame.u?.loud ?? 1) < 0.03;

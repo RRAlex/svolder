@@ -14,8 +14,14 @@ plan, `STREETS` and `BLOCKS` in `layers/city-plan.js`, instead of in the layout'
 The clock begins on a downbeat in the first bars of a build, when the scene has at least `FOLD.room` bars left, no other section is
 coming, no warp, journey, moment or drift runs, and the bent copies are on. It is up in eight bars, each beat heaving it on, and then
 sways a little until the drop. A drop heard coming (`pending: drop`) puts the windows out and falls on the next downbeat; one that comes
-without a warning snaps at once. A build that ends without a drop lays the land down over two bars; silence, a pause, a rung of the
-budget given up or anything that takes its means away does so in seconds; a hidden tab or a new scene leaves it flat at once.
+without a warning snaps at once. A build that ends without a drop lays the land down over two bars; silence, a pause or anything that
+takes its means away does so in seconds, a new scene leaves it flat at once, and after a hidden tab it goes on from where it stood.
+
+Few scenes hear a build. In one that does not, the land begins to rise on a phrase line (eight bars, `V.sceneGrid`), once a visit, when the
+visit is `FOLD.settles` bars old and the song just goes on, and eight bars later (counted on the beat clock: the phrase's own count now and
+then misses a bar) it falls as if a drop had come, with its light and its wave. A build that begins meanwhile keeps it up for its own
+drop, and a breakdown lays it down. So the land folds in about two of three visits that can.
+
 While a fold is up and for eight bars after its drop the scene stays (`keep`, read by `vj/conductor.js`): that drop is played by the
 ground, not by a change of world. The scene's last bar still ends it. Lenses and glitches keep off the picture until the land is down.
 
@@ -41,14 +47,14 @@ the water lies a little lower, so the two sheets never fight. The light shafts f
 ## Cost and compile
 
 A visit without a fold makes, holds and pays nothing, and nothing is added to the first load. In a visit that folds the copies are
-compiled beside the frame once the scene has settled and put on while the land is flat, so no program is made during a fold; the scene's
-end lets them go.
+compiled beside the frame once the scene has settled (what comes into sight meanwhile gets its own too) and put on while the land is flat,
+so no program is made during a fold; the scene's end lets them go.
 They add no texture, no binding and at most 224 bytes of uniforms each (what is solid also carries the palette, for the air it
-hangs in). Only the land's own step sheds it (`LEAST_RINGS`): standing, it hides the sky and drops the
+hangs in). No step of a desktop's budget sheds it: standing, it hides the sky and drops the
 reflections, and a folding city's towers are reflected only where water lies before them (`overWater`), so it costs about what the
 city it stands for costs.
 
 ## Words and proofs
 
-`?vg-debug=fold:on` folds every city visit that can, at each build (and gives the ground its city), `fold:off` never, `fold:<0..1>` holds
+`?vg-debug=fold:on` folds every city visit that can, at each build or on a phrase line (and gives the ground its city), `fold:off` never, `fold:<0..1>` holds
 that share of the angle (stills). `node/voidgarden-fold.mjs` and `voidgarden_fold.py`.

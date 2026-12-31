@@ -3,7 +3,8 @@
 // Node harness for the theme Void Garden's frame budget (themes/voidgarden/budget.js): the ladder's
 // hierarchy (a large frame's size, the backdrop in two rounds of small steps: the sky's, the water's and the land's
 // detail, the trees, then the backdrop's share of the resolution; then the particles, the post
-// chain's cost, the effects, the hero's particles, and the rest of the frame's resolution last of all),
+// chain's cost, the glow and the edges, the hero's particles, and the rest of the frame's resolution last of all),
+// no step of a desktop's taking an effect away,
 // the aim at 60 with the backdrop's steps only and the fall to 30 that goes back to the least step
 // holding it, the way up
 // (a calm spell, a step on trial, the way shut after a failed one), the same steps at 30, 60 and
@@ -16,7 +17,10 @@ import { readFileSync } from 'node:fs';
 import {
   BUDGET, GROUPS, baseScale, createBudget, groupOf, groupOfStep, ladderOf, paceUnder, rateFloors, stopsOf, tierKey,
 } from '../../../bins/svolderd/web/themes/voidgarden/budget.js';
+import { pulsesAt } from '../../../bins/svolderd/web/themes/voidgarden/layers/river-pulse.js';
+import { EFFECTS, effectShown } from '../../../bins/svolderd/web/themes/voidgarden/layers/sky-kinds.js';
 import { AA, aaLevelOf } from '../../../bins/svolderd/web/themes/voidgarden/tsl/post.js';
+import { kindOf, noteFrame, pickKind } from '../../../bins/svolderd/web/themes/voidgarden/worlds/tunnel-sponge.js';
 import { cases, n } from './tally.mjs';
 
 const { ok } = cases(process.argv[2]);
@@ -106,11 +110,11 @@ ok('the_ladder_drops_the_backdrop_first_and_the_sphere_and_effects_last_in_small
   for (let i = 1; i < shares.length; i++) {
     assert.ok(shares[i] / shares[i - 1] >= 0.88, `each share step small (${shares[i - 1]} -> ${shares[i]})`);
   }
-  // the sphere and the effects last: the bloom's second octave and the grit, the hero's particles,
+  // the sphere and the glow last: the bloom's second octave and the edge smoothing, the hero's particles,
   // then the whole frame's resolution, never before every other step
   const firstOf = (what) => ladder.findIndex((s) => s.what === what);
   assert.ok(firstOf('bloom2') > firstOf('post') && firstOf('post') > firstOf('q'), 'the effects after the post\'s cost after the particles');
-  assert.ok(firstOf('hero') > firstOf('grit'), 'the hero\'s particles after the effects');
+  assert.ok(firstOf('hero') > firstOf('fxaa') && firstOf('fxaa') > firstOf('bloom2'), 'the hero\'s particles after the effects');
   assert.ok(ladder.slice(firstOf('scale')).every((s) => s.what === 'scale'), 'the frame\'s resolution is the last of all');
   const scales = ladder.filter((s) => s.what === 'scale').map((s) => s.value);
   for (let i = 1; i < scales.length - 1; i++) near(scales[i] / scales[i - 1], BUDGET.scaleStep, 0.01, 'the frame by 0.82 a step');
@@ -119,6 +123,30 @@ ok('the_ladder_drops_the_backdrop_first_and_the_sphere_and_effects_last_in_small
   assert.deepEqual(ladderOf(0.668).filter((s) => s.what === 'scale').map((s) => Number(s.value.toFixed(3))), [0.548, 0.449, 0.368, 0.3], '4K: the frame from its base');
   assert.equal(ladderOf(0.3).filter((s) => s.what === 'scale').length, 0, 'a base at 0.3 keeps its frame');
   assert.deepEqual(ladderOf(0.668).slice(0, quietOf(0.668)), ladderOf(1).slice(0, quietOf(1)), 'the backdrop\'s steps are shares: the same at every base');
+});
+
+ok('no_step_of_a_desktop_takes_an_effect_away_what_goes_is_size_and_detail', () => {
+  let carved = 0; // a visit of the tunnel's other kind
+  while (kindOf(carved) !== 'sponge') carved++;
+  for (const [w, h, density] of [[1280, 720, 1], [1920, 1080, 1], [2560, 1440, 1.5], [3840, 2160, 1]]) {
+    const b = createBudget();
+    b.size(w, h, density);
+    for (let step = 0; step <= b.steps; step++) {
+      b.hold(step, 30);
+      const at = `${w}x${h} step ${step} of ${b.steps}`;
+      assert.ok(b.grit, `${at}: the lenses, the glitches, the marks and the patterns stay`);
+      assert.ok(b.vjfx && b.wfx && b.lenses === 3 && b.drift > 0, `${at}: the big moments, the scenes' own effects, three lenses, the drift`);
+      assert.ok(EFFECTS.every((k) => effectShown(1, b.sky)), `${at}: an aurora, a nebula, a second sun, an eclipse, a red moon`);
+      noteFrame({ budget: { back: b.back, rings: b.rings }, t: step });
+      assert.equal(pickKind(carved, ''), 'sponge', `${at}: the carved tunnel`);
+      assert.ok(pulsesAt(b.water) >= 4, `${at}: the music's light on the river`);
+    }
+  }
+  // a phone gives them up, from its first picture or at its end
+  const phone = createBudget({ coarse: true });
+  phone.size(390, 844, 3);
+  phone.hold(phone.steps, 30);
+  assert.ok(!phone.grit && !phone.vjfx && !phone.wfx && phone.lenses === 1 && !effectShown(1, phone.sky) && pulsesAt(phone.water) === 0);
 });
 
 ok('a_frame_that_holds_30_but_not_60_ends_at_30_at_full_detail', () => {
@@ -159,8 +187,8 @@ ok('a_frame_that_holds_neither_steps_down_the_ladder_in_order_the_sphere_and_eff
   const seq = order.filter((k, i) => i === 0 || k !== order[i - 1]);
   assert.deepEqual(seq, ['vj', 'backdrop', 'particles', 'post', 'effects', 'hero'], 'the groups in order, the hero last');
   assert.deepEqual(view(b), {
-    sky: 0, water: 0, det: 0, rings: 0.4, flora: 0.5, back: 1, q: 0.3, post: 0.5, bloom2: false,
-    grit: false, fxaa: false, smaa: false, hero: 0.35, scale: 0.3, drift: 0.5, vjfx: true, wfx: true, lenses: 3, target: 30, step: total,
+    sky: BUDGET.skyLeast, water: BUDGET.waterLeast, det: 0, rings: 0.4, flora: 0.5, back: 1, q: 0.3, post: 0.5, bloom2: false,
+    grit: true, fxaa: false, smaa: false, hero: 0.35, scale: 0.3, drift: 0.5, vjfx: true, wfx: true, lenses: 3, target: 30, step: total,
   }, 'nothing below 0.3: the backdrop is drawn at the frame\'s 0.3, not under it');
   for (let i = 1; i < changes.length; i++) {
     const to30 = changes[i].view.target !== changes[i - 1].view.target;
@@ -591,7 +619,7 @@ ok('the_budget_is_pure_no_clock_no_random_no_dom', () => {
 const Q = quietOf(1);
 const HD = [
   ...Array.from({ length: Q + 1 }, (_, i) => Number((43.3 * (12.7 / 43.3) ** (i / Q)).toFixed(1))),
-  12.5, 12.3, 12.1, 11.9, 11.8, 11.7, 11.65, 11.6, 11.5, 9.3, 7.9, 6.5, 6.4, 6.3, 6.2,
+  12.5, 12.3, 12.1, 11.9, 11.8, 11.7, 11.6, 11.5, 9.3, 7.9, 6.5, 6.4, 6.3, 6.2,
 ];
 assert.equal(HD.length, ladderOf(1).length + 1, 'a cost for every step');
 const keepIt = ({ sinceMs, frameMs, paceMs }) => !(paceMs > 0) || sinceMs + frameMs / 2 >= paceMs;
@@ -825,11 +853,11 @@ ok('a_resize_maps_the_levels_by_their_meaning_not_by_step_number', () => {
   b.size(1920, 1080, 1);
   assert.deepEqual(view(b), before, 'and back');
   assert.equal(b.target, 30, 'the target stays');
-  // the effects given up stay given up
-  const look = desktop({ start: keptTier(ladderOf(1).findIndex((s) => s.what === 'grit') + 1, 30) });
-  assert.equal(look.grit, false);
+  // the glow's second octave and the edge smoothing given up stay given up
+  const look = desktop({ start: keptTier(ladderOf(1).findIndex((s) => s.what === 'fxaa') + 1, 30) });
+  assert.equal(look.fxaa, false);
   look.size(3840, 2160, 1);
-  assert.deepEqual([look.grit, look.bloom2], [false, false], 'the effects stay given up');
+  assert.deepEqual([look.fxaa, look.bloom2], [false, false], 'they stay given up');
   // the frame's last resort stays about as small
   const last = desktop({ start: keptTier(ladderOf(1).findIndex((s) => s.what === 'scale' && s.value < 0.4) + 1, 30) });
   near(last.scale, 0.371, 0.001, 'the frame at 0.37');
@@ -1122,13 +1150,13 @@ function busy(b, {
 /** The steps of a slow GPU (`where_the_gpu_is_slow_...`), as the GPU's and the rate's verdicts give them. */
 const SLOW_GPU = {
   'timer 1.6': "1.1:2 2.1:4 3.1:6 4.1:8 5.1:10 6.1:12 7.1:14 8.1:15 9.1:16 10.1:17 11.1:18 12.1:19 13.1:20 20.1:20' 76.4:20 77.4:20'",
-  'timer 4': "1.3:2 2.4:4 3.4:6 4.4:8 5.5:10 6.5:12 7.5:14 8.5:16 9.5:18 10.5:20 11.5:20' 12.5:21' 13.6:22' 14.6:23' 15.6:24' 20.6:25' 25.6:26' 30.6:27' 35.6:28' 40.6:29' 45.6:30' 50.6:31' 55.6:32'",
-  'timer, the draw waits, 4': "1.3:2 2.4:4 3.4:6 4.4:8 5.5:10 6.5:12 7.5:14 8.5:16 9.5:18 10.5:20 11.5:20' 12.5:21' 13.6:22' 14.6:23' 15.6:24' 20.6:25' 25.6:26' 30.6:27' 35.6:28' 40.6:29' 45.6:30' 50.6:31' 55.6:32'",
+  'timer 4': "1.3:2 2.4:4 3.4:6 4.4:8 5.5:10 6.5:12 7.5:14 8.5:16 9.5:18 10.5:20 11.5:20' 12.5:21' 13.6:22' 14.6:23' 15.6:24' 20.6:25' 25.6:26' 30.6:27' 35.6:28' 40.6:29' 45.6:30' 50.6:31'",
+  'timer, the draw waits, 4': "1.3:2 2.4:4 3.4:6 4.4:8 5.5:10 6.5:12 7.5:14 8.5:16 9.5:18 10.5:20 11.5:20' 12.5:21' 13.6:22' 14.6:23' 15.6:24' 20.6:25' 25.6:26' 30.6:27' 35.6:28' 40.6:29' 45.6:30' 50.6:31'",
   'no timer, the draw waits, 1.6': "1.1:2 2.1:4 3.1:6 4.1:8 5.1:10 6.1:12 7.1:14 8.1:15 9.1:16 10.1:17 11.1:18 12.1:19 13.1:20 20.1:20' 76.4:20 77.4:20'",
-  'no timer, the draw waits, 4': "1.3:2 2.4:4 3.4:6 4.4:8 5.5:10 6.5:12 7.5:14 8.5:16 9.5:18 10.5:20 11.5:20' 12.5:21' 13.6:22' 14.6:23' 15.6:24' 20.6:25' 25.6:26' 30.6:27' 35.6:28' 40.6:29' 45.6:30' 50.6:31' 55.6:32'",
-  'no timer, the rate alone, 2.6': "2.5:10 4.5:20 9.2:29' 14.2:24' 17.2:23' 19.7:21' 22.7:17' 24.7:21'",
-  'a phone, timer 2.6': "1.1:10' 2.1:11' 3.0:12' 4.0:13' 5.0:14' 6.1:15' 7.1:16' 8.1:17' 9.1:18' 10.1:19' 11.1:20' 12.1:21' 13.1:22' 14.1:23' 15.1:24'",
-  'a phone, no timer, the draw waits, 4': "1.1:11' 2.1:13' 3.1:15' 4.2:16' 5.2:17' 6.2:18' 7.2:19' 8.2:20' 9.2:21' 10.2:22' 11.2:23' 12.2:24' 13.2:25' 14.2:26'",
+  'no timer, the draw waits, 4': "1.3:2 2.4:4 3.4:6 4.4:8 5.5:10 6.5:12 7.5:14 8.5:16 9.5:18 10.5:20 11.5:20' 12.5:21' 13.6:22' 14.6:23' 15.6:24' 20.6:25' 25.6:26' 30.6:27' 35.6:28' 40.6:29' 45.6:30' 50.6:31'",
+  'no timer, the rate alone, 2.6': "2.5:10 4.5:20 9.2:28' 14.2:24' 17.2:23' 19.7:21' 22.7:17' 24.7:21'",
+  'a phone, timer 2.6': "1.1:10' 2.1:11' 3.0:12' 4.0:13' 5.0:14' 6.1:15' 7.1:16' 8.1:17' 9.1:18' 10.1:19' 11.1:20' 12.1:21' 13.1:22' 14.1:23'",
+  'a phone, no timer, the draw waits, 4': "1.1:11' 2.1:13' 3.1:15' 4.2:16' 5.2:17' 6.2:18' 7.2:19' 8.2:20' 9.2:21' 10.2:22' 11.2:23' 12.2:24' 13.2:25'",
   'a phone, no timer, the rate alone, 2.6': "2.1:16' 7.1:12' 9.1:16' 12.1:15' 15.2:13' 17.2:15'",
 };
 /** 40 to 60 ms a draw. */
@@ -1341,6 +1369,89 @@ ok('beside_another_page_on_the_card_what_raises_the_draws_is_given_up_in_seconds
     assert.ok(r.rate(100, 120) > 1.5 * r.rate(0.5, 2), `${name}: ${r.rate(0.5, 2).toFixed(1)} -> ${r.rate(100, 120).toFixed(1)} draws a second`);
     assert.ok(r.changes.every((c, i) => i === 0 || c.step >= r.changes[i - 1].step || i === r.changes.length - 1), `${name}: straight down (${told(r)})`);
   }
+});
+
+/** What each step costs a card of whose `ms` a frame the backdrop is `share`: all its steps together raise the draws by a few hundredths, the
+ * frame's own size by far. */
+const sized = (ms, share) => Array.from({ length: ladderOf(1).length + 1 }, (_, i) => {
+  const small = ladderOf(1).slice(0, i).filter((s) => s.what === 'scale').at(-1)?.value ?? 1;
+  return 4 + ms * (1 - share * Math.min(1, i / Q)) * small ** 2;
+});
+
+ok('where_the_details_give_little_the_frames_own_size_is_tried_before_a_slow_page_rests_whole', () => {
+  // (a screen without the size steps of a large frame, and a browser that tells no GPU time)
+  for (const [ms, share, by] of [[90, 0.06, 30], [60, 0, 30], [200, 0.08, 40], [1400, 0.05, 75]]) {
+    const b = desktop();
+    const own = sized(ms, share);
+    const r = beside(b, { secs: 120, own });
+    const name = `${ms} ms a frame, ${share * 100} % of them the backdrop's (${told(r)})`;
+    assert.ok(b.scale < 1, `${name}: the frame is smaller`);
+    const least = own.findIndex((c) => c <= 1000 / rateFloors(60).f30);
+    const there = r.changes.find((c) => c.step >= (least < 0 ? own.length - 1 : least));
+    assert.ok(there && there.at < by, `${name}: at the size that holds 30, or the least, within ${by} s`);
+    if (least >= 0) assert.ok(r.rate(100, 120) > 0.95 * rateFloors(60).f30, `${name}: ${r.rate(100, 120).toFixed(1)} draws a second`);
+    assert.ok(r.changes.every((c, i) => i === 0 || c.at > 90 || c.step > r.changes[i - 1].step || c.step > Q), `${name}: never whole again on the way`);
+  }
+});
+
+ok('a_size_that_helps_stays_where_the_last_of_it_gives_little', () => {
+  // the page's own script is a good part of a frame: the last stop of the size raises the draws by less than it must, the ones before it by enough
+  const b = desktop();
+  const own = sized(250, 0.05).map((c) => c + 180);
+  const r = beside(b, { secs: 120, own });
+  const last = stopsOf(ladderOf(1)).at(-2);
+  assert.ok(own[last] / own[ladderOf(1).length] < BUDGET.chaseGainLook && own[0] / own[last] > 1.8, 'as said');
+  assert.ok(b.step >= last && r.changes.every((c) => c.step > 0), `smaller, and never whole again on the way (${told(r)})`);
+});
+
+ok('a_size_that_held_30_is_not_taken_for_chance_when_others_take_the_processors_for_a_while', () => {
+  // a page that holds 30 with a smaller frame, and other work that comes for 40 s every five minutes, or for 5 s every minute
+  for (const [every, long] of [[300, 40], [60, 5]]) {
+    const b = desktop();
+    const r = beside(b, { secs: 1440, own: sized(60, 0.05), late: (t) => (t % every > every - long ? 60 : 0) });
+    const whole = r.changes.reduce((sum, c, i) => sum + (c.at > 30 && c.step <= Q ? (r.changes[i + 1]?.at ?? 1440) - c.at : 0), 0);
+    assert.ok(whole < 60, `${long} s every ${every} s: ${whole.toFixed(0)} s of 1440 at the full size again (${told(r)})`);
+  }
+});
+
+ok('a_wait_while_a_program_is_built_does_not_leave_a_slow_page_at_its_full_size', () => {
+  // one long wait in the first half minute spoils the reading it falls into: the size is looked at a second time soon, not in five minutes
+  const own = sized(200, 0.08);
+  const whole = [];
+  for (const wait of [3000, 6000, 12000]) {
+    for (let at = 1; at <= 28; at += 0.5) {
+      const b = desktop();
+      let left = 1;
+      beside(b, { secs: 120, own, late: (t) => (t >= at && left-- > 0 ? wait : 0) });
+      if (b.scale === 1) whole.push(`${wait / 1000} s at ${at}`);
+    }
+  }
+  assert.deepEqual(whole, [], 'still whole after two minutes');
+});
+
+ok('a_frames_size_that_gave_nothing_comes_back_whatever_a_draw_takes_and_is_not_tried_where_30_holds', () => {
+  // (a draw's own script that leaves 30 no room: no step's reading says that it would hold it)
+  for (const ms of [5, 22, 24, 26.5]) {
+    const b = desktop();
+    const r = beside(b, { secs: 600, own: LIGHT, late: () => 60, draw: () => ms });
+    const small = r.changes.reduce((sum, c, i) => sum + (c.step > Q ? (r.changes[i + 1]?.at ?? 600) - c.at : 0), 0);
+    assert.ok(b.scale === 1 && small < 15, `a draw of ${ms} ms: ${small.toFixed(0)} s of 600 with a smaller frame (${told(r)})`);
+  }
+  // the others let go for just the two seconds in which the size is tried: its next stop says that it was them
+  const once = desktop();
+  const o = beside(once, { secs: 60, own: LIGHT, late: (t) => (t > 6.4 && t < 8.5 ? 42 : 60) });
+  assert.ok(o.changes.some((c) => c.step > 30), `it seemed to help (${told(o)})`);
+  assert.ok(once.scale === 1 && o.changes.filter((c) => c.step === 0).length === 2, `and came back both times (${told(o)})`);
+  // 40 draws a second whatever is given up: 60 is not to be had, 30 is
+  const b = desktop();
+  const r = beside(b, { secs: 300, own: LIGHT, late: () => 25 });
+  assert.ok(b.scale === 1 && r.changes.every((c) => c.step <= Q), `the frame's size is left alone (${told(r)})`);
+  // a large frame's first steps are its size already: they gave nothing, and no more of it is tried
+  const large = createBudget();
+  large.size(2560, 1440, 1);
+  const quiet = ladderOf(1, false, 2560 * 1440 / 1e6).findIndex((x) => !['backdrop', 'vj'].includes(groupOfStep(x)));
+  const l = beside(large, { secs: 600, own: Array(60).fill(8), late: () => 60 });
+  assert.ok(large.scale === 1 && l.changes.every((c) => c.step <= quiet), `nothing past the quiet end, ${quiet} (${told(l)})`);
 });
 
 ok('beside_light_work_on_the_card_about_the_least_that_holds_30_is_given_up_the_backdrop_before_the_sphere', () => {
@@ -1583,10 +1694,10 @@ ok('beside_busy_processors_nothing_stays_given_up_and_it_is_tried_seldom', () =>
       const b = desktop();
       const r = beside(b, { secs: 1500, own: LIGHT, late: () => ms, timer, noise: 0.15 });
       assert.deepEqual([b.step, b.target], [0, 30], `${name}, ${ms} ms: the whole picture (${told(r)})`);
-      let away = 0;
-      r.changes.forEach((c, i) => { if (c.step > 0) away += (r.changes[i + 1]?.at ?? 1500) - c.at; });
-      assert.ok(away < 25, `${name}, ${ms} ms: ${away.toFixed(0)} s of 1500 with something given up`);
-      assert.ok(r.changes.every((c) => c.step <= Q), `${name}: the quiet steps at most`);
+      const spent = (past) => r.changes.reduce((sum, c, i) => sum + (c.step > past ? (r.changes[i + 1]?.at ?? 1500) - c.at : 0), 0);
+      // (a browser that tells no GPU time cannot know that the frame's size is not what costs: it is tried too, for some seconds, as seldom)
+      assert.ok(spent(0) < (timer ? 25 : 40), `${name}, ${ms} ms: ${spent(0).toFixed(0)} s of 1500 with something given up (${told(r)})`);
+      assert.ok(spent(Q) <= (timer ? 0 : 12), `${name}, ${ms} ms: ${spent(Q).toFixed(1)} s past the quiet steps (${told(r)})`);
     }
   }
 });
@@ -1642,7 +1753,7 @@ ok('the edge smoothing is the last of the effects to go: on from the top, off on
   for (const density of [0.668, 1, 1.75]) {
     const lad = ladderOf(baseScale(1920, 1080, density));
     const at = lad.findIndex((st) => st.what === 'fxaa');
-    assert.ok(at > lad.findIndex((st) => st.what === 'grit'), 'after the grit');
+    assert.ok(at > lad.findIndex((st) => st.what === 'bloom2'), 'after the bloom\'s second octave');
     assert.ok(at < lad.findIndex((st) => st.what === 'hero'), 'before the hero');
     assert.equal(groupOf('fxaa'), 'effects');
     const b = createBudget();
@@ -1655,7 +1766,7 @@ ok('the edge smoothing is the last of the effects to go: on from the top, off on
     assert.equal(b.fxaa, true, 'up to the step before');
     b.hold(at + 1, 30);
     assert.equal(b.fxaa, false, 'given up at its step');
-    assert.ok(b.hero === 1 && b.grit === false, 'the hero is untouched, the grit already gone');
+    assert.ok(b.hero === 1 && b.bloom2 === false, 'the hero is untouched, the second octave already gone');
     b.hold(b.steps, 30);
     assert.equal(b.fxaa, false, 'the weakest step: none');
   }

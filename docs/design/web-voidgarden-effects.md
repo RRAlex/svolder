@@ -152,7 +152,7 @@ before the grade, toned and encoded as the composite does and dimmed at the corn
 middle, strongest at the edges. The pass is made once, at the third beat of a bar after `LIVE_S` seconds of a live VJ, kept
 through `build()` until `dispose()`, and drawn once at no strength before it shows; a move that comes before it exists shows
 no blur, and none is ever made on a move's or a switch's frame. It draws nothing while the chain keeps no previous picture
-(the budget's grit rung off) and a quarter as much under a frame hit, a warp, a journey or an inverse moment, and none under a blackout moment. A camera moment that holds the pose
+(a phone's grit rung off) and a quarter as much under a frame hit, a warp, a journey or an inverse moment, and none under a blackout moment. A camera moment that holds the pose
 zeroes `u.whip` and `u.race` in the timewarp. `blurOf(whip, race, out)` is the pure answer (the whip wins while it turns).
 The smear reads the scene-pass copy, which is taken before the world's and the atmosphere's post hooks: a whip in a graded look
 (hazy underwater, noir, blacklight) adds light that the hooks did not grade.
@@ -318,7 +318,7 @@ Both composites carry the finish; the numbers are in `GRADE`, `FINISH` and `AA`.
   textures (inlined in the file as PNGs) have decoded; until then the edge pass draws. Its targets are held at one pixel
   while it does not draw. The ladder's first rung is `smaa` (shed first); a phone and a WebGL2 tier never have it (shed from the
   start, the edge pass stands in), and a phone starts with the edge smoothing shed as well (its rung comes right after
-  the lenses'). The budget's `fxaa` rung (after the grit, before the hero) sheds the edge pass (`aaLevelOf`); a frame with no
+  the lenses'). The budget's `fxaa` rung (after the bloom's second octave, before the hero) sheds the edge pass (`aaLevelOf`); a frame with no
   budget draws none. `?vg-debug=aa:none|fxaa|smaa` holds the level whatever the budget says. No pass after the edge pass is
   smoothed: the whip blur, the cover lens, the atmosphere's screen pass, the flash and the veil draw after it and stay as they
   come (their edges are analytic ones); the depth haze and the light shafts are in the composite, before all of these (the atmosphere's own screen

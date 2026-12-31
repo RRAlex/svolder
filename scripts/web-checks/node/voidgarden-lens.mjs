@@ -1320,7 +1320,7 @@ function nodeCounter() {
       if (key === 'If') {
         return (cond, body) => { count.ifs++; body(); return make(); };
       }
-      if (key === 'Loop') return (end, body) => { body({ i: make() }); return make(); };
+      if (key === 'Loop') return (end, body) => { body(make()); return make(); }; // (its index under any name)
       return make();
     },
   });
@@ -1330,18 +1330,18 @@ function nodeCounter() {
 const tslLensOf = (counter) => {
   const { S, make } = counter;
   return createTslLens({
-    S, lib: make(), u: make(), L: make(), st: make(), sceneTex: make(), prevTex: make(), bloomTex: make(),
-    res: make(), px: make(), tone: make(), encode: make(), lum: make(), bayer4: make(), at: make(), barSeed: make(),
+    S, lib: make(), u: make(), L: make(), st: make(), sceneTex: make(), prevTex: make(),
+    res: make(), px: make(), encode: make(), lum: make(), bayer4: make(), at: make(), barSeed: make(),
   });
 };
 
 ok('the lens: a style fixed at build writes that style alone, a slot a plain number draws no loop', () => {
   const generic = nodeCounter();
-  tslLensOf(generic).apply(generic.make(), generic.make(), generic.make(), generic.make());
+  tslLensOf(generic).apply(generic.make(), generic.make(), generic.make(), generic.make(), generic.make());
   assert.ok(generic.count.ifs >= STYLES.length + SHAPES.length - 2, `the chain: ${generic.count.ifs} branches`);
   for (let style = 0; style < STYLES.length; style++) {
     const fixed = nodeCounter();
-    tslLensOf(fixed).apply(fixed.make(), fixed.make(), fixed.make(), 0, style);
+    tslLensOf(fixed).apply(fixed.make(), fixed.make(), fixed.make(), fixed.make(), 0, style);
     assert.ok(fixed.count.ifs <= generic.count.ifs - STYLES.length + 6 + 12,
       `style ${STYLES[style]} fixed: ${fixed.count.ifs} branches against the chain's ${generic.count.ifs}`);
     assert.ok(fixed.count.nodes < generic.count.nodes * 0.7,
@@ -1349,7 +1349,7 @@ ok('the lens: a style fixed at build writes that style alone, a slot a plain num
   }
   for (const slot of [1, 2]) {
     const fixed = nodeCounter();
-    tslLensOf(fixed).apply(fixed.make(), fixed.make(), fixed.make(), slot, 23);
+    tslLensOf(fixed).apply(fixed.make(), fixed.make(), fixed.make(), fixed.make(), slot, 23);
     assert.ok(fixed.count.nodes > 0, `slot ${slot} writes its lens`);
   }
   console.log(`  chain ${generic.count.nodes} nodes, ${generic.count.ifs} branches`);

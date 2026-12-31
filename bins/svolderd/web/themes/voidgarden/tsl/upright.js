@@ -5,19 +5,19 @@
 // somewhere else. `u.turned` (tsl/lib.js) is the camera's turn, `(cos, sin, aspect)`, from the camera the layers are drawn with; level is
 // `(1, 0, aspect)`, and then every place is the screen's own. Coordinates are `screenUV`'s: y down.
 //
-//   uprightOf(S, turned)   `{ uv, on, way }`: `uv` this pixel's place in the picture turned back level (y 0 on the sky's side, 1 on the
-//                          ground's), `on(p)` the place on the screen of a place `p` of that level picture, `way(dx, dy)` a step in it as
+//   uprightOf(S, turned, at)   `{ uv, on, way }`: `uv` this pixel's place (or the place `at`) in the picture turned back level (y 0 on the sky's
+//                          side, 1 on the ground's), `on(p)` the place on the screen of a place `p` of that level picture, `way(dx, dy)` a step in it as
 //                          a step on the screen. With no `turned` (a bench without the block) all three are the plain screen's
 //   turnedOf(camera, out)  writes `(cos, sin, aspect)` of a camera's turn about its own view into `out` (a Vector3)
 
-export function uprightOf(S, turned) {
-  const { vec2, screenUV } = S;
-  if (!turned) return { uv: screenUV, on: (p) => p, way: (dx, dy) => vec2(dx, dy) };
+export function uprightOf(S, turned, at = S.screenUV) {
+  const { vec2 } = S;
+  if (!turned) return { uv: at, on: (p) => p, way: (dx, dy) => vec2(dx, dy) };
   const c = turned.x;
   const s = turned.y;
   const a = turned.z;
-  const x = screenUV.x.sub(0.5).mul(a);
-  const y = screenUV.y.sub(0.5);
+  const x = at.x.sub(0.5).mul(a);
+  const y = at.y.sub(0.5);
   const way = (dx, dy) => {
     const px = S.float(dx).mul(a);
     const py = S.float(dy);

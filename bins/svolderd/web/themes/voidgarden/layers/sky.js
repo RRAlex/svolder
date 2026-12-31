@@ -1024,6 +1024,7 @@ export const skyLayer = (ctx) => {
   // the first compile draws every effect once (shown for it), so the first effect mood of a session
   // does not compile mid-song; after it each is as the last update asked (a still may have been made meanwhile)
   const asked = EFFECTS.map(() => false);
+  ctx.sky = { get shows() { return object.visible ? EFFECTS.filter((_, i) => asked[i]) : []; } }; // the effects on the picture now
   const skyWarm = ctx.skyWarm;
   ctx.skyWarm = (on) => {
     skyWarm?.(on);

@@ -10,7 +10,8 @@
 // `c`: `toned` (the picture here), `lc` (the lens's colour variable), `suv` (the picture's uv, y down: 0 at the top),
 // `sp` (it in pixels), `P` (the slot's uniforms), `sdv` (its seed), `asp`, `sgn` (-1: an angle's y is up, the uv's down),
 // `yy` (y up: 0 at the bottom), `d` and `dl` (the point from the lens's centre in picture heights, y up, and its length),
-// `tcb(uv)` (the picture at a point) and `wrap(p)`.
+// `tcb(uv)` (the picture at a point), `prevAt(uv, lit)` (the one before it, with its bloom where `lit` is 1) and `glassShift` (how far the
+// cover's glass moves both).
 
 import {
   SPLIT, MOSH, VHS, PRISM,
@@ -22,25 +23,15 @@ export function createLooksUniforms(S) {
   return { fx: S.uniform(1) };
 }
 
-/** `parts`: the lens's own (`S`, `lib`, `u`, `L`, `st`, `sceneTex`, `prevTex`, `bloomTex`, `res`, `px`, `tone`, `encode`, `lum`, `at`). */
+/** `parts`: the lens's own (`S`, `lib`, `u`, `L`, `sceneTex`, `prevTex`, `res`, `px`, `lum`, `at`). */
 export function createLooks(parts) {
   const {
-    S, lib, u, L, st, sceneTex, prevTex, bloomTex, res, px, tone, encode, lum, at,
+    S, lib, u, L, sceneTex, prevTex, res, px, lum, at,
   } = parts;
   const {
     vec2, vec3, float, mix, clamp, abs, floor, fract, step, smoothstep, sin, cos, If, atan,
   } = S;
   const white = vec3(1, 1, 1);
-
-  /** The scene pass (raw) at a point, mirrored back in as `tcb` does. */
-  const wrapped = (wrap, p0) => vec2(wrap(p0.x), wrap(p0.y));
-  /** The previous picture as the chain shows it, at a point. */
-  const prevAt = (wrap, p0) => encode(tone(at(prevTex, wrapped(wrap, p0)).rgb));
-  /** The previous picture with the bloom of the frame under it, at a point: what a held block shows. */
-  const prevLit = (wrap, p0) => {
-    const q = wrapped(wrap, p0);
-    return encode(tone(at(prevTex, q).rgb.add(at(bloomTex, q).rgb.mul(st.bloom))));
-  };
 
   function colorsplit({
     lc, suv, P, asp, sgn, d, dl, tcb,
@@ -60,7 +51,7 @@ export function createLooks(parts) {
   }
 
   function datamosh({
-    toned, lc, suv, sp, P, sdv, sgn, wrap, glassShift,
+    toned, lc, suv, sp, P, sdv, sgn, tcb, prevAt, glassShift,
   }) {
     const blkPx = px.mul(MOSH.block);
     const blk = floor(sp.div(blkPx));
@@ -77,13 +68,12 @@ export function createLooks(parts) {
       // the kept previous picture: smeared along the direction where the scene changed (scene against scene, both raw),
       // frozen with its bloom in the held blocks
       const act = clamp(abs(lum(at(sceneTex, from).rgb).sub(lum(at(prevTex, from).rgb))).mul(MOSH.act), 0, 1);
-      const smear = prevAt(wrap, from.sub(dir.mul(act.mul(MOSH.smear).add(MOSH.smearBase))));
-      lc.assign(mix(mix(toned, smear, act.mul(0.85)), prevLit(wrap, centre.add(glassShift)), held));
+      const smear = prevAt(suv.sub(dir.mul(act.mul(MOSH.smear).add(MOSH.smearBase))));
+      lc.assign(mix(mix(toned, smear, act.mul(0.85)), prevAt(centre, 1), held));
     }).Else(() => {
       // no kept picture: one tap of this frame, displaced, or the block's centre where it holds
       const at1 = mix(suv.sub(dir.mul(h.mul(MOSH.cheap))), centre, held);
-      const tap = encode(tone(at(sceneTex, wrapped(wrap, at1.add(glassShift))).rgb));
-      lc.assign(mix(toned, tap, mix(float(0.6), float(1), held)));
+      lc.assign(mix(toned, tcb(at1), mix(float(0.6), float(1), held)));
     });
   }
 

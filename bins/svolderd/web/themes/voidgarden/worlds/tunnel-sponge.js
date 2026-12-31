@@ -7,7 +7,7 @@
 //
 //   FORMS                  the carved section's forms, in the weights' order: round, square, hex, flower
 //   SHARE                  the share of tunnel visits that are the sponge (my number, your call)
-//   STEPS, tierOf(back), stepsOf(back)
+//   STEPS, tierOf(back), stepsOf(back, rings)
 //                          the ray's steps per tier of the backdrop's share of the resolution (strong 64, mid 40, weak 24)
 //   RING, RIPPLE, DRIFT, SECTION   the kick ring's, the wall ripple's, the drift's and the morph's numbers
 //   SPONGE_TUBE            the cross-section the camera roams (motion.js reads `a`, `b`, `below`, `holdX` of the seam's `tube`)
@@ -17,11 +17,11 @@
 //   createSchedule(seed, first, forced)   the section's morph: forms change only on a phrase boundary
 //   createRings()          the kick rings: at most `RING.max` alive, each `RING.life` seconds
 //   createGovernor()       the frame-time fall-back to the land tube, from the next visit and held `GOVERN.holdS`
-//   noteFrame(frame)       the budget and clock a visit's pick reads (none while a still is made)
+//   noteFrame(frame)       the backdrop's share and the clock the governor reads (none while a still is made)
 //   resetPage()            a new mount's start: governor, SEEN, VISIT and UPCOMING as at page load
 //   noteDrawMs(ms)         a live draw's cost (the budget's own read: the larger of the CPU's and the GPU's ms) for the governor
-//   stillSpan(budget, fn)  (stillBegin(budget), stillEnd() around it) a still picks from its own budget and never asks the governor
-//   pickKind(seed, search) the kind a visit gets: the word, else the seed's pick when the budget affords the sponge
+//   stillSpan(fn)          `fn` makes a still: it picks by its seed and never asks the governor
+//   pickKind(seed, search) the kind a visit gets: the word, else the seed's pick (a phone's is the land tube)
 //   UPCOMING               the kind and first form of the tunnel visit last built (the cave mouth reads it)
 //   isSpongeWord(w)        a `tube:`, `spongeform:` or `spongecell:` debug word
 //   createSponge(deps)     the visit's controller, which worlds/tunnel.js hands the visit to
@@ -48,12 +48,11 @@ export const KINDS = Object.freeze(['sponge', 'land']);
 /** The share of tunnel visits that are the sponge (my number, your call). */
 export const SHARE = 0.5;
 
-/** The ray's steps per tier of the backdrop's share of the resolution (1 gives 64, 0.75 gives 40, 0.5 gives 24), and the least share the sponge
- * draws at. */
+/** The ray's steps per tier of the backdrop's share of the resolution (1 gives 64, 0.75 gives 40, 0.5 gives 24). Past the backdrop's own steps
+ * (the land's `rings` at their last) they are the fewest: the frame is small there, and its backdrop a larger share of it. */
 export const STEPS = Object.freeze({ strong: 64, mid: 40, weak: 24 });
-export const BACK_LEAST = 0.5;
 export const tierOf = (back) => (back >= 0.99 ? 'strong' : back >= 0.7 ? 'mid' : 'weak');
-export const stepsOf = (back) => STEPS[tierOf(back)];
+export const stepsOf = (back, rings = 1) => (rings > BUDGET.ringsLast + 1e-6 ? STEPS[tierOf(back)] : STEPS.weak);
 
 export const RING = Object.freeze({ max: 3, life: 1.2, speed: 34 });
 /** The wall ripple's most (a share of the section's radius). */
@@ -73,10 +72,11 @@ export const SPONGE_TUBE = Object.freeze({
   a: 5.2, b: 4.2, below: 0.55, hold: 1.5, follow: 1.2, holdX: 3,
 });
 
-/** The fall-back: a median frame time over `limitMs` for `windowS` seconds at the backdrop's lowest share (`lowBack` or less) puts the land tube in
- * place from the next visit, held `holdS` seconds (my numbers, your call). */
+/** The fall-back: a median draw over `limitMs` for `windowS` seconds at the backdrop's lowest share (`lowBack` or less) puts the land tube in
+ * place from the next visit, held `holdS` seconds (my numbers, your call). The limit is far over what thirty a second leaves: a draw a little
+ * too slow is the budget's to mend, with a smaller picture. */
 export const GOVERN = Object.freeze({
-  limitMs: 22, windowS: 2, holdS: 300, lowBack: 0.6,
+  limitMs: 45, windowS: 2, holdS: 300, lowBack: 0.6,
 });
 
 export const CELLS = Object.freeze(['small', 'large']);
@@ -112,47 +112,32 @@ export function driftAt(visit, t, loud, out = {}) {
   return out;
 }
 
-/** A still's own budget (`STILL`: null outside a still): the pick reads it, never the live frames' levels or the governor. */
-let STILL = null;
+/** Whether a still is being made: its pick asks no governor, and none of its frames is noted. */
+let still = false;
 
-/** What the visit pick reads: the budget's levels as the last live frame left them, and the page's clock. */
-export const SEEN = { back: 1, rings: 1, coarse: undefined, t: 0 };
+/** What the governor reads: the backdrop's share as the last live frame left it (from the budget's last ring step on it counts as the lowest:
+ * the share grows again as the whole picture shrinks), and the page's clock. */
+export const SEEN = { back: 1, t: 0 };
 
 export function noteFrame(frame) {
-  if (!frame || STILL) return;
+  if (!frame || still) return;
   const b = frame.budget;
-  if (b) {
-    SEEN.back = Number.isFinite(b.back) ? b.back : 1;
-    SEEN.rings = Number.isFinite(b.rings) ? b.rings : 1;
-  }
+  if (b) SEEN.back = b.rings <= BUDGET.ringsLast + 1e-6 ? Math.min(b.back, GOVERN.lowBack) : Number.isFinite(b.back) ? b.back : 1;
   if (Number.isFinite(frame.t)) SEEN.t = frame.t;
 }
 
-export function stillBegin(budget) {
-  STILL = { back: Number.isFinite(budget?.back) ? budget.back : 1, rings: Number.isFinite(budget?.rings) ? budget.rings : 1, coarse: undefined, t: 0 };
-}
-
-export function stillEnd() {
-  STILL = null;
-}
-
-/** Runs `fn` as a still's span: `budget` is the still's own for its length, and no throw leaves it set. */
-export function stillSpan(budget, fn) {
-  stillBegin(budget);
+/** Runs `fn` as a still's span, which no throw leaves open. */
+export function stillSpan(fn) {
+  still = true;
   try {
     return fn();
   } finally {
-    stillEnd();
+    still = false;
   }
 }
 
 /** Whether the page is a phone (a finger for a pointer): the weakest class, which has the land tube. */
 const phoneClass = () => globalThis.matchMedia?.('(pointer: coarse)')?.matches === true;
-
-/** Whether the budget affords the sponge: not a phone, the backdrop's share of the resolution at 0.5 or more, and none of the rungs below the
- * backdrop's last share given up (the land's rings at their last step, then the particles, the post chain, the hero and the frame's own
- * resolution: all those pick the land tube). A page paced at 30 is no reason: a weak desktop has the sponge. */
-export const affords = (seen = SEEN) => !(seen.coarse ?? phoneClass()) && seen.back >= BACK_LEAST && seen.rings > BUDGET.ringsLast + 1e-6;
 
 export function createGovernor() {
   const size = 256;
@@ -196,14 +181,14 @@ const VISIT = { on: false };
 
 /** A live draw's cost `ms`: it feeds the governor while a sponge visit is on show. */
 export function noteDrawMs(ms) {
-  if (VISIT.on && !STILL) governor.feed(ms, SEEN.back, SEEN.t);
+  if (VISIT.on && !still) governor.feed(ms, SEEN.back, SEEN.t);
 }
 
-/** A new mount's start: the governor (its hold is in the last mount's clock), what the pick last saw, the visit on show and the
+/** A new mount's start: the governor (its hold is in the last mount's clock), what it last saw, the visit on show and the
  * upcoming visit's record all begin as at page load. */
 export function resetPage() {
   governor.reset();
-  Object.assign(SEEN, { back: 1, rings: 1, coarse: undefined, t: 0 });
+  Object.assign(SEEN, { back: 1, t: 0 });
   VISIT.on = false;
   Object.assign(UPCOMING, { sponge: false, form: 0 });
 }
@@ -220,15 +205,15 @@ export const askedForm = (search) => {
   return w === null ? -1 : FORMS.indexOf(w);
 };
 
-/** The kind a visit gets: the address's word, else the seed's pick when there is a shader to draw it (`gpu`), the budget affords the
- * sponge and the governor holds no fall-back. A still reads its own budget and not the governor: same seed, same pick. */
+/** The kind a visit gets: the address's word, else the seed's pick when there is a shader to draw it (`gpu`), the page is no phone and the
+ * governor holds no fall-back. No step of the budget is a reason: a weak desktop has the sponge, at its fewest steps. A still does not ask the
+ * governor: same seed, same pick. */
 export function pickKind(seed, search, gpu = true) {
   const asked = askedWord(search, 'tube:', KINDS);
   if (asked) return asked;
   if (askedForm(search) >= 0 || askedCell(search) > 0) return 'sponge';
-  if (!gpu || kindOf(seed) !== 'sponge') return 'land';
-  if (STILL) return affords(STILL) ? 'sponge' : 'land';
-  return affords() && !governor.held(SEEN.t) ? 'sponge' : 'land';
+  if (!gpu || kindOf(seed) !== 'sponge' || phoneClass()) return 'land';
+  return still || !governor.held(SEEN.t) ? 'sponge' : 'land';
 }
 
 /** The tunnel visit last built: the cave mouth cuts its opening to match. */
@@ -464,7 +449,7 @@ export function createSponge(deps) {
     },
     update(ctx, frame) {
       noteFrame(frame);
-      if (ctx.live !== true && !STILL && retired.length) tickRetired();
+      if (ctx.live !== true && !still && retired.length) tickRetired();
       const cam = frame.cam;
       const dt = Math.min(0.25, Math.max(0, frame.dt || 0));
       axis.step((primed && dt) || 0, cam.y - (seam?.roamY ?? 0), cam.x - tubePath(cam.z, phases));
@@ -491,7 +476,7 @@ export function createSponge(deps) {
       st.ripple += (want - st.ripple) * (level > 0 && !silent ? near(dt, RIPPLE.ease) : 1);
       const back = frame.budget && Number.isFinite(frame.budget.back) ? frame.budget.back : 1;
       st.back = back;
-      st.steps = stepsOf(back);
+      st.steps = stepsOf(back, frame.budget?.rings);
       const U = mesh?.userData.U;
       if (U) {
         U.centre.value.set(axis.axisX, axis.axisY, phases.p1, phases.p2);

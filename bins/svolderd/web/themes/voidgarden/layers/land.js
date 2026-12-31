@@ -268,6 +268,8 @@ const ZERO4 = Object.freeze([0, 0, 0, 0]);
 const indices = (n) => Array.from({ length: n }, (_, i) => i);
 
 const NO_EVENTS = Object.freeze([]);
+/** The least share of the ground's rings the drift runs on: on thinner ones a step swaps the ground tile by tile in hops one sees. */
+const DRIFT_RINGS = 0.75;
 
 /** The cell of the blocks land (units; not a multiple of a half, which the cache's texel centres and steps land on) and the height a block steps by. */
 const BLOCK = 2.37;
@@ -1399,11 +1401,11 @@ export const landLayer = (ctx) => {
     }
     wallEase += (wall.t - wallEase) * (1 - Math.exp(-dt / 1.5));
     wallC.value.copy(ctx.u.colA.value).lerpHSL(ctx.u.colB.value, wallEase);
-    // under load (the budget has thinned the rings) the drift holds: a step redraws the cache
+    // (a step redraws the cache, a few tiles a frame: the next waits until that is done)
     momentIn.section = section;
     momentIn.events = frame.events ?? NO_EVENTS;
     momentIn.calm = (frame.u?.calm ?? 0) > 0.5;
-    momentIn.settled = cache.settled() && (frame.budget?.rings ?? 1) >= 0.75;
+    momentIn.settled = cache.settled() && (frame.budget?.rings ?? 1) >= DRIFT_RINGS;
     const moved = drive.step(dt, momentIn);
     if (moved) terrain.setMorph(drive.applied);
   };

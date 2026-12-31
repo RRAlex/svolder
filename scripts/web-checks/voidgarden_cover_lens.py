@@ -12,8 +12,8 @@ the software renderer. The pixel cases are mean absolute differences of two 640 
   the_glass_kaleidoscope_shows_the_scene / _folds_the_lens
                                     in a thermal circle lens the kaleidoscope at its own strength (0.4) is see-through (a solid cover shows the scene's spread inside,
                                     an opaque fill shows none) and the lens's own picture is mirror-folded about the wedges' seam
-  the_glass_kaleidoscope_keeps_the_cells_flat
-                                    a mosaic's tiles and a voronoi's cells stay one colour each under the fold, as without it
+  the_glass_kaleidoscope_keeps_the_tiles_in_place, the_glass_kaleidoscope_keeps_the_lead_in_place
+                                    a mosaic's tiles and the lead between a voronoi's panes lie under the fold where they lay without it
   the_new_effects_draw              tint (the whole frame), kaleido (in the shape) and reflect (the ground) each change the picture
   the_tint_multiplies               the tint multiplies the picture (0.8x to 1.4x per pixel, a black one stays black)
   the_effects_differ                the three effects draw three different pictures; the tiles' picture changes with a beat
@@ -71,6 +71,7 @@ CASES = vb.page_js("""(async (withShots) => {
   __IMPORTS__
   const { SHAPES, shapeSdf } = await import(base + 'layers/lens.js');
   const { FORM_SHAPES, formOutline } = await import(base + 'layers/lens-forms.js');
+  const { tileSide } = await import(base + 'layers/lens-mosaic.js');
   const { COVER_EFFECTS } = await import(base + 'layers/cover-effects.js');
   const W = 640, H = 400;
   const out = { effects: {}, shapes: {} };
@@ -266,8 +267,8 @@ CASES = vb.page_js("""(async (withShots) => {
     if (withShots) { out.glass.pngs = [A[0].toDataURL('image/png'), B.png.toDataURL('image/png'), C.png.toDataURL('image/png')]; }
     cl.director.state.glass = shipped;
   }
-  // the block styles under the glass: the cells stay one colour. The cover's own pieces are drawn at no strength, so the pixels are
-  // the lens's; the lens sits over the horizon and the ground's tiles, where there is detail for a cell to smear
+  // the block styles under the glass: what parts their blocks stays in place. The cover's own pieces are drawn at no strength, so the pixels are
+  // the lens's; the lens sits over the horizon and the ground's tiles, where there is detail for a block to smear
   out.cells = {};
   post.setEffectsOff(['grain', 'dither']);
   for (const style of ['mosaic', 'voronoi']) {
@@ -288,14 +289,24 @@ CASES = vb.page_js("""(async (withShots) => {
       for (let ch = 0; ch < 3; ch++) { const m = [mean(x0, y0, xm, ym, ch), mean(xm, y0, x1, ym, ch), mean(x0, ym, xm, y1, ch), mean(xm, ym, x1, y1, ch)]; worst = Math.max(worst, Math.max(...m) - Math.min(...m)); }
       return worst;
     };
-    // a mosaic tile is 14 px of an 800 px high picture (at least 0.7 of them): inside each tile, off the grout
-    const cz = 14 * Math.max(0.7, H / 800);
-    const tiles = (px) => { const v = []; for (let j = 0; j < H / cz - 1; j++) for (let i = 0; i < W / cz - 1; i++) { const q = quarters(px, Math.ceil((i + 0.1) * cz - 0.5), Math.ceil((j + 0.1) * cz - 0.5), Math.ceil((i + 1) * cz - 0.5), Math.ceil((j + 1) * cz - 0.5)); if (q !== null) v.push(q); } return v; };
-    // a voronoi cell is 36 px here: 8 px boxes inside the lens, more than half of them within one cell
-    const boxes = (px) => { const v = []; for (let y = 0; y < H - 8; y += 4) for (let x = 0; x < W - 8; x += 4) { const q = quarters(px, x, y, x + 8, y + 8); if (q !== null) v.push(q); } return v; };
-    const measure = style === 'mosaic' ? tiles : boxes;
-    const sum = (px) => { const v = measure(px).sort((a, b) => a - b); return { mean: v.reduce((a, b) => a + b, 0) / v.length, median: v[v.length >> 1], flat: v.filter((a) => a <= 8).length / v.length, n: v.length }; };
-    out.cells[style] = { amt: cl.director.state.amt, moved: diff(A[1], B[1], inside), plain: sum(A[1]), glass: sum(B[1]),
+    // a mosaic's tiles lie about the picture's middle, their side is the lens's own number: how light the gap at each one's left is against its face
+    const cz = tileSide(s.tiles.narrow, H, s.tiles.coarse);
+    const light = (px, x0, x1, y0, y1) => { let t = 0, n = 0; for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) { const i = (y * W + x) * 4; t += px[i] + px[i + 1] + px[i + 2]; n++; } return t / n; };
+    const tiles = (px) => { const v = []; for (let y = (H >> 1) % cz - cz; y < H; y += cz) for (let x = (W >> 1) % cz - cz; x < W; x += cz) { if (quarters(px, x, y, x + cz, y + cz) !== null) v.push(light(px, x, x + 1, y + 2, y + cz - 1) / light(px, x + 2, x + cz - 1, y + 2, y + cz - 1)); } return v; };
+    const sum = (px) => { const v = tiles(px).sort((a, b) => a - b); return { median: v[v.length >> 1], n: v.length }; };
+    // the lead between a voronoi's panes: the pixels much darker than the thirteen by thirteen about them
+    const lead = (px) => {
+      const g = (x, y) => px[(y * W + x) * 4] + px[(y * W + x) * 4 + 1] + px[(y * W + x) * 4 + 2]; const v = new Set();
+      for (let y = 6; y < H - 6; y++) for (let x = 6; x < W - 6; x++) { if (!inside(x, y)) continue; let t = 0; for (let j = -6; j <= 6; j += 2) for (let i = -6; i <= 6; i += 2) t += g(x + i, y + j); if (g(x, y) < (0.65 * t) / 49) v.add(y * W + x); }
+      return v;
+    };
+    let kept = null;
+    if (style === 'voronoi') {
+      const [a, b] = [lead(A[1]), lead(B[1])]; let n = 0, all = 0; for (const i of a) if (b.has(i)) n++;
+      for (let y = 6; y < H - 6; y++) for (let x = 6; x < W - 6; x++) if (inside(x, y)) all++;
+      kept = { plain: a.size, glass: b.size, both: n / Math.min(a.size, b.size), chance: Math.max(a.size, b.size) / all };
+    }
+    out.cells[style] = { amt: cl.director.state.amt, moved: diff(A[1], B[1], inside), plain: sum(A[1]), glass: sum(B[1]), kept,
       png: withShots ? [A[0].toDataURL('image/png'), B[0].toDataURL('image/png')] : null };
   }
   post.setEffectsOff([]);
@@ -427,10 +438,11 @@ def cases(b, cell):
                 with open(f'{SHOTS}/cover-lens-{engine}-{cell}-cells-{style}-{tag}.png', 'wb') as fh:
                     fh.write(base64.b64decode(png.split(',')[1]))
     m, v = cells['mosaic'], cells['voronoi']
-    check(f'[{cell}] the_glass_kaleidoscope_keeps_the_cells_flat: mosaic: the spread inside a tile is median {m["glass"]["median"]:.1f} under the glass, {m["plain"]["median"]:.1f} without ({m["glass"]["n"]} tiles, the picture moved {m["moved"]:.1f})',
-          m['amt'] > 0.9 and m['moved'] > 4 and m['glass']['n'] > 60 and m['glass']['median'] < 1.3 * m['plain']['median'] + 1, {k: x for k, x in m.items() if k != 'png'})
-    check(f'[{cell}] the_glass_kaleidoscope_keeps_the_cells_flat: voronoi: {v["glass"]["flat"]:.2f} of the small boxes are one colour under the glass, {v["plain"]["flat"]:.2f} without ({v["glass"]["n"]} boxes, the picture moved {v["moved"]:.1f})',
-          v['amt'] > 0.9 and v['moved'] > 4 and v['glass']['n'] > 300 and v['glass']['flat'] > 0.7 * v['plain']['flat'], {k: x for k, x in v.items() if k != 'png'})
+    check(f'[{cell}] the_glass_kaleidoscope_keeps_the_tiles_in_place: mosaic: the gaps between the tiles are {m["glass"]["median"]:.2f} as light as the tiles under the glass, {m["plain"]["median"]:.2f} without ({m["glass"]["n"]} tiles, the picture moved {m["moved"]:.1f})',
+          m['amt'] > 0.9 and m['moved'] > 4 and m['glass']['n'] > 12 and max(m['glass']['median'], m['plain']['median']) < 0.7, {k: x for k, x in m.items() if k != 'png'})
+    k = v['kept']
+    check(f'[{cell}] the_glass_kaleidoscope_keeps_the_lead_in_place: voronoi: {k["both"]:.2f} of the dark lines lie where they lay without the glass, {k["chance"]:.2f} would by chance ({k["plain"]} and {k["glass"]} pixels, the picture moved {v["moved"]:.1f})',
+          v['amt'] > 0.9 and v['moved'] > 4 and min(k['plain'], k['glass']) > 600 and k['both'] > max(0.6, 2.5 * k['chance']), {x: y for x, y in v.items() if x != 'png'})
     d = got['differ']
     check(f'[{cell}] the_effects_differ: three pictures ({d["duoHalf"]:.1f}, {d["duoTiles"]:.1f}, {d["halfTiles"]:.1f})',
           min(d['duoHalf'], d['duoTiles'], d['halfTiles']) > 2, d)

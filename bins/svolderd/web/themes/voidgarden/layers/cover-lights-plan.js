@@ -56,6 +56,9 @@ export const LIGHTS = Object.freeze({
   liteLamps: 8,
   dim: 0.66, // how much of the scene's light the picture takes while it hangs
   wait: 4, // bars of the scene that must be left for it to start
+  phrase: 8, // bars: a song without a build gathers it on a phrase line and lets it burst half a phrase on
+  settles: 6, // on the first such line after so many bars of the visit
+  whole: 8, // and with this many of the scene left: half a phrase until the burst, as long for what follows it
 });
 
 /** The lights' ways. In: `arms` streams that wind `whirl` radians about the picture's middle, all the same way, entering
@@ -629,9 +632,10 @@ export function lampsAt(lamps, state, pose, out) {
 }
 
 /**
- * The effect's clock, once a visit. `step({ dt, beat, part, pending, ok, hold, abort })`: `part` 'build' or 'drop' on the
- * step the music says so, `pending` the director's warned section, `ok` it may start now, `hold` nothing moves, `abort` what
- * is up must go. `state`: `{ phase: 'idle' | 'gather' | 'hang' | 'burst' | 'done', t (seconds since it began), since
+ * The effect's clock, once a visit. `step({ dt, beat, part, pending, ok, hold, abort, grid, goes })`: `part` 'build' or 'drop' on
+ * the step the music says so, `pending` the director's warned section, `ok` it may start now, `hold` nothing moves, `abort` what
+ * is up must go, `grid` the bar in the song's phrases (null: not known), `goes` the song just goes on, so a phrase line may begin
+ * it. `state`: `{ phase: 'idle' | 'gather' | 'hang' | 'burst' | 'done', t (seconds since it began), since
  * (seconds since the burst, -1 before), soft (it went without a drop: the picture drifts apart), draw (0..1 as the drop
  * nears) }`.
  */
@@ -639,6 +643,7 @@ export function createLights() {
   const state = { phase: 'idle', t: 0, since: -1, soft: false, draw: 0 };
   let bar = null;
   let dropped = false;
+  let phrased = false; // a phrase line began it: half a phrase on it bursts
   const burst = (soft) => {
     state.phase = 'burst';
     state.since = 0;
@@ -655,7 +660,7 @@ export function createLights() {
       dropped = false;
     },
     step({
-      dt = 0, beat = 0, part = null, pending = null, ok = true, hold = false, abort = false,
+      dt = 0, beat = 0, part = null, pending = null, ok = true, hold = false, abort = false, grid = null, goes = false,
     }) {
       const b = Math.floor(beat / 4);
       const down = bar !== null && b !== bar;
@@ -664,9 +669,11 @@ export function createLights() {
       const up = state.phase === 'gather' || state.phase === 'hang';
       if (abort && up) burst(true);
       else if (state.phase === 'idle') {
-        if (ok && (part === 'build' || pending === 'drop') && part !== 'drop') {
+        const line = down && goes && grid !== null && grid % LIGHTS.phrase === 0;
+        if (ok && (part === 'build' || pending === 'drop' || line) && part !== 'drop') {
           state.phase = 'gather';
           state.t = 0;
+          phrased = line;
         }
         return state;
       } else if (state.phase === 'done') return state;
@@ -684,7 +691,7 @@ export function createLights() {
       const hung = state.t - LIGHTS.gather;
       if (dropped && (part === 'drop' ? hung >= -0.5 : hung >= LIGHTS.hangLeast && down)) burst(false);
       else if (part === 'break' && state.phase === 'hang') burst(true);
-      else if (hung >= LIGHTS.hangMost && down) burst(false);
+      else if (down && hung >= (phrased && toward === 0 && grid % (LIGHTS.phrase / 2) === 0 ? LIGHTS.hangLeast : LIGHTS.hangMost)) burst(false);
       return state;
     },
   };

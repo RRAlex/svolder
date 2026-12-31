@@ -11,6 +11,8 @@ import { readFileSync } from 'node:fs';
 import { debugOf } from '../../../bins/svolderd/web/themes/voidgarden/debug.js';
 import { WORLD_KINDS } from '../../../bins/svolderd/web/themes/voidgarden/worlds/index.js';
 import { bareGpu } from './fixtures/bare-gpu.mjs';
+import { quiet } from './fixtures/stand-ins.mjs';
+import { read, words } from './fixtures/tsl-numbers.mjs';
 import { cases, n } from './tally.mjs';
 
 const WEB = new URL('../../../bins/svolderd/web/themes/voidgarden/', import.meta.url);
@@ -23,6 +25,7 @@ const {
 const {
   AIR, DRIFT, OPEN, RAY, createAir, lightOpen, pathOpen,
 } = await import(new URL('tsl/shafts.js', WEB).href);
+const { createAirFlash, tellAnswer } = await import(new URL('proto/lights-answer.js', WEB).href);
 
 const { ok } = cases(process.argv[2]);
 
@@ -622,6 +625,70 @@ ok('only_the_sky_lies_behind_the_sun_and_what_is_past_the_near_range_covers_no_o
       assert.equal(at.z, KINDS[kind].light === 'far' ? 1 : 0, `${kind}: ahead or overhead`);
     }
   }
+});
+
+ok('what_a_lens_reads_of_the_scene_has_the_air_the_picture_has_there', () => {
+  // the shader's own text on plain numbers: `over`, a lens's read, against `apply`, the picture's, at one place after another
+  let r = 7;
+  const rnd = (a = 0, b = 1) => { r = (r * 16807) % 2147483647; return a + (b - a) * (r / 2147483647); };
+  const { vec2, vec3, float } = words;
+  const [near, far] = [0.05, 400];
+  const did = { haze: 0, sky: 0, flash: 0, shafts: 0 };
+  let worst = 0;
+  for (let i = 0; i < 3000; i++) {
+    const at = vec2(rnd(), rnd());
+    const turn = rnd(-Math.PI, Math.PI);
+    const z = rnd(1, 390);
+    const isSky = i % 6 === 0;
+    const beams = vec3(rnd(0, 0.3), rnd(0, 0.3), rnd(0, 0.3));
+    // (the picture's own air reads the camera's turn when it is made: these are made turned; the depth and the beams differ from place to place)
+    const Turned = class extends T.Vector3 { constructor(x, y, a) { super(x, y, a); if (a === 1.6) this.set(Math.cos(turn), Math.sin(turn), a); } };
+    const airAt = (screenUV) => createAir({
+      T: new Proxy(T, { get: (t, k) => (k === 'Vector3' ? Turned : t[k]) }),
+      S: new Proxy({ ...words, screenUV, texture: (_, p) => ({ level: () => ({ rgb: beams.mul(p.x.add(p.y)) }) }) }, { get: (o, k) => (k in o ? o[k] : quiet()) }),
+      depthTex: { sample: (p) => ({ level: () => ({ x: float(isSky ? 1 : (far - (near * far) / (1 + (z - 1) * read(p)[0])) / (far - near)) }) }) },
+      near, far,
+    });
+    // the picture's pixel lies at the place, the lens's somewhere else
+    const airs = [airAt(at), airAt(vec2(rnd(), rnd()))];
+    const c = vec3(rnd(0, 0.5), rnd(0, 0.5), rnd(0, 0.5));
+    assert.deepEqual(read(airs[1].over(c, at)), read(c), 'no air, no change');
+    const level = rnd() < 0.7 ? rnd() : 0;
+    const flashOn = Math.floor(rnd(0, 3));
+    const shaftOn = rnd() < 0.5 ? 1 : 0;
+    const is = { level, flashOn, shaftOn, colour: { x: rnd(), y: rnd(), z: rnd() }, density: rnd(0.001, 0.05), cap: rnd(), sky: rnd(), band: rnd(0, 8), horizon: rnd(0.2, 0.8), ownFog: rnd(0, 0.01) };
+    const flashes = [0, 1].map(() => [[rnd(), rnd(), rnd(1, 12), 1.6], [rnd(), rnd(), rnd(), 0]]);
+    for (const { uniforms: u } of airs) {
+      for (const [k, v] of Object.entries(is)) u[k].value = v;
+      flashes.forEach(([p, light], k) => { u.flashAt.array[k].set(...p); u.flashC.array[k].set(...light); });
+    }
+    const [a, b] = [read(airs[0].apply(c, at)), read(airs[1].over(c, at))];
+    a.forEach((v, k) => { worst = Math.max(worst, Math.abs(v - b[k])); });
+    if (level > 0) did[isSky ? 'sky' : 'haze']++;
+    if (flashOn > 0) did.flash++;
+    if (shaftOn > 0) did.shafts++;
+  }
+  assert.ok(worst < 1e-9, `apart by ${worst}`);
+  assert.ok(Object.values(did).every((x) => x > 200), JSON.stringify(did));
+  // and a lens reads the scene for its colour in no other way (a brightness that decides something is not a colour)
+  for (const f of ['tsl/lens.js', 'tsl/lens-looks.js', 'tsl/lens-print.js', 'tsl/lens-mosaic.js', 'tsl/lens-panes.js']) {
+    const src = readFileSync(new URL(f, WEB), 'utf8');
+    assert.ok(!/(?<!lum\()\bat\((sceneTex|prevTex)/.test(src), `${f} reads the bare scene`);
+  }
+  const post = readFileSync(new URL('tsl/post.js', WEB), 'utf8');
+  assert.match(post, /now: read\('shownAt', \[\], \(\[p\]\) => encode\(tone\(air\.over\(at\(sceneTex, p\)\.rgb, p\)/);
+  assert.match(post, /const c = air\.over\(at\(prevTex, p\)\.rgb, p\)/, 'the picture before it too');
+  assert.match(post, /const compositeOf = \(lean, plan = null\) => S\.Fn\(\(\) => \{\s*const reads = readsOf\(\);/, 'each program with functions of its own');
+});
+
+// a lens reads every slot of the flashes, used or not: a value that is no number would stay there and spoil it
+ok('a_light_whose_colour_is_no_number_never_reaches_the_haze', () => {
+  const { uniforms: u } = createAirFlash(S, T);
+  const ctx = { T, camera: new T.PerspectiveCamera(), air: { uniforms: u } };
+  const at = [0, 0, -5];
+  tellAnswer(ctx, [{ p: at, c: [NaN, 1, 1] }, { p: at, c: [1, Infinity, 1] }, { p: at, c: [0.5, 1, 0.25] }]);
+  assert.equal(u.flashOn.value, 1, 'only the light that has a colour');
+  for (const c of u.flashC.array) assert.ok(c.toArray().every(Number.isFinite), c.toArray().join(' '));
 });
 
 console.log(`${n} cases`);

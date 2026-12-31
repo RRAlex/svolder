@@ -770,4 +770,39 @@ ok('?vg-debug=ripple:<age> seeds the kick\'s band at that age in a still: the ba
   assert.equal(off.land.groove.rip.value.w, 0, 'without the word no band in a still');
 });
 
+{
+  // the real layers over a stand-in for the card, a new section every eight seconds, at two steps of the budget
+  const THEME = '../../../bins/svolderd/web/themes/voidgarden';
+  const [T, S, { createLayers }, { createRig }, { bareGpu }] = await Promise.all([
+    import(`${THEME}/vendor/three.webgpu.js`), import(`${THEME}/vendor/three.tsl.js`), import(`${THEME}/layers.js`), import(`${THEME}/motion.js`), import('./fixtures/bare-gpu.mjs')]);
+  const drifts = (rings) => {
+    const layers = createLayers(bareGpu(T, S, 'webgpu', { caps: { compute: true }, compile: () => Promise.resolve() }), { seed: 42, centre: 'sphere' });
+    const { ctx } = layers;
+    ctx.drawn = true;
+    layers.build(42, 'ground');
+    const rig = createRig({ seed: 42 });
+    let steps = 0;
+    let was = '';
+    for (let i = 1; i <= 24 * 30; i++) {
+      const section = ['build', 'drop', 'break'][Math.floor(i / 240) % 3];
+      const director = { seed: 42, beat: i / 15, bpm: 120, section, groove: { energy: 0.7 } };
+      rig.step(1 / 30, { motion: 'full', features: { loud: 0.5, bass: 0.5 }, cues: {}, director, events: [], aspect: 16 / 9, terrain: ctx.terrain });
+      layers.update({
+        t: i / 30, dt: 1 / 30, cam: rig.cam, u: { ...rig.u, time: i / 30, light: 1, loud: 0.5, bass: 0.5 }, events: [], director, section, cues: {},
+        looping: true, seed: 42, live: { silent: false }, budget: { wfx: true, vjfx: true, water: 1, flora: 1, rings },
+      });
+      const now = ctx.land.morph.applied.join();
+      if (was && now !== was) steps++;
+      was = now;
+    }
+    return steps;
+  };
+  ok('the_drift_waits_where_the_budget_has_thinned_the_rings_a_step_there_hops', () => {
+    const [full, first, thin] = [drifts(1), drifts(0.75), drifts(0.55)];
+    console.log(`  the drift's steps in 24 seconds: ${full} on full rings, ${first} at the budget's first ring step, ${thin} after it`);
+    assert.ok(full >= 3 && first >= 3);
+    assert.equal(thin, 0);
+  });
+}
+
 console.log(`voidgarden-land-types.mjs: ${n} passed`);

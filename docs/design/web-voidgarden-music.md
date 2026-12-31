@@ -64,8 +64,8 @@ classes, a 7 s mean; an even or tilted spectrum names no key; a minor third that
 `host.track.genre` (the player's `xesam:genre`; a track without one writes no mist). Lights
 are one instanced world-size sprite draw; letters are instanced quads over a signed-distance atlas of
 48 glyphs made once, when the layer is first built, from the page's mono face drawn four times larger each way (the distance is taken from that raster, so a letter drawn much larger than its cell keeps a smooth edge) (the mist is the same glyph with a wider
-threshold), so nothing is uploaded per frame but six small instance buffers (about 4.6 KB at full capacity). The layer sheds as a whole
-at the effects rung (`budget.grit`). It reads the conductor's events and the feed's step through the
+threshold), so nothing is uploaded per frame but six small instance buffers (about 4.6 KB at full capacity). A phone sheds the layer as a whole
+at its effects rung (`budget.grit`). It reads the conductor's events and the feed's step through the
 frame (`frame.live` and `frame.track`, one hook line in `scene-wire.js`); a still passes neither, so it shows only what
 needs no music. `node/voidgarden-marks.mjs` proves each rule.
 
