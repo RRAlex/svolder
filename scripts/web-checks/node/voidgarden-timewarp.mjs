@@ -666,6 +666,23 @@ await ok('rise_over_a_drawn_place_looks_ahead_of_the_camera', () => {
   assert.ok(room.high <= 7.5 + 1e-9 && room.low < 88, 'under the ceiling');
 });
 
+await ok('no_climb_in_an_open_tunnel_and_no_planet_in_a_drawn_room_the_camera_stays_where_it_flies', () => {
+  // (both are built round the camera's height: a climb of the camera would lift them, and they the flight; a rise in a drawn room ends under its ceiling)
+  for (const [kind, place] of [['rise', null], ['planet', null], ['planet', 'library']]) {
+    const V = createV();
+    Object.assign(V.moment, { kind, dur: 6, k: 1, seed: 7, age: 0 });
+    const s = drive(V);
+    s.terrain = { riverX: () => 0, height: () => -30, tube: { a: 34, b: 22, below: 0.55, holdX: 17 }, place };
+    for (let i = 0; i < 6 / DT; i++) {
+      V.moment.age = i * DT;
+      const row = s.step();
+      for (const k of ['x', 'y', 'z', 'lookX', 'lookY', 'lookZ', 'fov', 'roll']) {
+        assert.equal(row.cam[k], row.live[k], `${kind} in ${place ?? 'a tunnel'}: ${k} at ${(i * DT).toFixed(1)} s`);
+      }
+    }
+  }
+});
+
 await ok('rise_stops_short_of_a_rock_in_the_whirlpool_only_and_everywhere_else_is_the_same_path', () => {
   const climb = (extra, seed) => {
     const V = createV();

@@ -20,7 +20,8 @@ const { Features } = await import(new URL('features.js', WEB).href);
 /** The visits flown, and the ones of them the frame and the centre piece are held on. */
 const VISITS = 70;
 const FIRST = 20;
-/** Of those visits, how many had a rising with the place picked beside the centre piece alone: two thirds of it stay. */
+/** Of those visits, how many had a rising with the place picked beside the centre piece alone: three fifths of it stay
+ * (a camera on its way over to another shot leaves fewer places in the picture). */
 const ROSE_BEFORE = 22;
 /** A rising is seen when it lasts this long, seconds: half the life of one in a rush (9.4 s). */
 const LEAST_S = 5;
@@ -145,7 +146,7 @@ const pictures = risings.reduce((sum, r) => sum + r.frames, 0);
 console.log('   ', JSON.stringify({
   rose: risings.length, meets: list(first, 'meets'), out: list(first, 'out'), cut: list(risings, 'cut'), cutPictures: cut, pictures, whole, short,
 }));
-assert.ok(risings.length >= Math.ceil((ROSE_BEFORE * 2) / 3), `visits with a rising: ${risings.length}`);
+assert.ok(risings.length >= Math.ceil(ROSE_BEFORE * 0.6), `visits with a rising: ${risings.length}`);
 assert.deepEqual(list(first, 'meets'), [], 'a cluster crosses the centre piece');
 assert.deepEqual(list(first, 'out'), [], 'a cluster leaves the picture');
 assert.ok(cut <= pictures * CUT, `pictures in which a bank cuts a cluster: ${cut} of ${pictures}, in the visits ${list(risings, 'cut')}`);

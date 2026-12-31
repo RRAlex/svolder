@@ -105,6 +105,7 @@ if (!process.env.LAND_JOB) {
     let under = -Infinity;
     for (const mesh of mine()) {
       if (mesh.material.transparent && !mesh.material.name.includes('water')) continue;
+      if (mesh.geometry.drawRange.count === 0) continue; // (nothing of it is drawn now)
       const V = gl.vertices(mesh, ctx.camera, ctx.scene);
       const vary = V.prog.vs.outs.find((o) => /At$/.test(o.name));
       assert.ok(vary, `${mesh.material.name} hands its world place on`);

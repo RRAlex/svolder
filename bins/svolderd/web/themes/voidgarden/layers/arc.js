@@ -14,7 +14,7 @@ import { ASKED } from '../debug.js';
 import { crystalSource, growsCrystals } from '../crystals.js';
 import { worldKinds } from './beacons.js';
 import { createKnown } from '../proto/arc-known.js';
-import { ARC, GUEST, NAMES, createArc } from '../proto/arc-plan.js';
+import { ARC, GUEST, NAMES, WAYSIDE, createArc } from '../proto/arc-plan.js';
 import { FEET, LAMPS, WAVES, noLamps, setLamp } from '../proto/arc-ground.js';
 import { arcAsked } from '../proto/index.js';
 import { voicesOf } from '../proto/lights.js';
@@ -277,10 +277,11 @@ export const arcLayer = (ctx) => {
       });
     },
 
-    rows(x, c, d, hit, come, cam) {
+    rows(x, c, d, hit, come, cam, score) {
       const { rows } = buildsOf(at.place, lie.room);
       const which = buildOf(x, rows);
-      build.rows({ build: which, sides: [4, 6, 8][firstOf('sides', SIDES)], lie, cam, come, t: st.t, colours: [c, d, colours[2]], hit, both: arc.unison ? 1 : 0, joined: x.step % 2 === 1, calm: st.calm, crystals: st.crystals, wild: which === 'cluster-crystal' ? wildOf() : null });
+      const gone = (x.left ?? null) === null ? 0 : clamp((score.pos - x.left) / WAYSIDE.go);
+      build.rows({ build: which, sides: [4, 6, 8][firstOf('sides', SIDES)], lie, cam, come, gone, t: st.t, colours: [c, d, colours[2]], hit, both: arc.unison ? 1 : 0, joined: x.step % 2 === 1, calm: st.calm, crystals: st.crystals, wild: which === 'cluster-crystal' ? wildOf() : null });
     },
 
     sparks(x, c, d, hit, come, cam, score, un) {
@@ -473,7 +474,7 @@ export const arcLayer = (ctx) => {
       st.form = Object.fromEntries([...NAMES, 'shape', 'sides'].map((name, i) => [name, (h >>> (i * 4)) & 15]));
       st.first.clear();
       build.reset(h % 997);
-      ctx.arc = Object.assign(arc, { tell: () => ({ no: known?.out.no ?? 0, key: known?.out.key ?? 0, back: known?.out.back ?? false, known: known?.tell() ?? null, on: arc.things.map((x) => `${x.voice}${x.step ? `+${x.step}` : ''}${x.front ? '*' : ''}`), unison: arc.unison, answer: arc.answer, place: at.place }) });
+      ctx.arc = Object.assign(arc, { tell: () => ({ no: known?.out.no ?? 0, key: known?.out.key ?? 0, back: known?.out.back ?? false, known: known?.tell() ?? null, on: arc.things.map((x) => `${x.voice}${x.step ? `+${x.step}` : ''}${x.front ? '*' : ''}${(x.left ?? null) === null ? '' : ' (away)'}`), unison: arc.unison, answer: arc.answer, place: at.place }) });
     },
     update(frame) {
       const { score } = ctx;
@@ -516,11 +517,15 @@ export const arcLayer = (ctx) => {
       if (low >= 0) listen(dt, hitOf('bows', low, score));
       if (un?.arcOn) { un.arcDots.value.y = 0; un.arcWaveK.value.set(0, 0, 0); noLamps(un); }
       things.forEach((x, n) => {
-        // (the guest changes nobody's colour and nobody's turn; it grows out of nothing and goes into it)
+        // (the guest changes nobody's colour and nobody's turn; it grows out of nothing and goes into it, and so do the
+        // columns, who keep their turn while they are away)
         const guest = x.voice === GUEST.voice && !asked;
+        const wayside = x.voice === WAYSIDE.voice;
+        if (wayside && (x.left ?? null) !== null && score.pos - x.left >= WAYSIDE.go) return;
         const i = guest ? ARC.full : n;
         const age = score.pos - x.came;
-        const come = smooth(clamp(age / 1.5 + (guest ? 0 : 0.15))) * (guest && (x.left ?? null) !== null ? 1 - smooth((score.pos - x.left) / GUEST.go) : 1) * calm;
+        const goes = guest && (x.left ?? null) !== null ? 1 - smooth((score.pos - x.left) / GUEST.go) : 1;
+        const come = smooth(clamp(age / 1.5 + (guest || wayside ? 0 : 0.15))) * goes * calm;
         const hit = hitOf(x.voice, i, score);
         // it comes with a flash of its own, and stands in front while the part plays that brought it
         const k = (x.front ? 1.2 : 1) * (1 + 0.8 * Math.exp(-Math.max(age, 0) / 1.5));

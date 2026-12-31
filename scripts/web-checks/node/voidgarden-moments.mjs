@@ -253,7 +253,8 @@ await ok('screens_shader_tiles_mirror_tileOf', () => {
 
 await ok('shards_mirror_the_shader', () => {
   // one core, two backends: the number backend (shardAt) and the TSL one the stage builds
-  assert.match(SOURCE, /shardCore\(numberOps/);
+  assert.match(SOURCE, /shardCore\(counting/);
+  assert.match(SOURCE, /\.\.\.numberOps/);
   assert.match(SOURCE, /shardCore\(shaderOps/);
   const { SHARD } = M;
   const count = SHARD.cols * SHARD.rows;
@@ -369,6 +370,192 @@ await ok('shards_mirror_the_shader', () => {
   assert.notDeepEqual([...t1], [...t2]);
   M.shardTable(3, t2);
   assert.deepEqual([...t1], [...t2]);
+});
+
+// ---- every break tiles the picture: each point in exactly one piece ----
+const ASPECTS = [16 / 9, 21 / 9, 9 / 16];
+const PATTERNS = M.SHARD_PATTERNS ?? ['shards'];
+
+/** A convex polygon cut to the side of the line `a x + b y <= c`. */
+function cut(poly, a, b, c) {
+  const out = [];
+  for (let i = 0; i < poly.length; i++) {
+    const p = poly[i];
+    const q = poly[(i + 1) % poly.length];
+    const fp = a * p[0] + b * p[1] - c;
+    const fq = a * q[0] + b * q[1] - c;
+    if (fp <= 0) out.push(p);
+    if (fp * fq < 0) out.push([p[0] + (q[0] - p[0]) * (fp / (fp - fq)), p[1] + (q[1] - p[1]) * (fp / (fp - fq))]);
+  }
+  return out;
+}
+const areaOf = (poly) => Math.abs(poly.reduce((sum, p, i) => {
+  const q = poly[(i + 1) % poly.length];
+  return sum + p[0] * q[1] - q[0] * p[1];
+}, 0)) / 2;
+
+/** The pieces of a table as polygons in cells, each cut by the bisectors of the sites `with_` picks. */
+function piecesOf(tab, with_) {
+  const { cols, rows } = M.SHARD;
+  const sites = Array.from({ length: cols * rows }, (_, k) => [tab[k * 8] * cols, tab[k * 8 + 1] * rows]);
+  return sites.map(([sx, sy], k) => {
+    let poly = [[0, 0], [cols, 0], [cols, rows], [0, rows]];
+    sites.forEach(([nx, ny], n) => {
+      if (n !== k && with_(k, n)) poly = cut(poly, nx - sx, ny - sy, (nx * nx + ny * ny - sx * sx - sy * sy) / 2);
+    });
+    return { poly, sx, sy };
+  });
+}
+const beside = (k, n) => Math.abs((k % 8) - (n % 8)) <= 1 && Math.abs(Math.floor(k / 8) - Math.floor(n / 8)) <= 1;
+
+await ok('every_break_tiles_the_picture_for_every_seed', () => {
+  const { cols, rows, reach } = M.SHARD;
+  const tab = new Float32Array(cols * rows * 8);
+  for (const pattern of PATTERNS) {
+    for (let seed = 0; seed < 1024; seed++) {
+      M.shardTable(seed, tab, pattern);
+      // the true pieces (cut by all sites) are the ones the eight neighbours give, and fill the frame
+      const near = piecesOf(tab, beside);
+      const all = piecesOf(tab, () => true);
+      let sum = 0;
+      for (let k = 0; k < near.length; k++) {
+        const a = areaOf(near[k].poly);
+        assert.ok(a - areaOf(all[k].poly) < 1e-7, `${pattern} seed ${seed}: piece ${k} overlaps a far one`);
+        assert.ok(a > 0.02, `${pattern} seed ${seed}: piece ${k} is a sliver (${a})`);
+        sum += a;
+        // no corner is farther from its site than the core looks
+        for (const [x, y] of all[k].poly) {
+          const r = Math.hypot(((x - all[k].sx) / cols) * Math.max(...ASPECTS), (y - all[k].sy) / rows);
+          assert.ok(r < reach, `${pattern} seed ${seed}: piece ${k} is larger than reach (${r.toFixed(3)})`);
+        }
+      }
+      assert.ok(Math.abs(sum - cols * rows) < 1e-5, `${pattern} seed ${seed}: area ${sum}`);
+    }
+  }
+});
+
+await ok('a_raster_finds_one_piece_at_every_point_of_every_break', () => {
+  const tab = new Float32Array(M.SHARD.cols * M.SHARD.rows * 8);
+  const o = {};
+  for (const pattern of PATTERNS) {
+    for (let seed = 0; seed < 50; seed++) {
+      M.shardTable(seed * 19 + 3, tab, pattern);
+      for (const aspect of ASPECTS) {
+        for (let y = 0.0061; y < 1; y += 0.0413) {
+          for (let x = 0.0043; x < 1; x += 0.0271) {
+            M.shardAt(x, y, 0, tab, aspect, o);
+            const where = `${pattern} seed ${seed * 19 + 3} at ${x},${y} aspect ${aspect.toFixed(2)}`;
+            assert.equal(o.claims, 1, `${where}: ${o.claims} pieces`);
+          }
+        }
+      }
+    }
+  }
+});
+
+await ok('a_break_is_the_seeds_own_and_never_the_last_one_again', () => {
+  assert.ok(M.SHARD_PATTERNS.length >= 5);
+  const seen = new Set();
+  for (let seed = 0; seed < 1024; seed++) {
+    const own = M.patternOf(seed);
+    assert.equal(M.patternOf(seed, null), own, 'a given seed gives the same still');
+    seen.add(own);
+    for (const last of M.SHARD_PATTERNS) assert.notEqual(M.patternOf(seed, last), last);
+  }
+  assert.equal(seen.size, M.SHARD_PATTERNS.length, 'every break comes up');
+  // on a page: the same seed twice running is two breaks
+  const V = createV();
+  const parts = fakeParts();
+  parts.held.capture = () => {};
+  const stage = M.createMomentStage(parts);
+  V.level = 1;
+  Object.assign(V.moment, {
+    kind: 'shatter', age: 0.6, dur: 4, k: 1, seed: 9,
+  });
+  stage.update(V, { budget: { vjfx: true } });
+  const first = stage.pattern;
+  assert.equal(first, M.patternOf(9));
+  V.moment.kind = null;
+  stage.update(V, {});
+  V.moment.kind = 'shatter';
+  stage.update(V, { budget: { vjfx: true } });
+  assert.notEqual(stage.pattern, first);
+});
+
+await ok('the_music_calls_the_break_and_one_song_still_brings_them_all', () => {
+  const even = {
+    bass: 0.5, bright: 0.5, dense: 0.5, loud: 0.5, tune: 0.5, tempo: 0.5, minor: 0.5, hum: 0.5,
+  };
+  const calls = {
+    loud: 'shards', bright: 'honeycomb', dense: 'plates', bass: 'rings', tune: 'slant',
+  };
+  assert.deepEqual(Object.values(calls).sort(), [...M.SHARD_PATTERNS].sort());
+  for (const [measure, name] of Object.entries(calls)) {
+    for (let seed = 0; seed < 64; seed++) {
+      const heard = { ...even, [measure]: 0.95 };
+      assert.equal(M.patternOf(seed, null, heard), name, `${measure} calls ${name}, whatever the seed`);
+      assert.notEqual(M.patternOf(seed, name, heard), name, 'never the last one again');
+    }
+  }
+  // the stage asks the music as a break begins; a song that goes on alike goes through them all
+  const V = createV();
+  const parts = fakeParts();
+  parts.held.capture = () => {};
+  const stage = M.createMomentStage(parts);
+  V.level = 1;
+  V.heard = () => ({ ...even, bass: 0.95 });
+  const shown = [];
+  for (let n = 0; n < 16; n++) {
+    Object.assign(V.moment, {
+      kind: 'shatter', age: 0.6, dur: 4, k: 1, seed: 100 + n * 7,
+    });
+    stage.update(V, { budget: { vjfx: true } });
+    shown.push(stage.pattern);
+    V.moment.kind = null;
+    stage.update(V, {});
+  }
+  assert.equal(shown[0], 'rings');
+  shown.forEach((name, i) => assert.notEqual(name, shown[i - 1]));
+  assert.equal(new Set(shown).size, M.SHARD_PATTERNS.length, shown.join(' '));
+  assert.ok(shown.filter((name) => name === 'rings').length >= 5, `the song's own comes most: ${shown.join(' ')}`);
+});
+
+await ok('each_break_goes_its_own_way_and_all_are_gone_at_the_same_time', () => {
+  const { crackS, fallS } = M.SHATTER_S;
+  const tab = new Float32Array(M.SHARD.cols * M.SHARD.rows * 8);
+  const o = {};
+  const rowsOf = (seed) => Array.from({ length: M.SHARD.cols * M.SHARD.rows }, (_, k) => {
+    const [x, y, dx, dy, rot, delay] = tab.slice(k * 8, k * 8 + 6);
+    const hit = M.impactOf(seed);
+    return {
+      x, y, dx, dy, rot, delay, out: dx * (x - hit.x) + dy * (y - hit.y), row: Math.floor(k / M.SHARD.cols),
+    };
+  });
+  const ways = {
+    shards: (p) => p.dy > 0,
+    honeycomb: (p) => p.dx === 0 && p.dy === 0 && Math.abs(p.rot) >= 3,
+    plates: (p) => p.dy === 0 && p.rot === 0 && p.dx === (p.row % 2 ? -1 : 1),
+    rings: (p) => p.out >= 0,
+    slant: (p) => p.out <= 0 && p.rot > 0,
+  };
+  assert.deepEqual(Object.keys(ways), [...M.SHARD_PATTERNS]);
+  for (const [pattern, goes] of Object.entries(ways)) {
+    for (const seed of [2, 7, 500]) {
+      M.shardTable(seed, tab, pattern);
+      for (const p of rowsOf(seed)) {
+        assert.ok(goes(p), `${pattern} seed ${seed}: ${JSON.stringify(p)}`);
+        assert.ok(p.delay >= 0 && p.delay <= M.SHARD.delay + 1e-6, `${pattern}: delay ${p.delay}`);
+      }
+      let left = 0;
+      for (let y = 0.02; y < 1; y += 0.04) {
+        for (let x = 0.02; x < 1; x += 0.04) {
+          M.shardAt(x, y, crackS + M.SHARD.delay + fallS + 0.01, tab, 16 / 9, o);
+          if (o.hit && o.alpha > 0.01) left++;
+        }
+      }
+      assert.equal(left, 0, `${pattern}: nothing is left at the end`);
+    }
+  }
 });
 
 await ok('planet_uv_is_identity_at_zero', () => {

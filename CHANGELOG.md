@@ -8,6 +8,24 @@ SPDX-License-Identifier: GPL-3.0-or-later
 Each version below becomes the top of its release notes. 0.25.4 is the first version with
 downloads; the versions before it were source only.
 
+## 0.51.3
+
+- **Void Garden: the tall bars at both sides of the way come for a part of the song.** They stood there in nearly
+  every song, close together, from the first snare to the end. Now they are there about a quarter of the time, in
+  loose groups with gaps between them, and go back into the ground.
+- **They make way for the camera.** It no longer flies through a bar, a column or the stones of an arch.
+- **The camera no longer jumps to the side and back.** On some beats it was thrown aside, through whatever stood there,
+  and was back in half a second. Now it stays on its way while the view sweeps once past the scene. A look back lasts
+  one bar and ends the same way, on the beat, or sooner where a hill comes in its way.
+- **It moves softly.** At a new shot it went back to the middle in less than half a second, and in a tunnel every accent
+  set it over to another side at once. Now it glides over in about a second and a half, and an accent swings it out and
+  home again.
+- **No endless climb in a tunnel or a room.** There a climb of the camera could carry it and the place up without end,
+  and the next scene began high in the sky.
+- **The full-screen break has five shapes.** It always broke into the same pieces. Now there are falling shards, a
+  turning honeycomb, plates that leave row by row, small pieces blown outward and long ones drawn into the middle.
+  The music picks one, and the same one never comes twice in a row.
+
 ## 0.51.2
 
 - **Void Garden: the stones that circle the centre piece are guests now.** They stood in front for most of a

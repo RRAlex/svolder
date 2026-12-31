@@ -25,9 +25,10 @@ beat phase, the scene's own 8-bar boundaries among them; the scene wire hands th
 journey) starts a shot of its own, with no cut. A world of 12 to 24 bars takes 3 or 4 shots, now and then 2 (`node/voidgarden-camera-moves.mjs` counts
 60 worlds at 128 and at 174 bpm); with no beat counted it changes at once, as the music asks. On Full only a hard
 cut lands (whip-pan, snap to top-down, field-of-view punch, barrel roll, zoom-through, reverse: the view snaps round to
-look back at the hero from beyond it, then eases to the flight): a big hit (a `peak` event) or a drop's start arms a
+look back at the hero from beyond it for a bar, and a whip takes it home on the downbeat, or at once where the land takes its place; where it has none the cut is a whip): a big hit (a `peak` event) or a drop's start arms a
 seeded cut (the song's `cutRate`) for `CUT_ARM_S` and it lands on the next downbeat (a `beat` event while the director's beat phase is on a bar line, `barOf`), so
-never without a beat; a shot change on a phrase boundary is a cut too (its values land in a moment, not a glide). At
+never without a beat; a shot change on a phrase boundary counts as one too: its lens and height land in a moment, while the camera's
+place beside the line, its turn and its tilt go over softly (`toward`: about a second and a half for ten units; the flight's speed goes by the shot's turn, not by the way over). At
 most one hard cut lands per 4 bars (`CUT_BEATS` beats from the last, on the beat events' own numbers); the beatless
 and the stopped music cut nothing, and an armed cut whose downbeat never comes lapses. The shot's turn, shift and push join the drag's swing: the drag and
 a cut shrink at once where the clearance would be lost, the shot's share at a finite rate, the view stays
@@ -172,7 +173,8 @@ after the rig, so `aimCamera` in `layers.js` clamps the camera's final lens to 1
 **The tunnel camera** (the seam's `tube`, set by `worlds/tunnel.js`). Inside a tube only the shots that look down
 it apply (`TUBE_SHOTS`: no aerial, crane, spiral or orbit; the cuts that turn the view, the whip, the
 top-down and the reverse, are left out). The camera roams the cross-section: a slow orbit round the axis (a
-radius that breathes), a side drift and a swoop toward the walls and the ceiling on a peak, up to 44 % of
+radius that breathes), a side drift and a swoop toward the walls and the ceiling on a peak (out and home in
+three seconds, `SWOOP_S`, and none begins while one is on), up to 44 % of
 the half width and 50 % of the half height; the Motion level's share of it. It sits on the axis on average
 (the tube's axis follows the flight's height, not the roam: `seam.roamY` is what it leaves out) and looks at a
 point down the tube leaning 40 % of the way after the camera's offset, so the view stays within about 30

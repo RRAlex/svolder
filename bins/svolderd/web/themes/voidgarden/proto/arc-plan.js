@@ -2,7 +2,10 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 // How a song builds its scene. It begins as it is, with nothing held back; then every new part of it puts one thing on top, and that stays. A drop that falls while nothing is on
 // top yet brings the first one with it. Each thing plays one voice of the music that nothing else on top plays. When there are as many as a picture carries, the next part gives one
-// of them its next form instead. One thing is a guest: it comes for the part that calls for it most, beside those that stay, and leaves with the next (`GUEST`).
+// of them its next form instead. One thing is a guest: it comes for the part that calls for it most, beside those
+// that stay, and leaves with the next (`GUEST`). And what stands at both sides of the way keeps its place among those
+// that stay, but goes back into the ground with the next part and comes again with its own or with a drop
+// (`WAYSIDE`).
 //
 //   VOICES   the things, each with what it plays (a measure of ./arc-parts.js) and the music that calls it:
 //     waves    the kick: light that runs over whatever the ground is made of, a pattern in its wake
@@ -18,7 +21,9 @@
 //   createArc()   `step({ dt, parts, score, seed, at, length, count })` (`at` and `length` the player's place and the song's length in seconds, or null; `count` how many things
 //                 were there at this place the last time the song was heard, or null, `guest` whether the guest was there as the part that plays now began, or null, ./arc-known.js), and then
 //     `things`   `[{ voice, step, came, key, front, left }]` in the order they came, the guest last: `step` its form counted from 0, `came` the beat it (or its form) came on, `front`
-//                whether the part that plays is the one that brought it, `left` the beat the guest left on (it is there for `GUEST.go` beats more), null for all that is there
+//                whether the part that plays is the one that brought it, `left` the beat the guest left on (it is
+//                there for `GUEST.go` beats more) or the columns did (`WAYSIDE.go`; they keep their place), null for
+//                all that is there
 //     `kept`     how many of them stay; `visit` whether the guest is there and has not left
 //     `unison`   0 to 1: how far all of them play as one (a drop's first beats, twice as long at the biggest drop yet); `answer` after that, 0 to 1: they take turns beat by beat
 //     `added`    the thing that came in this step, or null
@@ -57,6 +62,12 @@ export const ARC = Object.freeze({
  * `still` where no beat is heard, and takes `go` beats to be gone. */
 export const GUEST = Object.freeze({ voice: 'moons', loud: 0.9, rise: 0.15, away: 192, rest: 48, least: 32, most: 64, long: 45, still: 30, go: 4 });
 
+/** What stands at both sides of the way. It is there while the part plays that called it, for `least` beats at the
+ * least and `most` at the most, no longer than the guest where no beat is heard or a song is slow, and takes `go`
+ * beats to be gone; a drop keeps it. It comes again with that part, or with a drop, once it has been away for `rest`
+ * beats, and has its next form only then. While nothing else is on top it stays. */
+export const WAYSIDE = Object.freeze({ voice: 'rows', least: 16, most: 64, rest: 48, go: 5 });
+
 const voice = (plays, by) => Object.freeze({ plays, by: Object.freeze(by) });
 export const VOICES = Object.freeze({
   waves: voice('kick', { bass: 1, dense: 0.8, tune: 0.2 }),
@@ -75,25 +86,30 @@ export function createArc() {
   const out = { things: [], kept: 0, visit: false, unison: 0, answer: 0, added: null };
   const s = {};
   const guest = { voice: GUEST.voice, step: -1, came: 0, key: 0, front: false, left: null };
+  // the thing of `WAYSIDE`, null before it comes; which part calls it (`key`, as the `no`th), the time it came
+  // (`since`), whether its part is `over`
+  const side = {};
   function reset() {
     out.things.length = 0;
     Object.assign(out, { kept: 0, visit: false, unison: 0, answer: 0, added: null });
     Object.assign(guest, { step: -1, came: 0, left: null });
+    Object.assign(side, { thing: null, key: 0, no: 0, since: 0, over: false });
     Object.assign(s, { peak: 0, away: null, since: 0, songs: null, no: 0, last: 0, idle: 0, n: 0, begun: false, heard: 0, fell: 0, dropAt: -1e9, loud: 0, best: 0, big: false, pos: null, from: null, at: null });
   }
   reset();
   const here = () => out.things[out.things.length - 1] === guest;
   const kept = () => out.things.length - (here() ? 1 : 0);
+  const rested = (pos) => side.thing.left !== null && pos - side.thing.left >= WAYSIDE.rest;
 
   /** Which voice a part that brought `rise` calls: one that is not there yet, or, when the picture is full, one that is and changes. */
-  function choose(parts, mood, seed) {
+  function choose(parts, mood, seed, pos) {
     const full = kept() >= ARC.full;
     let best = null;
     let most = -Infinity;
     NAMES.forEach((name, i) => {
       if (name === GUEST.voice) return;
       const there = out.things.find((x) => x.voice === name);
-      if (full ? !there : there) return;
+      if (full ? !there || (there === side.thing && !rested(pos)) : there) return;
       const { plays, by } = VOICES[name];
       const w = ARC.weigh;
       const v = w.rise * clamp(parts.rise[plays] ?? 0) + w.there * (parts.voices[plays] ?? 0) + w.mood * fitOf(by, mood) + w.seed * tie(seed, i, s.n) - (there ? w.had * there.step + (there === out.added ? 9 : 0) : 0);
@@ -103,13 +119,16 @@ export function createArc() {
   }
 
   function add(parts, score, seed, pos) {
-    const name = choose(parts, score.heard, seed);
+    const name = choose(parts, score.heard, seed, pos);
     if (!name) return;
     s.n++;
     const there = out.things.find((x) => x.voice === name);
-    if (there) Object.assign(there, { step: there.step + 1, came: pos, key: parts.key });
+    if (there) Object.assign(there, { step: there.step + 1, came: pos, key: parts.key, left: null });
     const made = there ?? { voice: name, step: 0, came: pos, key: parts.key, front: true, left: null };
     if (!there) out.things.splice(kept(), 0, made);
+    if (name === WAYSIDE.voice) {
+      Object.assign(side, { thing: made, key: parts.key, no: parts.no, since: score.now ?? 0, over: false });
+    }
     out.added = made;
   }
 
@@ -150,6 +169,27 @@ export function createArc() {
     if (fell || (loud >= s.peak * GUEST.loud && ((began && parts.rise.loud > Math.max(need, 0)) || (line && need <= 0)))) invite(parts, score);
   }
 
+  /** What stands at both sides of the way goes, and comes again, as a part `began`, a drop `fell` or a bar begins. */
+  function tend(parts, score, began, fell, bar) {
+    const { thing } = side;
+    const { pos } = score;
+    if (!thing) return;
+    // (its part may be told for one heard before some bars late)
+    if (parts.known && side.no === parts.no) side.key = parts.key;
+    if (thing.left === null) {
+      if (kept() < 2) return;
+      const been = pos - thing.came;
+      const long = (score.now ?? 0) - side.since;
+      if (began && been > 0) side.over = !fell;
+      const full = bar && (been > WAYSIDE.most - 4 || long >= GUEST.long);
+      const over = side.over && (bar || began) && been >= WAYSIDE.least;
+      if (score.beat > 0.5 ? full || over : long >= GUEST.still) thing.left = pos;
+    } else if (rested(pos) && (fell || (parts.key === side.key && (began || parts.known)))) {
+      Object.assign(thing, { came: pos, left: null });
+      Object.assign(side, { since: score.now ?? 0, over: false });
+    }
+  }
+
   function step({ parts, score, seed = 0, at = null, length = null, count = null, guest: had = null }) {
     out.added = null;
     if (s.songs !== score.songs) { reset(); s.songs = score.songs; }
@@ -157,13 +197,16 @@ export function createArc() {
     if (score.slip) {
       s.last += score.slip; s.dropAt += score.slip;
       if (s.away !== null) s.away += score.slip;
-      if (guest.left !== null) guest.left += score.slip;
-      for (const x of out.things) x.came += score.slip;
+      for (const x of out.things) { x.came += score.slip; if ((x.left ?? null) !== null) x.left += score.slip; }
     }
     s.away ??= pos;
     // where in the song the page was opened, or where its player jumped to (a page that was away comes back at another place too)
     if (at !== null) {
-      if (s.from === null || Math.abs(at - s.at) > ARC.jump) { s.from = at; s.begun = false; if (out.visit) part(pos); }
+      if (s.from === null || Math.abs(at - s.at) > ARC.jump) {
+        s.from = at; s.begun = false;
+        if (out.visit) part(pos);
+        if (side.thing?.left === null && kept() > 1) side.thing.left = pos;
+      }
       s.at = at;
     }
     const place = at !== null && length > 30 ? clamp(at / length) : null;
@@ -179,6 +222,8 @@ export function createArc() {
       s.last = pos;
       if (place !== null && s.from > 25) {
         while (kept() < Math.min(count ?? wanted, ARC.full)) add(parts, score, seed, pos - 64);
+        // (what stands beside the way is not seen there before its part comes again, or a drop)
+        if (side.thing?.came === pos - 64 && kept() > 1) side.thing.left = pos - 64;
         if (had && out.things.length) invite(parts, score, GUEST.least);
       }
       out.added = null;
@@ -198,6 +243,7 @@ export function createArc() {
       s.fell = score.fell.no; s.dropAt = pos; s.loud = 0; s.big = false;
       if (bare) { s.last = pos; add(parts, score, seed, pos); }
     }
+    tend(parts, score, began, fell, Math.floor(pos / 4) !== Math.floor((s.pos ?? pos) / 4));
     if (!bare) host(parts, score, had, began, fell, phrase);
     for (const x of out.things) x.front = x.key === parts.key;
 

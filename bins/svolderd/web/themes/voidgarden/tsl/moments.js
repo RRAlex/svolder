@@ -3,7 +3,9 @@
 // The frame moments and the warps' frame parts, drawn in the post chain (tsl/post.js), made once with
 // the chain:
 //   shatter   the frame held at the start is cracked (bright thin lines spread from an impact for a
-//             beat), then breaks into shards that fall and turn away over 1 to 2 s, the live scene
+//             beat), then breaks into pieces that go over 1 to 2 s, in one of five breaks (`SHARD_PATTERNS`: falling
+//             shards, a honeycomb turning on the spot, plates leaving row by row, rings blown out from the impact,
+//             slanted pieces drawn into it), never the same twice running; the live scene
 //             (darkened for the gap) behind them (the held picture is `held[0]`, captured once at the start)
 //   planet    the picture curls into a globe: a polar remap of the coordinates, ground at the middle,
 //             sky at the rim, mirrored about the vertical axis so there is no seam
@@ -35,8 +37,12 @@
 //                              from its strength) and `capture` (a portal or a fold is switched: the
 //                              old world is to be held, once); `out` also holds the `vjfx` each
 //                              running kind started with
-//   shardTable(seed, out)      the 40 shards of a break (site, fall, turn, delay), into the float
+//   shardTable(seed, out, pattern)
+//                              the 40 shards of a break (site, way, turn, delay), into the float
 //                              array `out` the stage uploads at the start of a shatter
+//   patternOf(seed, last, heard, since)
+//                              which break (`SHARD_PATTERNS`) a moment of `seed` is, never the `last`: the
+//                              one the music calls (`BREAK_CALLS`), the seed's own while it is not known
 //   shardAt(x, y, age, tab, aspect, out)
 //                              the shard drawn at a screen point `age` seconds into a shatter: `{ hit, id,
 //                              qx, qy, margin, alpha }` (`q` the point's place in the held frame)
@@ -49,7 +55,7 @@
 //
 // The shards' maths is written once (`shardCore`) and run on numbers here and on shader nodes in the
 // stage, so the pure half is the shader's own: each shard is a Voronoi cell of the table's sites that
-// falls by its own fall and turns about its site, and a pixel is mapped back through each nearby
+// moves by its own way and turns about its site, and a pixel is mapped back through each nearby
 // shard's move to see whether it lies in the shard's cell. The curl and the tiles are written twice, in the same
 // constants. A stage at rest costs what the base chain did: the work is under `If(strength > 0)` on a
 // `toVar`, so `uv` and `color` of a neutral `V` do nothing. `held.swap()` changes `held[0]`: the held
@@ -59,6 +65,7 @@ import { HEAVY } from '../vj/state.js';
 import { streakPeak } from '../vj/timewarp.js';
 import { clamp as clamp01, ease as easeAt, sst as smooth } from '../num.js';
 import { acesOf } from './lib.js';
+import { chosen, createTurns } from '../by-ear.js';
 
 /** The stage's strengths, by name. */
 export const MOMENT_STRENGTHS = Object.freeze([
@@ -71,12 +78,14 @@ const HEAVY_SET = new Set(HEAVY);
 const WARP_KINDS = new Set(['streaks', 'portal', 'fold']);
 const TAU = 6.28318530718;
 
-/** The shards: a jittered grid of `cols` x `rows` sites (the Voronoi cell of a site is a shard), each
- * falling by `dx` / `dy` screens (y down, times `SHARD_FALL` of the squared time), turning by `rot`
- * radians (times `SHARD_TURN` of the time) and starting `delay` (of the moment) late; `reach` is a
- * shard's largest radius from its site (screen heights). */
+/** The shards: a grid of `cols` x `rows` sites (the Voronoi cell of a site is a shard), moved by the
+ * break's pattern (`shardTable`) by `dx` / `dy` screens (y down, times `SHARD_FALL` of the squared time),
+ * turned by `rot` radians (times `SHARD_TURN` of the time) and starting `delay` (of the moment) late;
+ * `reach` is a shard's largest radius from its site (screen heights). A shard's true neighbours must be
+ * among the eight around it in the grid. `jitter` and `jitterY` are the random part of a site's place
+ * across and down (of a cell), `dx`, `dyMin`, `dy` and `rot` the ranges of a falling shard. */
 export const SHARD = Object.freeze({
-  cols: 8, rows: 5, jitter: 0.8, edge: 0.1, dx: 0.5, dyMin: 0.35, dy: 0.9, rot: 2.4, delay: 0.35, reach: 0.34,
+  cols: 8, rows: 5, jitter: 0.65, jitterY: 0.45, dx: 0.5, dyMin: 0.35, dy: 0.9, rot: 2.4, delay: 0.35, reach: 0.34,
 });
 /** A shatter's timeline (seconds): the cracks spread over `crackS` (the held frame whole), the gap opens as
  * the shards start (each `delay` late, up to `SHARD.delay`) and each falls for `fallS`. */
@@ -158,22 +167,143 @@ const numberOps = {
   when: (c, fn) => { if (c) fn(); },
 };
 
-/** The table of a break's shards for `seed`, into the float array `out` (8 floats a shard, row by
- * row): the site (`x`, `y` in the frame) and the fall (`dx`, `dy`) at `[k*8]`, the turn, the delay at
- * `[k*8 + 4]`. */
-export function shardTable(seed, out) {
-  const {
-    cols, rows, jitter, edge,
-  } = SHARD;
+/** The distance from the impact (screen heights of a 16:9 frame) at which a wave of delays is over. */
+const WAVE = 1.3;
+const fromImpact = (x, y, hit) => Math.min(1, Math.hypot(((x - hit.x) * 16) / 9, y - hit.y) / WAVE);
+
+/** In cells: the plates' unevenness across and down, the rings' pull (the share of its distance a site at
+ * the impact keeps) and the distance past which a site stays, and the slant's shift. */
+const PLATE = Object.freeze([1.0, 0.75]);
+const RING = Object.freeze({ pull: 0.33, radius: 3.5 });
+const SLANT = 0.25;
+
+// Where a pattern puts the site of grid place (`i`, `j`), in cells, into `at`
+const SITES = {
+  shards: (i, j, seed, hit, at) => {
+    at.x = i + (1 - SHARD.jitter) / 2 + SHARD.jitter * hashOf(i, j, seed);
+    at.y = j + (1 - SHARD.jitterY) / 2 + SHARD.jitterY * hashOf(i, j, seed + 137);
+  },
+  // every second row half a step on
+  honeycomb: (i, j, seed, hit, at) => {
+    at.x = i + 0.25 + 0.5 * (j % 2);
+    at.y = j + 0.5;
+  },
+  // the columns and the rows of uneven width: rectangles
+  plates: (i, j, seed, hit, at) => {
+    at.x = i + 0.5 + PLATE[0] * (hashOf(i, 61, seed) - 0.5);
+    at.y = j + 0.5 + PLATE[1] * (hashOf(j, 67, seed) - 0.5);
+  },
+  // drawn toward the impact: small pieces there, large ones around
+  rings: (i, j, seed, hit, at) => {
+    const dx = i + 0.5 - hit.x * SHARD.cols;
+    const dy = j + 0.5 - hit.y * SHARD.rows;
+    const t = Math.min(1, Math.hypot(dx, dy) / RING.radius);
+    const g = RING.pull + (1 - RING.pull) * t;
+    at.x = i + 0.5 - dx * (1 - g);
+    at.y = j + 0.5 - dy * (1 - g);
+  },
+  // every second diagonal shifted along itself: long pieces on the slant
+  slant: (i, j, seed, hit, at) => {
+    const shift = (i + j) % 2 ? SLANT : -SLANT;
+    at.x = i + 0.5 + shift;
+    at.y = j + 0.5 + shift;
+  },
+};
+
+// How the shard at site (`x`, `y`, in the frame) of grid place (`i`, `j`) goes: `dx`, `dy`, `rot`, `delay`
+const fall = (i, j, seed, x, y, hit, m) => {
+  m.dx = (hashOf(i, j, seed + 11) - 0.5) * SHARD.dx;
+  m.dy = SHARD.dyMin + hashOf(i, j, seed + 23) * SHARD.dy;
+  m.rot = (hashOf(i, j, seed + 37) - 0.5) * SHARD.rot;
+  m.delay = hashOf(i, j, seed + 53) * SHARD.delay;
+};
+
+// turning on the spot, one after another from the impact outward
+const spin = (i, j, seed, x, y, hit, m) => {
+  m.dx = 0;
+  m.dy = 0;
+  m.rot = ((i + j) % 2 ? 1 : -1) * (3 + hashOf(i, j, seed + 37));
+  m.delay = SHARD.delay * fromImpact(x, y, hit);
+};
+// out sideways, row by row from the top, every second row the other way
+const rows = (i, j, seed, x, y, hit, m) => {
+  m.dx = j % 2 ? -1 : 1;
+  m.dy = 0;
+  m.rot = 0;
+  m.delay = (SHARD.delay * j) / (SHARD.rows - 1);
+};
+// blown out from the impact, the near ones first
+const blown = (i, j, seed, x, y, hit, m) => {
+  m.dx = (x - hit.x) * 1.3;
+  m.dy = (y - hit.y) * 1.3;
+  m.rot = (hashOf(i, j, seed + 37) - 0.5) * SHARD.rot;
+  m.delay = SHARD.delay * fromImpact(x, y, hit);
+};
+// drawn into the impact with a swirl, the near ones first
+const drawn = (i, j, seed, x, y, hit, m) => {
+  m.dx = (hit.x - x) * 0.83;
+  m.dy = (hit.y - y) * 0.83;
+  m.rot = 1.2 + hashOf(i, j, seed + 37);
+  m.delay = SHARD.delay * fromImpact(x, y, hit);
+};
+
+// a break: its sites and its way to go
+const BREAKS = {
+  shards: [SITES.shards, fall],
+  honeycomb: [SITES.honeycomb, spin],
+  plates: [SITES.plates, rows],
+  rings: [SITES.rings, blown],
+  slant: [SITES.slant, drawn],
+};
+
+/** The breaks' names. */
+export const SHARD_PATTERNS = Object.freeze(Object.keys(BREAKS));
+
+/** What in the music calls each break (by-ear.js `heardOf`): a loud song lets the shards fall, a bright one turns the
+ * honeycomb, many drum hits send the plates off row by row, a heavy bass blows the rings out, a tune draws
+ * the slant in. */
+export const BREAK_CALLS = Object.freeze({
+  shards: 'loud', honeycomb: 'bright', plates: 'dense', rings: 'bass', slant: 'tune',
+});
+
+/** The break for a moment of `seed`, never the `last` one again: the one the music calls most (`heard`, the measures as
+ * places among real songs), where one that has waited longer is ahead by a little (`since(name)`, the breaks since it
+ * was shown); the seed's own while nothing is `heard`. */
+export function patternOf(seed, last = null, heard = null, since = () => 1) {
+  const n = SHARD_PATTERNS.length;
+  let k = Math.floor(hashOf(seed, 5, 29) * n);
+  if (heard) {
+    const ranked = SHARD_PATTERNS.map((_, i) => SHARD_PATTERNS[(k + i) % n]);
+    return chosen(ranked, (name) => heard[BREAK_CALLS[name]], (name) => (name === last ? 0 : Math.max(since(name), 1)));
+  }
+  if (n > 1 && SHARD_PATTERNS[k] === last) k = (k + 1 + Math.floor(hashOf(seed, 7, 29) * (n - 1))) % n;
+  return SHARD_PATTERNS[k];
+}
+
+/** The table of a break's shards for `seed` and `pattern`, into the float array `out` (8 floats a shard,
+ * row by row): the site (`x`, `y` in the frame) and the way (`dx`, `dy`) at `[k*8]`, the turn, the delay
+ * at `[k*8 + 4]`. */
+export function shardTable(seed, out, pattern = 'shards') {
+  const { cols, rows } = SHARD;
+  const [site, way] = BREAKS[pattern];
+  const hit = impactOf(seed);
+  const at = { x: 0, y: 0 };
+  const m = {
+    dx: 0, dy: 0, rot: 0, delay: 0,
+  };
   for (let j = 0; j < rows; j++) {
     for (let i = 0; i < cols; i++) {
       const k = (j * cols + i) * 8;
-      out[k] = (i + edge + jitter * hashOf(i, j, seed)) / cols;
-      out[k + 1] = (j + edge + jitter * hashOf(i, j, seed + 137)) / rows;
-      out[k + 2] = (hashOf(i, j, seed + 11) - 0.5) * SHARD.dx;
-      out[k + 3] = SHARD.dyMin + hashOf(i, j, seed + 23) * SHARD.dy;
-      out[k + 4] = (hashOf(i, j, seed + 37) - 0.5) * SHARD.rot;
-      out[k + 5] = hashOf(i, j, seed + 53) * SHARD.delay;
+      site(i, j, seed, hit, at);
+      const x = at.x / cols;
+      const y = at.y / rows;
+      way(i, j, seed, x, y, hit, m);
+      out[k] = x;
+      out[k + 1] = y;
+      out[k + 2] = m.dx;
+      out[k + 3] = m.dy;
+      out[k + 4] = m.rot;
+      out[k + 5] = m.delay;
       out[k + 6] = 0;
       out[k + 7] = 0;
     }
@@ -255,7 +385,7 @@ function shardCore(o, x, y, age, aspect, tab) {
 }
 
 /** The shard drawn at (`x`, `y`) (screen units, y down) `age` seconds into the break of the table `tab` (a float
- * array of `shardTable`), for a frame `aspect` wide over high: `{ hit, id, qx, qy, margin, alpha }`. */
+ * array of `shardTable`), for a frame `aspect` wide over high: `{ hit, id, qx, qy, margin, alpha, claims }`. */
 export function shardAt(x, y, age, tab, aspect, out = {}) {
   const view = {
     site: (k) => ({ x: tab[k * 8], y: tab[k * 8 + 1] }),
@@ -263,8 +393,20 @@ export function shardAt(x, y, age, tab, aspect, out = {}) {
       dx: tab[k * 8 + 2], dy: tab[k * 8 + 3], rot: tab[k * 8 + 4], delay: tab[k * 8 + 5],
     }),
   };
-  const r = shardCore(numberOps, x, y, age, aspect, view);
+  // `claims`: how many shards cover the point (`hit` is set once by each)
+  let claims = 0;
+  let boxes = 0;
+  const counting = {
+    ...numberOps,
+    let: (v) => {
+      const box = numberOps.let(v);
+      if (boxes++) return box;
+      return { get: box.get, set: (w) => { claims++; box.set(w); } };
+    },
+  };
+  const r = shardCore(counting, x, y, age, aspect, view);
   for (const name of Object.keys(r)) out[name] = r[name].get();
+  out.claims = claims;
   return out;
 }
 
@@ -452,8 +594,11 @@ export function createMomentStage(parts) {
   };
   const looks = createLooks();
   const state = {
-    shatterOn: false, screensOn: false, start: false, switchedOn: false, shuffles: 0,
+    shatterOn: false, screensOn: false, start: false, switchedOn: false, shuffles: 0, pattern: null,
   };
+  // the breaks this page has shown
+  const turns = createTurns();
+  const waited = (name) => turns.since('break', name);
   let graph = null;
   // the shatter's own pass: the shards are drawn into `shatterRT` (colour and cover) only while a shatter
   // runs, and the composite reads that picture; the shards' maths (40 shards, each against its eight
@@ -772,6 +917,8 @@ export function createMomentStage(parts) {
   return {
     strengths,
     params,
+    /** The running or last shatter's break (`SHARD_PATTERNS`), null before the first. */
+    get pattern() { return state.pattern; },
     uv(node) {
       graph ??= build();
       return graph.uv(node);
@@ -800,7 +947,9 @@ export function createMomentStage(parts) {
       const drifting = !!V?.drift?.on;
       if (looks.on.shatter && !state.shatterOn && !drifting) {
         state.start = true;
-        shardTable(looks.seed, table);
+        state.pattern = patternOf(looks.seed, state.pattern, V.heard?.() ?? null, waited);
+        turns.see('break', state.pattern);
+        shardTable(looks.seed, table, state.pattern);
         syncTable();
       }
       state.shatterOn = looks.on.shatter;

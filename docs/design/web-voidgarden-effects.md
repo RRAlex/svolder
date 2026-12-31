@@ -125,7 +125,8 @@ on the first hit, freed when idle, nothing at Still); where each hit is picked (
 All five are the live VJ's: a still or a frame of a seed carries no `V`, so none of them shows there, and at Calm or Still
 the rig shows no cut, no race charge and no blur (the conductor starts no hit or moment at level 0; Calm halves `k`).
 
-- **whip** (`motion.js`): the rig's `whip` kick (a 95 degree yaw decaying over about 0.6 s). With a live `V` at Full, a share
+- **whip** (`motion.js`): the rig's `whip` kick (`whipTurn`: in about 0.6 s the view turns once through, out of the picture at
+  one side and in from the other, 72 degrees each, while the camera stays on its way). With a live `V` at Full, a share
   of the shot changes the music's energy asks for (`WHIP_SHARE`, decided per shot from the seed) waits for the next phrase
   boundary (a section, or a bar four on) and turns on it, if the last hard cut was four bars ago: the whip always comes with
   a shot change on a downbeat. With a live VJ the drop's

@@ -87,6 +87,16 @@ The stones take a place in the middle of the picture, so they are not there for 
   **A gyroscope** is three rings of bright metal inside each other round a small burning ball, each hung in the one before it (`gyro` in the build). With every beat another one steps on; light runs
   round in their grooves and all of it lights up on the bar's one. It stands in the places of metal, in space, in the library and among the pipes.
 
+## The columns
+
+What stands at both sides of the way (`WAYSIDE` in `proto/arc-plan.js`) would be in every picture if it stayed. It keeps its place among the five, so counts, colours and turns are those of a thing that stays, but it
+is there for a quarter of the time over 130 real songs, four or five times a song, for 12 seconds as a rule:
+
+- **It stands** while the part plays that called it, for 16 beats at the least and 64 at the most; then it goes with a bar. A drop keeps it. While nothing else is on top it stays.
+- **It comes again** with that part, or with a drop, once it was away for 48 beats. The next form is given to it only then: while it is there, or was a moment ago, the part gives another thing its next form.
+- **It leaves** within 5 beats, each body in its own time, straight down into the ground; in the air and in a carved tunnel, where nothing would hide it, it grows small.
+- **A page opened inside a song**, or a player that jumps on, does not show it before its part comes again, or a drop.
+
 ## Drawing
 
 Everything is made with the page's first build and never again. **Threads** are bands through up to 48 points, 80 at most, placed by a data texture and turned to the eye;
@@ -97,7 +107,7 @@ with a finer body, for the stones that are looked at closely; what is small or f
 
 `BUILDS` gives every place three builds of each of the three: stone, metal, books, crystal, gas, water or sparks for its arches, stacks, clusters, ribs or forks of stone, metal,
 crystal or books for its columns, rock, crystal, metal, mirrors, glass or a gyroscope for its stones (four to six builds). The one that fits the music best comes first (`FITS` in the layer), the next form of the thing is the next build. In a visit whose crystals are not the song's (`themes/voidgarden/crystals.js`), a crystal build is replaced by one without crystal that the thing has not (the stones go without it).
-**The crystals of `rows`** (`cluster-crystal`, `WILD` in `proto/arc-build.js`) are the one build that does not stand in even pairs. They follow each other along the way: each has a stretch of it
+**The crystals of `rows`** (`cluster-crystal`, `WILD` in `proto/arc-build.js`) are the one build that does not keep to the places of the others. They follow each other along the way: each has a stretch of it
 for itself and stands somewhere in its middle half, on a side that never goes by turns for long, near the way, further off or far back, with 2 to 7 blocks that each have their own lean and length. About
 one in six is knee-high and stands near, one in 4 to 7 towers over the rest and stands back, never two in a row. The song decides how many there are (5 to 7 in view, more with busy drums), how often one
 towers (bass), how many blocks they have (bright) and how far they lean (loud); it is heard when they are first drawn and holds for the visit (`WILD.by`, `sized`). All else is the cluster's number and
@@ -113,10 +123,21 @@ while it is 23 to 3 m ahead (`LENS`, `freeOf`), the same for a snare that throws
 In the second form a tube goes from tip to tip down the way, so the light is seen to run from one cluster to the next; knee-high ones are passed over. Which two it joins and how high it rises is told once
 (`tie`): over the way it is `WILD.over` higher than the flight usually is there, by the land alone and never by the eye (`way`), beside it, and in space far under it, it only lifts a little. So it stays
 where it is however high the flight climbs, and only the snare moves it. It comes thin, at `WILD.tube` of the reach, and its width grows with its light; where a climbing flight comes through one it is
-gone (`LENS.tube`). All of it takes fewer pieces, triangles and tubes than
-the even pairs did.
+gone (`LENS.tube`).
+
+**The other columns** (`ROWS`, `spanOf`) have a place every 11 m at each side, 8 m in a room, and stand at two in five of them. Twelve places of the way are three stretches of three to five. Each stretch has
+a group of one to three neighbours on one side, by turns that never last, and at one in three another one across the way; its last place is free, so no two groups touch. The neighbours of a group stand a
+little closer together. With a bow of light over each pair the groups are of whole pairs. A group of ribs has its own height, bend and lean. All of it is the place's number and the visit's seed, so a
+column is the same from far ahead until it is passed.
+Every second group answers a snare, the others wait for the next one; if the picture shows none of those whose turn it is, all of them answer (`answered`, told once a hit). So while they stand, on flights to 22 real songs,
+a snare is answered in the picture as often as with a column at every place (99 %).
+
+**The eye goes clear.** A shot flies beside the way as well, where the columns stand. One that the eye would pass nearer than 2 m goes back into the ground while it is 23 to 3 m ahead (`LENS.stout`, `clearOf`),
+and is whole where the eye leaves it 4 m. A rib counts with its whole bend, at rest and thrown, and slides back the way it bends, so that its end never comes down on the eye. What is passed far enough stays
+until it is 5 m behind. A bow of light is not there within 3.5 m of the eye.
 
 An arch stands at its place of the way; the bass is kept for a second (`PAST`), and each block hears it as much later as it is higher up and farther off.
+The stones of an arch that the flight would pass nearer than 2 m, a few of them, grow small in the same manner before it is there; the others stand as they are.
 
 **Light on the place** is
 added by the post composite from the depth before the haze (`tsl/shafts.js`), so it falls on every place without a change to any of them: three waves, a field of small

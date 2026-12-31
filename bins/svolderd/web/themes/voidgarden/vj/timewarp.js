@@ -232,6 +232,8 @@ export function createTimewarp() {
     act.kind = kind;
     const r = mulberry(Math.floor(V.moment.seed * 4096) + 17);
     act.pass = (kind === 'rewind' || kind === 'stutter') && ev.size < MIN_POSES;
+    // a tunnel or a room is built round the camera's height: a climb would carry both away, so the flight goes on as it is (a rise in a drawn room ends under its ceiling)
+    if (input.terrain?.tube && (kind === 'planet' || (kind === 'rise' && !input.terrain.place))) act.pass = true;
     const c = input.cam;
     start[0] = c.x; start[1] = c.y; start[2] = c.z;
     start[3] = c.lookX; start[4] = c.lookY; start[5] = c.lookZ;

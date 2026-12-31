@@ -537,14 +537,20 @@ export function cutOf({
 }
 
 /** The cuts' timings (seconds) and sizes: the barrel's turn; the zoom's closing in (degrees of the lens)
- * and burst open; the reverse's look back (degrees) held, then eased round to the flight. */
+ * and burst open; the reverse's look back (degrees), the seconds it is held before a downbeat may take it home and those after
+ * which it goes home without one; how far the whip turns the view out at one side and in from the other (degrees: the centre piece
+ * is out of the picture there, and the end of the world behind the camera is not in it yet), and how fast its turn dies away. */
 const BARREL_S = 1.4;
 const ZOOM_IN_S = 0.5;
 const ZOOM_IN = 26;
 const ZOOM_OUT = 20;
 const REVERSE_YAW = 165;
 const REVERSE_HOLD_S = 1;
-const REVERSE_BACK_S = 1.6;
+const REVERSE_MOST_S = 3;
+const WHIP_DEG = 72;
+const WHIP_RATE = 5;
+/** The seconds to the whip's middle: the view has just come round to the other side. */
+const WHIP_HALF_S = Math.LN2 / WHIP_RATE + 1e-3;
 
 /** The whip: the share of a live shot change (one the music's energy asks for) that waits for the next downbeat and turns on it,
  * and the most it waits (seconds, the shot's change is made without the turn after that). */
@@ -580,6 +586,12 @@ const SHOT_ENERGY = 1.13;
 export const PHRASE_SLACK_S = 1;
 const SNAP_S = 0.6;
 const SNAP_RATE = 5;
+/** The camera's own place and tilt go over softly to a shot that lands on a downbeat: for `CROSS_S` seconds their rate
+ * swells by `CROSS_RATE` a second, most in the middle, and their speed follows it at `CROSS_SOFT` a second. Ten units
+ * take about a second and a half, and nothing starts or stops with a jerk. */
+const CROSS_S = 2.4;
+const CROSS_RATE = 2;
+const CROSS_SOFT = 6;
 
 /** The composition on a calm passage (an intro or a break): the horizon sits off centre (the view tilts up by
  * `HORIZON_DEG`, which puts the horizon about a fifth of the frame under the top, from about a ninth) and the hero off to a side (the view turns by `FRAME_DEG`
@@ -612,6 +624,10 @@ const ROAM_X = 0.44;
 /** The height the flight holds in a tube (units): a mid height, so a camera leaving it is not low in a valley. */
 const TUBE_ALT = 22;
 const ROAM_Y = 0.5;
+/** An accent's swoop toward a wall or the ceiling and home again: its share of that reach, and the seconds it takes.
+ * While one is on, no accent begins another. */
+const SWOOP = 0.4;
+const SWOOP_S = 3;
 
 /** A sample rate above this reads as high-resolution audio: the scene's grain shows. */
 const HIGH_RATE_HZ = 48000;
@@ -730,13 +746,14 @@ export function createRig({ seed = 0, force = null } = {}) {
   // the shots: the one in force, its music and its eased values, the cut's kick
   const cur = {
     alt: 6, v: 1, fov: 55, side: 0, push: 0, yaw: 0, pitch: 0, roll: 0, hand: 0, hy: 0, hp: 0, hr: 0, charge: 0,
+    turn: 0, // the turn the flight's speed goes by: the shot's own, there as soon as its lens and height are
   };
   // `journeyed`: the last step ran a journey; `owed`: a VJ swap's shot held while a journey runs
   const shot = {
     sh: null, n: 0, energy: 0, phase: 0, section: '', count: 0, peaks: 0, journeyed: false, owed: null, vertDone: true,
     bars: 6, plan: false, wait: 0, world: -1, inWorld: 0, rolling: false, // the whip planned for this shot's change, its wait for a downbeat, the roll hit's barrel in force
   };
-  const kick = { kind: null, dir: 1, age: 99, yaw: 0, pitch: 0, fov: 0, roll: 0 };
+  const kick = { kind: null, dir: 1, age: 99, yaw: 0, pitch: 0, fov: 0, roll: 0, pan: 0, home: null };
   // the tempo the beat events give (`beats` counted since they began, `age` seconds since the last, `energy` the
   // loudness it flies faster on) and the surges of a drop's peaks
   // (`audible`: not muted, not paused, not silent; `heard`: audible with a tempo counted: the only time a cut, a punch or a dolly lives)
@@ -750,6 +767,11 @@ export function createRig({ seed = 0, force = null } = {}) {
   // shot change owes the next downbeat (`owe`, `owet` seconds left)
   const gate = {
     last: -1e9, arm: null, t: 0, n: 0, snap: 0, owe: false, owet: 0, log: [],
+    cross: CROSS_S, // the seconds since the camera set out to a shot that landed
+  };
+  // how fast the parts of the shot's place and its tilt go (a second), for the way over to the next shot's
+  const going = {
+    side: 0, push: 0, yaw: 0, pitch: 0, roll: 0,
   };
   // the dolly zoom through a build (`age` seconds in it, `q` its eased share) and the song part the shot step read
   const build = { age: 0, q: 0, part: 'intro' };
@@ -765,9 +787,9 @@ export function createRig({ seed = 0, force = null } = {}) {
     wide: 0, tele: 0, age: 99, amp: 0, breath: 0, vAge: -1, vDur: 2, vsign: 1, vmag: 0, vq: 0,
   };
   // the tunnel's camera: how much of a tube is in force, the roam's phase, its offset across the section and the
-  // swoop an accent leaves (`n` counts the accents)
+  // seconds since an accent's last swoop began (`n` counts the swoops)
   const roam = {
-    k: 0, phase: 0, t: 0, rx: 0, ry: 0, swoop: 0, n: 0, p1: 0, p2: 0, p3: 0, dims: null,
+    k: 0, phase: 0, t: 0, rx: 0, ry: 0, swoop: SWOOP_S, n: 0, p1: 0, p2: 0, p3: 0, dims: null,
   };
   roam.p1 = (hashStr(`roam:${seed}:1`) % 10000) / 10000 * 2 * Math.PI;
   roam.p2 = (hashStr(`roam:${seed}:2`) % 10000) / 10000 * 2 * Math.PI;
@@ -777,7 +799,7 @@ export function createRig({ seed = 0, force = null } = {}) {
   const look = [0, 0, 0];
   const sw = {
     low: 0, // how far an orbit's hold on the centre piece is in
-    iyaw: 0, ipitch: 0, syaw: 0, spitch: 0, side: 0, push: 0, rx: 0, rz: 0, fx: 0, fz: 0, short: 0, occ: 0,
+    iyaw: 0, ipitch: 0, syaw: 0, turn: 0, spitch: 0, side: 0, push: 0, rx: 0, rz: 0, fx: 0, fz: 0, short: 0, occ: 0,
     hx: 0, hy: 0, hz: 0, terrain: FLAT, vf: 0, vEff: 0, vDist: 1,
   };
 
@@ -802,8 +824,10 @@ export function createRig({ seed = 0, force = null } = {}) {
     for (const e of input.events ?? []) {
       if (e.type === 'peak') {
         shockAge = 0;
-        roam.n++;
-        roam.swoop = 1;
+        if (roam.swoop >= SWOOP_S) {
+          roam.n++;
+          roam.swoop = 0;
+        }
         tempo.surge = 1;
         if (force?.cut) cutNow(cutOf({ seed: seeded, song, count: 1e6 + shot.peaks++, force: true, only: force.cut }), !!input.terrain?.tube);
         else if (!calm && level >= 1) armCut(cutOf({ seed: seeded, song, count: 2e6 + gate.n++ }));
@@ -880,12 +904,22 @@ export function createRig({ seed = 0, force = null } = {}) {
     return beat - gate.last >= CUT_BEATS;
   }
 
+  /** The whip `a` seconds after its start: the view turns once through about the camera, out of the picture at one side and in
+   * from the other, while the camera stays on its way, clear of what stands at the sides. */
+  function whipTurn(a) {
+    const rate = Math.exp(-a * WHIP_RATE);
+    const turned = 2 * WHIP_DEG * (1 - rate);
+    kick.pan = kick.dir * (turned < WHIP_DEG ? turned : turned - 2 * WHIP_DEG);
+    u.whip = kick.dir * rate;
+  }
+
   /** Start a cut: a whip-pan, a snap to top-down or a field-of-view punch, drawn from its start. */
   function cutNow(cut, tube = false, beat = null) {
     if (!cut || shot.rolling || (tube && !TUBE_CUTS.includes(cut.kind)) || (slow.name !== null && cut.kind === 'barrel') || acro.name !== null || pulse.ends) return false; // one turn at a time, and none while something else has the drop
     kick.kind = cut.kind;
     kick.dir = cut.dir;
     kick.age = 0;
+    kick.home = null;
     if (beat !== null) cutLanded(beat);
     return true;
   }
@@ -895,6 +929,30 @@ export function createRig({ seed = 0, force = null } = {}) {
     gate.last = beat;
     if (gate.log.length >= 64) gate.log.shift();
     gate.log.push(beat);
+  }
+
+  /** The shot that began lands on the downbeat `beat`: its lens and height in a moment, its place and tilt on a way of
+   * their own (`toward`). */
+  function landShot(beat) {
+    gate.snap = SNAP_S;
+    gate.cross = 0;
+    cutLanded(beat);
+  }
+
+  /** Move `cur`'s `part` toward `to` at `rate` a second; over to a shot that has just landed softly, from the speed it
+   * has. */
+  function toward(part, to, rate, sdt) {
+    if (!(sdt > 0)) return;
+    const was = cur[part];
+    const x = gate.cross / CROSS_S;
+    if (x < 1) {
+      const swell = lerp(0.5, rate, smooth3(x)) + CROSS_RATE * Math.sin(Math.PI * x) ** 2;
+      going[part] += (((to - was) * ease(sdt, swell)) / sdt - going[part]) * ease(sdt, CROSS_SOFT);
+      cur[part] = was + going[part] * sdt;
+    } else {
+      cur[part] += (to - was) * ease(sdt, rate);
+      going[part] = (cur[part] - was) / sdt;
+    }
   }
 
   /** Begin the shot `name` for a section's number `count`. */
@@ -1132,6 +1190,7 @@ export function createRig({ seed = 0, force = null } = {}) {
       kick.kind = 'barrel';
       kick.dir = vj.hit.seed % 2 === 0 ? 1 : -1;
       kick.age = 0;
+      kick.home = null;
     }
     shot.rolling = rolling;
     // a shot change the music asks for waits for a phrase boundary while beats are counted (a section, or a bar four on),
@@ -1208,10 +1267,7 @@ export function createRig({ seed = 0, force = null } = {}) {
           if (!downbeat) {
             gate.owe = true;
             gate.owet = (240 / Math.max(tempo.bpm, 60)) + PHRASE_SLACK_S;
-          } else if (cutOpen(beatNo)) {
-            gate.snap = SNAP_S;
-            cutLanded(beatNo);
-          }
+          } else if (cutOpen(beatNo)) landShot(beatNo);
         }
       }
     }
@@ -1224,10 +1280,7 @@ export function createRig({ seed = 0, force = null } = {}) {
     // a shot change that came mid-bar lands on the next downbeat (if the last cut was four bars ago)
     if (gate.owe && downbeat && full0 && heard && !journeying && !landed) {
       gate.owe = false;
-      if (cutOpen(beatNo)) {
-        gate.snap = SNAP_S;
-        cutLanded(beatNo);
-      }
+      if (cutOpen(beatNo)) landShot(beatNo);
     }
     // the VJ's cut (a drop's sequence): a wild cut now, 4 bars after the last as any
     if (input.events && full0 && heard && !journeying) {
@@ -1259,9 +1312,10 @@ export function createRig({ seed = 0, force = null } = {}) {
     shot.phase += sdt * sh.rate * (0.4 + loud * 1.6) * 2 * Math.PI;
     const snapping = gate.snap > 0;
     gate.snap = Math.max(0, gate.snap - sdt);
+    gate.cross += sdt;
     const k = ease(sdt, snapping ? 0.5 + SNAP_RATE : 0.5);
     const weaving = sh.weave > 0;
-    const kw = weaving ? ease(sdt, snapping ? 2 + SNAP_RATE : 2) : k;
+    const quick = weaving ? 2 : 0.5;
     // the race's speed ramp is the whole of it on a drop, less elsewhere
     const ramp = 1 + sh.ramp * (part === 'drop' ? 1 : 0.45) * ps;
     // a race's charge into a drop: the build's tension or the pending drop's approach (a live VJ at Full only)
@@ -1273,11 +1327,14 @@ export function createRig({ seed = 0, force = null } = {}) {
     cur.alt += (lerp(sh.alt, sh.alt2, ps) - cur.alt) * k;
     cur.v += (clamp(sh.v * ramp * song.pace * (1 + RACE_SPEED * cur.charge) * racing, SPEED_MIN, SPEED_MAX) - cur.v) * ease(sdt, 0.5);
     cur.fov += (lerp(sh.fov, sh.fov2, ps) - cur.fov) * k;
-    cur.side += (sh.side + (weaving ? slalomSide(sh, input.terrain ?? FLAT) : 0) - cur.side) * kw;
-    cur.push += (sh.push * ps - cur.push) * k;
-    cur.yaw += (sh.yaw * Math.sin(shot.phase) * (1 - sh.grow * (1 - ps)) - cur.yaw) * k;
-    cur.pitch += (sh.pitch - cur.pitch) * k;
-    cur.roll += (sh.tilt + (weaving ? sh.roll * Math.cos(shot.phase) : sh.roll * Math.sin(shot.phase * 1.3 + 1)) - cur.roll) * kw;
+    toward('side', sh.side + (weaving ? slalomSide(sh, input.terrain ?? FLAT) : 0), quick, sdt);
+    toward('push', sh.push * ps, 0.5, sdt);
+    const yaw = sh.yaw * Math.sin(shot.phase) * (1 - sh.grow * (1 - ps));
+    cur.turn += (yaw - cur.turn) * k;
+    toward('yaw', yaw, 0.5, sdt);
+    toward('pitch', sh.pitch, 0.5, sdt);
+    const rock = weaving ? Math.cos(shot.phase) : Math.sin(shot.phase * 1.3 + 1);
+    toward('roll', sh.tilt + sh.roll * rock, quick, sdt);
     // the lens: a drop's wide band, a break's telephoto; the breathe on a strong beat (Full only); the vertigo
     lens.wide += ((part === 'drop' ? 1 : 0) - lens.wide) * ease(sdt, 0.6);
     lens.tele += ((part === 'break' ? 1 : 0) - lens.tele) * ease(sdt, 0.6);
@@ -1315,14 +1372,11 @@ export function createRig({ seed = 0, force = null } = {}) {
     // the cut's kick: a function of the time since it began; no cuts below Full
     if ((input.motion !== undefined && input.motion !== 'full') || level < 1) kick.kind = null;
     kick.age += sdt;
-    kick.yaw = 0; kick.pitch = 0; kick.fov = 0; kick.roll = 0;
+    kick.yaw = 0; kick.pitch = 0; kick.fov = 0; kick.roll = 0; kick.pan = 0;
     u.whip = 0;
     if (kick.kind !== null) {
       const a = kick.age;
-      if (kick.kind === 'whip') {
-        kick.yaw = kick.dir * 95 * Math.exp(-a * 5);
-        u.whip = kick.dir * Math.exp(-a * 5);
-      }
+      if (kick.kind === 'whip') whipTurn(a);
       else if (kick.kind === 'topdown') {
         const q = clamp((a - 0.4) / 2);
         kick.pitch = 82 * (1 - smooth3(q));
@@ -1333,13 +1387,15 @@ export function createRig({ seed = 0, force = null } = {}) {
         // the lens closes in, then bursts open and settles
         kick.fov = a < ZOOM_IN_S ? -ZOOM_IN * (a / ZOOM_IN_S) ** 2 : ZOOM_OUT * Math.exp(-(a - ZOOM_IN_S) * 4);
       } else if (kick.kind === 'reverse') {
-        const q = clamp((a - REVERSE_HOLD_S) / REVERSE_BACK_S);
-        kick.yaw = kick.dir * REVERSE_YAW * (1 - smooth3(q));
+        // the look back goes home in a whip on the next downbeat: the camera is back on its way as the view comes in from the other side
+        if (kick.home === null && (a >= REVERSE_MOST_S || (downbeat && a >= REVERSE_HOLD_S))) kick.home = a - sdt;
+        if (kick.home !== null) whipTurn(a - kick.home);
+        if (kick.pan * kick.dir >= 0) kick.yaw = kick.dir * REVERSE_YAW;
       } else {
         kick.fov = kick.dir * 26 * Math.exp(-a * 4);
         kick.roll = kick.dir * 0.12 * Math.exp(-a * 3);
       }
-      if (a > 3) kick.kind = null;
+      if (a > (kick.home ?? 0) + 3) kick.kind = null;
     }
   }
 
@@ -1390,7 +1446,7 @@ export function createRig({ seed = 0, force = null } = {}) {
     if (most < 0.98 * want) run.hold = 'frame rate';
     want = Math.min(want, Math.max(most, LOW));
     // a shot turned to the side or back holds it too, and for a moment after it came home (a drag's turn does not)
-    const turned = clamp((TURNED_COS - Math.cos((sw.syaw * Math.PI) / 180)) / TURNED_COS);
+    const turned = clamp((TURNED_COS - Math.cos((sw.turn * Math.PI) / 180)) / TURNED_COS);
     run.turned = turned > run.turned ? turned : run.turned + (turned - run.turned) * ease(dt, TURNED_HOME);
     want *= 1 - TURNED * run.turned;
     if (run.turned > 0.1) run.hold = 'shot';
@@ -1572,14 +1628,14 @@ export function createRig({ seed = 0, force = null } = {}) {
     roam.k += ((tube ? 1 : 0) - roam.k) * (fl.t <= sdt ? 1 : ease(dt, 1.2));
     if (tube) roam.dims = tube;
     const tb = roam.k > 1e-3 ? roam.dims : null;
+    roam.swoop += sdt;
     if (tb) {
       roam.t += sdt;
       roam.phase += sdt * (0.1 + 0.1 * loud);
-      roam.swoop *= Math.exp(-sdt * 1.1);
       const th = roam.phase + roam.p3;
       const rho = 0.5 + 0.28 * Math.sin(roam.t * 0.07 + roam.p1);
       const psi = roam.n * 2.39996 + roam.p2;
-      const sw2s = roam.swoop * roam.swoop * 0.4;
+      const sw2s = roam.swoop < SWOOP_S ? SWOOP * Math.sin((Math.PI * roam.swoop) / SWOOP_S) ** 2 : 0;
       const rxm = tb.a * ROAM_X;
       const rym = tb.b * ROAM_Y;
       roam.rx = clamp(rxm * (rho * Math.cos(th) + 0.22 * Math.sin(roam.t * 0.23 + roam.p2) + sw2s * Math.cos(psi)),
@@ -1639,6 +1695,14 @@ export function createRig({ seed = 0, force = null } = {}) {
     cam.y += up;
     cam.lookY += up;
     swingStep(dt, input.swing, input.motion ?? 'full', terrain, lvl);
+    // the whip's turn, about the place the camera has
+    if (kick.pan !== 0) {
+      const pan = (kick.pan * lvl * Math.PI) / 180;
+      const dx = cam.lookX - cam.x;
+      const dz = cam.lookZ - cam.z;
+      cam.lookX = cam.x + dx * Math.cos(pan) + dz * Math.sin(pan);
+      cam.lookZ = cam.z + dz * Math.cos(pan) - dx * Math.sin(pan);
+    }
     // a figure's own look up or down, about the place the camera has
     if (acro.pitch !== 0 || run.up > 1e-4) {
       const ahead = Math.hypot(cam.lookX - cam.x, cam.lookZ - cam.z);
@@ -1747,7 +1811,9 @@ export function createRig({ seed = 0, force = null } = {}) {
     const sy = clamp((swing?.y ?? 0) * k, -1, 1);
     sw.iyaw = -sx * SWING.yaw + kick.yaw * lvl;
     sw.ipitch = sy * SWING.pitch + kick.pitch * lvl;
-    sw.syaw = (cur.yaw + run.out * (terrain.tube ? 0 : 1) + cur.hy * (1 - acro.still)) * lvl;
+    const aside = run.out * (terrain.tube ? 0 : 1) + cur.hy * (1 - acro.still);
+    sw.syaw = (cur.yaw + aside) * lvl;
+    sw.turn = (cur.turn + aside) * lvl;
     sw.spitch = (cur.pitch + cur.hp * (1 - acro.still)) * lvl;
     sw.side = (cur.side + acro.side) * lvl;
     sw.push = cur.push * lvl;
@@ -1795,6 +1861,14 @@ export function createRig({ seed = 0, force = null } = {}) {
     sw.terrain = terrain;
     sw.short = Math.max(0, needAt(terrain, b.x, b.z) - b.y);
     sw.occ = Math.max(occOf(terrain, b.x, b.y, b.z), 0) + 0.8;
+    // a look back whose place the land takes goes home at once, from the whip's middle on, behind the blur; one that finds no place is a whip
+    if (kick.kind === 'reverse' && kick.yaw !== 0 && !fits(1, shotOk)) {
+      if (kick.age <= dt) kick.kind = 'whip';
+      else kick.home = kick.age - WHIP_HALF_S;
+      whipTurn(kick.age - (kick.home ?? 0));
+      sw.iyaw -= kick.yaw * lvl;
+      kick.yaw = 0;
+    }
     // the shot's share: gives way (at a finite rate) where it does not fit with the instant part in
     // full (a drag has the say), else comes back by easing where that fits (the last share that
     // fits is kept)
@@ -1909,6 +1983,7 @@ export function createRig({ seed = 0, force = null } = {}) {
       gate.owe = false;
       gate.owet = 0;
       gate.snap = 0;
+      gate.cross = CROSS_S;
       lens.vAge = -1;
       lens.vq = 0;
       kick.kind = null;

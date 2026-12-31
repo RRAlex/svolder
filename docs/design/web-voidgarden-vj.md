@@ -276,21 +276,21 @@ budget's `vjfx`, read once when the moment or the warp starts (`latchOf`): one t
 one that began without it draws nothing and takes no picture. No picture is held while a drift runs (`V.drift.on`; the
 drift owns the pair). `V.level` 0 (Still) draws none. `looksOf(V, vjfx, out)` is the stage's pure half.
 
-- **Shatter**: the frame as it was at the start (`held.capture()` once, in the stage's `render`) is cracked, then
-  breaks into the 40 shards of a table (`shardTable`, 8 x 5 jittered sites, seeded, filled on the CPU at the start and
-  uploaded as a uniform array). For the first half second (`SHATTER_S.crackS`, about a beat) the frame stays whole while
-  bright thin crack lines run out along the shards' edges from a seeded impact point (`crackAt`, `impactOf`); then the
-  gap opens (`gapOf`), the live scene shows behind it darkened (`darkOf`, gone a second later) and each shard falls and
-  turns about its site after its own delay (up to 0.35 s) for 1.5 s (`SHATTER_S.fallS`), fading out over the last
-  third of its fall; the cracks' glow settles to a faint rim. A shatter moment lasts at least 3.4 s (the conductor
-  rounds it up to whole bars). A pixel is mapped back through each nearby shard's move (`shardCore`, run on numbers as
-  `shardAt` and on shader nodes) and is in the shard when that rest point is nearer the shard's site than its eight
-  neighbours' and inside the frame. The shards are drawn in their own pass into a half-float target only while a
-  shatter runs; the composite reads that picture (colour and cover) under the shatter's strength, so a stage at rest
-  carries none of the shards' maths (a probe of the software WebGL2 renderer draws 2 a second with it out of the
-  composite, 0.46 with it in). The pass's shader is a function (`Fn`) of its own: the stage's nodes are built inside
-  the composite's function, where the shards' `If`s and assignments would join the composite's stack and leave the pass
-  covering nothing.
+- **Shatter**: the frame as it was at the start (`held.capture()` once, in the stage's `render`) is cracked, then breaks into
+  the 40 pieces of a table (`shardTable`, 8 x 5 sites, seeded, filled on the CPU at the start and uploaded as a uniform array)
+  in one of five breaks (`SHARD_PATTERNS`), called by the music (`BREAK_CALLS`), never the last one again: shards that fall
+  (loud), a honeycomb that turns on the spot (bright), plates that leave row by row (many drum hits), rings blown out (bass),
+  slanted pieces drawn in (a tune). For the first half second (`SHATTER_S.crackS`) the frame stays whole while thin bright
+  cracks run out along the pieces' edges from a seeded impact point (`crackAt`, `impactOf`); then the gap opens (`gapOf`), the
+  live scene shows behind it darkened (`darkOf`, gone a second later) and each piece goes its way after its delay (up to 0.35
+  s) for 1.5 s (`SHATTER_S.fallS`), fading out over the last third; the cracks' glow settles to a faint rim. A shatter moment
+  lasts at least 3.4 s (the conductor rounds it up to whole bars). A pixel is mapped back through each nearby shard's move
+  (`shardCore`, run on numbers as `shardAt` and on shader nodes) and is in the shard when that rest point is nearer the shard's
+  site than its eight neighbours' and inside the frame. The shards are drawn in their own pass into a half-float target only
+  while a shatter runs; the composite reads that picture (colour and cover) under the shatter's strength, so a stage at rest
+  carries none of the shards' maths (a probe of the software WebGL2 renderer draws 2 a second with it out of the composite,
+  0.46 with it in). The pass's shader is a function (`Fn`) of its own: the stage's nodes are built inside the composite's
+  function, where the shards' `If`s and assignments would join the composite's stack and leave the pass covering nothing.
 - **Planet**: a polar remap of the coordinates (`planetUv`): the ground at the middle, the sky at the rim, the angle
   mirrored about the vertical axis (no seam), eased in with the strength. It changes `vuv`, so the lens, the datamosh and
   the barcode strips are curled with it (browser case `planet_curls_inside_a_lens`).

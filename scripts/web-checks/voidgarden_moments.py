@@ -165,14 +165,15 @@ SETUP = """(async () => {
       draw(neutral);
       return { heldLit, covered, size: target ? [target.width, target.height] : null };
     },
-    // the held frame follows a swap of the pair
+    // the held frame follows a swap of the pair (two breaks running never have one shape: the break between them brings the first one back)
     async swap() {
       await d.still(7, 20);
       const base0 = draw(neutral);
-      const V = on('moment', 'shatter'); draw(V); V.moment.age = 1.2; const G1 = draw(V);
-      draw(neutral); P.held.swap();
-      const W2 = on('moment', 'shatter'); draw(W2); W2.moment.age = 1.2; const G2 = draw(W2);
-      const r = { change: diff(base0, G2), same: diff(G1, G2) };
+      const broken = () => { const V = on('moment', 'shatter'); draw(V); V.moment.age = 1.2; const G = draw(V); draw(neutral); return [G, P.stages.moments.pattern]; };
+      const [G1, first] = broken();
+      const [, between] = broken(); P.held.swap();
+      const [G2, second] = broken();
+      const r = { change: diff(base0, G2), same: diff(G1, G2), shapes: [first, between, second] };
       P.held.swap(); draw(neutral);
       return r;
     },
@@ -269,8 +270,9 @@ def run_cell(cell):
               f'shards\' pass covers {sh["covered"]:.2f} of the frame at the start of a break',
               sh['heldLit'] > 0.5 and sh['covered'] > 0.5, sh)
         s = call(b, 'swap()')
-        check(f'[{cell}] the held frame follows a swap (change {s["change"]:.2f}, same as before {s["same"]:.2f})',
-              s['change'] > 3 and s['same'] < 1.0, s)
+        first, between, second = s['shapes']
+        check(f'[{cell}] the held frame follows a swap (change {s["change"]:.2f}, same as before {s["same"]:.2f}; {first}, {between}, {second})',
+              s['change'] > 3 and s['same'] < 1.0 and first == second != between, s)
         lens = call(b, f'lens({w})')
         if lens.get('shot'):
             shots['planet_lens'] = lens['shot']

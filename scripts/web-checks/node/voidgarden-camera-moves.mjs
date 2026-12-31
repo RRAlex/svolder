@@ -436,20 +436,27 @@ await ok('a_live_drop_never_whips_off_a_downbeat_the_seeded_drop_whip_is_left_ou
   let drops = 0;
   for (let seed = 1; seed <= 40; seed++) {
     let prevWhip = 0;
+    let was = null;
     drive(seed, 140, {
       vj: liveV(),
       director: (i) => ({ section: Math.floor(i / 150) % 2 ? 'drop' : 'build', sections: Math.floor(i / 150) + 1 }),
       each(i, rig, c) {
         if (i % 150 === 0 && Math.floor(i / 150) % 2) drops++;
+        const { x, y, z } = rig.cam;
         if (prevWhip === 0 && rig.u.whip !== 0) {
-          starts++;
-          assert.ok(c.down, `seed ${seed} step ${i}: a whip starts on a downbeat`);
+          // (a look back that loses its place to a hill goes home at once, from beyond the centre piece and at the whip's middle)
+          if (!c.down && Math.abs(rig.u.whip) < 0.5) assert.ok(Math.hypot(x - was.x, y - was.y, z - was.z) > 20, `seed ${seed} step ${i}: the way home of a look back`);
+          else {
+            starts++;
+            assert.ok(c.down, `seed ${seed} step ${i}: a whip starts on a downbeat`);
+          }
         }
         prevWhip = rig.u.whip;
+        was = { x, y, z };
       },
     });
   }
-  assert.ok(drops > 10);
+  assert.ok(drops > 10 && starts > 0);
   // the control: a neutral V keeps the seeded drop cuts (some are whips) and the forced word whips on the change
   let seeded = 0;
   for (let seed = 1; seed <= 40; seed++) {
@@ -1269,6 +1276,96 @@ await ok('a_section_that_enters_mid_bar_lands_its_cut_on_the_next_downbeat', asy
     for (const b of rig.cuts()) assert.equal(b % 4, 0, `seed ${seed}: a cut on beat ${b} is off the downbeat`);
   }
   assert.ok(total >= 20, `the fixture cuts (${total})`);
+});
+
+/** Where the camera is off the flight's own place, and how far its picture is tilted. */
+const placeOf = (cam) => [cam.x, cam.y - cam.anchorY, cam.z - cam.anchorZ];
+const apart = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+
+await ok('a_shot_change_on_the_beat_takes_the_camera_to_its_new_place_softly_and_gets_there', async () => {
+  // the camera flies beside the line or round the centre piece, and a phrase later the next shot has it: it goes over
+  // in a second or two and is not thrown
+  let far = 0;
+  let worst = 0;
+  let tilted = 0;
+  for (let seed = 1; seed <= 40; seed++) {
+    const seen = [];
+    const landed = [];
+    let cuts = 0;
+    music(seed, {
+      bpm: 128, bars: 40, loud: 0.7, peaks: false, kicks: false, section: () => 'groove',
+      each: (i, r) => {
+        seen.push([placeOf(r.cam), r.cam.roll]);
+        if (r.cuts().length > cuts) landed.push(i);
+        cuts = r.cuts().length;
+      },
+    });
+    for (const i of landed) {
+      if (i + 90 >= seen.length) continue;
+      const way = apart(seen[i - 1][0], seen[i + 75][0]);
+      for (let k = i; k < i + 75; k++) {
+        const step = apart(seen[k][0], seen[k - 1][0]);
+        worst = Math.max(worst, step);
+        tilted = Math.max(tilted, (Math.abs(seen[k][1] - seen[k - 1][1]) * 180) / Math.PI);
+        const when = `${((k - i) / 30).toFixed(1)} s after a shot change`;
+        assert.ok(step <= 1.1, `seed ${seed}: ${(step * 30).toFixed(0)} units a second, ${when}`);
+      }
+      if (way < 8) continue;
+      far++;
+      // (it sets out at once: where a turning shot goes itself, half of the way there is the longest)
+      const soon = apart(seen[i - 1][0], seen[i + 45][0]);
+      assert.ok(soon > 0.5 * way, `seed ${seed}: over half of the way in a second and a half`);
+    }
+  }
+  if (process.env.VG_NUMBERS) {
+    console.log(`${far} ways of 8 units and more, fastest ${(worst * 30).toFixed(0)} units a second,`,
+      `tilt ${(tilted * 30).toFixed(0)} degrees a second`);
+  }
+  assert.ok(far >= 20, `the fixture has long ways (${far})`);
+  assert.ok(tilted < 3, `the picture is not thrown over either (${(tilted * 30).toFixed(0)} degrees a second)`);
+});
+
+await ok('an_accent_in_a_tunnel_takes_the_camera_to_a_wall_and_back_softly_and_never_throws_it', async () => {
+  const rooms = { tunnel: { a: 34, b: 22, below: 0.55, holdX: 17 }, room: { a: 11, b: 6.2, below: 0.2, holdX: 5.5 } };
+  for (const [name, tube] of Object.entries(rooms)) {
+    const terrain = { riverX: () => 0, height: () => -30, tube };
+    const still = { motion: 'full', features: { loud: 0.5, flux: 0.2 }, aspect: 1.6, terrain };
+    /** The camera's places over `secs` seconds, a peak where `peak(beat)` says so. */
+    const flown = (seed, secs, peak) => {
+      const rig = createRig({ seed, force: { shot: 'skim' } });
+      const out = [];
+      let beat = 0;
+      for (let i = 0; i < secs * 60; i++) {
+        const events = [];
+        if (i % 28 === 0) {
+          events.push({ type: 'beat', beat, bpm: 128 });
+          if (peak(beat)) events.push({ type: 'peak' });
+          beat++;
+        }
+        const director = { section: 'groove', sections: 1, bpm: 128, beat };
+        rig.step(1 / 60, { ...still, director, events });
+        out.push([rig.cam.x, rig.cam.y]);
+      }
+      return out;
+    };
+    for (let seed = 1; seed <= 12; seed++) {
+      const plain = flown(seed, 30, () => false);
+      const every = flown(seed, 30, (b) => b > 8);
+      const one = flown(seed, 30, (b) => b === 32);
+      const at = 32 * 28;
+      const from = (l, i) => Math.hypot((l[i][0] - plain[i][0]) / tube.a, (l[i][1] - plain[i][1]) / tube.b);
+      for (let i = 300; i < every.length; i++) {
+        const step = Math.hypot(every[i][0] - every[i - 1][0], every[i][1] - every[i - 1][1]);
+        const said = `${step.toFixed(2)} units in a sixtieth of a second, at ${(i / 60).toFixed(1)} s`;
+        assert.ok(step <= 0.012 * tube.a, `${name}, seed ${seed}: ${said}`);
+      }
+      // (an accent is seen: a good part of the way to the walls and back again within a few seconds)
+      const most = Math.max(...one.slice(at, at + 240).map((_, k) => from(one, at + k)));
+      assert.ok(most > 0.1, `${name}, seed ${seed}: an accent takes the camera ${most.toFixed(3)} of the room out`);
+      const left = from(one, at + 240);
+      assert.ok(left < 0.02, `${name}, seed ${seed}: and home in four seconds (${left.toFixed(3)})`);
+    }
+  }
 });
 
 console.log(`${n} cases`);

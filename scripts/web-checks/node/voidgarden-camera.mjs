@@ -256,12 +256,67 @@ await ok('each_cut_kind_does_its_move_a_whip_a_snap_to_top_down_and_a_field_of_v
     return { rest, at0: { ...rig.cam }, rig };
   };
   const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
+  const turned = (c) => Math.atan2(c.lookX - c.x, c.z - c.lookZ);
   const w = effect('whip');
-  assert.ok(dist(w.rest, w.at0) > 5, 'a whip puts the camera far round at once');
+  assert.ok(Math.abs(turned(w.at0) - turned(w.rest)) > 0.3 && dist(w.rest, w.at0) < 1, 'a whip turns the view at once and leaves the camera where it is');
   const t = effect('topdown');
   assert.ok(t.at0.y > t.rest.y + 8, `a top-down snap lifts the camera (${t.at0.y - t.rest.y})`);
   const p = effect('punch');
   assert.ok(Math.abs(p.at0.fov - p.rest.fov) > 0.5, 'a punch moves the field of view');
+});
+
+await ok('a_whip_turns_the_view_once_through_with_the_camera_on_its_way_and_the_look_back_goes_home_in_one', async () => {
+  /** Each step after a cut of `kind`, which falls on a downbeat at 120 bpm (`beats` false: nothing counts them): how far the camera is
+   * from the same flight without it, and how far the view is turned from that one's (degrees). From the step `taken` on something stands
+   * beyond the centre piece, where the look back has its place. */
+  const against = (kind, beats = true, taken = Infinity) => {
+    const rigs = [kind, false].map((cut) => createRig({ seed: 9, force: { shot: 'orbit', cut } }));
+    let now = 0;
+    const terrain = { riverX: () => 0, height: () => 0, blocked: (x, y, z) => now >= 480 + taken && z < rigs[1].cam.z - 24 };
+    const step = (i, section, sections) => {
+      now = i;
+      const events = beats && i % 30 === 0 ? [{ type: 'beat', beat: i / 30, bpm: 120 }] : [];
+      for (const r of rigs) r.step(1 / 60, { aspect: 1.6, features: { loud: 0.5 }, director: dir(section, sections), terrain, events });
+    };
+    for (let i = 0; i < 480; i++) step(i, 'build', 1);
+    return Array.from({ length: 300 }, (_, i) => {
+      step(480 + i, 'drop', 2);
+      const [a, b] = rigs.map((r) => r.cam);
+      const by = ((Math.atan2(a.lookX - a.x, a.z - a.lookZ) - Math.atan2(b.lookX - b.x, b.z - b.lookZ)) * 180) / Math.PI;
+      return { far: Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z), by: by - 360 * Math.round(by / 360), whip: rigs[0].u.whip };
+    });
+  };
+  /** The view goes out at one side and comes in from the other: one leap, at the far end of both, and else always the same way round. */
+  const through = (s, name) => {
+    const way = Math.sign(s[0].by);
+    const leap = s.findIndex((x, i) => i > 0 && x.by * way < 0);
+    assert.ok(leap > 0 && s[leap - 1].by * way > 60 && s[leap].by * way < -60, `${name}: out at one side, in from the other (${s[leap - 1]?.by} -> ${s[leap]?.by})`);
+    assert.ok(Math.abs(s[leap].whip) > 0.4, `${name}: the leap is behind the blur (${s[leap].whip})`);
+    for (let i = 1; i < 60; i++) if (i !== leap) assert.ok((s[i].by - s[i - 1].by) * way > 0, `${name}: it never turns back (step ${i})`);
+    assert.ok(Math.abs(s[75].by) < 1, `${name}: home in a second and a quarter (${s[75].by})`);
+  };
+  const w = against('whip');
+  assert.ok(Math.max(...w.map((x) => x.far)) < 0.01, `a whip leaves the camera on its way (${Math.max(...w.map((x) => x.far))})`);
+  through(w, 'whip');
+  // the look back is held beyond the centre piece for a bar, then a whip hides the way home: the camera is there or on its way, never between
+  for (const [beats, held] of [[true, 120], [false, 180]]) {
+    const r = against('reverse', beats);
+    const gone = r.filter((x) => x.far > 0.01);
+    assert.ok(Math.min(...gone.map((x) => x.far)) > 30, `never on the way between (${Math.min(...gone.map((x) => x.far))})`);
+    const home = r.findIndex((x) => x.whip !== 0);
+    assert.ok(Math.abs(home - held) <= (beats ? 0 : 1), `${beats ? 'home on the next downbeat' : 'with no beat, after three seconds'} (step ${home})`);
+    assert.ok(gone.length > home + 5 && gone.length < home + 12, `the camera is home at the whip's middle (${gone.length} steps)`);
+    assert.ok(Math.abs(r[home + 75].by) < 1, `and the view after it (${r[home + 75].by})`);
+  }
+  // where the land takes its place it goes home at once, behind the blur of the whip's middle; one that finds no place is a whip
+  const t = against('reverse', true, 40);
+  const back = t.findIndex((x) => x.far < 0.01);
+  assert.ok(Math.min(...t.slice(0, back).map((x) => x.far)) > 30 && Math.max(...t.slice(back).map((x) => x.far)) < 0.01, `there or on its way, never between (home at step ${back})`);
+  assert.ok(back === 40 && Math.abs(t[back].whip) > 0.4, `home at once, behind the blur (step ${back}, ${t[back]?.whip})`);
+  assert.ok(Math.abs(t[back + 75].by) < 1, `and the view after it (${t[back + 75].by})`);
+  const none = against('reverse', true, 0);
+  assert.ok(Math.max(...none.map((x) => x.far)) < 0.01, `no place to look back from: the camera stays on its way (${Math.max(...none.map((x) => x.far))})`);
+  through(none, 'a look back with no place');
 });
 
 await ok('every_shot_keeps_the_flights_clearance_and_the_hero_in_view_over_the_real_terrain_seeds_with_cuts_and_drags', async () => {

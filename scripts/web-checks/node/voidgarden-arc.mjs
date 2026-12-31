@@ -11,7 +11,7 @@ import { cases, n } from './tally.mjs';
 
 const VG = new URL('../../../bins/svolderd/web/themes/voidgarden/', import.meta.url).href;
 const { PARTS, createParts } = await import(`${VG}proto/arc-parts.js`);
-const { ARC, GUEST, NAMES, VOICES, createArc } = await import(`${VG}proto/arc-plan.js`);
+const { ARC, GUEST, NAMES, VOICES, WAYSIDE, createArc } = await import(`${VG}proto/arc-plan.js`);
 const { TUNE, createTune } = await import(`${VG}proto/arc-tune.js`);
 const { arcAsked, isProtoWord } = await import(`${VG}proto/index.js`);
 const { MEASURES, moodFor } = await import(`${VG}proto/mood.js`);
@@ -142,6 +142,91 @@ ok('what comes plays what the part brought', () => {
   const [first] = added;
   // (the chorus brings the kick, the hats and the bass over the bridge)
   assert.ok(['waves', 'sparks', 'bows'].includes(first.voice), first.voice);
+});
+
+// ------------------------------------------------------------------ what stands at both sides of the way comes and leaves
+/** When it stood in a made-up song, places in beats: `visits` `[{ from, to, by, went, alone }]` (`to` null: it is there
+ * at the end), `share` of the time. */
+function stood(form, how = {}) {
+  const visits = [];
+  let [was, all, there] = [false, 0, 0];
+  play(form, { ...how, each: ({ pos, parts, arc: o }) => {
+    const x = o.things.find((y) => y.voice === WAYSIDE.voice);
+    const on = Boolean(x) && (x.left ?? null) === null;
+    all++;
+    if (on || (x && pos - x.left < WAYSIDE.go)) there++;
+    const by = parts.began ? 'part' : 'other';
+    if (on && !was) visits.push({ from: pos, to: null, by, key: parts.key, own: x.key, alone: o.kept === 1 });
+    if (on) visits.at(-1).alone ||= o.kept === 1;
+    if (!on && was) Object.assign(visits.at(-1), { to: pos, went: parts.began ? 'part' : 'bar' });
+    was = on;
+  } });
+  return { visits, share: there / all };
+}
+/** Songs that call it early and late: a fast, loud, dark mood and others. */
+const LONG = [...SONG, ['solo', 32], ['chorus', 32], ['bridge', 32], ['chorus', 48]];
+const CALLS = [
+  mood({ tempo: 1, loud: 1, minor: 1 }), mood({ tempo: 0.8, loud: 0.8, minor: 0.6, tune: 0.7 }),
+  mood({ bass: 0.8, tempo: 0.7, loud: 0.8 }), mood(),
+];
+const visitOf = ({ from, to, by, went, alone }) => (
+  `${from.toFixed(1)}-${to?.toFixed(1) ?? 'end'} (${by}, ${went ?? ''}${alone ? ', alone' : ''})`);
+const tell = ({ visits, share }) => `${(share * 100).toFixed(0)} %: ${visits.map(visitOf).join(' ')}`;
+
+ok('the columns stand for a part, 64 beats at the most, and are away for 48 before they come again', () => {
+  let [all, times] = [0, 0];
+  for (const heard of CALLS) for (const seed of [5, 11]) for (const drops of [[], [64], [64, 192]]) {
+    const got = stood(LONG, { heard, seed, drops, length: 184 });
+    assert.ok(got.visits.length >= 1, 'they never come');
+    all += got.share;
+    times++;
+    got.visits.forEach((v, i) => {
+      if (v.to !== null && !v.alone) assert.ok(v.to - v.from >= 15.9 && v.to - v.from <= 64.1, tell(got));
+      if (i) assert.ok(v.from - got.visits[i - 1].to >= 48, tell(got));
+    });
+  }
+  assert.ok(all / times > 0.18 && all / times < 0.42, `there ${((all / times) * 100).toFixed(0)} % of the time`);
+});
+
+ok('the columns come again with the part that brought them and with a drop, and a drop keeps them', () => {
+  // (a stream: the parts that come back bring nothing new)
+  const three = [['bridge', 32], ['chorus', 32], ['verse', 32]];
+  const round = [...three, ...three, ...three];
+  const heard = mood({ tempo: 1, loud: 1, minor: 1 });
+  const own = stood(round, { heard });
+  const back = own.visits.filter((v) => v.key === own.visits[0].key);
+  assert.ok(back.length >= 2, `their part comes three times: ${tell(own)}`);
+  const even = [...three, ['chorus', 200]];
+  const [none, dropped] = [stood(even, { heard }), stood(even, { heard, drops: [240] })];
+  const near = (got, at) => got.visits.find((v) => Math.abs(v.from - at) < 0.1);
+  assert.ok(!near(none, 240) && near(dropped, 240), `a drop at 240: ${tell(none)} | ${tell(dropped)}`);
+  // (the next part begins at 96: with a drop on it they stay on)
+  const [{ from, to }] = none.visits;
+  const kept = stood(even, { heard, drops: [96] });
+  assert.ok(from < 96 && to < 100 && near(kept, from).to > to + 16, `a drop at 96: ${tell(none)} | ${tell(kept)}`);
+});
+
+ok('the columns keep their place while they are away: the others come and change as they would', () => {
+  const lists = [];
+  const each = ({ arc: o }) => {
+    const list = staying(o).map((x) => x.voice);
+    if (list.length !== lists.at(-1)?.length) lists.push(list);
+  };
+  play(LONG, { heard: CALLS[0], length: 184, each });
+  assert.ok(lists.length >= ARC.full && lists.at(-1).length === ARC.full && lists.at(-1).includes(WAYSIDE.voice));
+  for (let i = 1; i < lists.length; i++) {
+    assert.deepEqual(lists[i].slice(0, lists[i - 1].length), lists[i - 1], 'the order changed');
+  }
+});
+
+ok('a page opened inside a song does not show the columns at once', () => {
+  for (const heard of CALLS) for (const from of [60, 100, 140]) {
+    let seen = null;
+    const there = (x, pos) => x.voice === WAYSIDE.voice && ((x.left ?? null) === null || pos - x.left < WAYSIDE.go);
+    const each = ({ pos, arc: o }) => { if (o.kept > 1 && staying(o).some((x) => there(x, pos))) seen ??= pos; };
+    play([['chorus', 40]], { heard, length: 224, from, each });
+    assert.ok(seen === null || seen > 12, `opened at ${from} s they are there at beat ${seen}`);
+  }
 });
 
 ok('a part that comes back adds nothing while the song is on pace', () => {
@@ -374,7 +459,7 @@ ok('every thing in every form is drawn whole in every place', () => {
     for (const step of [0, 1, 2]) {
       const got = drawn(world, NAMES.map((v) => [v, step])).draw();
       assert.ok(got.threads > 6 && got.threads < THREADS, `${world}-${step}: ${got.threads} threads`);
-      assert.ok(got.pieces > 60 && got.pieces < PIECES && got.great >= 2 && got.great < GREAT, `${world}-${step}: ${got.pieces} pieces, ${got.great} great ones`);
+      assert.ok(got.pieces > 40 && got.pieces < PIECES && got.great >= 2 && got.great < GREAT, `${world}-${step}: ${got.pieces} pieces, ${got.great} great ones`);
       assert.ok(got.points.flat().every(Number.isFinite) && [...got.at, ...got.big].every(whole), `${world}-${step}: a place or a size that is no number`);
     }
   }
@@ -431,6 +516,93 @@ ok('in a room everything solid stands inside its walls', () => {
   }
 });
 
+/** Every piece of the picture as it lies in the tables: its place, its halves, how far up and down it reaches. */
+function lying(layer) {
+  const out = [];
+  for (const some of layer.solid().pieces) {
+    const { array } = some.mesh.geometry.attributes.pA.data;
+    for (let i = 0; i < some.count; i++) {
+      const [x, y, z, own, qx, qy, qz, qw, hx, hy, hz] = array.subarray(i * 32, i * 32 + 11);
+      const up = [2 * (qx * qy + qw * qz), 1 - 2 * (qx * qx + qz * qz), 2 * (qy * qz - qw * qx)].map(Math.abs);
+      const high = up[0] * hx + up[1] * hy + up[2] * hz;
+      out.push({ x, y, z, own, hx, hy, hz, top: y + high, low: y - high });
+    }
+  }
+  return out;
+}
+/** How high the ground or a room's floor is under a piece, as the layer has it. */
+function floorAt({ terrain: t, world }, { x, z }) {
+  if (!t.tube) return Math.max(t.height(x, z), 0);
+  const line = (t.flightX ?? t.riverX)(z);
+  if (world.place) return t.height(line, z) + t.tube.b * 0.68;
+  return t.axis.axisY - t.tube.b * 0.94 * Math.sqrt(Math.max(1 - ((x - line - t.axis.axisX) / t.tube.a) ** 2, 0.1));
+}
+/** A frame of a layer made by `drawn`, `dt` seconds on, with nothing heard; what then lies there. */
+function next({ ctx, score, layer }, dt) {
+  score.pos += dt * score.bps;
+  ctx.score = score;
+  const cam = { x: 0, y: 9, z: -120 };
+  layer.update({ dt, u: { time: 4 + score.pos / score.bps }, cam, live: null, events: [], track: null, place: null });
+  return lying(layer);
+}
+
+ok('the columns go back into the ground, or grow small where nothing hides them, within four to six beats', () => {
+  for (const world of PLACES) for (const step of [0, 1, 2]) {
+    const st = drawn(world, [['rows', step]]);
+    st.draw();
+    const { ctx, score } = st;
+    const [rows] = ctx.arc.things;
+    const all = next(st, 1 / 60);
+    const hidden = world !== 'space' && world !== 'sky';
+    const reach = (p) => (hidden ? p.top - floorAt(ctx, p) : Math.max(p.hx, p.hy, p.hz));
+    const shown = (list) => list.reduce((most, p) => Math.max(most, reach(p)), 0);
+    const full = shown(all);
+    assert.ok(full > (hidden ? 3 : 0.8), `${world}-${step}: they reach ${full.toFixed(1)} m`);
+    const left = rows.left = score.pos;
+    let [had, last] = [full, null];
+    for (let f = 0; f < 60 * 3; f++) {
+      const list = next(st, 1 / 60);
+      const now = shown(list);
+      if (!list.length) { last ??= score.pos - left; continue; }
+      assert.equal(last, null, `${world}-${step}: they are there again`);
+      const when = `${world}-${step}: ${(score.pos - left).toFixed(2)} beats after they left`;
+      const most = hidden ? 0.6 : 0.3;
+      assert.ok(Math.abs(now - had) < most, `${when} they go from ${had.toFixed(2)} to ${now.toFixed(2)} m`);
+      had = now;
+    }
+    assert.ok(last >= 3.9 && last <= 6.1, `${world}-${step}: gone after ${last?.toFixed(1)} beats`);
+    assert.ok(had < (hidden ? 0.5 : 0.2), `${world}-${step}: they are gone while ${had.toFixed(2)} m are still seen`);
+    // they come again out of nothing
+    Object.assign(rows, { left: null, came: score.pos });
+    assert.ok(shown(next(st, 1 / 60)) < full * 0.2, `${world}-${step}: they are suddenly there`);
+    for (let f = 0; f < 90; f++) next(st, 1 / 60);
+    const again = shown(next(st, 0));
+    assert.ok(Math.abs(again - full) < full * 0.12, `${world}-${step}: they do not come back as they were`);
+  }
+});
+
+ok('nothing else lies or shines otherwise while the columns are away', () => {
+  const table = (some) => [...some.mesh.geometry.attributes.pA.data.array.subarray(0, some.count * 32)];
+  const tables = ({ layer }) => [
+    ...layer.solid().pieces.map(table), [...layer.tables()[0].slice(0, layer.probe().threads * 48 * 4)],
+  ];
+  for (const world of ['ground', 'space', 'library']) for (const step of [0, 1]) {
+    const st = drawn(world, [['bows', step], ['tune', step], ['rows', step]]);
+    st.draw();
+    const rows = st.ctx.arc.things[2];
+    next(st, 0);
+    const there = tables(st);
+    rows.left = -99;
+    next(st, 0);
+    const away = tables(st);
+    const where = `${world}-${step}`;
+    assert.ok(away[0].length + away[1].length < there[0].length + there[1].length, `${where}: they are still there`);
+    away.forEach((list, i) => {
+      assert.deepEqual(there[i].slice(0, list.length), list, `${where}: something else changed`);
+    });
+  }
+});
+
 ok('the stones are seen wherever the centre piece is, and none lies over it', () => {
   for (const world of ['ground', 'grid', 'space', 'library']) {
     for (const [name, x, y, z, size] of [['ahead', 0, 10, -150, 4], ['far off to the side', 90, 10, -140, 4], ['behind', 0, 10, -90, 4], ['far away', 0, 12, -260, 4], ['none', 0, 0, 0, 0]]) {
@@ -473,6 +645,279 @@ ok('calmer Motion shines less, Still puts nothing on top, and where the composit
   stand.ctx.air = null;
   const bare = stand.draw();
   assert.ok(bare.threads + bare.pieces > 10);
+});
+
+// ------------------------------------------------------------------ the columns by the way: groups with gaps
+const { createBuild } = await import(`${VG}proto/arc-build.js`);
+const { PIECE } = await import(`${VG}proto/arc-pieces.js`);
+/** The even builds of the columns on a way that is straight and level: draws them for an eye at `cam` and returns the
+ * columns, each with its number, its side, whether it answers the hit, and its pieces. */
+function wayside({ room = false, joined = false, name = 'stack-stone', seed = 5 } = {}) {
+  const got = [];
+  const bows = [];
+  const line = (n, _, at) => {
+    const w = new Float64Array(8);
+    for (let i = 0; i <= n; i++) { at(i / n, w); bows.push([...w]); }
+  };
+  const put = (p) => { got.push({ ...p }); };
+  const build = createBuild({ put, thread: line, lamp() {}, foot() {}, PIECE, KIND });
+  build.reset(seed);
+  const gap = room ? 8 : 11;
+  const same = { airy: false, floats: false, free: 1, bold: 1, x: () => 0 };
+  const lie = room
+    ? { ...same, room, a: 11, b: 6.2, wide: 11, high: 6.2, y: () => 9, ground: () => 4, base: () => 9 }
+    : { ...same, room, a: 0, b: 0, y: () => 9, ground: () => 0, base: () => 0 };
+  const colours = [{ r: 1, g: 0, b: 0 }, { r: 0, g: 1, b: 0 }, { r: 0, g: 0, b: 1 }];
+  const how = { sides: 6, lie, come: 1, t: 3, colours, both: 0, joined, calm: 1, crystals: false, wild: null };
+  const look = ({ x = 0, y = 9, z, fov = 60 }) => ({ x, y, z, lookX: x, lookY: y, lookZ: z - 20, fov });
+  const columns = (cam, { n: no = 0, since = 9, k = 1, gone = 0 } = {}) => {
+    got.length = bows.length = 0;
+    build.rows({ ...how, build: name, cam: look(cam), gone, hit: { n: no, since, k } });
+    const list = [];
+    for (const p of got) {
+      // (a column begins with its foot, the darkest piece of it; what lies round it is not of it)
+      if (p.dark === 0.2) list.push({ no: Math.round(p.z / gap), side: Math.sign(p.x), mine: p.r > p.g, all: [] });
+      if (p.dark !== 0.45) list.at(-1).all.push(p);
+    }
+    return list;
+  };
+  return { gap, columns, build, how, look, got, bows };
+}
+/** Which places of `many` along the way have a column, for each side. */
+function taken(how, many) {
+  const { gap, columns } = wayside(how);
+  const sides = { [-1]: new Set(), 1: new Set() };
+  for (let at = 0; at < many; at += 3) {
+    for (const { no, side } of columns({ z: -at * gap })) if (-no - at >= 2 && -no - at < 6) sides[side].add(-no - 2);
+  }
+  const list = (side) => Array.from({ length: many }, (_, i) => (sides[side].has(i) ? 1 : 0));
+  return { left: list(-1), right: list(1) };
+}
+const part = (list) => list.reduce((a, b) => a + b, 0) / list.length;
+/** The lengths of what is `what` without a break. */
+const runs = (list, what) => list.join('').split(what ? '0' : '1').map((run) => run.length).filter(Boolean);
+
+ok('the columns stand in groups of one to three with gaps between them, and each side has its own pattern', () => {
+  for (const room of [false, true]) for (const seed of [1, 5, 77, 400]) {
+    const { left, right } = taken({ room, seed }, 480);
+    const where = `${room ? 'a room' : 'open'}, ${seed}`;
+    const share = (part(left) + part(right)) / 2;
+    assert.ok(share > 0.3 && share < 0.45, `${where}: ${(share * 100).toFixed(0)} % of the places`);
+    for (const list of [left, right]) {
+      assert.ok(Math.max(...runs(list, 1)) <= 3, `${where}: ${Math.max(...runs(list, 1))} in a row`);
+      assert.deepEqual([...new Set(runs(list, 1))].sort(), [1, 2, 3], `${where}: groups of one, two and three`);
+      assert.ok(new Set(runs(list, 0)).size >= 4, `${where}: the gaps are ${[...new Set(runs(list, 0))]}`);
+    }
+    const some = left.map((v, i) => v | right[i]);
+    const two = left.map((v, i) => v & right[i]);
+    assert.ok(Math.max(...runs(some, 0)) <= 5, `${where}: ${Math.max(...runs(some, 0))} places without one`);
+    assert.ok(part(two) > 0.03 && part(two) < 0.2, `${where}: on both sides at ${(part(two) * 100).toFixed(0)} %`);
+    // no rhythm that comes again: the way is not like itself some places on
+    const both = left.map((v, i) => v + 2 * right[i]);
+    for (let on = 1; on < 60; on++) {
+      const like = part(both.slice(on).map((v, i) => Number(v === both[i])));
+      assert.ok(like < 0.75, `${where}: ${(like * 100).toFixed(0)} % of it comes again ${on} places on`);
+    }
+  }
+});
+
+ok('with a bow of light over each pair the columns stand in whole pairs, in groups with gaps', () => {
+  for (const room of [false, true]) for (const seed of [1, 5, 77]) {
+    const { left, right } = taken({ room, seed, joined: true }, 240);
+    assert.deepEqual(left, right, 'a column without the other one');
+    assert.ok(part(left) > 0.3 && part(left) < 0.5, `${(part(left) * 100).toFixed(0)} % of the places`);
+    const [most, gap] = [1, 0].map((what) => Math.max(...runs(left, what)));
+    assert.ok(most <= 3 && gap <= 5, `${most} in a row, ${gap} places without one`);
+  }
+});
+
+ok('a column stands in its place from far ahead until it is passed', () => {
+  for (const room of [false, true]) for (const joined of [false, true]) {
+    const { gap, columns } = wayside({ room, joined });
+    const known = new Map();
+    for (let z = 0; z > -40 * gap; z -= gap * 0.37) {
+      for (const { no, side, all } of columns({ z })) {
+        const [{ x, z: at }] = all;
+        const key = `${no} ${side}`;
+        const had = known.get(key) ?? known.set(key, { x, at, times: 0 }).get(key);
+        had.times++;
+        const off = Math.hypot(had.x - x, had.at - at);
+        assert.ok(off < 0.02, `${key} went from ${had.x} ${had.at} to ${x} ${at}`);
+      }
+    }
+    const often = [...known.values()].filter((v) => v.times > 12).length;
+    assert.ok(often > 15, `${often} columns were there all the way to the eye`);
+  }
+});
+
+ok('one group of ribs is not like the next: each has its own height, bends as far and leans as far as no other', () => {
+  const { gap, columns } = wayside({ name: 'rib-stone' });
+  const groups = [];
+  const seen = new Map();
+  for (let at = 0; at < 480; at += 3) {
+    for (const c of columns({ z: -at * gap })) if (-c.no - at >= 4 && -c.no - at < 7) seen.set(`${c.side} ${c.no}`, c);
+  }
+  for (const side of [-1, 1]) {
+    let last = NaN;
+    for (const { no, all } of [...seen.values()].filter((c) => c.side === side).sort((a, b) => b.no - a.no)) {
+      const [foot, tip] = [all[0], all.at(-1)];
+      const one = { high: tip.y - foot.y, bend: Math.abs(foot.x - tip.x), lean: tip.z - foot.z };
+      if (last - no === 1) groups.at(-1).push(one); else groups.push([one]);
+      last = no;
+    }
+  }
+  const mean = (name) => groups.map((list) => list.reduce((a, b) => a + b[name], 0) / list.length);
+  const [high, bend, lean] = ['high', 'bend', 'lean'].map(mean);
+  const range = (list) => Math.max(...list) / Math.min(...list);
+  const [tallest, widest] = [range(high), range(bend)];
+  assert.ok(groups.length > 80, `${groups.length} groups`);
+  assert.ok(tallest > 1.6 && widest > 3, `${tallest.toFixed(2)}, ${widest.toFixed(2)}`);
+  const [back, on] = [Math.min(...lean), Math.max(...lean)];
+  assert.ok(back < -2 && on > 2, `they lean ${back.toFixed(1)} to ${on.toFixed(1)} m`);
+  const near = (list, i) => Math.abs(list[i + 1] / list[i] - 1) < 0.1;
+  const leans = (i) => Math.abs(lean[i + 1] - lean[i]) < 0.7;
+  const like = groups.slice(1).filter((_, i) => near(bend, i) && near(high, i) && leans(i));
+  assert.ok(like.length < groups.length * 0.05, `${like.length} groups are like the one before`);
+  for (const list of groups) {
+    const leans = list.map((o) => o.lean);
+    const alike = range(list.map((o) => o.high)) < 1.35 && Math.max(...leans) - Math.min(...leans) < 2.5;
+    assert.ok(alike, 'ribs of one group that do not belong together');
+  }
+});
+
+ok('every snare is answered by a column in the picture, and not by all of them', () => {
+  for (const room of [false, true]) for (const joined of [false, true]) for (const seed of [3, 5, 61]) {
+    const { gap, columns } = wayside({ room, joined, seed });
+    const tan = Math.tan(Math.PI / 6);
+    let [hits, some] = [0, 0];
+    for (let at = 0; at < 200; at += 1.7) {
+      const cam = { x: 0, y: room ? 7 : 9, z: -at * gap };
+      const inView = columns(cam, { n: hits, since: 0 }).filter(({ all }) => all.some((p) => {
+        const deep = cam.z - p.z;
+        return deep > 1 && Math.abs(p.x) < deep * tan * 1.78 && Math.abs(p.y - cam.y) < deep * tan;
+      }));
+      const where = `${room ? 'a room' : 'open'}${joined ? ', pairs' : ''}, ${seed}`;
+      assert.ok(inView.some((c) => c.mine), `${where}: nothing answers hit ${hits}`);
+      if (inView.some((c) => !c.mine)) some++;
+      hits++;
+    }
+    assert.ok(some > hits * 0.4, `at ${some} of ${hits} hits others wait for their turn`);
+  }
+});
+
+// ------------------------------------------------------------------ the eye goes clear through all of it
+/** How far the eye is from a piece's body, metres. */
+function gapTo(p, x, y, z) {
+  const [dx, dy, dz] = [x - p.x, y - p.y, z - p.z];
+  const { qx, qy, qz, qw } = p;
+  const [ux, uy, uz] = [1 - 2 * (qy * qy + qz * qz), 2 * (qx * qy + qw * qz), 2 * (qx * qz - qw * qy)];
+  const [vx, vy, vz] = [2 * (qx * qy - qw * qz), 1 - 2 * (qx * qx + qz * qz), 2 * (qy * qz + qw * qx)];
+  const [wx, wy, wz] = [2 * (qx * qz + qw * qy), 2 * (qy * qz - qw * qx), 1 - 2 * (qx * qx + qy * qy)];
+  const out = (v, half) => Math.max(Math.abs(v) - half, 0);
+  const across = out(dx * ux + dy * uy + dz * uz, p.hx);
+  return Math.hypot(across, out(dx * vx + dy * vy + dz * vz, p.hy), out(dx * wx + dy * wy + dz * wz, p.hz));
+}
+/** Flights beside and over the way, as the shots have them: how far beside it, how high. */
+const BESIDE = [
+  [-15, 3], [-13, 6], [-11, 2.5], [-8, 7], [-4, 11], [0, 9], [3, 14], [7, 4], [10, 9], [12, 3], [14, 7], [16, 5],
+];
+const INDOORS = [[-5, 7], [-2, 9], [0, 11], [3, 6], [5, 10]];
+/** The nearest that a flight brings the eye to a piece of what `shown(cam)` draws, now or within three metres. */
+function passed(shown, [x, y], length, speed) {
+  let least = Infinity;
+  for (let z = 0; z > -length; z -= speed) {
+    const cam = { x: x + Math.sin(z * 0.03) * 1.5, y, z };
+    for (const p of shown(cam)) {
+      if (Math.abs(p.z - z) > 14) continue;
+      for (const on of [0, 1.5, 3]) least = Math.min(least, gapTo(p, cam.x, y, z - on));
+    }
+  }
+  return least;
+}
+
+ok('the eye never comes near a column, and none stands right before it', () => {
+  const names = ['rib-stone', 'stack-stone', 'fork-metal', 'stack-metal', 'cluster-stone'];
+  for (const room of [false, true]) for (const joined of [false, true]) for (const name of names) {
+    const where = `${name}${joined ? ', pairs' : ''}, ${room ? 'a room' : 'open'}`;
+    const { gap, build, how, look, got } = wayside({ room, joined, name });
+    let f = 0;
+    const shown = (cam) => {
+      got.length = 0;
+      f++;
+      build.rows({ ...how, build: name, cam: look(cam), hit: { n: Math.floor(f / 20), since: (f % 20) / 10, k: 1.3 } });
+      return got;
+    };
+    for (const flight of room ? INDOORS : BESIDE) {
+      const least = passed(shown, flight, 40 * gap, 0.8);
+      assert.ok(least > 1.2, `${where}: ${flight} passes at ${least.toFixed(2)} m`);
+    }
+  }
+});
+
+ok('what makes room for the eye goes little by little, and stands whole where the eye passes it far enough', () => {
+  for (const name of ['rib-stone', 'stack-stone', 'rib-metal']) {
+    const { gap, columns } = wayside({ name });
+    const top = ({ all }) => Math.max(...all.map((p) => p.y + (p.hy > p.hx ? p.hy : 0)));
+    for (const [x, y] of BESIDE) {
+      const had = new Map();
+      for (let z = 0; z > -30 * gap; z -= 0.5) {
+        const now = new Map(columns({ x, y, z }).map((c) => [`${c.no} ${c.side}`, c]));
+        for (const [key, { h, at }] of had) {
+          const c = now.get(key);
+          const next = c ? Math.max(top(c), 0) : 0;
+          const ahead = z - at;
+          // (it comes out of the ground far off, and is gone behind the eye)
+          if (ahead > 45 || (!c && ahead < -4)) continue;
+          const how = `from ${h.toFixed(1)} to ${next.toFixed(1)} m`;
+          assert.ok(Math.abs(next - h) < 1, `${name}, ${x} ${y}: column ${key} goes ${how} at once`);
+        }
+        had.clear();
+        for (const [key, c] of now) had.set(key, { h: Math.max(top(c), 0), at: c.all[0].z });
+      }
+    }
+    // (one that flies high over them moves none)
+    const [far, near] = [40, 20].map((z) => new Map(columns({ z, y: 40 }).map((c) => [`${c.no} ${c.side}`, top(c)])));
+    const both = [...far.keys()].filter((key) => near.has(key));
+    assert.ok(both.length > 2, `${both.length} columns are in both pictures`);
+    for (const key of both) {
+      const [was, now] = [far.get(key), near.get(key)];
+      assert.ok(now > was - 0.1, `${name}: ${key} is ${now} m high, and was ${was}`);
+    }
+  }
+});
+
+ok('the stones of an arch beside the eye make way, a few of them and little by little, and the arch stands', () => {
+  const builds = [...new Set(Object.values(BUILDS).flatMap((b) => b.arches))];
+  for (const room of [false, true]) for (const name of builds) for (const shape of [0, 1, 2]) {
+    const { build, how, look, got, bows } = wayside({ room });
+    const shown = (cam) => {
+      got.length = bows.length = 0;
+      build.arches({ ...how, build: name, shape, cam: look(cam), bass: () => 0.6, swing: 0 });
+      // (a thread is as thick as it says, and nothing where it says so)
+      const bead = ([x, y, z, r]) => ({ x, y, z, qx: 0, qy: 0, qz: 0, qw: 1, hx: r, hy: r, hz: r });
+      const beads = bows.filter((w) => w[3] > 0.02).map(bead);
+      return [...got, ...beads];
+    };
+    const where = `${name}-${shape}, ${room ? 'a room' : 'open'}`;
+    const full = shown({ x: 0, y: room ? 9 : 12, z: 0 }).length;
+    for (const [x, y] of room ? INDOORS : BESIDE) {
+      const least = passed(shown, [x, y], 200, 0.8);
+      assert.ok(least > 1.2, `${where}: ${x} ${y} passes at ${least.toFixed(2)} m`);
+      let had = new Map();
+      for (let z = 0; z > -150; z -= 0.5) {
+        const all = shown({ x, y, z });
+        assert.ok(all.length > full * 0.55, `${where}, ${x} ${y}: ${all.length} pieces of ${full}`);
+        const now = new Map(got.map((p) => [`${p.own} ${Math.round(p.z / 8)}`, p]));
+        for (const [key, p] of had) {
+          const next = now.get(key);
+          if (!next || Math.abs(next.z - z) > 30) continue;
+          const jump = Math.hypot(next.x - p.x, next.y - p.y);
+          assert.ok(jump < 0.6, `${where}, ${x} ${y}: a stone jumps ${jump.toFixed(1)} m`);
+        }
+        had = new Map(got.map((p) => [`${p.own} ${Math.round(p.z / 8)}`, { x: p.x, y: p.y }]));
+      }
+    }
+  }
 });
 
 // ------------------------------------------------------------------ which form comes: the music's choice, as with the builds
