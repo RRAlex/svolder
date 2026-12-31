@@ -133,9 +133,8 @@ ok('the mask is a node of the land\'s noise and the land weighs its art modes by
   const m = maskNode(S, nodes.nd2, S.vec2(1, 2), S.float(3), S.vec4(0.02, 0.5, 1, 0), S.float(0.2));
   assert.ok(m.isNode);
   const src = readFileSync(new URL(`${WEB}layers/land.js`, import.meta.url), 'utf8');
-  assert.match(src, /const wire = bz\.ar5\.x\.mul\(patch\)/);
-  assert.match(src, /const contour = bz\.ar5\.y\.mul\(patch\)/);
-  assert.match(src, /const glyph = bz\.ar5\.z\.mul\(patch\)/);
+  assert.match(src, /\[\[bz\.ar5\.x, wired\], \[bz\.ar5\.y, contoured\], \[bz\.ar5\.z, written\]\]/);
+  assert.match(src, /const weight = share\.mul\(patch\)/);
   const grid = readFileSync(new URL(`${WEB}worlds/grid.js`, import.meta.url), 'utf8');
   assert.match(grid, /U\.mix\.mul\(patch\)/);
 });

@@ -11,10 +11,11 @@ export const PAGES = JSON.parse(readFileSync(new URL('./voidgarden-pages.json', 
 /** A fake core over `model` (a function giving the page), a loop that stores what the wire gave
  * it, an analysis that counts its holders, and prefs held in a map. `reduced`: whether the system asks for
  * reduced motion. */
-export function rig(model, { prefs = {}, reduced = null } = {}) {
+export function rig(model, { prefs = {}, reduced = null, coarse = false } = {}) {
   const p = domPage('<div id="voidgarden"><canvas id="vg-scene"></canvas><div id="vg-hud"></div></div>');
   const seen = { holders: 0, opened: 0, loop: null, watch: null, set: [] };
   if (reduced !== null) p.window.matchMedia = (q) => ({ matches: reduced && q.includes('reduced-motion') });
+  if (coarse) p.window.matchMedia = (q) => ({ matches: q === '(pointer: coarse)' }); // a phone
   const control = new p.window.AbortController();
   const core = {
     prefs: {

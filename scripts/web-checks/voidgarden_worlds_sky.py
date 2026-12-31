@@ -11,8 +11,8 @@ engine's WebGPU switches); every cell is the software renderer.
   the_space_world_draws_stars        `?vg-debug=world:space`: the sky world's layers hidden with the sky too; the frame is
                                      dark with lit pixels (the stars and the nebula), another seed another sky; a
                                      camera further on in the flight shows other stars (the parallax)
-  the_effects_rung_sheds_the_extras  with the rung `wfx` shed the scene has fewer objects than with it (the sky's puffs,
-                                     the space's second nebula and dust) and the body is still drawn
+  the_lowest_step_keeps_the_extras   at the ladder's last step the scene has every object it has at the top (the sky's puffs,
+                                     the space's second nebula and dust): no step switches an effect off
   the_climbs_are_continuous          `?vg-debug=journey:climb` and `journey:climb-further` on the page's own camera:
                                      the camera and its look-at point never jump (along the flight its own top speed), the
                                      world changes in the middle, no console error
@@ -91,20 +91,19 @@ def the_space_world_draws_stars(b, d, cell):
     check(f'[{cell}] no console error or warning, no CSP violation, no page error', found == [], found[:4])
 
 
-def the_effects_rung_sheds_the_extras(b, d, cell):
+def the_lowest_step_keeps_the_extras(b, d, cell):
     for kind, extra in (('sky', 1), ('space', 2)):
         check(f'[{cell}] world:{kind}: the scene is on the {cell} tier and drew', start(b, d, f'world:{kind}', cell))
         b.page(f'{DRIVER}.freeze()')
         b.page(f'{DRIVER}.hold(0, 60)')
         b.page(f'{DRIVER}.still(7, 10)')
         full = b.page(COUNT)
-        b.page(f'{DRIVER}.hold({vb.rung(b, "wfx")}, 60)')
+        b.page(f'{DRIVER}.hold(1000, 30)')  # past the last step: the ladder's end
         b.page(f'{DRIVER}.still(7, 10)')
-        shed = b.page(COUNT)
-        check(f'[{cell}] world:{kind}: with `wfx` shed the scene has {extra} fewer object(s) than with it',
-              full - shed == extra, [full, shed])
+        low = b.page(COUNT)
+        check(f'[{cell}] world:{kind}: at the lowest step the scene has all its objects, the {extra} of its effects too', full == low, [full, low])
         after = frames(b, [[7, 20]])[0]
-        check(f'[{cell}] world:{kind}: the body is still drawn with `wfx` shed', after['lit'] > 40, after)
+        check(f'[{cell}] world:{kind}: and it is drawn', after['lit'] > 40, after)
     found = vb.logs(b)
     check(f'[{cell}] no console error or warning, no CSP violation, no page error', found == [], found[:4])
 
@@ -186,7 +185,7 @@ def one_cell(cell):
     d = common.Daemon('gungnir2-v2', host='fake')
     b = vb.make(cell)
     try:
-        for step in (the_sky_world_draws_a_cloud_sea, the_space_world_draws_stars, the_effects_rung_sheds_the_extras,
+        for step in (the_sky_world_draws_a_cloud_sea, the_space_world_draws_stars, the_lowest_step_keeps_the_extras,
                      the_climbs_are_continuous):
             if ONLY is None or ONLY == step.__name__:
                 step(b, d, cell)

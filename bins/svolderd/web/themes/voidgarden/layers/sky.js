@@ -14,7 +14,7 @@
 //   MOODS, MOOD_FOR, PROGRAMS  the tables
 //   (the light rig's cues, light-rig.js, turn the hues, the sun and the fog on a downbeat)
 //   shading(ctx)               the shared uniforms and TSL nodes (`ctx.env` holds the uniforms):
-//                              `{ env, sst, hs2, nd2, rings, skyBase, fogCol, mistI, fog, sync, reset }`;
+//                              `{ env, sst, hs2, nd2, rings, skyBase, fogCol, mistI, fog, fogAt, sync, reset }`;
 //                              `sync(frame)` writes the light (every land layer's update calls it)
 //   COVER, landCover(terrain, cam, dir, out)   how much of the sun the ground leaves to the camera, and how far away that ground is
 // `coming` the light of the scene that is coming: `{ env, write(next, frame) }`, uniforms of its own that
@@ -478,26 +478,33 @@ export function shading(ctx) {
     /** Fog, height mist and the sun's haze over `col` seen along `V` (the camera to the point, length
      * `dist`, at height `y`); a changed path thickens the fog (`u.haze`). `mist` is the height mist
      * when it was summed already (a vertex's, its noise being tens of units across). The sun's halo in the fog stops at the land
-     * that stands before it, as the light shafts do (tsl/shafts.js): what lies well past that land keeps it. */
-    const fog = (col, V, dist, y, mist = null) => {
+     * that stands before it, as the light shafts do (tsl/shafts.js): what lies well past that land keeps it.
+     * `fogAt` is the same as a function of the colour alone, for one that is fogged in two places of a shader: what does not hang on
+     * the colour is worked out once, where `fogAt` is called (`hold` makes a variable of it there). */
+    const fogAt = (V, dist, y, mist = null, hold = (node) => node) => {
       const vd = V.div(dist);
       const fh = exp(max(y, 0).mul(-0.04));
       const thick = float(1).add(u.haze.mul(1.5));
       let fa = float(1).sub(exp(dist.mul(env.fogD).mul(thick).mul(fh.mul(0.7).add(0.3)).negate()));
-      fa = max(fa, sst(1, 12, dist).mul(0.07));
+      fa = hold(max(fa, sst(1, 12, dist).mul(0.07)));
       const lit = mix(env.sunShow, 1, sst(env.sunWall.mul(1.4), env.sunWall.mul(2), dist));
-      const fc = fogCol(vd, lit);
-      let c = mix(stepped(col, fc, dist), fc, fa);
-      const low = clampNode(
+      const fc = hold(fogCol(vd, lit));
+      const low = hold(clampNode(
         env.mist.mul(exp(max(y, 0).mul(-0.6))).mul(float(1).sub(exp(dist.mul(-0.012)))), 0, 0.7,
-      );
-      c = mix(c, fc.mul(1.1), low);
-      c = c.add(env.sunC.mul(env.sunI).mul(pow(max(dot(vd, env.sunDir), 0), 7)).mul(fa).mul(0.22).mul(lit));
-      return mix(c, fc.mul(1.3).add(env.sunC.mul(env.sunI).mul(0.03)), mist ?? mistI(V, dist));
+      ));
+      const halo = hold(env.sunC.mul(env.sunI).mul(pow(max(dot(vd, env.sunDir), 0), 7)).mul(fa).mul(0.22).mul(lit));
+      const high = mist ?? hold(mistI(V, dist));
+      return (col) => {
+        let c = mix(stepped(col, fc, dist), fc, fa);
+        c = mix(c, fc.mul(1.1), low);
+        c = c.add(halo);
+        return mix(c, fc.mul(1.3).add(env.sunC.mul(env.sunI).mul(0.03)), high);
+      };
     };
-    return { skyBase, fogCol, mistI, fog };
+    const fog = (col, V, dist, y, mist = null) => fogAt(V, dist, y, mist)(col);
+    return { skyBase, fogCol, mistI, fog, fogAt };
   };
-  const { skyBase, fogCol, mistI, fog } = nodesOf(env);
+  const { skyBase, fogCol, mistI, fog, fogAt } = nodesOf(env);
   // the pattern's rings stand in the sky itself: what mirrors it shows it calm, for the ripple would tear them, and the ground has them too.
   // The sky of the scene that is coming has none
   const rings = plays('sky') ? skyRings(ctx) : null;
@@ -829,7 +836,7 @@ export function shading(ctx) {
   };
 
   const shared = {
-    env, sst, hs2, nd2, rings, skyBase, fogCol, mistI, fog, lib, sync, reset,
+    env, sst, hs2, nd2, rings, skyBase, fogCol, mistI, fog, fogAt, lib, sync, reset,
     get coming() { return (ahead ??= comingLight()); },
   };
   ctx.env = env;

@@ -22,6 +22,7 @@
 //     `last`     what was on last; `due` the ideas the visit on show was planned with
 //     `near`     a light would lead the drop that is as good as there: no rush of the camera opens; `holds` one is to lead or does: nothing else begins; `leads` it is on;
 //     `plays`    one is on in either rank
+//     `idea`     which one plays, or played last: `bars`, `frames` or `panels`
 
 import { chooseLight } from './lights-forms.js';
 import { clamp, lerp, mod } from '../num.js';
@@ -78,7 +79,7 @@ export function createPick() {
   }
 
   const self = {
-    last: null, due: [], why: null, near: false, holds: false, leads: false, plays: false,
+    last: null, due: [], why: null, near: false, holds: false, leads: false, plays: false, idea: null,
     wants(q) {
       self.why = here({ ...q, part: 'drop', into: LIGHTS.after }) ?? lead({ ...q, part: 'drop' }, true);
       return self.why === null;

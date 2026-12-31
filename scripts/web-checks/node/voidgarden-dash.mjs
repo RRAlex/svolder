@@ -22,7 +22,7 @@ import { KEYS } from '../../../bins/svolderd/web/themes/voidgarden/key-table.js'
 import { drawCard as cardOf, moodOf, quietOf } from '../../../bins/svolderd/web/core/page-mood.js';
 import { drawDash, volumeWords } from '../../../bins/svolderd/web/themes/voidgarden/draw/dash.js';
 import { wireDash } from '../../../bins/svolderd/web/themes/voidgarden/dash-wire.js';
-import { debugOf, readoutLines, shedOf, withSwitches } from '../../../bins/svolderd/web/themes/voidgarden/debug.js';
+import { debugOf, fpsLine, readoutLines, shedOf, withSwitches } from '../../../bins/svolderd/web/themes/voidgarden/debug.js';
 import { motionOf } from '../../../bins/svolderd/web/themes/voidgarden/motion.js';
 import {
   CHOICES, fadeAfter, slowStartOn, nextPanel, panelFades, withMemory,
@@ -959,6 +959,34 @@ await ok('the_word_fps_shows_one_line_and_no_readout_alone_or_with_other_words_d
   assert.equal(now - began, 4000);
   const css = readFileSync(new URL('../../../bins/svolderd/web/themes/voidgarden/style.css', import.meta.url), 'utf8');
   assert.match(css, /\.vg-debug-fps \{[^}]*pointer-events: none/, 'a press goes through it');
+});
+
+await ok('the_counters_line_names_the_scene_and_what_is_in_it_now', async () => {
+  const { seenOf, NAMES } = await import('../../../bins/svolderd/web/themes/voidgarden/seen.js');
+  const ctx = {
+    world: { kind: 'ground', place: 'whirl' }, stands: { plays: true, idea: 'bars' }, atmo: { name: 'storm', k: 0.8 }, guests: { name: 'birds', level: 0.4 },
+    lensState: { name: 'liquid', on: true, amt: 0.7 }, lensSlots: [{ name: 'ikeda', on: true, amt: 0.5 }, { name: 'dither', on: true, amt: 0 }],
+  };
+  assert.deepEqual(seenOf(ctx, { moment: 'rise', warp: null }), ['whirlpool', 'light bars', 'storm', 'birds', 'camera rise', 'lens liquid', 'lens barcode']);
+  // what is not on the picture now is not named; a guest that is the weather itself is named once
+  assert.deepEqual(seenOf({ world: { kind: 'space', place: null }, stands: { plays: false, idea: 'bars' }, atmo: { name: 'snow', k: 0 }, guests: { name: 'snow', level: 0 }, lensState: { name: 'liquid', on: true, amt: 0 } }, null), ['space']);
+  assert.deepEqual(seenOf({ ...ctx, stands: null, lensState: null, lensSlots: null, atmo: { name: 'storm', k: 1 }, guests: { name: 'storm', level: 1 } }, null), ['whirlpool', 'storm']);
+  // the big shows by their own names
+  assert.deepEqual(seenOf({ world: { kind: 'ground' }, fold: { on: true } }, null), ['river valley', 'folding land']);
+  assert.deepEqual(seenOf({ world: { kind: 'ground' }, coverLand: { staged: true } }, { warp: 'zoom' }), ['river valley', 'cover as a land', 'endless zoom']);
+  assert.deepEqual(seenOf(null, null), []);
+  // every scene, weather, guest and moment has a name of its own
+  const { PLACES } = await import('../../../bins/svolderd/web/themes/voidgarden/proto/places.js');
+  const { WORLD_KINDS } = await import('../../../bins/svolderd/web/themes/voidgarden/worlds/index.js');
+  const { ATMOS } = await import('../../../bins/svolderd/web/themes/voidgarden/layers/atmosphere-kinds.js');
+  const { CALLS } = await import('../../../bins/svolderd/web/themes/voidgarden/proto/guests.js');
+  const { MOMENTS, WARPS } = await import('../../../bins/svolderd/web/themes/voidgarden/vj/state.js');
+  for (const name of [...Object.keys(PLACES), ...WORLD_KINDS]) assert.ok(NAMES.scene[name], `the scene ${name}`);
+  for (const name of [...ATMOS, ...Object.keys(CALLS)]) assert.ok(NAMES.air[name], `the weather or guest ${name}`);
+  for (const name of [...MOMENTS, ...WARPS]) assert.ok(NAMES.moment[name], `the moment ${name}`);
+  const perf = { gpuMs: 21.4, step: 22, rungs: 42, seen: ['whirlpool', 'storm'] };
+  assert.equal(fpsLine({ perf, fps: 30, canvas: [1725, 970] }), '30 fps · gpu 21.4 ms · step 22/42 · 1725×970 · whirlpool · storm');
+  assert.equal(fpsLine({ perf: { ...perf, detail: 'low' }, fps: 30, canvas: [1725, 970] }), '30 fps · gpu 21.4 ms · step 22/42 · 1725×970 · Detail Low · whirlpool · storm');
 });
 
 await ok('the_page_carries_the_dashs_height_and_follows_a_wrap_and_a_resize', () => {

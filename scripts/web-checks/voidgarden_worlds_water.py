@@ -6,14 +6,11 @@ stock browser; `webgpu`: the engine's WebGPU switches); every cell is the softwa
                                and the flora; the lagoon with no look over it (any other visit wears the scene's own
                                colours) is water-coloured (green and blue over red) in the picture's upper third, over
                                the bed, whose growth is warm; it is not the ground's; no console error
-  the_post_is_off_on_its_rung       with the budget's `wfx` rung given up (`hold` at its step) the world's post hook is the
-                               identity and the picture is the plain composite (the same picture as the chain draws
-                               with the hook set to the identity by hand); with the rung it is a hook of its own and
-                               the picture differs from the plain one
-  the_mirror_draws_the_land_twice   `world:mirror,mirror:horizon,atmo:none` with `wfx` shed (the plain mirror): the rows under the horizon
-                               are the scene's and the rows over it their reflection: the picture is far more
-                               symmetrical about the horizon than the ground's own, which is measured the same way;
-                               with the rung the reflection is the rippled one (a different picture)
+  the_post_is_on_at_the_lowest_step_too   at the ladder's last step the world's post hook is still its own and changes the picture (no step
+                               switches an effect off), and at the top one too
+  the_mirror_draws_the_land_twice   `world:mirror,mirror:horizon,atmo:none`: the rows under the horizon are the scene's and the rows over it
+                               their rippled reflection: the picture is far more symmetrical about the horizon than the ground's
+                               own, which is measured the same way
   a_world_alone_draws_the_lean_composite   `world:underwater` and `world:mirror` at rest (no moment, hit or lens): the chain
                                draws its lean composite under the world's hook, not the full one
   the_lean_world_picture_is_the_full_ones   the same two worlds, the full and the lean composite forced on one still: every
@@ -41,7 +38,6 @@ CELLS = ([a for a in sys.argv[2:] if not a.startswith('--')] or ['webgl2,webgpu'
 ONLY = next((a.split('=', 1)[1] for a in sys.argv if a.startswith('--only=')), None)
 OUT = common.stills('worlds_water')
 # the rung that has given up `wfx`: its step is read from the budget's ladder by name (`start` resolves it)
-SHED = 'wfx'
 WAIT = 400.0
 
 SHOT = """const canvas = document.querySelector('#vg-scene'); const W = 160, H = 100;
@@ -124,8 +120,6 @@ REC = """(() => { window.__cam = []; const d = __core.theme.driver;
 def start(b, d, words, cell, step=None):
     load(b, d, f'?theme=voidgarden&vg-debug={words}')
     if step is not None:
-        if isinstance(step, str):
-            step = vb.rung(b, step)
         b.page(f'{DRIVER}.hold({step}, 60)')
     tier = poll(lambda: b.page(f'{DRIVER}.tier()'), vb.START_S, 0.3)
     return tier == cell and poll(lambda: b.page(f'{DRIVER}.perf().draws') > 2, vb.START_S)
@@ -153,16 +147,15 @@ def the_underwater_world_is_the_sea(b, d, cell):
     check(f'[{cell}] no console error or warning, no CSP violation, no page error', found == [], found[:4])
 
 
-def the_post_is_off_on_its_rung(b, d, cell):
-    # no atmosphere: its hook is composed with the world's (and stays when the rung is given up), and this case reads the world's alone
-    check(f'[{cell}] wfx shed: the scene is on the {cell} tier and drew', start(b, d, 'world:underwater,atmo:none', cell, SHED))
-    shed = b.page(POST)
-    check(f'[{cell}] wfx shed: the world\'s post hook is the identity and the picture is the plain composite',
-          shed['identity'] and shed['hook'] < 1.0, shed)
-    # the sea takes the scene's own colours, so no colour bound: with the rung given up the picture is still the underwater
+def the_post_is_on_at_the_lowest_step_too(b, d, cell):
+    # no atmosphere: its hook is composed with the world's, and this case reads the world's alone
+    check(f'[{cell}] the lowest step: the scene is on the {cell} tier and drew', start(b, d, 'world:underwater,atmo:none', cell, 1000))
+    low = b.page(POST)
+    check(f'[{cell}] the lowest step: the world\'s post hook is on and changes the picture', not low['identity'] and low['hook'] > 1.0, low)
+    # the sea takes the scene's own colours, so no colour bound: the picture is the underwater
     # world (the driver's world kind and its hidden parts, as the first case reads them), not the ground's
     world = b.page(f'{DRIVER}.perf().world')
-    check(f'[{cell}] with the rung given up the world is still the sea: the underwater world hiding the sky, the river and the flora',
+    check(f'[{cell}] there the world is the sea: the underwater world hiding the sky, the river and the flora',
           bool(world) and world['kind'] == 'underwater' and sorted(world['off']) == ['flora', 'river', 'sky'], world)
     check(f'[{cell}] wfx on: the scene is on the {cell} tier and drew', start(b, d, 'world:underwater,atmo:none', cell, 0))
     on = b.page(POST)
@@ -176,23 +169,17 @@ def the_post_is_off_on_its_rung(b, d, cell):
 def the_mirror_draws_the_land_twice(b, d, cell):
     # no atmosphere on either picture: a seeded one's own post pass (the blacklight's edges, a rain's smear) is drawn on the screen
     # after the reflection, so it is not mirrored; the case reads the world's symmetry alone
-    check(f'[{cell}] world:ground: the scene is on the {cell} tier and drew', start(b, d, 'world:ground,atmo:none', cell, SHED))
+    check(f'[{cell}] world:ground: the scene is on the {cell} tier and drew', start(b, d, 'world:ground,atmo:none', cell, 0))
     ground = b.page(SYMMETRY)
-    check(f'[{cell}] world:mirror: the scene is on the {cell} tier and drew', start(b, d, 'world:mirror,mirror:horizon,atmo:none', cell, SHED))
+    check(f'[{cell}] world:mirror: the scene is on the {cell} tier and drew', start(b, d, 'world:mirror,mirror:horizon,atmo:none', cell, 0))
     world = b.page(f'{DRIVER}.perf().world')
     check(f'[{cell}] world:mirror shows the mirror world and hides nothing', bool(world) and world['kind'] == 'mirror' and world['off'] == [], world)
-    plain = b.page(SYMMETRY)
-    with open(f'{OUT}/mirror-plain-{vb.engine}-{cell}.png', 'wb') as f:
-        f.write(b.shot())
-    ok = ground['asym'] is not None and plain['asym'] is not None and plain['rows'] > 5
-    check(f'[{cell}] the picture is far more symmetrical about the horizon than the ground\'s (rows {ground["rows"] if ok else None})',
-          ok and plain['corr'] > ground['corr'] + 0.2 and plain['asym'] < 0.6 * ground['asym'], [ground, plain])
-    check(f'[{cell}] wfx on: the scene is on the {cell} tier and drew', start(b, d, 'world:mirror,mirror:horizon,atmo:none', cell, 0))
     rich = b.page(SYMMETRY)
     with open(f'{OUT}/mirror-rich-{vb.engine}-{cell}.png', 'wb') as f:
         f.write(b.shot())
-    check(f'[{cell}] with the rung the reflection is the rippled, tinted one (still a mirror, but not the plain one)',
-          rich['corr'] is not None and rich['corr'] > ground['corr'] + 0.2 and abs(rich['asym'] - plain['asym']) > 0.05, [ground, plain, rich])
+    ok = ground['corr'] is not None and rich['corr'] is not None and rich['rows'] > 5
+    check(f'[{cell}] the picture is far more symmetrical about the horizon than the ground\'s (rows {ground["rows"] if ok else None})',
+          ok and rich['corr'] > ground['corr'] + 0.2, [ground, rich])
     found = vb.logs(b)
     check(f'[{cell}] no console error or warning, no CSP violation, no page error', found == [], found[:4])
 
@@ -388,7 +375,7 @@ def one_cell(cell):
     d = common.Daemon('gungnir2-v2', host='fake')
     b = vb.make(cell)
     try:
-        for step in (the_underwater_world_is_the_sea, the_post_is_off_on_its_rung, the_mirror_draws_the_land_twice,
+        for step in (the_underwater_world_is_the_sea, the_post_is_on_at_the_lowest_step_too, the_mirror_draws_the_land_twice,
                      a_world_alone_draws_the_lean_composite, the_lean_world_picture_is_the_full_ones,
                      the_lens_composite_in_a_world_is_the_full_ones, a_hit_in_a_world_does_not_hitch, dive_and_flip_are_continuous):
             if ONLY is None or ONLY == step.__name__:

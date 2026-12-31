@@ -13,14 +13,15 @@
 //   latticeZ(z, flow)        the depth the lattice is read at for the world depth `z` (a number or a node): a feature at lattice depth `c`
 //                            stands at world depth `c + flow`, so it moves toward +z, the camera, as `flow` grows
 //   FAR                      the ray's longest reach (units); past it the pixel is the fog
-//   createSpongeMaterial(ctx, path)
+//   createSpongeMaterial(ctx, path, whole)
 //                            -> `{ material, U }`: `path` = `{ wave1, len1, wave2, len2 }` is the flight line's shape
 //                            (worlds/tunnel.js `tubePath`); `U` the plain scalar and vec4 uniforms the world writes:
 //                            `centre` (axis x offset, axis y, path phase 1, phase 2), `shape` (section radius, tile
 //                            half-size, twist a unit, flow), `fold` (x y z offsets of the cross lattices), `forms`
 //                            (weights of round, square, hex, flower), `ringZ` and `ringK` (world z and strength of the
 //                            kick rings, three used), `dyn` (wall ripple as a share of the radius, steps, ring half
-//                            width)
+//                            width). `whole` works every level out at every point, needed or not: what the checks hold the
+//                            picture against
 //
 // The pass writes colour and depth: the depth is the hit's perspective depth (`viewZToPerspectiveDepth`, the value the
 // depth buffer holds on both backends), a miss writes just in front of the sky's far depth, so the particles, lenses,
@@ -38,6 +39,8 @@ import { wallTint } from './tunnel.js';
 export const SPONGE_STEPS = 64;
 export const LEVELS = 4;
 export const FAR = 140;
+/** How far a level's cross keeps a point from what it leaves, in its own cells: a third, and a hair for the rounding. */
+const CARVES = 0.3334;
 /** A miss's depth: nearer than the sky dome's far plane (0.9999999), so the dome never draws over the fog. */
 export const MISS_DEPTH = 0.999999;
 
@@ -69,7 +72,7 @@ const TAU = Math.PI * 2;
 
 export const latticeZ = (z, flow) => (typeof z === 'number' ? z - flow : z.sub(flow));
 
-export function createSpongeMaterial(ctx, path) {
+export function createSpongeMaterial(ctx, path, whole = false) {
   const { T, S } = ctx;
   const u = ctx.u.to?.world ?? ctx.u; // its cable's levels (layers.js)
   const {
@@ -100,34 +103,63 @@ export function createSpongeMaterial(ctx, path) {
     const round = R.sub(len);
     const square = R.mul(0.9).sub(max(ax, ay));
     const hex = R.mul(0.92).sub(max(ay, ax.mul(0.8660254).add(ay.mul(0.5))));
+    const hole = round.mul(U.forms.x).add(square.mul(U.forms.y)).add(hex.mul(U.forms.z)).toVar();
     // five petals: the radius swells and shrinks round the axis; the valley keeps 0.64 of the radius
-    const petal = R.mul(float(0.82).add(cos(S.atan(xy.y, xy.x).mul(5)).mul(0.18))).sub(len).mul(0.75);
-    return round.mul(U.forms.x).add(square.mul(U.forms.y)).add(hex.mul(U.forms.z)).add(petal.mul(U.forms.w));
+    If(U.forms.w.greaterThan(0), () => {
+      hole.addAssign(R.mul(float(0.82).add(cos(S.atan(xy.y, xy.x).mul(5)).mul(0.18))).sub(len).mul(0.75).mul(U.forms.w));
+    });
+    return hole;
   };
 
-  /** The distance estimate at the world point `pw`: x the distance (units), y the level that carved there (0 to LEVELS). */
-  const de = Fn(([pw]) => {
-    const rx = pw.x.sub(lineX(pw.z));
-    const ry = pw.y.sub(U.centre.y);
-    const hole = section(vec2(rx, ry), pw.z);
-    const a0 = pw.z.mul(U.shape.z);
+  /** The point (rx, ry) off the axis at the depth `z` in its own tile of the lattice, -1 to 1 along each side. */
+  const inTile = (rx, ry, z) => {
+    const a0 = z.mul(U.shape.z);
     const c = cos(a0);
     const s = sin(a0);
-    const tile = U.shape.y;
-    const q0 = vec3(rx.mul(c).sub(ry.mul(s)), rx.mul(s).add(ry.mul(c)), latticeZ(pw.z, U.shape.w)).div(tile);
-    const q = mod(q0.add(1), 2).sub(1);
-    // the tile: the cube [-1, 1]; each level takes the cross out of every cell of its size
-    const d = max(max(abs(q.x), abs(q.y)), abs(q.z)).sub(1).toVar();
-    const lvl = float(0).toVar();
-    let scale = 1;
-    for (let m = 0; m < LEVELS; m++) {
+    const q0 = vec3(rx.mul(c).sub(ry.mul(s)), rx.mul(s).add(ry.mul(c)), latticeZ(z, U.shape.w)).div(U.shape.y);
+    return mod(q0.add(1), 2).sub(1).toVar();
+  };
+  /** Take the cross out of every cell of level `m` and the levels after it at the tile's point `q`: `d` the distance in tiles, `lvl` (where it is
+   * asked for) the level that carved there. A level's cross keeps a point at most a third of its own cell away, so where `least(d)`, a distance
+   * that stands whatever they carve, is more than that, none of them says anything any more. */
+  const carve = (q, d, lvl, least, m = 0) => {
+    if (m === LEVELS) return;
+    const scale = 3 ** m;
+    const cut = () => {
       const a = abs(mod(q.mul(scale).add(1).add(U.fold.xyz.mul(0.5 * m)), 2).sub(1));
       const arm = min(min(max(a.x, a.y), max(a.y, a.z)), max(a.z, a.x)).sub(1 / 3).div(scale);
-      lvl.assign(select(arm.negate().greaterThan(d), float(m + 1), lvl));
+      lvl?.assign(select(arm.negate().greaterThan(d), float(m + 1), lvl));
       d.assign(max(d, arm.negate()));
-      scale *= 3;
-    }
-    return vec2(max(d.mul(tile), hole), lvl);
+      carve(q, d, lvl, least, m + 1);
+    };
+    if (whole) cut();
+    else If(least(d).lessThan(CARVES / scale), cut);
+  };
+  const tileAt = (q) => max(max(abs(q.x), abs(q.y)), abs(q.z)).sub(1).toVar();
+  /** The distance estimate at the world point `pw` (units). */
+  const de = Fn(([pw]) => {
+    const rx = pw.x.sub(lineX(pw.z)).toVar();
+    const ry = pw.y.sub(U.centre.y).toVar();
+    const hole = section(vec2(rx, ry), pw.z);
+    const out = hole.toVar();
+    const lattice = () => {
+      const q = inTile(rx, ry, pw.z);
+      const d = tileAt(q);
+      const wall = hole.div(U.shape.y).toVar();
+      carve(q, d, null, (now) => max(now, wall));
+      out.assign(max(d.mul(U.shape.y), hole));
+    };
+    // (in the open corridor the lattice is not asked for)
+    if (whole) lattice();
+    else If(hole.lessThan(U.shape.y.mul(CARVES)), lattice);
+    return out;
+  });
+  /** The level that carved at the world point `pw` (0 to LEVELS). */
+  const levelAt = Fn(([pw]) => {
+    const q = inTile(pw.x.sub(lineX(pw.z)), pw.y.sub(U.centre.y), pw.z);
+    const lvl = float(0).toVar();
+    carve(q, tileAt(q), lvl, (now) => now);
+    return lvl;
   });
 
   const lampAt = createLamps({ S, u, U, lineX });
@@ -151,7 +183,7 @@ export function createSpongeMaterial(ctx, path) {
     const glow = float(0).toVar();
     Loop(SPONGE_STEPS, ({ i }) => {
       If(float(i).greaterThanEqual(U.dyn.y), () => { Break(); });
-      const dd = de(ro.add(rd.mul(t))).x;
+      const dd = de(ro.add(rd.mul(t))).toVar();
       glow.addAssign(exp(max(dd, 0).mul(-2.2)).mul(0.012));
       If(dd.lessThan(t.mul(0.0007).add(0.0004)), () => {
         hit.assign(1);
@@ -165,9 +197,9 @@ export function createSpongeMaterial(ctx, path) {
     // the surface: the gradient by four taps; the level that carved here picks the tint
     const e = t.mul(0.0012).add(0.0006);
     const k = vec2(1, -1);
-    const n = normalize(k.xyy.mul(de(p.add(k.xyy.mul(e))).x).add(k.yyx.mul(de(p.add(k.yyx.mul(e))).x))
-      .add(k.yxy.mul(de(p.add(k.yxy.mul(e))).x)).add(k.xxx.mul(de(p.add(k.xxx.mul(e))).x)));
-    const lvl = de(p).y;
+    const n = normalize(k.xyy.mul(de(p.add(k.xyy.mul(e)))).add(k.yyx.mul(de(p.add(k.yyx.mul(e)))))
+      .add(k.yxy.mul(de(p.add(k.yxy.mul(e))))).add(k.xxx.mul(de(p.add(k.xxx.mul(e))))));
+    const lvl = levelAt(p).toVar();
     const ao = pow(clamp(float(1).sub(steps.div(max(U.dyn.y, 1)).mul(1.15)), 0, 1), 2);
     const head = float(1).div(float(1).add(t.mul(t).mul(0.03)));
     const dif = max(dot(n, rd.negate()), 0).mul(head).mul(1.3);

@@ -36,6 +36,10 @@ matrix (no screen y is read, so both backends agree). Plain scalar and vec4 unif
   levels. The lattice turns about the corridor's axis by `twist` radians a unit and slides along it toward the camera with `flow` (`latticeZ`), adding to the flight's speed.
 - **The carved section** (`RADIUS` 8 units): round, square, hex or flower, four weights that sum to 1; the wall ripple scales the radius
   by up to 0.12 with the bass. The section is the max of the lattice's distance and the hole's.
+- **What a point need not ask.** A level's cross keeps a point at most a third of its own cell from what it leaves, so a level (and all the finer
+  ones) is worked out only where the distance so far is under that; in the open corridor, where the hole's distance alone is more than a third of a
+  tile, the lattice is not asked for at all. The numbers are the same as with every level (`whole` works them all out, for the checks), for about
+  six tenths of the cells.
 - **The march.** At most 64 steps (a uniform says how many this tier takes: strong 64 at the share 1, mid 40 from 0.7, weak 24 below;
   written each frame from the budget, so a visit follows the ladder), steps of 0.8 of the estimate, 140 units far. Near misses add a glow; the hit is shaded by a head light, the carved
   level's tint (the visit's wall colours, tsl/tunnel.js `wallTint`; the accent in the deepest cuts), the rim, the ambient occlusion from the step count, the

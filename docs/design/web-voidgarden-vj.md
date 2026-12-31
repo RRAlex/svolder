@@ -77,11 +77,11 @@ Still stops every moment, hit, warp and drift. Void Garden keeps no flash limit.
   longest of the last 6 intervals (a loop that jitters by 30 % almost never passes 100 ms: worst about 111 ms at 24 a second, rare). The events of a skipped
   draw go on to the next painted one (layers read their swaps, cues and the title from painted frames). The
   draw a new seed was built on is not sampled by the budget either.
-- **The ladder** (`budget.js`): the group `vj` leads it, shed before the backdrop: the
-  drift at half size, the drift off, the heavy frame moments (`vjfx`) off, the abstract worlds' effects
-  (`wfx`, [web-voidgarden-worlds.md](web-voidgarden-worlds.md)) off, then the lenses at once 2 and 1. These rungs
-  give no rate while `V` rests, so they are not steps of the 60 and 30 chases. A phone starts one backdrop
-  step down (the sky at 0.5) with the six VJ rungs shed. A rung given up applies at the next start, never in the middle of an effect.
+- **The ladder** (`budget.js`): a slow card gives up size and detail, never an effect. On a desktop the group `vj` is the drift at half size alone:
+  every transition, moment, lens and scene effect can come at every step (at 2560x1440 each holds 28 to 30 draws a second on an integrated card).
+  A phone has five more rungs, shed from its start (one backdrop step down, the sky at 0.5): the drift off, the heavy frame moments (`vjfx`), the abstract
+  worlds' effects (`wfx`, [web-voidgarden-worlds.md](web-voidgarden-worlds.md)), the lenses at once 2 and 1. These rungs give no rate while `V` rests, so they
+  are not steps of the 60 and 30 chases. A rung given up applies at the next start, never in the middle of an effect.
   A step back up into a VJ rung counts only the draws in which its feature drew (`sample`'s `drew`, from
   `scene-wire.js` `drewOf`: a drift held, a heavy moment or a frame warp, the world's own effects, the lenses at
   once): idle draws never bring one back; the trial waits (the way up shut, the kept tier the step below) until
@@ -182,8 +182,8 @@ director's `jump(index, cover)` is its one hand on the world (see "The seams" fo
   | the centre piece (`LEADS`) | what leads: a tune, the bass or the drums; the sphere while nothing does |
   | whether a visit has the cover's landscape | how loud it is: not the quietest fifth |
 
-  The seed parts what fits about as well (`EAR.alike`), and chooses alone until a song's character is known (`MOOD.known`, about
-  six bars), in a still, and for a side where neither is louder. Each pick since a name was last shown lifts it by `EAR.turn`, and
+  The seed parts what fits about as well (`EAR.alike`), and chooses alone until a song's character is known (`MOOD.known`: six
+  bars, or half a minute with no beat), in a still, and for a side where neither is louder. Each pick since a name was last shown lifts it by `EAR.turn`, and
   the one shown last waits: a song that goes on alike goes through them all, those near its own first and most often. The memory
   counts the picks (`pick` with a `fit`); the centre piece and the lens count their own.
 - **Tuning**: `make voidgarden-vj-sim` plays a simulated evening (2 h) over the song fixtures and prints one line

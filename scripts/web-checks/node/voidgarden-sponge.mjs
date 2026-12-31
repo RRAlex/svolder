@@ -28,7 +28,8 @@ import { read, words } from './fixtures/tsl-numbers.mjs';
 import { cases, n } from './tally.mjs';
 
 const { latticeZ } = SPONGE;
-const { ok } = cases(process.argv[2]);
+const { ok, okLater } = cases(process.argv[2]);
+const ROOT = process.env.VOIDGARDEN ?? '../../../bins/svolderd/web/themes/voidgarden';
 const asked = (words) => { globalThis.location = { search: words ? `?vg-debug=${words}` : '' }; };
 const reset = () => {
   asked('');
@@ -838,6 +839,62 @@ ok('lamps_in_the_scenes_three_colours_light_the_corridor_each_played_by_a_band_a
     const [x, y, z] = read(quiet(S.float(id)).at);
     assert.ok(Math.hypot(x, y - 2) < RADIUS * 0.6, `lamp ${id} is ${Math.hypot(x, y - 2)} off the axis`);
     assert.equal(read(lampsOf([0, 0, 0], undefined, 5)(S.float(id)).at)[2], z + 5);
+  }
+});
+
+await okLater('the_rays_work_out_only_the_levels_that_can_still_count_and_the_picture_is_the_one_with_every_level', async () => {
+  asked('');
+  const T = await import(`${ROOT}/vendor/three.webgpu.js`);
+  const S = await import(`${ROOT}/vendor/three.tsl.js`);
+  const { createLayers } = await import(`${ROOT}/layers.js`);
+  const { bareGpu } = await import('./fixtures/bare-gpu.mjs');
+  const { createSoftGl } = await import('./fixtures/soft-gl.mjs');
+  const { createSpongeMaterial, SPONGE_STEPS } = await import(`${ROOT}/tsl/sponge.js`);
+  const { TILE } = await import(`${ROOT}/worlds/tunnel-sponge.js`);
+  const { ctx } = createLayers(bareGpu(T, S, 'webgl2', { caps: { compute: false, floatTargets: true } }), { seed: 0 });
+  const [width, height] = [48, 27];
+  const camera = new T.PerspectiveCamera(70, width / height, 0.1, 4000);
+  const line = { wave1: 6, len1: 210, wave2: 3, len2: 87 };
+  const [quick, whole] = [createSpongeMaterial(ctx, line), createSpongeMaterial(ctx, line, true)];
+  const middle = (z) => Math.sin((z * 2 * Math.PI) / line.len1 + 0.3) * line.wave1 + Math.sin((z * 2 * Math.PI) / line.len2 + 1.1) * line.wave2 + 0.4;
+  const drawn = ({ material, U }, way) => {
+    U.centre.value.set(0.4, 3, 0.3, 1.1);
+    U.shape.value.set(RADIUS, TILE * way.cell, way.twist, way.flow);
+    U.fold.value.set(...way.fold, 0);
+    U.forms.value.set(...way.forms);
+    U.ringZ.value.set(way.z - 30, 900, 900, 0);
+    U.ringK.value.set(0.8, 0, 0, 0);
+    U.dyn.value.set(way.ripple, way.steps, 1.4);
+    camera.position.set(middle(way.z) + way.x, 3 + way.y, way.z);
+    camera.rotation.set(way.pitch, way.yaw, 0.1);
+    camera.updateMatrixWorld();
+    const scene = new T.Scene();
+    scene.add(new T.Mesh(new T.PlaneGeometry(2, 2), material));
+    const gl = createSoftGl({ T, S, width, height });
+    // (a cell's place is a `mod` in each of three directions: one for the tile, one for each level)
+    let cells = 0;
+    const { floor } = Math;
+    Math.floor = (x) => { cells++; return floor(x); };
+    try {
+      gl.draw(scene, camera);
+    } finally {
+      Math.floor = floor;
+    }
+    return { rgb: gl.rgb, depth: gl.depth, cells };
+  };
+  const ways = [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1], [0.4, 0, 0, 0.6]].map((forms, i) => ({
+    forms, cell: [1, 0.7, 1.6, 1.2, 0.9][i], twist: 0.01 + i * 0.006, flow: i * 7.3, fold: [0.1 + i * 0.03, 0.15, 0.2 - i * 0.03], ripple: i * 0.03, steps: i === 4 ? 40 : SPONGE_STEPS,
+    x: 1.5 - i * 0.8, y: i * 0.7 - 1.5, z: -40 - i * 61, pitch: 0.05 * i, yaw: 0.6 - i * 0.3,
+  }));
+  for (const way of ways) {
+    const [a, b] = [drawn(quick, way), drawn(whole, way)];
+    let [most, near, lit] = [0, 0, 0];
+    for (let i = 0; i < a.rgb.length; i++) { most = Math.max(most, Math.abs(a.rgb[i] - b.rgb[i])); lit += b.rgb[i] > 0.02 ? 1 : 0; }
+    for (let i = 0; i < a.depth.length; i++) { assert.equal(a.depth[i], b.depth[i]); if (b.depth[i] < SPONGE.MISS_DEPTH) near++; }
+    assert.ok(lit > a.rgb.length * 0.3 && near > a.depth.length * 0.5, `a picture to compare: ${lit} lit, ${near} on a wall`);
+    assert.ok(most < 1e-6, `${way.forms}: off by ${most}`);
+    console.log(`   (${way.forms}: ${(100 * a.cells / b.cells).toFixed(0)} % of the cells)`);
+    assert.ok(a.cells < b.cells * 0.7, `${way.forms}: ${a.cells} cells of ${b.cells}`);
   }
 });
 

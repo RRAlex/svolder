@@ -38,7 +38,7 @@
 //     `far`      how big the change of the music is that takes it over, `TURN.least` to 1: how far what can go part of the way should go. It is
 //                heard in the first bars of the change and stands from then on
 //     `mood`     the song's character over its last bars, 0 to 1 each (./mood.js `MEASURES`: bass, bright, dense, loud, tempo, minor, tune, hum),
-//                with `sure`: how much of a song with a beat it knows. While it knows none, they are the visit's seed's own
+//                with `sure`: how much of the song it knows, with a kick, another beat or none. While it knows too little, they are the visit's seed's own
 //   `before(place, seed)`, `been(place, seed, form)`   the form the last visit of a place in this song began in (null: none yet), and that the
 //             visit `seed` begins in `form` now; asked again for a visit that has begun, `before` answers as it did then (./forms.js)
 //   `visit(goes, seed)`   a visit begins now; `goes` whether its place has a second form, `seed` what its measures are made up from
@@ -115,6 +115,11 @@ export const SCORE = Object.freeze({
   hadBeats: 16,
   /** A break this long is quiet music, beats. */
   breakMost: 128,
+  /** Music without a kick makes the song known as well, so many beats after the last one: each beat of its tempo counts, and with no tempo this many a
+   * second. Sound that stands still for so many seconds is a stream that stalls and counts nothing. */
+  plain: 8,
+  plainS: 1,
+  stallS: 0.5,
 });
 
 const HITS = 20;
@@ -166,7 +171,7 @@ export function createScore() {
   /** The last visit of each place in this song: its seed, the form it began in and the one before it. */
   const been = new Map();
   const heardThen = { ...mood.now }; // the measures as they were heard at the frame's time
-  const input = { raw: null, hits: 0, bpm: 120, harmony: null, beaten: false, on: false };
+  const input = { raw: null, hits: 0, bpm: 120, harmony: null, beaten: false, plain: 0, on: false };
   const Q = {
     heard: mood.now, lately: mood.lately, side: 0, tune: createTune(),
     part: 'quiet', now: 0, pos: 0, bps: 2, bar: 0, build: 0, breath: 0, rest: 0, beat: 0, down: AGES, level: 1, quiet: true, held: false, run: 0, songs: 0, form: 0, far: TURN.least, mood: { ...mood.now },
@@ -197,7 +202,7 @@ export function createScore() {
     mood.forget();
     been.clear();
     Object.assign(s, {
-      partWas: null, building: false, believed: 0, from: 0, build: 0, rest: 0, restFor: 0, beat: 0, had: 0, hitPos: -AGES, leap: -AGES, slow: 0, bar: null, barKicks: 0, barSnares: 0,
+      partWas: null, building: false, believed: 0, from: 0, build: 0, rest: 0, restFor: 0, beat: 0, had: 0, plain: 0, untold: false, bpmWas: null, sound: 0, stood: 0, hitPos: -AGES, leap: -AGES, slow: 0, bar: null, barKicks: 0, barSnares: 0,
       oneKnown: false, phrase: null, rolling: false, kicking: false, dropOn: false, dropAt: -AGES, dropPos: -AGES, dropSure: false, met: false, gone: 0, due: null, told: null, knownDrop: 0, one: 0, own: false,
       mean: 0, peak: 0, ended: -AGES, topWas: 0, half: null, hush: 0, breath: 0, lowFor: 0, resting: false, restTop: 0, restLow: 0,
       vol: 0, top: 0, rate: 0, full: false, against: 0, turn: SCORE.calm, turnBar: null,
@@ -342,6 +347,24 @@ export function createScore() {
     countOn(s.halved, pos - s.dropPos, s.turn * 2);
   }
 
+  /** What makes a song known whose kicks tell no beat: `input.plain`, the beats of this step that count for it (0: its kicks do, one has just fallen, or nothing
+   * sounds), and `input.bpm`, its tempo: with none told, the one the song before left is not taken for its own. */
+  function hearPlain(d, dt, bps, kick) {
+    const sound = (input.raw?.loud ?? 0) + (input.raw?.cent ?? 0);
+    s.stood = sound === s.sound ? s.stood + dt : 0;
+    s.sound = sound;
+    const timed = Number.isFinite(d.beatIn);
+    input.plain = 0;
+    if (kick || s.had >= 8) s.plain = 0;
+    else if (input.on && s.stood <= SCORE.stallS) {
+      const beats = dt * (timed ? bps : SCORE.plainS);
+      s.plain += beats;
+      if (s.plain > SCORE.plain) input.plain = beats;
+    }
+    s.untold = s.had < 8 && (s.untold || input.plain > 0); // (one stray kick does not bring the other song's tempo back)
+    input.bpm = s.untold && !timed && d.bpm === s.bpmWas ? 120 : d.bpm || 120;
+  }
+
   /** The figures of `f` that have begun by `x` beats since the hit, each `len` beats from its own beginning. */
   function countOn(f, x, len) {
     while (x >= f.at + f.len - 1e-6) { f.n++; f.at += f.len; f.len = len; }
@@ -350,6 +373,7 @@ export function createScore() {
   function listen(frame) {
     const d = frame.director ?? NO_DIRECTOR;
     if (d.trackFade && !s.fading) forget();
+    s.bpmWas ??= d.trackFade ? d.bpm ?? 120 : NaN; // (no song was before the page's first one)
     s.fading = Boolean(d.trackFade);
     const V = frame.vj ?? null;
     const rhythm = frame.rhythm?.song ? frame.rhythm : null;
@@ -501,10 +525,10 @@ export function createScore() {
       else if (e.type === 'kick' || e.type === 'snare' || e.type === 'hat') input.hits++;
     }
     input.raw = frame.live?.raw ?? null;
-    input.bpm = d.bpm || 120;
     input.harmony = frame.live?.harmony ?? null;
     input.beaten = s.had >= 8;
     input.on = !quiet && loud > 0.01;
+    hearPlain(d, dt, bps, kick);
     mood.step(dt * bps, input);
     Q.side = mood.side;
     weigh(dt * bps, pos, loud, input.hits, quiet || word === 'break' || word === 'quiet' || s.rest > 0.5, building);

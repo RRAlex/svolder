@@ -39,6 +39,8 @@
 //                              windows, and swaps it in when the terrain it is given has its key;
 //                              `write(terrain, z)` puts a terrain's world numbers on the
 //                              drawings' uniforms
+//   SIDE, STRIP, follow(kept, want, rects, strip), createRelief(ctx, nodes, count)   the smooth relief under the land, kept at the
+//                              corners of its rings (see there)
 
 import { clamp, frac as fr, mod as modOf, sst } from '../num.js';
 
@@ -1051,6 +1053,197 @@ export function createLandCache(ctx, nodes, sh, write = null) {
 
     dispose() {
       this.reset();
+    },
+  };
+}
+
+/** The smooth relief under the land, at the corners of its rings: the low height (three octaves, no cells) a pixel's occlusion is measured against
+ * (land.js). It depends on the place, the land and its drift alone (and on the change of world it stands in, `STRIP_UNITS`), and the rings' corners stand on places that are a whole number of steps apart,
+ * so each ring keeps the numbers of its corners in a texture of `SIDE` texels a side, a texel a corner, and reads back what the terrain's function
+ * gave there: no filter, no other number. The texture wraps (a corner lives at its index modulo SIDE), so as the ring follows the flight only the
+ * strips of corners that come into it are drawn, `STRIP` corners past its edge so that not every step draws one; another land, a step of the
+ * drift, a jump and another step between the corners draw them all at once. */
+export const SIDE = 512;
+export const STRIP = 32;
+/** And no further than so many units: the drawing has the numbers of the change of world nearest the camera, right to 850 units off, and the last
+ * ring reaches 672. */
+const STRIP_UNITS = 160;
+
+function put(rects, n, x0, x1, z0, z1) {
+  const r = rects[n] ?? (rects[n] = { x0: 0, x1: 0, z0: 0, z1: 0 });
+  r.x0 = x0;
+  r.x1 = x1;
+  r.z0 = z0;
+  r.z1 = z1;
+  return n + 1;
+}
+
+/** Move the kept square of corners (`{ on, x0, x1, z0, z1 }`, the ends not in it) until it holds `want`. The rectangles to draw for it go into `rects`
+ * (its records rewritten); how many are returned. */
+export function follow(kept, want, rects, strip = STRIP) {
+  let n = 0;
+  if (!kept.on || want.x0 >= kept.x1 || want.x1 <= kept.x0 || want.z0 >= kept.z1 || want.z1 <= kept.z0) {
+    Object.assign(kept, want);
+    kept.on = true;
+    return put(rects, n, want.x0, want.x1, want.z0, want.z1);
+  }
+  if (want.x1 > kept.x1) {
+    const to = Math.min(want.x1 + strip, want.x0 + SIDE);
+    n = put(rects, n, kept.x1, to, kept.z0, kept.z1);
+    kept.x1 = to;
+    kept.x0 = Math.max(kept.x0, to - SIDE);
+  }
+  if (want.x0 < kept.x0) {
+    const from = Math.max(want.x0 - strip, want.x1 - SIDE);
+    n = put(rects, n, from, kept.x0, kept.z0, kept.z1);
+    kept.x0 = from;
+    kept.x1 = Math.min(kept.x1, from + SIDE);
+  }
+  if (want.z1 > kept.z1) {
+    const to = Math.min(want.z1 + strip, want.z0 + SIDE);
+    n = put(rects, n, kept.x0, kept.x1, kept.z1, to);
+    kept.z1 = to;
+    kept.z0 = Math.max(kept.z0, to - SIDE);
+  }
+  if (want.z0 < kept.z0) {
+    const from = Math.max(want.z0 - strip, want.z1 - SIDE);
+    n = put(rects, n, kept.x0, kept.x1, from, kept.z0);
+    kept.z0 = from;
+    kept.z1 = Math.min(kept.z1, from + SIDE);
+  }
+  return n;
+}
+
+/** `{ low(i, place), update(terrain, rings), firstDraws(), forget(), dispose() }`, or null on a renderer that draws into no texture (the land asks for it
+ * only where that can be a float one). `low` is the node of ring `i`'s number at the corner `place` (its own geometry's x and z, a vec2 node); `update`
+ * draws what the rings (`{ cx, cz, sp, half }`) lack, with the world's uniforms as they stand; `firstDraws` makes the drawing's shader for the land made
+ * ready before it is shown (the list's functions each draw), after which `forget` lets go of what counts as drawn. `pen`, `corner(i)` and `target(i)`
+ * are for the checks. */
+export function createRelief(ctx, nodes, count) {
+  const { T, S } = ctx;
+  const renderer = ctx.gpu?.renderer;
+  if (!renderer?.setRenderTarget) return null;
+  const { vec2, vec4, ivec2, uniform, floor, screenCoordinate, texture } = S;
+  // the drawing's numbers: the first corner of the rectangle, the ring's middle corner and its place in the world, the step between two
+  const pen = { first: uniform(new T.Vector2()), middle: uniform(new T.Vector2()), centre: uniform(new T.Vector2()), step: uniform(1) };
+  const rings = Array.from({ length: count }, () => {
+    // (full floats: what the corner itself would have worked out, to the last digit)
+    const rt = new T.RenderTarget(SIDE, SIDE, {
+      format: T.RedFormat, type: T.FloatType, depthBuffer: false, stencilBuffer: false, generateMipmaps: false, minFilter: T.NearestFilter, magFilter: T.NearestFilter,
+    });
+    return {
+      rt,
+      tex: texture(rt.texture),
+      // the shading's: the corners a unit, and the middle corner's place in the texture
+      per: uniform(1),
+      at: uniform(new T.Vector2()),
+      step: 0,
+      kept: { on: false, x0: 0, x1: 0, z0: 0, z1: 0 },
+    };
+  });
+  const want = { x0: 0, x1: 0, z0: 0, z1: 0 };
+  const rects = [];
+  let quad = null;
+  let land = null;
+  let drift = 0;
+
+  const make = () => {
+    const at = floor(screenCoordinate.xy);
+    const corner = pen.first.add(S.mod(at.sub(pen.first), SIDE));
+    // (its place as the ring's corner has it: the middle's, and so many steps from it)
+    const place = corner.sub(pen.middle).mul(pen.step).add(pen.centre).toVar();
+    const m = new T.NodeMaterial();
+    m.fragmentNode = S.Fn(() => vec4(nodes.height(3, { cells: false })(place.x, place.y), 0, 0, 1))();
+    m.depthTest = false;
+    m.depthWrite = false;
+    return new T.QuadMesh(m);
+  };
+  /** Draw `w` by `h` texels of ring `r`'s texture from (x, y). */
+  const pass = (r, x, y, w, h) => {
+    r.rt.viewport.set(x, y, w, h);
+    renderer.setRenderTarget(r.rt);
+    quad.render(renderer);
+    // (Firefox on Mesa GL may drop a draw issued right after a pass of ours: flush after each)
+    renderer.backend?.gl?.flush?.();
+  };
+  /** Run `draws` with the renderer as a pass of the theme's own needs it, and put it back. */
+  const inside = (draws) => {
+    const target = renderer.getRenderTarget();
+    const clears = renderer.autoClear;
+    renderer.autoClear = false;
+    try {
+      quad ??= make();
+      draws();
+    } finally {
+      renderer.setRenderTarget(target);
+      renderer.autoClear = clears;
+    }
+  };
+  const draw = (r, rect) => {
+    pen.first.value.set(rect.x0, rect.z0);
+    // a rectangle that runs over the texture's edge goes on at the other one
+    for (let z = rect.z0; z < rect.z1;) {
+      const y = modOf(z, SIDE);
+      const h = Math.min(rect.z1 - z, SIDE - y);
+      for (let x = rect.x0; x < rect.x1;) {
+        const u = modOf(x, SIDE);
+        const w = Math.min(rect.x1 - x, SIDE - u);
+        pass(r, u, y, w, h);
+        x += w;
+      }
+      z += h;
+    }
+  };
+
+  return {
+    pen,
+    corner: (i) => ({ per: rings[i].per, at: rings[i].at }),
+    target: (i) => rings[i].rt,
+    low(i, place) {
+      const { tex, per, at } = rings[i];
+      const cell = S.mod(floor(place.mul(per).add(0.5)).add(at), SIDE);
+      return tex.load(ivec2(cell)).x;
+    },
+    update(terrain, now) {
+      const key = terrain.key ?? terrain.seed;
+      const moved = terrain.morph?.key ?? 0;
+      if (key !== land || moved !== drift) {
+        land = key;
+        drift = moved;
+        for (const r of rings) r.kept.on = false;
+      }
+      for (let i = 0; i < rings.length; i++) {
+        const r = rings[i];
+        const { cx, cz, sp, half } = now[i];
+        const mx = Math.round(cx / sp);
+        const mz = Math.round(cz / sp);
+        const reach = Math.round(half / sp);
+        if (r.step !== sp) {
+          r.step = sp;
+          r.kept.on = false;
+        }
+        r.per.value = 1 / sp;
+        r.at.value.set(modOf(mx, SIDE), modOf(mz, SIDE));
+        want.x0 = mx - reach;
+        want.x1 = mx + reach + 1;
+        want.z0 = mz - reach;
+        want.z1 = mz + reach + 1;
+        const n = follow(r.kept, want, rects, Math.min(STRIP, Math.floor(STRIP_UNITS / sp)));
+        if (n === 0) continue;
+        pen.middle.value.set(mx, mz);
+        pen.centre.value.set(cx, cz);
+        pen.step.value = sp;
+        inside(() => { for (let k = 0; k < n; k++) draw(r, rects[k]); });
+      }
+    },
+    firstDraws: () => (quad ? [] : [() => inside(() => pass(rings[0], 0, 0, 1, 1))]),
+    forget() {
+      for (const r of rings) r.kept.on = false;
+    },
+    dispose() {
+      quad?.material.dispose();
+      quad = null;
+      for (const r of rings) r.rt.dispose();
     },
   };
 }

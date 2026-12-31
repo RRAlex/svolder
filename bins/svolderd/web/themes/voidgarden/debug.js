@@ -529,13 +529,13 @@ export function readoutLines(read) {
 
 /** The frame counter's line: the draws a second (`fps`, null before a second has been counted), what a frame costs (the GPU's own ms
  * where the browser tells them, else the draw's), how many of the budget's steps are given up and the size drawn (`canvas`: its width and
- * height). `perf` is the scene's, null for none. */
+ * height), and what is on the picture (`perf.seen`, ./seen.js). `perf` is the scene's, null for none. */
 export function fpsLine({ perf, fps, canvas }) {
   const rate = `${Number.isFinite(fps) ? num(fps, 0) : '-'} fps`;
   if (!perf) return rate;
   const cost = Number.isFinite(perf.gpuMs) ? `gpu ${num(perf.gpuMs)} ms` : `draw ${num(perf.ms)} ms`;
   const size = canvas ? ` · ${canvas[0]}×${canvas[1]}` : '';
-  // with Detail on High or Low the picture does not follow the load: the steps stand still
+  // with Detail on High or Low the steps are not Auto's
   const pinned = CHOICE_WORDS.detail[perf.detail] && perf.detail !== 'auto' ? ` · Detail ${CHOICE_WORDS.detail[perf.detail]}` : '';
-  return `${rate} · ${cost} · step ${perf.step ?? 0}/${perf.rungs ?? 0}${size}${pinned}`;
+  return `${rate} · ${cost} · step ${perf.step ?? 0}/${perf.rungs ?? 0}${size}${pinned}${(perf.seen ?? []).map((name) => ` · ${name}`).join('')}`;
 }

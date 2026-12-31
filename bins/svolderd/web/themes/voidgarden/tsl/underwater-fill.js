@@ -24,7 +24,9 @@
 //
 // Every function builds nodes once; nothing here runs per step.
 
-import { FADE, deepOf, lifeColour, waterBag, waterColour } from './underwater.js';
+import {
+  FADE, deepOf, lifeColour, waterBag, waterColour, waterOver,
+} from './underwater.js';
 import { sst as smooth } from '../num.js';
 
 /** The vent's chimney height (units), the geometry's (worlds/fill/underwater.js) and the glow's reference. */
@@ -118,12 +120,10 @@ export const surfaceFns = (name) => FNS[name];
 export function waterColourWith(ctx, blend) {
   const { S } = ctx;
   // the land's colour and the distance are stacked before the blend, so both of its branches read the one variable
-  return (colour) => S.Fn(() => {
+  return (colour) => waterOver(S, ctx.u, ({ world: P, dist }) => {
     const c = colour.rgb.toVar();
-    const P = S.positionWorld;
-    const dist = S.length(P.sub(S.cameraPosition)).toVar();
-    return waterColour(S, ctx.u, S.vec4(blend({ zc: P.z, P, dist, c }), 1));
-  })();
+    return blend({ zc: P.z, P, dist, c });
+  });
 }
 
 export function iceCover(ctx) {

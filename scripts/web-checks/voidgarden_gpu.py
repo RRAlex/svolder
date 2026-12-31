@@ -325,11 +325,11 @@ BACK = """new Promise((resolve) => { const end = performance.now() + 30000;
 def ladder(step, base=1.0):
     """The budget's levels at `step` (a 1280x800 window at density 1: base scale 1.0): sky, water,
     land detail, rings, trees, backdrop share, particles, post, grit, bloom2, hero, frame scale, the
-    drift, vjfx, wfx, lenses, as the page reads them. The ladder opens with the SMAA pass's rung (not a column here), then the live VJ's six rungs (the drift at
-    0.5, the drift off, the heavy frame moments off, the abstract worlds' effects off, the lenses 3 -> 2 -> 1); its first backdrop round: the sky's, the water's and the
+    drift, vjfx, wfx, lenses, as the page reads them. The ladder opens with the SMAA pass's rung (not a column here), then the live VJ's one (the drift at
+    0.5; no step switches an effect off); its first backdrop round: the sky's, the water's and the
     land's detail to 0.5, the rings to .75, the trees to .7, then the backdrop's share .9 .82 .75;
     the second round takes the details to 0, the rings to .55, the trees to .5, the share to .5."""
-    rungs = [('smaa', False), ('drift', 0.5), ('drift', 0), ('vjfx', False), ('wfx', False), ('lenses', 2), ('lenses', 1), ('sky', 0.5), ('water', 0.5), ('det', 0.5), ('rings', 0.75), ('flora', 0.7),
+    rungs = [('smaa', False), ('drift', 0.5), ('sky', 0.5), ('water', 0.5), ('det', 0.5), ('rings', 0.75), ('flora', 0.7),
              ('back', 0.9), ('back', 0.82), ('back', 0.75), ('sky', 0), ('water', 0), ('det', 0),
              ('rings', 0.55), ('flora', 0.5), ('back', 0.67), ('back', 0.6), ('back', 0.55),
              ('back', 0.5), ('rings', 0.4)]
@@ -351,7 +351,7 @@ def the_budget(b, cell):
     steps = [r[2] for r in seen]
     check(f'[{cell}] forced 28 ms (neither 60 nor 30 is held) steps down to 8 backdrop steps or beyond (a slow draw may take two)',
           bool(steps) and all(a < b for a, b in zip(steps, steps[1:])) and steps[-1] >= VJ_STEPS + 8, seen)
-    check(f'[{cell}] every step is the ladder\'s: the SMAA rung and the live VJ\'s six first, then the backdrop (the sky, the water, the land, the trees, its share), in order',
+    check(f'[{cell}] every step is the ladder\'s: the SMAA rung and the live VJ\'s one first, then the backdrop (the sky, the water, the land, the trees, its share), in order',
           all(r[0] == ladder(r[2]) for r in seen), seen)
     check(f'[{cell}] the particles, the post, the effects, the hero and the frame are untouched while the backdrop\'s steps are spent (the target stays 60)',
           all(r[0][6:12] == [1, 1, True, True, 1, 1] and r[1] is False for r in seen if r[2] <= VJ_STEPS + 8), seen)
@@ -428,9 +428,9 @@ def the_composite(b, d, cell, resize=False):
           all(a > 4 and 0.75 <= c / a <= 1.33 for a, c in lit), [[round(a, 1), round(c, 1)] for a, c in lit])
 
 
-# the SMAA rung and the live VJ's rungs at the head of the ladder, and the step of the backdrop's last (share 0.5), the
+# the SMAA rung and the live VJ's one at the head of the ladder, and the step of the backdrop's last (share 0.5), the
 # python mirror's `ladder` rungs
-VJ_STEPS = 7
+VJ_STEPS = 2
 BACKDROP_STEPS = VJ_STEPS + 18
 
 

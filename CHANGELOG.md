@@ -8,6 +8,29 @@ SPDX-License-Identifier: GPL-3.0-or-later
 Each version below becomes the top of its release notes. 0.25.4 is the first version with
 downloads; the versions before it were source only.
 
+## 0.51.1
+
+Void Garden shows everything it has on a slower graphics card too, and stays smooth.
+
+- **Every transition and effect on every computer.** On a card that could not keep up, Void Garden
+  switched its heavy effects off first: most changes of scene were a fade or a flash, and the city, the
+  ink, the endless zoom, the melting ground and the cover as a land never came by themselves. Now it
+  lowers the picture's resolution and detail, and every effect can still come. A phone leaves the heavy
+  ones out as before.
+- **It adapts better.** On a large screen the resolution is the first thing it lowers. Beside other work on
+  the computer it gives up only what makes the picture smoother, and takes the rest back when that work
+  ends.
+- **The dearest scenes draw faster**, with the same picture: the open land, the deep sea and the carved
+  tunnel take 10 to 25 % less time on the graphics card.
+- **Detail: High** keeps the whole picture as long as the page holds 30 frames a second. Below that it now
+  gives some of it up instead of standing at a few frames a second.
+- **Songs without a kick drum** (strings, piano, voice, hats, ambient) choose their shapes, colours and
+  visitors by the music too. Until now chance chose for them.
+- **Crystal clusters grow wild.** The ones the snare plays stood in even pairs; now each is its own, with
+  real gaps, some near, some far, and one that towers now and then.
+- **The frame counter says what you see**: `?theme=voidgarden&vg-debug=fps` also shows the size that is drawn
+  and names the scene, its lights, weather, big moments and lenses.
+
 ## 0.51.0
 
 Void Garden plays the song. Thirteen new places, lights that flash on the beat, and scenes that build

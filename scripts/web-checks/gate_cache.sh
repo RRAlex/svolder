@@ -299,6 +299,11 @@ WEB_CHECKS_ONLY= bash "$here/run-all.sh" --list >"$tmp/list" 2>/dev/null
     && grep -qx 'smoke_core_timing-firefox|smoke_core.py|firefox|timing|serial' "$tmp/list" && grep -qx 'node-model|node/model.mjs|||node' "$tmp/list" \
     && ! grep -qvE '^[^|]+\|[^|]+\|[^|]*\|[^|]*\|(node|pool|serial)$' "$tmp/list" \
     && ok "--list names each check once with its lane" || bad "--list names each check once with its lane"
+# and it does so on a machine that could run none of them (the release runner has no browser): every program but node
+mkdir "$tmp/bare" && find /usr/bin -maxdepth 1 ! -name node ! -name bin -exec ln -s -t "$tmp/bare" {} + 2>/dev/null
+PATH=$tmp/bare WEB_CHECKS_ONLY= bash "$here/run-all.sh" --list >"$tmp/list-bare" 2>/dev/null
+[ -s "$tmp/list-bare" ] && cmp -s "$tmp/list" "$tmp/list-bare" \
+    && ok "--list needs nothing a check would" || bad "--list needs nothing a check would"
 
 # an unknown name ends the run before the daemon build and before the last run's outputs go
 at() { grep -n -m1 -- "$1" "$here/run-all.sh" | cut -d: -f1; }

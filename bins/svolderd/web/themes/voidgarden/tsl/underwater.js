@@ -20,6 +20,7 @@
 //                           segment + phase) for the shader; `update` writes in place and says whether it did
 //   waterColour(S, u, colour)   the land's colour seen through the water: absorption by distance, a haze toward the
 //                           water's colour, caustic light on the seabed
+//   waterOver(S, u, own)    the same for a colour that is dear to work out (`own` gives it): asked for only where the water shows any of it
 //   surfaceMaterial(T, S, u, cover)  the surface from below: a bright window straight up, dark water outside it; `cover(node,
 //                           world, dist)` (the ice sheet) may change what it shows; the abyss dims it
 //   bubblePosition(S, u)    the bubbles' place node (stateless: a function of the instance and the clock)
@@ -250,31 +251,49 @@ export function causticNet(S, x, z, t) {
  * is the grade's lit share (the checks pass another). */
 export function waterColour(S, u, colour, grade = GRADE) {
   const {
-    vec3, vec4, float, mix, exp, pow, max, length, smoothstep, positionWorld, cameraPosition, clamp: clampNode, sin,
+    Fn, If, vec3, vec4, float, mix, exp, pow, max, length, smoothstep, positionWorld, cameraPosition, clamp: clampNode, sin,
   } = S;
-  const world = positionWorld;
-  const dist = length(world.sub(cameraPosition));
-  const bag = waterBag(S);
-  const absorb = exp(waterBefore(dist).mul(-0.012).mul(bag.absorb.node));
-  const t = u.time;
-  const depthShare = clampNode(world.y.negate().mul(0.12).add(0.5), 0.2, 1);
-  const caustic = causticNet(S, world.x, world.z, t).mul(depthShare).mul(exp(dist.mul(-0.01)))
-    .mul(bag.pulse.mul(1.5).add(0.55));
-  // a second sheet of light drifting the other way, in the jellyfish's colour: the seabed is never lit one way
-  const c = sin(world.x.mul(0.9).sub(t.mul(0.5)).add(sin(world.z.mul(0.8).add(t.mul(0.4))).mul(1.3)));
-  const d = sin(world.z.mul(1.1).add(t.mul(0.45)).add(sin(world.x.mul(0.7).sub(t.mul(0.35))).mul(1.2)));
-  const drift = pow(max(c.mul(d), 0), 3).mul(clampNode(world.y.negate().mul(0.1).add(0.4), 0.15, 1))
-    .mul(exp(dist.mul(-0.018)));
-  const tint = mix(vec3(1, 1, 1), bag.light.node.mul(1.4), 0.3);
-  // the net lights the ground it falls on: half its own colour, half the ground's
-  const net = light(S).mul(0.4).add(colour.rgb.mul(1.1)).mul(caustic);
-  // the abyss has no light from above: its seabed glows by itself, in wide pools of two colours that swell with the bass
-  const e = sin(world.x.mul(0.21).add(t.mul(0.3)).add(sin(world.z.mul(0.17).sub(t.mul(0.2))).mul(1.6)));
-  const f = sin(world.z.mul(0.26).sub(t.mul(0.24)).add(sin(world.x.mul(0.13).add(t.mul(0.17))).mul(1.4)));
-  const pools = pow(max(e.mul(f).mul(0.5).add(0.5), 0), 3).mul(exp(dist.mul(-0.012))).mul(bag.amount.abyss).mul(u.bass.mul(1.6).add(0.7));
-  const own = mix(bag.glow.node, bag.light.node, smoothstep(-0.4, 0.4, e)).mul(colour.rgb.mul(1.6).add(0.16)).mul(caustic.mul(0.9).add(0.6)).mul(pools);
-  const lit = colour.rgb.mul(tint).mul(grade.lit).add(net).add(bag.glow.node.mul(drift).mul(0.3)).add(own.mul(2));
-  return vec4(mix(farWater(S, world, dist), lit, absorb.mul(float(1).sub(smoothstep(FADE.from, FADE.to, dist)))), 1);
+  return Fn(() => {
+    const world = positionWorld;
+    const rgb = colour.rgb.toVar();
+    const dist = length(world.sub(cameraPosition));
+    const bag = waterBag(S);
+    const absorb = exp(waterBefore(dist).mul(-0.012).mul(bag.absorb.node));
+    const t = u.time;
+    const depthShare = clampNode(world.y.negate().mul(0.12).add(0.5), 0.2, 1);
+    const caustic = causticNet(S, world.x, world.z, t).mul(depthShare).mul(exp(dist.mul(-0.01)))
+      .mul(bag.pulse.mul(1.5).add(0.55)).toVar();
+    // a second sheet of light drifting the other way, in the jellyfish's colour: the seabed is never lit one way
+    const c = sin(world.x.mul(0.9).sub(t.mul(0.5)).add(sin(world.z.mul(0.8).add(t.mul(0.4))).mul(1.3)));
+    const d = sin(world.z.mul(1.1).add(t.mul(0.45)).add(sin(world.x.mul(0.7).sub(t.mul(0.35))).mul(1.2)));
+    const drift = pow(max(c.mul(d), 0), 3).mul(clampNode(world.y.negate().mul(0.1).add(0.4), 0.15, 1))
+      .mul(exp(dist.mul(-0.018)));
+    const tint = mix(vec3(1, 1, 1), bag.light.node.mul(1.4), 0.3);
+    // the net lights the ground it falls on: half its own colour, half the ground's
+    const net = light(S).mul(0.4).add(rgb.mul(1.1)).mul(caustic);
+    // the abyss has no light from above: its seabed glows by itself, in wide pools of two colours that swell with the bass
+    const own = vec3(0).toVar();
+    If(bag.amount.abyss.greaterThan(0), () => {
+      const e = sin(world.x.mul(0.21).add(t.mul(0.3)).add(sin(world.z.mul(0.17).sub(t.mul(0.2))).mul(1.6)));
+      const f = sin(world.z.mul(0.26).sub(t.mul(0.24)).add(sin(world.x.mul(0.13).add(t.mul(0.17))).mul(1.4)));
+      const pools = pow(max(e.mul(f).mul(0.5).add(0.5), 0), 3).mul(exp(dist.mul(-0.012))).mul(bag.amount.abyss).mul(u.bass.mul(1.6).add(0.7));
+      own.assign(mix(bag.glow.node, bag.light.node, smoothstep(-0.4, 0.4, e)).mul(rgb.mul(1.6).add(0.16)).mul(caustic.mul(0.9).add(0.6)).mul(pools));
+    });
+    const lit = rgb.mul(tint).mul(grade.lit).add(net).add(bag.glow.node.mul(drift).mul(0.3)).add(own.mul(2));
+    return vec4(mix(farWater(S, world, dist), lit, absorb.mul(float(1).sub(smoothstep(FADE.from, FADE.to, dist)))), 1);
+  })();
+}
+
+/** The same for a colour that is dear to work out: `own({ world, dist })` gives it (rgb), and is asked for only where the water lets
+ * any of it through. */
+export function waterOver(S, u, own) {
+  return S.Fn(() => {
+    const world = S.positionWorld;
+    const dist = S.length(world.sub(S.cameraPosition)).toVar();
+    const out = S.vec4(farWater(S, world, dist), 1).toVar();
+    S.If(dist.lessThan(FADE.to), () => { out.assign(waterColour(S, u, S.vec4(own({ world, dist }), 1))); });
+    return out;
+  })();
 }
 
 /** The far surface seen from below as a material for a big plane hung over the camera: a soft bright window straight up,

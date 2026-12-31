@@ -775,8 +775,13 @@ ok('the_surfaces_live_in_the_worlds_own_material_and_the_land_shader_has_no_bran
   // the land's colour is one variable before the blend, not rebuilt in each of its branches
   assert.match(src('tsl/underwater-fill.js'), /colour\.rgb\.toVar\(\)/);
   // a surface is built only where a pair names it: a hook of one surface twice builds that one and none of the other five
-  // the hook's own Fn runs its body at node-build time: here it runs at once, so the calls can be counted (what stands in a branch is not this case's)
-  const ctx = makeCtx({ S: { ...S, Fn: (body) => (...args) => body(...args), If() {} } });
+  // the hook's own Fn, and the branch the water lets it through in, run their bodies at node-build time: here at once, so the calls can be counted
+  const Fn = (body) => (...args) => {
+    const was = S.getCurrentStack();
+    S.setCurrentStack(S.stack());
+    try { return body(...args); } finally { S.setCurrentStack(was); }
+  };
+  const ctx = makeCtx({ S: { ...S, Fn, If: (_when, body) => { body(); } } });
   const calls = [];
   const wrapped = {};
   for (const name of SURFACES) { wrapped[name] = spec.surfaces[name]; spec.surfaces[name] = (...a) => { calls.push(name); return wrapped[name](...a); }; }

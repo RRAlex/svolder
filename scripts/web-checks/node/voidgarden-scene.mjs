@@ -361,9 +361,8 @@ await ok('each_draw_samples_the_budget_and_a_forced_draw_time_steps_it_down_then
   assert.deepEqual(r.prefs.tier, { v: BUDGET.version, key: 'webgl2||35+1', step: down.step, fps: 30 }, 'the tier that held is kept, keyed by the tier, the GPU and the size class');
   wired.driver.forceDrawMs(2);
   for (let i = 0; i < 60; i++) frames(60 * 9);
-  // the VJ's rungs come back on draws in which their features drew (budget.js): none ran here, so the last of
-  // them (the second lens) waits on its trial (the SMAA rung ahead of them is shed for good on this tier)
-  assert.equal(wired.driver.perf().step, 6, 'and back up to the VJ\'s rungs, whose trial waits for their features');
+  // (the SMAA rung is shed for good on this tier; the drift's own waits on its trial until one drew)
+  assert.equal(wired.driver.perf().step, 1, 'and all the way back up');
   assert.equal(wired.driver.perf().grit, true);
 });
 
@@ -797,12 +796,12 @@ await ok('the_detail_pref_reaches_the_budget_at_the_start_and_at_run_time', asyn
 });
 
 await ok('the_layers_are_made_with_the_budgets_wfx_word_so_a_phones_first_visit_builds_without_the_effects', async () => {
-  for (const [detail, want] of [['low', false], ['high', true]]) {
+  for (const [detail, phone, want] of [['low', false, true], ['high', false, true], ['auto', true, false]]) {
     const f = fakes();
-    await shown(f, [1280, 800, 2], { prefs: { detail } });
+    await shown(f, phone ? [390, 844, 3] : [1280, 800, 2], { prefs: { detail }, coarse: phone });
     const last = f.log.options.at(-1);
     assert.ok(last, `${detail}: the layers were made`);
-    assert.equal(last.wfx, want, `${detail}: the options carry the budget's wfx`);
+    assert.equal(last.wfx, want, `${detail}${phone ? ' on a phone' : ''}: the options carry the budget's wfx`);
   }
 });
 
@@ -1581,10 +1580,10 @@ await ok('a_scene_aborted_lets_its_gpu_go_after_three_undrawn_frames', async () 
 });
 
 await ok('a_forced_word_keeps_its_vj_rung_on_whatever_the_ladder_has_shed', () => {
-  const b = createBudget();
-  b.size(1920, 1080, 1);
+  const b = createBudget({ coarse: true });
+  b.size(390, 844, 3);
   b.hold(30, 30);
-  assert.deepEqual([b.drift, b.vjfx, b.wfx], [0, false, false], 'the held step has shed the VJ rungs');
+  assert.deepEqual([b.drift, b.vjfx, b.wfx], [0, false, false], 'a phone has shed the VJ rungs');
   const words = (q) => { const a = debugOf(q); return forcedRungs({ vj: a.vj, world: a.world }); };
   const plain = budgetView(b, {}, words('?vg-debug=hit:white'));
   assert.deepEqual([plain.drift, plain.vjfx, plain.wfx], [0, false, false], 'a hit has no rung: the ladder stands');
@@ -1602,7 +1601,8 @@ await ok('a_forced_word_keeps_its_vj_rung_on_whatever_the_ladder_has_shed', () =
 await ok('a_flight_that_came_far_starts_its_depth_over_with_a_new_world_in_the_black_and_never_in_the_open', async () => {
   const f = fakes();
   const page = clone(PAGES.base);
-  const r = rig(() => page);
+  // the whole picture held: draws 100 s apart would have the budget walk the VJ's rungs, and a world changes in the open only with them
+  const r = rig(() => page, { prefs: { detail: 'high' } });
   let drawn = null;
   const { makeLayers } = f.seams;
   f.seams.makeLayers = (...args) => Object.assign(makeLayers(...args), { update: (frame) => { drawn = frame; } });

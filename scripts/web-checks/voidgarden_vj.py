@@ -15,9 +15,9 @@ engine's WebGPU switches); every cell is the software renderer.
                                              draws, the scene's canvas is gone, the held targets (made by a
                                              capture, so they hold memory) are disposed and the texture count
                                              falls
-  held_targets_never_grow_when_the_drift_is_shed
-                                             the held targets are half the size at the drift's half rung and a
-                                             shed drift (rung 2) keeps that size, never the full one
+  held_targets_never_grow_past_the_drifts_rung
+                                             the held targets are half the size at the drift's half rung and stay
+                                             so at the steps after it
   remount_is_neutral                         the scene left for Night drive and mounted again (a URL without the
                                              forced words, which fire on a downbeat) is neutral at its first step:
                                              no moment, hit, warp, drift or hold, the drain just begun
@@ -186,20 +186,19 @@ HELD_SIZE = """(async () => { const d = __core.theme.driver; d.freeze(); const o
   const { ladderOf } = await import(new URL('assets/themes/voidgarden/budget.js', document.baseURI).href);
   const ladder = ladderOf(1);
   const half = ladder.findIndex((s) => s.what === 'drift' && s.value === 0.5) + 1;
-  const off = ladder.findIndex((s) => s.what === 'drift' && s.value === 0) + 1;
-  if (half < 1 || off < 1) throw new Error('the ladder has no drift rungs: ' + JSON.stringify(ladder.slice(0, 6)));
-  for (const step of [0, half, off]) { d.hold(step, 60); await d.still(7, 20);
+  if (half < 1) throw new Error('the ladder has no drift rung: ' + JSON.stringify(ladder.slice(0, 6)));
+  for (const step of [0, half, half + 3]) { d.hold(step, 60); await d.still(7, 20);
     const post = d.post(); post.held.capture(); out.push([post.held[0].width, post.held[1].width]); }
   return out; })()"""
 
 
-def held_targets_never_grow_when_the_drift_is_shed(b, d, cell):
+def held_targets_never_grow_past_the_drifts_rung(b, d, cell):
     load(b, d)
     poll(lambda: b.page(f'{DRIVER}.tier()'), vb.START_S, 0.3)
     poll(lambda: b.page(f'{DRIVER}.perf().draws') > 2, vb.START_S)
-    full, half, shed = b.page(HELD_SIZE)
+    full, half, later = b.page(HELD_SIZE)
     check(f'[{cell}] the held targets are half the size at the drift\'s half rung', half[0] <= full[0] * 0.55 + 1, [full, half])
-    check(f'[{cell}] and a shed drift keeps that size, never the full one', shed == half, [full, half, shed])
+    check(f'[{cell}] and the steps after it keep that size, never the full one', later == half, [full, half, later])
 
 
 def one_cell(cell):
@@ -209,7 +208,7 @@ def one_cell(cell):
         if not RECORD:
             switch_theme_mid_drift_and_mid_hold(b, d, cell)
             remount_is_neutral(b, d, cell)
-            held_targets_never_grow_when_the_drift_is_shed(b, d, cell)
+            held_targets_never_grow_past_the_drifts_rung(b, d, cell)
     finally:
         try:
             vb.forget(b, d)

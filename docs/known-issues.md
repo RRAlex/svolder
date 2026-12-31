@@ -1283,16 +1283,22 @@ that branch rather than listed here.
 
 - [limit] **Firefox gives the scene no GPU timer.** Chromium lets the scene read the GPU's own frame
   time on the WebGL2 tier; Firefox does not, so there the frame budget reads the draws a second
-  only. It chases 60 with its quietest steps while the rate is low, gives 60 up when two steps have
-  not raised it and then finds its 30 by the rate, so a slow machine settles a few seconds later than
-  in Chromium; it tries 60 again after a minute and after two more, and after two failed tries in a
-  row not until the page is loaded again (`budget.js`, `gpu.js`). On a busy computer the whole picture
-  can still get coarser there: nothing says that the GPU has time to spare.
+  only. It gives picture up in a few large parts and keeps those that raised the rate, so it settles on a
+  slightly coarser step than in Chromium at first and finds the least one over the next minute
+  (`budget.js`, `gpu.js`).
+- [limit] **Beside other work on the same graphics card the scene cannot always reach 30.** A cheaper frame
+  comes sooner there, not in proportion: the card still draws the others' frames between two of the scene's.
+  Beside one or two other full-size pages the scene draws about 1.6 times as often as with its full picture on
+  WebGPU, 1.2 to 1.4 times on WebGL2, and stays under 30 (read on one Radeon; `budget.js`).
 - [observed] **WebGPU is the less measured tier.** Every real-GPU measurement was made on WebGL2,
   because the test machine's browser offers no WebGPU adapter. On Firefox the same GPU's WebGPU draws
   the top step at about half the rate of its WebGL2 (the time goes outside the render and compute
   passes), which is why *Auto* measures both on a first visit and keeps the faster
   (`tier-probe.js`, `budget.js`).
+- [limit] **A song with a beat but no kick drum is played as quiet music.** Its shapes and colours are its own
+  since 0.51.1, but the lights and the loop of a groove stay away (`proto/score.js`).
+- [limit] **The tunnel lined with books is the dearest scene.** On an integrated GPU at 1440p a frame takes
+  about 33 ms there, so it can fall a little under 30.
 - [trade-off] **A slow integrated GPU holds 60 with a softer far picture.** At 1080p on an integrated
   GPU the budget holds 60 only at the end of the far picture's steps (it drawn at half the window's
   size, the sphere and the front kept sharp), and the land's ring density never drops by default,

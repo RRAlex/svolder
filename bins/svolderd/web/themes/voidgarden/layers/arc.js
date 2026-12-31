@@ -9,7 +9,7 @@
 //   ctx.arc         the plan, for the checks; `tell()` what is on top now
 //   THREADS, POINTS, PIECES, GREAT   how much there is of each
 
-import { hashStr } from '../rng.js';
+import { hashStr, mulberry } from '../rng.js';
 import { ASKED } from '../debug.js';
 import { crystalSource, growsCrystals } from '../crystals.js';
 import { worldKinds } from './beacons.js';
@@ -18,8 +18,11 @@ import { NAMES, createArc } from '../proto/arc-plan.js';
 import { FEET, LAMPS, WAVES, noLamps, setLamp } from '../proto/arc-ground.js';
 import { arcAsked } from '../proto/index.js';
 import { voicesOf } from '../proto/lights.js';
-import { TURN, fitOf } from '../proto/forms.js';
-import { ARCHES, buildsOf, createBuild } from '../proto/arc-build.js';
+import { SEA } from '../worlds/sky.js';
+import { RADIUS, SPONGE_TUBE } from '../worlds/tunnel-sponge.js';
+import { TURN, fitOf, sized } from '../proto/forms.js';
+import { amongSongs, moodOf } from '../proto/mood.js';
+import { ARCHES, WILD, buildsOf, createBuild } from '../proto/arc-build.js';
 import { KIND, PIECE, createPieces } from '../proto/arc-pieces.js';
 import { GAS, POINTS, SWARM, THREADS, createThreads } from '../proto/arc-threads.js';
 import { clamp, lerp, mod, smooth } from '../num.js';
@@ -32,6 +35,11 @@ const TAU = Math.PI * 2;
 
 /** The places with nothing under the way that light could fall on. */
 const AIRY = new Set(['space', 'sky', 'clouds', 'whirl']);
+/** How high the water of a place lies in its own heights, or the lowest it tells of a hole in its clouds, where it is not at nothing; none where all of it is water, or nothing is under it, and
+ * there is no shore to choose. */
+const WATER = Object.freeze({ arches: 1.25, clouds: 0.35, waves: -Infinity, space: -Infinity, whirl: -Infinity });
+/** How much higher than its ground a drawn land says it is, so that the flight keeps clear of it. */
+const OVER = Object.freeze({ arches: 1.2, clouds: 1.6, waves: 0.6 });
 /** The music that calls for what a thing is made of, and for a form of it (../proto/arc-plan.js `VOICES` has the measures): among several the one that fits it best comes first. */
 const FITS = Object.freeze({
   stone: { bass: 1, minor: 0.7 }, metal: { tempo: 0.9, loud: 1 }, book: { tune: 1, bright: 0.3 }, crystal: { bright: 0.9, minor: 0.1 }, rock: { bass: 1, loud: 0.8 },
@@ -99,13 +107,22 @@ export const arcLayer = (ctx) => {
   /** How the place lies round the way: a room has walls, everything else a ground. */
   const lie = {
     room: false, a: 0, b: 0, free: 1, bold: 1, airy: false, x: (z) => 0, y: (z) => 0, ground: (x, z) => 0, base: (z) => 0, // `base`: what an arch over the way stands on, or hangs round
+    wide: 0, high: 0, floats: false, folded: false, round: false, way: (z) => 0, stand: (x, z) => 0, // `wide`, `high`: a room's own half width and height, where the flight's are less; `floats`: whether nothing there ever hides a foot; `folded`: whether the far part of the picture is a mirror of the near; `round`: whether it is a tunnel; `way`: how high the flight goes there, by the land alone; `stand`: what a crystal grows out of, the ground or the top of the clouds itself
+    wet: (x, z) => !lie.room && !ctx.terrain.floorAt && ctx.terrain.height(x, z) <= (WATER[at.place] ?? 0),
   };
+  const topOfSea = (x, z) => ctx.terrain.floorAt(x, z) - SEA.puff; // (it is told at the top of its billows: between them it lies so much lower)
+  const carvedFloor = (x, z) => lie.y(z) - RADIUS * Math.sqrt(Math.max(1 - ((x - lie.x(z)) / RADIUS) ** 2, 0.1));
+  const topOfLand = (x, z) => ctx.terrain.height(x, z, 4) - OVER[at.place];
+  /** How high the flight usually goes at a place (../motion.js: the height of a shot, or what it keeps over the land), whatever the eye does now; and what hangs in space, by that. */
+  const wayOver = (z) => { const t = ctx.terrain; return (t.flightY?.(z) ?? 0) + Math.max(t.height((t.flightX ?? t.riverX)(z), z) + 3.9, 6); };
+  const hung = (x, z) => (ctx.terrain.flightY?.(z) ?? 0) - 3;
   function survey(cam) {
     const t = ctx.terrain;
     const line = t.flightX ?? t.riverX;
     const { tube } = t;
     lie.room = Boolean(tube);
     lie.airy = AIRY.has(at.place);
+    lie.folded = at.place === 'mirror';
     if (tube) {
       lie.a = tube.a;
       lie.b = tube.b;
@@ -114,14 +131,25 @@ export const arcLayer = (ctx) => {
       lie.bold = at.place === 'tunnel' ? 1.8 : 1;
       const ax = t.axis?.axisX ?? 0;
       const drawn = ctx.world.place !== null && ctx.world.place !== undefined;
+      lie.round = !drawn;
       lie.x = (z) => line(z) + (drawn ? 0 : ax);
       lie.y = drawn ? (z) => t.height(line(z), z) + tube.b * 1.6 : () => t.axis?.axisY ?? cam.y;
       lie.ground = drawn ? (x, z) => lie.y(z) - tube.b * 0.92 : (x, z) => lie.y(z) - tube.b * 0.94 * Math.sqrt(Math.max(1 - ((x - lie.x(z)) / tube.a) ** 2, 0.1));
+      // (the flight keeps to the middle of a carved tunnel: its wall is farther off)
+      const carved = tube === SPONGE_TUBE;
+      lie.wide = carved ? RADIUS : tube.a;
+      lie.high = carved ? RADIUS : tube.b;
+      lie.way = lie.y;
+      lie.stand = carved ? carvedFloor : lie.ground;
+      lie.floats = carved; // (it is drawn behind everything)
     } else {
       lie.x = line;
       lie.y = () => cam.y;
       lie.ground = lie.airy ? (x, z) => (t.flightY?.(z) ?? 0) + st.held - 9 : (x, z) => (t.floorAt ? t.floorAt(x, z) : Math.max(t.height(x, z), 0));
       const flown = (z) => (t.flightY ? t.flightY(z) + st.held : cam.y);
+      lie.way = wayOver;
+      lie.stand = lie.airy && t.floorAt ? topOfSea : OVER[at.place] ? topOfLand : lie.airy ? hung : lie.ground;
+      lie.floats = lie.stand === hung;
       lie.base = lie.airy ? flown : (z) => Math.max(lie.ground(line(z), z), flown(z) - ARCHES.wide * 0.72);
     }
   }
@@ -170,6 +198,8 @@ export const arcLayer = (ctx) => {
     const list = st.crystals ? builds : bareOf(builds);
     return list[(firstOf(x.voice, list) + x.step) % 3];
   };
+  /** What the song decides of its crystals (../proto/arc-build.js `WILD.by`), as it is heard when they are first drawn, and kept for the visit; the seed parts only what is alike. */
+  const wildOf = () => (st.wild ??= sized(WILD.by, amongSongs(moodOf(ctx.score, at.seed)), mulberry(hashStr(`wild:${at.seed}`)), {}, { loose: TURN.alike }));
   /** The bass as it was `back` seconds ago. */
   const bassAt = (back) => {
     const at = clamp((back - st.since) / PAST.long * PAST.many + 1, 0, PAST.many - 1.001);
@@ -243,7 +273,8 @@ export const arcLayer = (ctx) => {
 
     rows(x, c, d, hit, come, cam) {
       const { rows } = buildsOf(at.place, lie.room);
-      build.rows({ build: buildOf(x, rows), sides: [4, 6, 8][firstOf('sides', SIDES)], lie, cam, come, t: st.t, colours: [c, d, colours[2]], hit, both: arc.unison ? 1 : 0, joined: x.step % 2 === 1, calm: st.calm, crystals: st.crystals });
+      const which = buildOf(x, rows);
+      build.rows({ build: which, sides: [4, 6, 8][firstOf('sides', SIDES)], lie, cam, come, t: st.t, colours: [c, d, colours[2]], hit, both: arc.unison ? 1 : 0, joined: x.step % 2 === 1, calm: st.calm, crystals: st.crystals, wild: which === 'cluster-crystal' ? wildOf() : null });
     },
 
     sparks(x, c, d, hit, come, cam, score, un) {
@@ -409,6 +440,7 @@ export const arcLayer = (ctx) => {
       at.seed = seed;
       at.still = still;
       st.crystals = null;
+      st.wild = null;
       st.wave = [];
       st.waveN = null;
       const h = hashStr(`arc:${seed}\u0000${at.place}`);

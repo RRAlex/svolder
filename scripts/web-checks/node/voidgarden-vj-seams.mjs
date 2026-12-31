@@ -146,16 +146,17 @@ await ok('ladder_sheds_vj_first', async () => {
   } = await load('budget.js');
   for (const base of [1, 1.5, 0.668]) {
     const lad = ladderOf(base);
-    assert.deepEqual(lad.slice(0, 5), [
+    assert.deepEqual(lad.slice(0, 2), [{ what: 'smaa', value: 0 }, { what: 'drift', value: 0.5 }], `the SMAA rung and the drift at half size lead the ladder of ${base}`);
+    assert.equal(groupOf(lad[2].what), 'backdrop', 'then the backdrop: no step switches an effect off');
+    assert.deepEqual(ladderOf(base, true).slice(0, 5), [
       { what: 'smaa', value: 0 }, { what: 'drift', value: 0.5 }, { what: 'drift', value: 0 }, { what: 'vjfx', value: 0 }, { what: 'wfx', value: 0 },
-    ], `the SMAA rung and the four vj rungs (then the lenses') lead the ladder of ${base}`);
-    assert.equal(groupOf(lad[7].what), 'backdrop', 'then the backdrop');
+    ], `a phone's: the SMAA rung and the four vj rungs, then the lenses' (${base})`);
   }
   assert.equal(GROUPS[0], 'vj');
   assert.equal(groupOf('drift'), 'vj');
   assert.equal(groupOf('vjfx'), 'vj');
   assert.equal(groupOf('wfx'), 'vj');
-  assert.equal(BUDGET.version, 10);
+  assert.equal(BUDGET.version, 11);
   const phone = createBudget({ coarse: true });
   phone.size(390, 844, 3);
   assert.deepEqual([phone.drift, phone.vjfx, phone.wfx, phone.levels.drift], [0, false, false, 0], 'a phone starts with every vj rung shed');
@@ -167,8 +168,10 @@ await ok('ladder_sheds_vj_first', async () => {
   // the ladder gives the rungs up in order and a rung given up stays given up
   const down = createBudget();
   down.size(1920, 1080, 1);
-  down.hold(7, 30);
-  assert.deepEqual([down.drift, down.vjfx, down.wfx, down.lenses, down.sky], [0, false, false, 1, 1], 'the whole vj group, nothing of the backdrop yet');
+  down.hold(2, 30);
+  assert.deepEqual([down.drift, down.vjfx, down.wfx, down.lenses, down.sky], [0.5, true, true, 3, 1], 'the whole vj group, nothing of the backdrop yet');
+  down.hold(1000, 30);
+  assert.deepEqual([down.drift, down.vjfx, down.wfx, down.lenses], [0.5, true, true, 3], 'and every effect at the end');
   // an older kept tier is not read
   const kept = createBudget({ start: { v: 4, key: '', step: 5, fps: 30 } });
   kept.size(1920, 1080, 1);

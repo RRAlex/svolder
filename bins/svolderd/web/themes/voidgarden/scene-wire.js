@@ -66,6 +66,7 @@ import {
 } from './proto/places.js';
 import { lookOf } from './scene-pick.js';
 import { SHOWS, showOn } from './vj/turns.js';
+import { seenOf } from './seen.js';
 import { moduleOf } from './worlds/index.js';
 import { noteDrawMs, stillSpan } from './worlds/tunnel-sponge.js';
 
@@ -1714,6 +1715,7 @@ export function wireScene(vg, {
         patch: run.last?.patch?.live ? run.last.patch.words() : null,
         rhythm: feed.rhythm ? rhythmWords(feed.rhythm) : null,
         visit: { at: feed.director.state.world, set: feed.director.state.set }, // the scene's number
+        seen: seenOf(run.layers?.ctx ?? null, vjView(run.last?.vj ?? null, memory)),
       }),
       forceDrawMs: (ms) => { budget.forceDrawMs(ms); return true; },
       hold: (step, fps) => {

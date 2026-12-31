@@ -23,7 +23,7 @@
 import { hashStr, mulberry, shuffle } from '../rng.js';
 import { grooveOf } from '../tsl/post.js';
 import { CLASSIC, LAND_ROWS, NEW_SHARE } from './flora-kinds.js';
-import { createLandCache, headingOf } from './land-cache.js';
+import { createLandCache, createRelief, headingOf } from './land-cache.js';
 import { CELL_CLEAR, cellNodes, cellShapes } from './land-types.js';
 import { leadOf } from '../flight-drive.js';
 import {
@@ -1029,6 +1029,8 @@ export const landLayer = (ctx) => {
   const wallC = (ctx.lib?.waveColour?.(new T.Color()) ?? uniform(new T.Color()));
   // the terrain's height, normal and material noise, drawn into textures as the flight reaches them
   const cache = createLandCache(ctx, nodes, sh, (t, z) => writeWorld(W, t, z));
+  // the smooth relief under it at the rings' corners, kept too (null, and worked out at each corner, where no float texture can be drawn into)
+  const relief = cache.packed ? null : createRelief(ctx, nodes, RINGS.length);
   // the seam the other layers place by: it delegates, so it survives a reseed
   const seam = {
     height: (x, z, oct) => terrain.height(x, z, oct),
@@ -1073,6 +1075,7 @@ export const landLayer = (ctx) => {
     wallColour: wallC,
     /** The terrain cache (its levels and what it has drawn), for the checks. */
     cache,
+    relief,
     /** For the checks: true shades the land straight from the terrain per fragment (the cache's
      * reference, the mockup's per-fragment land) instead of from the cache. */
     direct: false,
@@ -1241,7 +1244,7 @@ export const landLayer = (ctx) => {
     })();
     // the shading reads the terrain per fragment (`terrainColour`): only the position and the
     // smooth low-octave height the occlusion compares against ride the vertices
-    const vLo = varying(hLow(q.x, q.y), 'vLo');
+    const vLo = varying(relief ? relief.low(i, positionGeometry.xz) : hLow(q.x, q.y), 'vLo');
     // (the geometry's own place: positionLocal is the moved one once the position node is set)
     const vRel = varying(vec2(positionGeometry.x.add(uRel.x), positionGeometry.z.add(uRel.y)),
       'vRel');
@@ -1260,7 +1263,7 @@ export const landLayer = (ctx) => {
       const vE = varying(toCam, 'vE');
       const colourOf = (direct) => {
         const lit = hooks.colour(Fn(() => terrainColour({
-          ctx, sh, nodes, cache, direct, frag, hero, groove, vW, vLo, vRel, uInner, vMist, wallC,
+          ctx, sh, nodes, cache, direct, frag, hero, groove, vW, vLo, vRel, vMist, wallC,
           melt: molten && { colour: hooks.melt.colour, m: molten.weight },
         }))());
         // the cover's reflection in the ground and the tube's walls (a branch skipped at 0)
@@ -1269,7 +1272,12 @@ export const landLayer = (ctx) => {
         // (and the light that stands in the place, on whatever the land is there: ground, wall or seabed)
         const seen = pattern ? pattern(lit.rgb, vW) : lit.rgb;
         const mirrored = reflectRgb(ctx, seen, vW, flat, look);
-        return Fn(() => S.vec4(answerRgb(ctx, mirrored, vW, flat, look, beside), lit.a))();
+        return Fn(() => {
+          // (nothing of this ring where the finer one inside it lies)
+          const off = S.abs(vW.xz.sub(uInner.xy));
+          S.Discard(uInner.w.greaterThan(0.5).and(max(off.x, off.y).lessThan(uInner.z)));
+          return S.vec4(answerRgb(ctx, mirrored, vW, flat, look, beside), lit.a);
+        })();
       };
       into.colorNode = colourOf(false);
       return colourOf;
@@ -1478,10 +1486,14 @@ export const landLayer = (ctx) => {
           r.uInner.value.set(inner.cx, inner.cz, inner.half - 2 * r.sp, 1);
         }
       });
+      relief?.update(terrain, rings);
     },
     /** The land made ready while the world hides it (layers/unseen.js): the cache's drawings one by one; no tile counts as drawn. */
-    unseenDraws: () => cache.firstDraws(),
-    unseenDone: () => cache.forget(),
+    unseenDraws: () => [...cache.firstDraws(), ...(relief?.firstDraws() ?? [])],
+    unseenDone: () => {
+      cache.forget();
+      relief?.forget();
+    },
     /** The fragment's step this frame (for the checks). */
     fragment: () => ({ top: frag.top.value, det: frag.det.value }),
     dispose() {
@@ -1494,6 +1506,7 @@ export const landLayer = (ctx) => {
       }
       ctx.land.releaseWorld();
       cache.dispose();
+      relief?.dispose();
     },
   };
 };
@@ -1539,50 +1552,62 @@ function artModes({
   const { sst } = sh;
   const u = ctx.u.to?.ground ?? ctx.u; // its cable's levels (layers.js)
   const {
-    float, mix, abs, min, max, step, smoothstep, floor, fract,
+    float, mix, abs, min, max, step, smoothstep, floor, fract, If,
   } = S;
-  let out = col;
-  // the lattice's patches: one slow noise mask of the visit (layers/ground-mix.js) weighs all three art modes
-  const gm = mix(nodes.W.gmA, nodes.W.gmB, sst(nodes.W.arZ.add(FLIP), nodes.W.arZ.sub(FLIP), vW.z));
-  const patch = maskNode(S, nodes.nd2, vW.xz, u.time, gm, u.bass).toVar();
-  const wire = bz.ar5.x.mul(patch);
-  const contour = bz.ar5.y.mul(patch);
-  const glyph = bz.ar5.z.mul(patch);
-  const blocks = bz.ar4.w;
+  const out = col.toVar();
   // wireframe: a world grid of 3 units, the line a pixel or so wide at any distance
-  const gp = vW.xz.div(3);
-  const gd = abs(fract(gp.add(0.5)).sub(0.5));
-  const wdt = dist.mul(0.0012).add(0.012);
-  const wline = float(1).sub(sst(0, wdt, min(gd.x, gd.y))).mul(smoothstep(280, 60, dist));
-  const wcol = mix(u.colA, u.colB, sst(0, 18, h)).mul(u.high.mul(0.8).add(1.1));
-  out = mix(out, out.mul(0.16).add(wcol.mul(wline)), wire);
+  const wired = (weight) => {
+    const gp = vW.xz.div(3);
+    const gd = abs(fract(gp.add(0.5)).sub(0.5));
+    const wdt = dist.mul(0.0012).add(0.012);
+    const wline = float(1).sub(sst(0, wdt, min(gd.x, gd.y))).mul(smoothstep(280, 60, dist));
+    const wcol = mix(u.colA, u.colB, sst(0, 18, h)).mul(u.high.mul(0.8).add(1.1));
+    out.assign(mix(out, out.mul(0.16).add(wcol.mul(wline)), weight));
+  };
   // contour lines: every 1.8 units of height, about a pixel wide (the height a pixel spans is the
   // slope times the distance times a pixel's angle)
-  const hv = h.div(1.8);
-  const fw = float(1).sub(n.y.mul(n.y)).sqrt().div(max(n.y, 0.15)).mul(dist).mul(0.0016).div(1.8);
-  const cd = abs(fract(hv.add(0.5)).sub(0.5));
-  const cline = float(1).sub(sst(0, fw.mul(1.1).add(0.004), cd)).mul(sst(0, 0.6, h));
-  const ccol = mix(u.colB, u.colA, sst(0, 20, h)).mul(u.mid.mul(0.6).add(1.1));
-  out = mix(out, out.mul(0.22).add(ccol.mul(cline)), contour);
+  const contoured = (weight) => {
+    const hv = h.div(1.8);
+    const fw = float(1).sub(n.y.mul(n.y)).sqrt().div(max(n.y, 0.15)).mul(dist).mul(0.0016).div(1.8);
+    const cd = abs(fract(hv.add(0.5)).sub(0.5));
+    const cline = float(1).sub(sst(0, fw.mul(1.1).add(0.004), cd)).mul(sst(0, 0.6, h));
+    const ccol = mix(u.colB, u.colA, sst(0, 20, h)).mul(u.mid.mul(0.6).add(1.1));
+    out.assign(mix(out, out.mul(0.22).add(ccol.mul(cline)), weight));
+  };
   // the glyph field: cells of 1.4 units, each a 3 x 3 of bits that changes by its own clock
-  const cell = vW.xz.div(1.4);
-  const gid = floor(cell);
-  const gl = fract(cell);
-  const sub = floor(gl.mul(3));
-  const own = nodes.lattice(gid.x, gid.y);
-  const tick = floor(u.time.mul(1.2).add(own.mul(5)));
-  const bit = step(0.5, nodes.lattice(gid.x.mul(3).add(sub.x).add(tick.mul(7)), gid.y.mul(3).add(sub.y)));
-  const sf = fract(gl.mul(3));
-  const pip = sst(0, 0.2, sf.x).mul(sst(1, 0.8, sf.x)).mul(sst(0, 0.2, sf.y)).mul(sst(1, 0.8, sf.y));
-  const live = step(0.3, own).mul(smoothstep(110, 18, dist)).mul(step(0.2, h));
-  const gcol = mix(u.colA, u.colB, own).mul(u.mid.mul(1.1).add(0.6));
-  out = mix(out, out.mul(0.3).add(gcol.mul(bit).mul(pip).mul(live)), glyph);
+  const written = (weight) => {
+    const cell = vW.xz.div(1.4);
+    const gid = floor(cell);
+    const gl = fract(cell);
+    const sub = floor(gl.mul(3));
+    const own = nodes.lattice(gid.x, gid.y);
+    const tick = floor(u.time.mul(1.2).add(own.mul(5)));
+    const bit = step(0.5, nodes.lattice(gid.x.mul(3).add(sub.x).add(tick.mul(7)), gid.y.mul(3).add(sub.y)));
+    const sf = fract(gl.mul(3));
+    const pip = sst(0, 0.2, sf.x).mul(sst(1, 0.8, sf.x)).mul(sst(0, 0.2, sf.y)).mul(sst(1, 0.8, sf.y));
+    const live = step(0.3, own).mul(smoothstep(110, 18, dist)).mul(step(0.2, h));
+    const gcol = mix(u.colA, u.colB, own).mul(u.mid.mul(1.1).add(0.6));
+    out.assign(mix(out, out.mul(0.3).add(gcol.mul(bit).mul(pip).mul(live)), weight));
+  };
+  // each mode is worked out only where it has a weight: most lands have none of them or one, and it lies in patches
+  If(bz.ar5.x.add(bz.ar5.y).add(bz.ar5.z).greaterThan(0), () => {
+    // the lattice's patches: one slow noise mask of the visit (layers/ground-mix.js) weighs all three art modes
+    const gm = mix(nodes.W.gmA, nodes.W.gmB, sst(nodes.W.arZ.add(FLIP), nodes.W.arZ.sub(FLIP), vW.z));
+    const patch = maskNode(S, nodes.nd2, vW.xz, u.time, gm, u.bass).toVar();
+    for (const [share, draw] of [[bz.ar5.x, wired], [bz.ar5.y, contoured], [bz.ar5.z, written]]) {
+      const weight = share.mul(patch);
+      If(weight.greaterThan(0), () => draw(weight));
+    }
+  });
   // blocks: dark seams between the cells and a shade each
-  const bp = vW.xz.div(BLOCK);
-  const bd = abs(fract(bp.add(0.5)).sub(0.5));
-  const seam = float(1).sub(sst(0, dist.mul(0.0012).add(0.05), min(bd.x, bd.y)));
-  const shade = nodes.lattice(floor(bp.x), floor(bp.y)).sub(0.5).mul(0.35).add(1);
-  out = out.mul(float(1).sub(seam.mul(0.55).mul(blocks))).mul(mix(float(1), shade, blocks));
+  const blocks = bz.ar4.w;
+  If(blocks.greaterThan(0), () => {
+    const bp = vW.xz.div(BLOCK);
+    const bd = abs(fract(bp.add(0.5)).sub(0.5));
+    const seam = float(1).sub(sst(0, dist.mul(0.0012).add(0.05), min(bd.x, bd.y)));
+    const shade = nodes.lattice(floor(bp.x), floor(bp.y)).sub(0.5).mul(0.35).add(1);
+    out.assign(out.mul(float(1).sub(seam.mul(0.55).mul(blocks))).mul(mix(float(1), shade, blocks)));
+  });
   return out;
 }
 
@@ -1613,17 +1638,15 @@ function laidOn(S, env, sst, nd2, c, p, dist) {
 }
 
 function terrainColour({
-  ctx, sh, nodes, cache, direct, frag, hero, groove, vW, vLo, vRel, uInner, vMist, wallC, melt = null,
+  ctx, sh, nodes, cache, direct, frag, hero, groove, vW, vLo, vRel, vMist, wallC, melt = null,
 }) {
   const { S, lib, u } = ctx;
-  const { env, sst, nd2, fogCol, fog } = sh;
+  const { env, sst, nd2, fogCol, fogAt } = sh;
   const { W } = nodes;
   const {
     float, vec2, vec3, vec4, mix, cos, max, normalize, dot, length, clamp, step, pow, abs, exp,
-    Discard, cameraPosition, sqrt, smoothstep, If,
+    cameraPosition, sqrt, smoothstep, If,
   } = S;
-  const dd = abs(vW.xz.sub(uInner.xy));
-  Discard(uInner.w.greaterThan(0.5).and(max(dd.x, dd.y).lessThan(uInner.z)));
   const V = vW.sub(cameraPosition);
   const dist = length(V);
   const vd = V.div(dist);
@@ -1668,17 +1691,21 @@ function terrainColour({
   const gc = env.grassC.mul(c.gc);
   alb = mix(rk, gc, gr.mul(float(1).sub(snow)))
     .mul(float(1).sub(sst(0.8, 0, h.sub(WATER_LEVEL)).mul(0.5))).mul(env.albT);
-  // dunes lie in sand and ice shelves in ice (flat tops and gentle faces)
-  alb = mix(alb, vec3(0.34, 0.26, 0.15).mul(env.albT),
-    bz.ar4.x.mul(sst(0.5, 0.85, n.y)).mul(sst(0.3, 1.2, h)).mul(0.75));
-  alb = mix(alb, vec3(0.55, 0.68, 0.8).mul(env.albT),
-    bz.ar4.y.mul(sst(0.55, 0.85, n.y)).mul(sst(0.8, 2.5, h)).mul(0.85));
-  // salt flats lie in an off-white salt, as far from the flight line as their cells stand
-  // the distances from the flight line and from the channel (the river's mist), the line's sines taken once
+  // the distance from the flight line, its sines taken once
   const dxg = vW.x.sub(nodes.groundX(vW.z)).toVar();
-  const dxr = dxg.sub(nodes.riverOff(vW.z));
-  const cellsOut = sst(CELL_CLEAR[0], CELL_CLEAR[1], abs(dxg));
-  alb = mix(alb, vec3(0.85, 0.84, 0.8).mul(env.albT), bz.ar7.x.mul(cellsOut).mul(0.9)).mul(mix(1, laid.x, sst(0.35, 0.8, n.y)));
+  const cellsOut = sst(CELL_CLEAR[0], CELL_CLEAR[1], abs(dxg)).toVar();
+  // what only some lands lie in, worked out only there
+  const bed = alb.toVar();
+  If(bz.ar4.x.add(bz.ar4.y).add(bz.ar7.x).greaterThan(0), () => {
+    // dunes lie in sand and ice shelves in ice (flat tops and gentle faces)
+    bed.assign(mix(bed, vec3(0.34, 0.26, 0.15).mul(env.albT),
+      bz.ar4.x.mul(sst(0.5, 0.85, n.y)).mul(sst(0.3, 1.2, h)).mul(0.75)));
+    bed.assign(mix(bed, vec3(0.55, 0.68, 0.8).mul(env.albT),
+      bz.ar4.y.mul(sst(0.55, 0.85, n.y)).mul(sst(0.8, 2.5, h)).mul(0.85)));
+    // salt flats lie in an off-white salt, as far from the flight line as their cells stand
+    bed.assign(mix(bed, vec3(0.85, 0.84, 0.8).mul(env.albT), bz.ar7.x.mul(cellsOut).mul(0.9)));
+  });
+  alb = bed.mul(mix(1, laid.x, sst(0.35, 0.8, n.y)));
   // the occlusion: the height over the smooth relief under it; in a cell type's world over its low
   // floor instead (the cells press the relief away), so its cones, blocks and columns stand lit and
   // its floor reads as level ground
@@ -1702,9 +1729,13 @@ function terrainColour({
   // lava fields glow in their cracks: the ground under the plates, by the height less a fifth of
   // the relief under it (the plates stand 1.6 to 2.7 over it, a crack under 1), above the water,
   // where the cells stand in full (not on the slope they fade in by)
-  const crack = sst(0.9, 0, h.sub(vLo.mul(0.2))).mul(sst(-0.4, 0.1, h))
-    .mul(sst(CELL_CLEAR[1], CELL_CLEAR[1] + 8, abs(dxg)));
-  col = col.add(lib.own('heat').main.mul(1.3).mul(crack).mul(bz.ar6.w));
+  const molten = vec3(0).toVar();
+  If(bz.ar6.w.greaterThan(0), () => {
+    const crack = sst(0.9, 0, h.sub(vLo.mul(0.2))).mul(sst(-0.4, 0.1, h))
+      .mul(sst(CELL_CLEAR[1], CELL_CLEAR[1] + 8, abs(dxg)));
+    molten.assign(lib.own('heat').main.mul(1.3).mul(crack).mul(bz.ar6.w));
+  });
+  col = col.add(molten);
   // the land breathes with the groove: a light band runs out from each kick, a swell on the bar
   const { rip, gr: gv } = groove;
   const kd = length(vW.xz.sub(rip.xy));
@@ -1714,17 +1745,25 @@ function terrainColour({
   col = col.add(groove.colour.mul(0.04).add(alb.mul(groove.colour).mul(0.5)).mul(band));
   col = col.mul(gv.z.mul(0.07).mul(cos(gv.y.mul(6.2831853))).add(1));
   const lit = col.toVar();
-  // the art modes and the blocks' seams cost nothing in a world that has none
+  // crossfeed on: a mist of the two palette colours blended lies along the river, stereo meeting
+  const crossed = vec3(0).toVar();
+  If(u.cross.greaterThan(0), () => {
+    const dxr = dxg.sub(nodes.riverOff(vW.z)); // (the distance from the channel)
+    const xmist = exp(dxr.div(18).pow2().negate()).mul(u.cross).mul(smoothstep(160, 20, dist));
+    crossed.assign(mix(u.colA, u.colB, 0.5).mul(0.1).mul(xmist));
+  });
+  // the air before it
+  const fogged = fogAt(V, dist, vW.y, direct ? null : vMist, (node) => node.toVar());
+  const seen = (own) => {
+    const misted = own.add(crossed);
+    return fogged(melt ? melt.colour({ col: misted, h, n: gn, p: vW, vd, dist, m: melt.m }) : misted);
+  };
+  // the art modes and the blocks' seams cost nothing in a world that has none; they are drawn over the land as it is seen, and the
+  // air lies over them once more
   If(bz.ar5.x.add(bz.ar5.y).add(bz.ar5.z).add(bz.ar4.w).greaterThan(0.001), () => {
     lit.assign(artModes({
-      S, sh, nodes, ctx, col, bz, vW, h, dist, n,
+      S, sh, nodes, ctx, col: seen(lit), bz, vW, h, dist, n,
     }));
   });
-  col = lit;
-  // crossfeed on: a mist of the two palette colours blended lies along the river, stereo meeting
-  const xmist = exp(dxr.div(18).pow2().negate()).mul(u.cross).mul(smoothstep(160, 20, dist));
-  col = col.add(mix(u.colA, u.colB, 0.5).mul(0.1).mul(xmist));
-  if (melt) col = melt.colour({ col, h, n: gn, p: vW, vd, dist, m: melt.m });
-  col = fog(col, V, dist, vW.y, direct ? null : vMist);
-  return vec4(lib.frost(col, u.frost).mul(u.fade).mul(lib.dimLand(u)), 1); // the eclipse's dimming
+  return vec4(lib.frost(seen(lit), u.frost).mul(u.fade).mul(lib.dimLand(u)), 1); // the eclipse's dimming
 }

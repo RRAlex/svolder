@@ -18,8 +18,8 @@ browser; `webgpu`: the engine's WebGPU switches); every cell is the software ren
   drift_survives_a_camera_jump    a teleport between two renders leaves the held picture in the frame
                                   (correlation with the frame before above 0.6)
   drift_disposes_all_targets      leaving the theme disposes the held pair and the drift's own field target
-  drift_rung_off_draws_none       at the ladder's step where the drift rung is 0 no drift pass runs and the
-                                  frame is the live one; at step 0 the same drift runs its passes
+  the_lowest_step_draws_the_drift_at_half_size   the drift runs its passes at step 0 and at the ladder's last
+                                  step, there at half the size or less
   the drift's own cost            printed (not asserted): the ms one advect pass takes on the software
                                   renderer (10 passes ahead of a frame, against the frame alone)
 Usage: python3 voidgarden_drift.py chromium|firefox [webgl2,webgpu]"""
@@ -131,8 +131,7 @@ DISPOSE = [
   __core.frame.openPicker(); document.querySelector('#picker .tcard[data-theme=nightdrive]').click(); return 1; })()""",
 ]
 
-# the ladder's head is the SMAA rung (step 1), so the drift's rungs are step 0 (full), step 2 (half) and step 3 (off)
-# the ladder's drift rung at 0: V asks for a drift and nothing is drawn; at step 0 the passes run
+# the ladder's head is the SMAA rung (step 1), so the drift is full at step 0 and half its size from step 2 to the end: no step switches it off
 RUNG = [
     """(async () => { const { d, drift } = window.__T; d.hold(STEP, 60);
   drift({ on: false }); await d.still(7, 20); window.__S = { before: window.__T.post.stages.drift.passes };
@@ -227,10 +226,10 @@ def drift_disposes_all_targets(b, cell):
     check(f'[{cell}] leaving the theme disposes the held pair and the field target ({gone} of 3)', gone == 3, gone)
 
 
-def drift_rung_off_draws_none(b, cell):
-    got = {step: steps(b, RUNG, STEP=step) for step in (0, 3)}
+def the_lowest_step_draws_the_drift_at_half_size(b, cell):
+    got = {step: steps(b, RUNG, STEP=step) for step in (0, 1000)}
     check(f'[{cell}] at step 0 the drift draws its passes', got[0]['passes'] >= 1, got)
-    check(f'[{cell}] at the step where the drift rung is 0 no pass runs', got[3]['passes'] == 0, got)
+    check(f'[{cell}] and at the lowest step too, at half the size or less', got[1000]['passes'] >= 1 and got[1000]['size'] <= got[0]['size'] * 0.55 + 1, got)
 
 
 def cost(b, cell):
@@ -257,7 +256,7 @@ def one_cell(cell):
         drift_follows_a_pitch(b, cell)
         drift_moves_near_more_than_far(b, cell)
         drift_survives_a_camera_jump(b, cell)
-        drift_rung_off_draws_none(b, cell)
+        the_lowest_step_draws_the_drift_at_half_size(b, cell)
         cost(b, cell)
         drift_disposes_all_targets(b, cell)
         found = vb.logs(b)

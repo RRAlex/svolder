@@ -314,8 +314,13 @@ await ok('one_song_s_parts_are_told_apart_by_its_own_range', () => {
   assert.ok(play(0.4, 8) - soft > 1.25 * (0.2 / (MOOD.range.loud[1] - MOOD.range.loud[0])), `${soft.toFixed(2)} ${heard.now.loud.toFixed(2)}`);
 });
 
-await ok('without_a_beat_and_at_still_the_seed_s_stand', () => {
-  for (const rows of [visit(songNamed('ambient'), 0), visit(songNamed('house'), 0, { level: 0 })]) for (const r of rows) assert.deepEqual(MEASURES.map((key) => r.mood[key]), MEASURES.map((key) => nothing(5)[key]));
+await ok('at_still_the_seed_s_stand_and_without_a_beat_until_the_song_is_known', () => {
+  const seedS = MEASURES.map((key) => nothing(5)[key]);
+  for (const r of visit(songNamed('house'), 0, { level: 0 })) assert.deepEqual(MEASURES.map((key) => r.mood[key]), seedS);
+  // (what is known of it, and when: voidgarden-known.mjs)
+  const pad = visit(songNamed('ambient'), 0);
+  for (const r of pad.filter(({ bar }) => bar < 4)) assert.deepEqual(MEASURES.map((key) => r.mood[key]), seedS);
+  for (const r of pad.filter(({ bar }) => bar > 16)) assert.ok(r.mood.sure >= MOOD.known && r.mood.loud < 0.3 && r.mood.dense < 0.3, `a quiet pad is heard as one: ${JSON.stringify(r.mood)}`);
   // a pause leaves what is known of the song as it is
   const rows = visit(steady, 0, { turn: (frame, bar) => { if (bar > 20 && bar < 24) { frame.cues = { pause: true }; frame.live = { raw: { bass: 0, loud: 0.02, cent: 0.9 } }; } } });
   const during = rows.filter((r) => r.bar > 20.05 && r.bar < 23.95);

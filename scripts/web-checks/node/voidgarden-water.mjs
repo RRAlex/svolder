@@ -142,7 +142,10 @@ const numeric = () => {
     sub(o) { return bin(this, o, (a, b) => a - b); }
     div(o) { return bin(this, o, (a, b) => a / b); }
     negate() { return new N(() => this.v.map((a) => -a)); }
-    toVar() { return this; }
+    greaterThan(o) { return bin(this, o, (a, b) => +(a > b)); }
+    lessThan(o) { return bin(this, o, (a, b) => +(a < b)); }
+    toVar() { const now = this.v; return new N(() => now); }
+    assign(o) { const now = n(o).v; this.f = () => now; }
   }
   const n = (o) => (o instanceof N ? o : new N(() => [o]));
   const bin = (a, b, f) => new N(() => {
@@ -171,6 +174,8 @@ const numeric = () => {
     length: (a) => new N(() => [Math.hypot(...n(a).v)]),
     smoothstep: (a, b, x) => new N(() => [smooth(a, b, n(x).v[0])]),
     clamp: (a, lo, hi) => new N(() => [Math.min(hi, Math.max(lo, n(a).v[0]))]),
+    Fn: (f) => () => f(),
+    If: (when, f) => { if (n(when).v[0]) f(); },
     positionWorld: null,
     cameraPosition: null,
   };
@@ -615,7 +620,7 @@ ok('the_underwater_horizon_fades_to_the_background_not_a_strip', () => {
     get: (_, k) => (k === 'then' || typeof k === 'symbol' ? undefined : rec2(k)),
     apply: (_, __, a) => { calls.push([name, ...a]); return rec2(name); },
   });
-  const S = new Proxy({}, { get: (_, k) => rec2(k) });
+  const S = new Proxy({}, { get: (_, k) => (k === 'Fn' ? (f) => () => f() : k === 'If' ? (_when, f) => f() : rec2(k)) });
   waterColour(S, { time: rec2(), colA: rec2(), bass: rec2() }, rec2());
   const sm = calls.find((c) => c[0] === 'smoothstep' && c[1] === FADE.from && c[2] === FADE.to);
   assert.ok(sm, 'smoothstep(FADE.from, FADE.to, distance) fades the land to the deep colour');

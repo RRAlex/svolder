@@ -167,6 +167,7 @@ export function createStand({ pick, place, seed, sets }) {
     }
     if (got.rank === 'leads') { if (!s.claimed) claim(room); pick.leads = true; } else release();
     pick.plays = true;
+    pick.idea = got.idea;
     stays(score, true);
     const at = fell.on ? fell.beat : score.pos;
     Object.assign(s, { on: set, begins: beat, beats: part === 'build' ? Infinity : got.beats + TAIL, no: fell.no, song: `${score.run}:${score.songs}`, cut: 0, b: at - beat, part, rank: got.rank, lost: 0, fast: false });

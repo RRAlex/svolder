@@ -45,7 +45,7 @@ turns off both, and where `vg-memory-v1` is gone from the storage the songs go t
 | Thing | Plays | What it is | The music that calls it |
 |---|---|---|---|
 | `waves` | the kick | light that runs over whatever the ground is made of, in rings, across the way or tile by tile; hoops of sparks or burning gas that come down the way where there is no ground | bass, dense |
-| `rows` | the snare | columns on both sides of the way, stacks, clusters and ribs of single pieces, or two tall blades with a slit between them: each snare throws the pieces off each other one after another or drives the blades apart, the light is in the joints, in the slit and along the inner side of a rib, and it passes from side to side and down the row; in its second form each pair is joined by a tube of gas | fast, loud, minor |
+| `rows` | the snare | columns on both sides of the way, stacks, clusters and ribs of single pieces, or two tall blades with a slit between them: each snare throws the pieces off each other one after another or drives the blades apart, the light is in the joints, in the slit and along the inner side of a rib, and it passes from side to side and down the row; in its second form each pair is joined by a tube of gas. The clusters of crystal stand wild instead of in pairs (below) | fast, loud, minor |
 | `sparks` | the hats | small lights on every surface, all of them for the first bar, then others with each hat; in a room and where there is no ground splinters hang in the air (crystal in the visits whose crystals are the song's, else chips of stone or metal) | bright, dense |
 | `bows` | the bass | arches over the way, one behind the other, that the flight goes through: the bass runs up them from the feet and on to the next one, lifts the stones off each other and lets the light out between them | hum, bass |
 | `tune` | the melody | a tube of burning gas in the sky with a cloth of light under it that draws the melody of the last two bars; more lines in its later forms | melody |
@@ -73,6 +73,25 @@ with a finer body, for the stones that are looked at closely; what is small or f
 
 `BUILDS` gives every place three builds of each of the three: stone, metal, books, crystal, gas, water or sparks for its arches, stacks, clusters, ribs or forks of stone, metal,
 crystal or books for its columns, rock, crystal or metal for its stones. The one that fits the music best comes first (`FITS` in the layer), the next form of the thing is the next build. In a visit whose crystals are not the song's (`themes/voidgarden/crystals.js`), a crystal build is replaced by one without crystal that the thing has not (the stones, which have no third, take the other of rock and metal).
+**The crystals of `rows`** (`cluster-crystal`, `WILD` in `proto/arc-build.js`) are the one build that does not stand in even pairs. They follow each other along the way: each has a stretch of it
+for itself and stands somewhere in its middle half, on a side that never goes by turns for long, near the way, further off or far back, with 2 to 7 blocks that each have their own lean and length. About
+one in six is knee-high and stands near, one in 4 to 7 towers over the rest and stands back, never two in a row. The song decides how many there are (5 to 7 in view, more with busy drums), how often one
+towers (bass), how many blocks they have (bright) and how far they lean (loud); it is heard when they are first drawn and holds for the visit (`WILD.by`, `sized`). All else is the cluster's number and
+the visit's seed (`clusterOf`), so a cluster is the same whenever it is drawn. It comes out of the ground beyond the end of the row and goes behind the eye.
+
+A cluster stands on what is really there (`stand`): the ground, the top of the clouds, the wall of a carved tunnel, which is farther off than the flight's own room. It looks for ground that is dry and
+level and no hole (`seat`). Where the way goes over water they stand along the shore; `waves` is all water, and there they stand in it. In space they hang at several heights (`WILD.deep`). The mirror
+world shows only the ground right before the eye, so there they stand closer together (`WILD.foldReach`) and down by the water. A cluster whose
+ground is no number yet is asked again with the next frame. No block reaches nearer to the way than `WILD.clear` (5.8 m), or in a room than `WILD.roomClear` of its half width (0.42) where that is less,
+and in a room none leaves the walls or the roof, also while the snare throws it. A shot may still fly beside the way, where they stand: a block it would pass nearer than 1.5 m goes back into the ground
+while it is 23 to 3 m ahead (`LENS`, `freeOf`), the same for a snare that throws it as for one that does not.
+
+In the second form a tube goes from tip to tip down the way, so the light is seen to run from one cluster to the next; knee-high ones are passed over. Which two it joins and how high it rises is told once
+(`tie`): over the way it is `WILD.over` higher than the flight usually is there, by the land alone and never by the eye (`way`), beside it, and in space far under it, it only lifts a little. So it stays
+where it is however high the flight climbs, and only the snare moves it. It comes thin, at `WILD.tube` of the reach, and its width grows with its light; where a climbing flight comes through one it is
+gone (`LENS.tube`). All of it takes fewer pieces, triangles and tubes than
+the even pairs did.
+
 An arch stands at its place of the way; the bass is kept for a second (`PAST`), and each block hears it as much later as it is higher up and farther off.
 
 **Light on the place** is
@@ -81,4 +100,4 @@ lights, four lamps and the shade round eight feet. The waves lie in one vector a
 `Vector4`s, since the ground's own material has no uniform buffer left on WebGPU. The colours are the scene's three voices (`voicesOf`).
 
 At Motion Calm everything is at 55 %, at Still nothing is on top. `?vg-debug=arc:off` leaves it out, `arc:on` is the page as it is, `arc:all` and `arc:<thing>`
-stand there from the start, `-<n>` in its form `n`: `arc:rows-1`. `node/voidgarden-arc.mjs` holds the rules, `node/voidgarden-parts.mjs` those of a song heard before.
+stand there from the start, `-<n>` in its form `n`: `arc:rows-1`. `node/voidgarden-arc.mjs` holds the rules, `node/voidgarden-crystals-wild.mjs` those of the crystals, `node/voidgarden-parts.mjs` those of a song heard before.

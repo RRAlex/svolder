@@ -187,6 +187,20 @@ on the new ground line, the coarsest level first and the shown squares only; at 
 (no clear, the shading's texture nodes follow), and a level the set left unfinished fills a few tiles a frame
 under the coarser level that is shown. A world that hides the land makes no set.
 
+**The smooth relief** (`createRelief` in the same file). A pixel's occlusion is its height over a smooth relief, the terrain at three octaves
+without its cells, taken at the corners of the land's rings. The corners stand a whole number of steps apart in the world, so each ring keeps its
+corners' numbers in a texture of 512 x 512 full floats, a texel a corner, and reads them back unfiltered: the same number the terrain's function
+gives there, and the same picture. The flight draws only the strips of corners that come into a ring, 32 corners ahead; another land, a step of
+the drift, a jump and another share of the corners draw a ring whole in that frame, which costs what working them out at every corner costs in every
+frame. Where no float target can be drawn into, the corners work it out themselves. A lost device remounts the whole theme, the textures with it.
+
+**What a pixel of the land skips.** The land is the dearest thing on open ground and under water, so its colour works out only what it has: sand,
+ice and salt, the lava in the cracks, each art mode (and each of its patches), the blocks and the crossfeed's mist lie behind branches of their
+own, taken where their weight is over 0; the parts of the fog that do not hang on the colour are worked out once (`fogAt`, `layers/sky.js`), though a
+land with an art mode is fogged twice; under water a place farther than the water lets any of it through (`FADE.to`) is the water's own colour at once
+(`waterOver`, `tsl/underwater.js`), and the abyss's glow is asked for only in an abyss. The colour is the same to the last digit
+(`node/voidgarden-land-skips.mjs` works everything out beside it).
+
 **Flora.** Seven kinds of tree (pine, cypress, broadleaf, bare, palm, crystal, willow), rock spires
 and far trees as sprites (a bare one a fan of branches), placed on the CPU through the mirror in three grids (near 72 by 72 cells of 2
 units to 84, far sprites 96 by 96 of 3.6 from 70 to 250, spires 26 by 26 of 24 to 330) in a fixed
@@ -320,18 +334,43 @@ for pacing the 30 cap at 25. A step down is quick (a second a step, two when far
 a calm spell (12 s; 2 s on a desktop while the GPU's own time is under `idle` (0.4) of the limit and the draws
 hold their floor, so a clearly idle GPU is back at full detail from the end of the quiet steps in about
 1.4 min, not 5.2) and is on trial (5 s), and the way up shuts for 60 s, doubling to 480 s, after a trial
-that was too much. While chasing 60 only the backdrop's steps are spent; after `chaseSteps` (5) of them
-it judges whether the rate rose by `chaseGain` (4 a second), and if not it settles on 30 at the least step
-that holds it, found from the costs read on the way down. So a GPU that can do 30 at full detail gets full
-detail at 30. A chase (at 60 or at 30) keeps its steps until the rate has held its floor for `chaseKeepS`
-(3 s), so a rate that hovers at the floor (a page starved by other work) never walks the ladder down; the
-steps of a chase that raised nothing, and a VJ rung given up on the rate alone, are open again at once
-(not shut for `retryStepS`). A chase of 30 that raised nothing rests the rate rule 300 s, doubling to
-1200 s (`rateOffMaxS`); the rate is still read while it rests. 60 is tried again on trial whenever its wait
-is over and the draws hold 30, for as long as the page holds 30: the wait is 60 s doubling to 240 s, each moved
-by up to a quarter (`retry60Jitter`, seeded), so a load that ends gives 60 back within 3 to 5 minutes without
-a reload, and a slow GPU that fails every trial spends about a second at 60 every 3 to 5 minutes (60 held for
-30 s starts the wait at 60 s again); at the end of the backdrop's steps, or at the step it stands on
+that was too much. While the target is 60 only the backdrop's steps are spent for it.
+
+**Reading the rate.** Draws that come late while the frame's own cost does not explain it (they are further
+apart than `chaseApart` (1.25) times that cost and a display's frame, or it is under its limit) are a
+*chase* of the rate: others have the card or the processors, or the browser tells no GPU time. On a card
+that others use a frame waits its turn, so a cheaper one does come sooner, though less than its own cost
+says: on a Radeon beside one other page a heavy place went from 12 draws a second to 15 at the end of the
+quiet steps and to 20 with all but the frame's own size given up, and the frame's size gave nothing more.
+One step is not seen in the rate, so a chase goes down by stops (`stopsOf`): halfway and at the end of the
+quiet steps, all but the frame's own size, then two steps of that size at a time, the look not before the
+quiet end had `lowLookS` (4 s). The quiet steps together must raise the rate by `chaseGain` (1.1 times),
+each stop past them by `chaseGainLook` (1.2 times); a stop that does not is taken back, what helped is
+kept, and a chase that raised nothing gives everything back (busy processors: about 4 s with something
+given up, once more after `lookAgainS` (15 s), because what the others take wanders and one reading may
+miss it, then the rule rests 300 s, doubling to 1200 s, `rateOffMaxS`; the rate falling under `restShare`
+(0.75) of what it was ends the rest at once, as a load on the card then does). It ends at the least stop
+that holds 30. Once the draws have held their floor for `backS` (4 s) what a chase took comes back, each
+part on trial for `backTrialS` (2.5 s): stop by stop, then halving down to the step that is too much, then
+one step after a wait that doubles to 32 s; each that holds is followed at once by twice as many. At the
+step it began at, the target it began with is tried too: once in 600 s (`vain60S`) with the whole way down
+the quiet steps, as on a first visit, else on trial. So a load that ends gives the picture back in half a
+minute or so (on that Radeon the whole picture was tried 3 to 11 s after the other page had closed, and
+what the place holds alone stood after 20 to 27 s), and 60 is tried again. Where the floor is not quite
+held without the load either (busy processors), a rate that rose by `chaseGainLook` starts the way back
+(not in the first 15 s of a chase: a page that starts draws late too, and gets quicker by itself), and it
+goes on for as long as the draws come as often without what was kept (within `chaseSame`, 5 %). A load that
+comes again within `againS` (60 s) of what came back doubles the wait, to 240 s: one that comes and goes
+every few seconds is met at its depth, and what comes back for a try does so less and less often. A step
+that held its rate and then lost a quarter of it says that the load is back, not that the step was too
+much: nothing comes back for `cameBackS` (8 s) then, four times as long each time (beside a page that draws
+and stands still for 5 s in turn, about three such tries in the first two minutes).
+
+60 is tried again on trial whenever its wait is over and the draws hold 30, for as long as the page holds 30: the
+wait is 60 s doubling to 240 s, each moved by up to a quarter (`retry60Jitter`, seeded), and where 60 has held
+before with no less picture than now it is 4 s doubling to 60 s. A slow GPU that fails every trial spends about a
+second at 60 every 3 to 5 minutes (60 held for 30 s starts the wait at 60 s again). It is tried where 60 held, else
+at the end of the backdrop's steps (what was given up then comes back as after a load), or at the step it stands on
 where the GPU's own time there is under 0.6 of 60's limit; it goes back to 30 at once when the GPU cannot hold it, and is not tried while the
 bottom step read over twice the 60 limit lately. At 30, beside a GPU that is not what is slow, the steps end with the backdrop's,
 and a visit that stands past them (a kept tier learned under a load) is back at their end within seconds: an integrated card with
@@ -342,8 +381,9 @@ tier, the GPU and a class of the screen's size), so another GPU or a window of a
 top and reads again; a version that is not `BUDGET.version` is read again from the top. A resize maps the current levels
 (scale, particles, rings, look) onto the new ladder by meaning. A phone starts one step down with a render
 scale never under 1.0 (the last resort 0.75). The Detail row: Auto is all of this and is the only mode
-that writes the kept tier, High pins the top (it also lifts a phone's cap), Low pins the lowest step; an
-explicit choice does not step back up. `driver.forceDrawMs(ms)` turns the draws-a-second rule off for
+that writes the kept tier. High keeps the whole picture at whatever the card gives from 30 draws a second up (it also lifts a
+phone's cap) and steps down only when it holds no 30, as Auto does at 30; it never tries 60, and is whole again when there is
+room. Low pins the lowest step. `driver.forceDrawMs(ms)` turns the draws-a-second rule off for
 a check, and `driver.hold(step, fps)` holds a step.
 
 Known edges are in [the known issues](../known-issues.md#void-garden). `make voidgarden-measure` prints

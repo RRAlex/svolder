@@ -220,7 +220,7 @@ pub(crate) static THEMES: &[Theme] = &[
             css "style.css",
             js "voidgarden.js", js "key-table.js", js "preview.js", js "driver.js", js "gpu.js",
             js "scene-wire.js", js "layers.js", js "budget.js", js "motion.js", js "hud.js",
-            js "hud-wire.js", js "hud-canvas.js", js "panel-wire.js", js "dash-wire.js", js "states.js", js "words.js",
+            js "hud-wire.js", js "hud-canvas.js", js "panel-wire.js", js "dash-wire.js", js "states.js", js "seen.js", js "words.js",
             js "debug.js", js "debug-wire.js", js "tier-probe.js",
             js "by-ear.js", js "flight-drive.js",
             js "flight-gait.js",

@@ -309,21 +309,18 @@ ok('the_composite_loops_the_slots_and_the_gate_costs_one_test_at_rest', () => {
 
 // ---- the budget
 
-ok('the_lenses_rung_is_3_2_1_in_the_vj_group_after_the_vj_rungs', () => {
-  const lad = ladderOf(1);
-  const at = lad.map((s) => s.what);
-  const i = at.indexOf('lenses');
-  assert.ok(i >= 0);
-  assert.deepEqual(lad.slice(i, i + 2), [{ what: 'lenses', value: 2 }, { what: 'lenses', value: 1 }]);
-  assert.equal(groupOf('lenses'), 'vj');
-  assert.ok(at.slice(0, i + 2).every((w) => groupOf(w) === 'vj'), 'the rung is shed within the VJ group, before the backdrop');
+ok('a_desktop_can_draw_three_lenses_at_every_step_and_a_phones_rung_is_3_2_1', () => {
+  assert.equal(ladderOf(1).some((s) => s.what === 'lenses'), false);
   const b = createBudget({});
   b.size(1920, 1080, 1);
-  assert.equal(b.lenses, 3, 'three lenses at the top');
-  b.hold(i + 1, 60);
-  assert.equal(b.lenses, 2);
-  b.hold(i + 2, 60);
-  assert.equal(b.lenses, 1);
+  for (let step = 0; step <= b.steps; step++) {
+    b.hold(step, 30);
+    assert.equal(b.lenses, 3, `step ${step}`);
+  }
+  const lad = ladderOf(1, true);
+  const i = lad.findIndex((s) => s.what === 'lenses');
+  assert.deepEqual(lad.slice(i, i + 2), [{ what: 'lenses', value: 2 }, { what: 'lenses', value: 1 }]);
+  assert.ok(lad.slice(0, i + 2).every((s) => groupOf(s.what) === 'vj'), 'within the VJ group, before the backdrop');
   const phone = createBudget({ coarse: true });
   phone.size(390, 844, 3);
   assert.equal(phone.lenses, 1, 'a phone starts with the VJ rungs all shed');

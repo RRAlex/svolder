@@ -1492,8 +1492,9 @@ dark only, and it needs WebGPU or WebGL2). Its controls stay out of the scene's 
   30 on a phone or on a screen that cannot show 60, and gives up picture to hold it: first the far
   picture's detail and its resolution, then the particles, then the effects, and the sphere and
   the whole frame's resolution last. When the GPU can do 30 at full detail it stays at full detail
-  at 30; 60 is tried again twice, given up at once each time the GPU cannot hold it, and after two
-  failed tries not again until the page is loaded again.
+  at 30; 60 is tried again every few minutes and given up at once each time the GPU cannot hold it.
+  Beside other work on the computer it gives picture up only where that makes the frames come
+  sooner, and when the work ends the picture comes back, mostly within half a minute, and 60 is tried again.
   Where it settled is remembered for that browser, that GPU and that window size, so a new GPU or a
   differently sized window reads again. *Detail* High holds the top, Low holds the lowest step,
   and Auto is all of this.
@@ -1517,8 +1518,9 @@ dark only, and it needs WebGPU or WebGL2). Its controls stay out of the scene's 
   not a name is listed as unknown. `?vg-debug=fps` shows one short line in the top left corner instead
   of the readout: the frames a second, what a frame costs (the graphics card's time where the browser
   tells it, else the draw's), how many of the quality steps are given up and the size drawn (`58 fps ·
-  gpu 9.1 ms · step 3/41 · 2560×1440`). With **Detail** on High or Low it says so: the picture does not
-  follow the load then; it joins with other words (`?vg-debug=fps,land:pipes`). More words keep one thing on for looking: `scope-ring` (also
+  gpu 9.1 ms · step 3/41 · 2560×1440`). With **Detail** on High or Low it says so: High keeps the
+  whole picture and gives some of it up only when the page falls under 30 frames a second, Low stays at the
+  lowest level. The line ends with what is on the picture now (`whirlpool · light bars · storm`); it joins with other words (`?vg-debug=fps,land:pipes`). More words keep one thing on for looking: `scope-ring` (also
   `scope-above`, `scope-stereo`, `scope-under`, `scope-sides`) the scope's place; `lens:<style>`,
   `shape:<shape>` (the names above) and `pure:1` a lens and its shape, `pure:1` the harsh Ikeda, `formmorph:1` the soft forms morphing on the frame's time (for a still); `bands:<form>` (`thin`, `pair`, `sweep`, `beat`, with `-turn` after it for one that turns from a column into a bar) the barcode accent's side bands held on;
   `shot:<name>` (`shot:plain` for none; `shot:race`, `shot:slalom`) and `cut:1` the camera; `river:<pattern>`; `obj:<name>` an

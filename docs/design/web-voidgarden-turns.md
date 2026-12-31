@@ -200,8 +200,12 @@ sound is among all music, half where it lies in the song's own range so far, so 
 | `tune` | how clearly chords are heard | the harmony |
 | `hum` | how much bass goes on between the beats | the least of the bass |
 
-`mood.sure` grows over the first eight bars of a song with a beat; until about five of them the seed's own numbers stand in for the music's, as
-they do in silence, at Still and for music without a beat.
+`mood.sure` grows over the first eight bars that sound; until about five of them the seed's own numbers stand in for the music's, as they do in
+silence and at Still. A bar counts from the eighth kick on. Where no kick has come for `SCORE.plain` (8) beats the music counts without one: every beat
+while the beat finder has a tempo, so snare and hats, or strings in time, are known about as fast as a song with a kick (17 s at 120); with no tempo one
+beat a second (`SCORE.plainS`), so a voice or a pad is known after about 34 s. Silence, a pause, a stream that stalls (`SCORE.stallS`) and the gap between two songs count
+nothing, a new song begins from nothing, and the tempo the song before left is not taken for one's own. The song's own range takes in bars without a kick only once
+the song is known by them, so a short opening makes a song with a kick known sooner and changes none of its measures. The harness is `node/voidgarden-known.mjs`.
 
 The forms of a place, and what in the music brings each, are in [web-voidgarden-forms.md](web-voidgarden-forms.md).
 

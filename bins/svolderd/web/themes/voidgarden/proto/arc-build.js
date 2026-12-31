@@ -6,7 +6,7 @@
 //
 //   BUILDS                 per place: what its arches, its columns and its stones are, three builds each
 //   buildsOf(place, room)  the entry of a place, or the one for its kind
-//   ARCHES, ROWS, MOONS    their sizes, metres
+//   ARCHES, ROWS, WILD, MOONS    their sizes, metres; `WILD.by` what the song decides of the crystals (./forms.js `sized`)
 //   createBuild({ put, thread, lamp, foot, PIECE, KIND })   the layer hands in its pen: `put(piece)`, `thread(n, core, point, mode)`, `lamp(x, y, z, reach, colour, k)`,
 //                          `foot(x, y, z, wide)` where something stands on the ground
 //     `reset(seed)`                    another visit: other proportions, nothing kept
@@ -14,16 +14,33 @@
 //                                      `t` (seconds), `colours` (the scene's three), `calm`, and what it plays:
 //        arches: `shape` (0 round, 1 pointed, 2 a horseshoe), `bass(delay)` the bass so many seconds ago, 0 to 1; `swing` the same as a spring that overshoots
 //        rows:   `sides` of a drum of stone or crystal, `hit` `{ n, since, k }`, `both` 1 when both sides play at once, `joined` for a bow of light over each pair,
-//                `crystals` whether they may hang crystals over metal
+//                `crystals` whether they may hang crystals over metal, `wild` what the song decided of the crystals (`WILD.by`), held for the visit
 //        moons:  `hit`, `middle` `{ x, y, z, size, far }`, `many`, `first` (1 in the bar they come in)
 //
 // An arch stands at its own place of the way and stays there, so the flight goes through one after the other. The bass runs through it: up from its feet to its crown and on to the
 // next one, a little later each time. It lifts the stones off each other, and the light that is inside comes out between them.
+//
+// The columns stand in even pairs, but the crystals (`cluster-crystal`) grow wild: one cluster after the other along the way, each somewhere in its own stretch of it, on a side, as far
+// off, as high and of as many blocks as its number says (`clusterOf`). What a number says holds for the visit, so a cluster is the same from the moment it grows, far ahead, until it is passed.
 
 import { clamp, ease, lerp, mod, smooth } from '../num.js';
 
 export const ARCHES = Object.freeze({ gap: 30, roomGap: 22, many: 5, wide: 16.5, more: 4, rise: 2.5, sunk: 4, clear: 5.5 });
 export const ROWS = Object.freeze({ gap: 11, roomGap: 8, many: 9, roomMany: 7, wide: 11.5, airyWide: 16, tall: 10 });
+/** The crystals: `reach` how far ahead they stand (`roomReach` in a room, `foldReach` where a mirror shows only the ground before the eye), `grow` over how much more they come out of the
+ * ground, `behind` how far behind the eye they are still there;
+ * `loose` the share of its stretch a cluster may stand in; `off` the three distances from the way on the ground, `air` those over cloud and in space; `deep`: in space alone they hang
+ * between these two lower than elsewhere, so that one is seen wherever the view goes; `clear` what the flight has for itself (`roomClear` of the half width in a room, where that is
+ * less); `few`, `most` the blocks of one; `by` what the song decides, `[from, to, measure]`: `many` in the reach, one towering in `giant`, `blocks` and `lean` how many and how far
+ * out. The tubes of the second form: `tube` how far down the reach they go, `tall` the least a cluster has that holds one (`roomTall`), `over` how high they are over the flight. */
+export const WILD = Object.freeze({
+  reach: 99, roomReach: 56, foldReach: 60, grow: 0.13, behind: 8, loose: 0.5, clear: 5.8, roomClear: 0.42, few: 2, most: 7, tube: 0.72, tall: 2.6, roomTall: 1.2, over: 8,
+  off: Object.freeze([[9.5, 12.5], [14.5, 19], [21.5, 30]]), air: Object.freeze([[10, 13], [15.5, 20], [23, 32]]), deep: Object.freeze([-5, 26]),
+  by: Object.freeze({ many: [5.6, 7.6, 'dense'], giant: [7, 4, 'bass'], blocks: [0.75, 1.1, 'bright'], lean: [0.75, 1.3, 'loud'] }),
+});
+/** What a block leaves the eye, metres: one it would fly through, or pass nearer than `near`, goes back into the ground while it is `far` to `gone` ahead; none is ever nearer than `least`. A tube is not
+ * there within `tube` of it, and whole from twice as far. */
+export const LENS = Object.freeze({ near: 1.5, wide: 1.5, far: 23, gone: 3, least: 1.2, tube: 3.5 });
 export const MOONS = Object.freeze({ least: 3.6, most: 17, share: 0.101, clear: 1.75, wake: 7 });
 
 const TAU = Math.PI * 2;
@@ -77,7 +94,7 @@ const BLOCKS = Object.freeze({
 export function createBuild({ put, thread, lamp, foot: stood, PIECE, KIND }) {
   const piece = { ...PIECE };
   const s = { seed: 0, vaults: new Map(), size: 0.5 };
-  const reset = (seed) => { s.seed = seed; s.vaults.clear(); };
+  const reset = (seed) => { s.seed = seed; s.vaults.clear(); for (const c of clusters) c.no = NaN; };
 
   // ------------------------------------------------------------------ turning a piece
   /** The piece's own x, y and z laid along three directions at right angles. */
@@ -385,6 +402,7 @@ export function createBuild({ put, thread, lamp, foot: stood, PIECE, KIND }) {
   const TURNED = [[0.08, 1.4], [0.3, 0.82], [0.045, 1.2], [0.26, 0.74], [0.045, 1.08], [0.19, 0.66], [0.08, 1.02]];
   function rows(o) {
     const { build, sides: drum, lie, cam, come, t, colours, hit, both, joined, calm } = o;
+    if (build === 'cluster-crystal') { wild(o); return; }
     const [c, d, e] = colours;
     const [form, matter] = build.split('-');
     const kind = KIND[matter];
@@ -508,9 +526,9 @@ export function createBuild({ put, thread, lamp, foot: stood, PIECE, KIND }) {
             const q = own(no * 9 + j, side, 9);
             const a = (j / (n - 1)) * TAU + o1 * 6;
             const p = pop(j * 0.05);
-            const out = j ? (kind === KIND.crystal ? 0.95 : 1.02) * size : 0;
+            const out = j ? 1.02 * size : 0;
             const h = high * (j ? 0.3 + q * 0.5 : 1) * (1 + p * (j ? 0.55 : 0.2));
-            const lean = j ? (kind === KIND.crystal ? 0.34 + q * 0.26 : 0.05) : 0.03;
+            const lean = j ? 0.05 : 0.03;
             const [dx, dz] = [cos(a), sin(a)];
             fresh(q, kind);
             stand(dx * lean + fx * 0.04, 1, dz * lean + fz * 0.04, a);
@@ -520,11 +538,11 @@ export function createBuild({ put, thread, lamp, foot: stood, PIECE, KIND }) {
             if (lie.room) piece.x = inside(piece.x);
             piece.hx = piece.hz = w; piece.hy = h / 2;
             piece.sides = 6;
-            piece.bevel = kind === KIND.crystal ? 0.04 : 0.12;
-            if (kind === KIND.crystal) { piece.tip = min(0.9 / h + 0.08, 0.4); piece.narrow = 0.12; } else { piece.slant = 0.16 + q * 0.2; piece.chip = 0.14; }
+            piece.bevel = 0.12;
+            piece.slant = 0.16 + q * 0.2; piece.chip = 0.14;
             paint(c1, c2, q);
             const g = glow(j * 0.05);
-            piece.heart = g * 0.62; piece.seam = g * 0.8; piece.up = kind === KIND.crystal ? 0 : g * 0.8; piece.down = kind === KIND.crystal ? g * 0.7 : g * 0.45;
+            piece.heart = g * 0.62; piece.seam = g * 0.8; piece.up = g * 0.8; piece.down = g * 0.45;
             piece.dark = 0.15;
             put(piece);
             if (!j) last = h;
@@ -618,6 +636,343 @@ export function createBuild({ put, thread, lamp, foot: stood, PIECE, KIND }) {
           w[7] = (0.12 + (since >= 0 ? exp(-since * 2.1) * 0.9 * hit.k * (0.5 + run) : 0)) * come * smooth(share * 14) * smooth((1 - share) * 14);
         }, 2, 1);
       }
+    }
+  }
+
+  // ------------------------------------------------------------------ the crystals
+  /** The sides of four clusters that follow each other: never four on one side, and never by turns for long, so each side has gaps of its own. */
+  const SIDES = [[-1, 1, 1, -1], [1, -1, -1, 1], [-1, 1, -1, -1], [1, -1, 1, 1]];
+  /** Where a cluster looks for ground that holds it, metres from the place its number says, and how far off at the most; and round a place, what tells a hole or a steep side. */
+  const TRIES = [0, 5, -4, 9, 14, 20, 27];
+  const FARTHEST = 38;
+  const ROUND = [[2.5, 0], [-2.5, 0], [0, 2.5], [0, -2.5]];
+  /** The numbers of a block as `clusterOf` keeps them: the way it leans (across, along), how far (radians), how long, how thick, how far from the middle its foot is, how much higher
+   * the ground is there, its own number, how much lower the ground lies under its lower end. */
+  const BLOCK = 9;
+  /** The clusters that are there, each in the place its number gives it: one that is passed makes room for the one far ahead. */
+  const clusters = Array.from({ length: 24 }, () => ({ no: NaN, z: 0, side: 1, off: 0, high: 0, deep: 0, n: 0, foot: 0, tied: false, from: NaN, rise: 0, free: 1, at: new Float64Array(WILD.most * BLOCK) }));
+  const found = new Float64Array(TRIES.length);
+  const sorted = new Float64Array(TRIES.length);
+  /** How much longer a blow of the strength `p` drives the block `j`, the middle one the least; how strong a blow is at most. How deep a block stands in the ground, so that its lower end is
+   * never seen, however far it leans. */
+  const thrown = (j, len, p) => min(len * (j ? 0.42 : 0.2), 2.4) * p;
+  const sunkOf = (thick, tilt) => min(thick * Math.tan(min(tilt, 1.2)) * 1.1 + 0.3 + thick * 0.4, 3.2);
+  const HARDEST = 1.35;
+
+  /** How much is wrong with a place: water, a hole or a steep side. */
+  function trouble(lie, x, z) {
+    const y = lie.stand(x, z);
+    let bad = lie.wet(x, z) ? 20 : 0;
+    for (const [dx, dz] of ROUND) bad += max(abs(lie.stand(x + dx, z + dz) - y) - 2.2, 0);
+    return bad;
+  }
+  /** The distance from the way at which the ground holds a cluster: the one with the least against it, which is water, a hole, a steep side, or how far it is from where its number has it (in
+   * a mirror that counts most: a cluster on top of a valley's side is not seen there). Where the way goes over water they stand along its shore, closer together than on open land, so that
+   * what stands behind the shore does not hide them. */
+  function seat(lie, z, side, off, least) {
+    const x = lie.x(z);
+    let shore = least;
+    while (shore < 34 && lie.wet(x + side * shore, z)) shore += 1.5;
+    if (shore > least && shore < 34) off = shore + 1 + max(off - least, 0) * 0.2;
+    for (let i = 0; i < TRIES.length; i++) found[i] = lie.stand(x + side * clamp(off + TRIES[i], least, FARTHEST), z);
+    sorted.set(found);
+    const level = sorted.sort()[TRIES.length >> 1];
+    let best = off;
+    let least0 = Infinity;
+    for (let i = 0; i < TRIES.length && least0 > 0; i++) {
+      const at = clamp(off + TRIES[i], least, FARTHEST);
+      const bad = trouble(lie, x + side * at, z) + max(abs(found[i] - level) - 6, 0) + abs(at - off) * (lie.folded ? 0.6 : 0.17);
+      if (bad < least0) { least0 = bad; best = at; }
+    }
+    return best;
+  }
+
+  /** The cluster with the number `no`, worked out once: where it stands and what each of its blocks is. */
+  function clusterOf(no, lie, by, step) {
+    const c = clusters[mod(no, clusters.length)];
+    if (c.no === no) return c;
+    const r = (q) => own(no, s.seed, q);
+    c.no = no;
+    c.tied = false;
+    c.free = 1;
+    c.z = (no + 0.5 + (r(41) - 0.5) * WILD.loose) * step;
+    c.side = SIDES[floor(own(floor(no / 4), s.seed, 42) * 4)][mod(no, 4)];
+    // one of so many towers over the rest, never two in a row; one in six is knee-high
+    const giants = max(floor(by.giant + 0.5), 3);
+    const group = floor(no / giants);
+    const giant = no - group * giants === floor(own(group, s.seed, 43) * (giants - 1));
+    const u = r(44);
+    const small = !giant && u < 0.18;
+    const tall = lie.room ? min(ROWS.tall, lie.high * 1.05) : ROWS.tall;
+    c.high = tall * (giant ? lerp(2, 2.6, r(45)) : small ? lerp(0.06, 0.2, r(45)) : u < 0.6 ? lerp(0.58, 1, r(45)) : lerp(1.05, 1.5, r(45)));
+    // how far from the way: a small one stands near, a towering one far back, where no shot from beside the way comes close to it
+    const raw = floor(r(46) * 3);
+    const band = small ? 0 : giant ? (lie.room ? 1 + (raw & 1) : 2) : raw === floor(own(no + 1, s.seed, 46) * 3) ? (raw + 1) % 3 : raw;
+    const clear = lie.room ? max(min(lie.wide * WILD.roomClear, WILD.clear), 2.2) : WILD.clear;
+    const slim = (lie.room ? 0.155 : 0.14) * lerp(0.85, 1.4, r(51));
+    c.foot = slim * c.high ** 0.8;
+    if (lie.room) {
+      const most = min(lie.wide * 0.84 * lie.free, lie.wide * 0.93 - c.foot * 1.2, 20);
+      const least = min(max(min(lie.wide * 0.5, 9), clear + c.foot + 0.3), max(most, clear + c.foot)); // (a stout one in a narrow room stands as near the wall as its foot lets it)
+      c.off = lerp(least, max(most, least), (band + r(47)) / 3);
+    } else c.off = seat(lie, c.z, c.side, lerp(...(lie.airy ? WILD.air : WILD.off)[band], r(47)), clear + 3);
+    c.deep = lie.floats && !lie.room ? lerp(...WILD.deep, r(56)) : 0;
+    const x = lie.x(c.z) + c.side * c.off;
+    const ground = lie.stand(x, c.z);
+    // few or many, all round or like a fan, slim or stout
+    // (of two that follow each other one has as many more as the other has fewer, so a view never holds more than its share)
+    const lot = no & 1 ? 1 - own(no - 1, s.seed, 48) : r(48);
+    c.n = min(max(WILD.few + floor(lot * (WILD.most - WILD.few + 1) * by.blocks), lie.floats ? WILD.few + 1 : WILD.few), WILD.most);
+    let sum = c.off + ground;
+    const fan = r(49) < 0.35;
+    const a0 = r(50) * TAU;
+    for (let j = 0; j < c.n; j++) {
+      const [q1, q2, q3, q4] = [own(no * 9 + j, s.seed, 52), own(no * 9 + j, s.seed, 53), own(no * 9 + j, s.seed, 54), own(no * 9 + j, s.seed, 55)];
+      let len = c.high * (j === 0 ? 1 : j === 1 ? lerp(0.5, 0.94, q1) : lerp(0.26, 0.74, q1)); // (the second is never much less, so two make a cluster and not a post)
+      let tilt = min((j ? lerp(0.2, 1.05, q2) * (1.2 - 0.45 * (len / c.high)) : q2 * 0.24) * by.lean, 1.15);
+      const a = fan ? a0 + (q3 - 0.5) * 2.4 : a0 + j * 2.4 + (q3 - 0.5) * 1.2;
+      const thick = slim * len ** 0.8 * (j ? 1 + q4 * 0.35 : 1);
+      let out = j ? c.foot * (0.55 + 0.6 * q4) : 0;
+      let [ax, az] = [cos(a), sin(a)];
+      // (how far beside the way its end is at the most: what would lean into the flight's way leans off it)
+      const far = () => { const l = out * 1.4 + sin(min(tilt * 1.2, 1.4)) * (len + thrown(j, len, HARDEST)); return c.side * (x + ax * l - lie.x(c.z + az * l)); };
+      if (far() - thick < clear) { ax = -ax; for (let i = 0; i < 12 && far() - thick < clear; i++) tilt *= 0.75; }
+      if (lie.room) {
+        // (it stays under the roof and off the wall, also as it is thrown)
+        const fits = () => {
+          const over = ground - lie.y(c.z) + cos(tilt) * (len + thrown(j, len, HARDEST));
+          const [k, h] = [(far() + thick) / (lie.wide * 0.93), over / (lie.high * 0.93)];
+          return lie.round ? k * k + h * h < 1 || (h < 0 && far() <= c.off) : k < 1 && h < 1;
+        };
+        for (let i = 0; i < 32 && !fits(); i++) { if (far() > c.off && tilt > 0.1) tilt *= 0.8; else if (far() > c.off && out > 0.1) out *= 0.7; else len *= 0.9; }
+      }
+      const at = j * BLOCK;
+      const b = c.at;
+      b[at] = ax; b[at + 1] = az; b[at + 2] = tilt; b[at + 3] = len; b[at + 4] = min(thick, slim * 1.35 * len ** 0.8 + 0.02); b[at + 5] = out;
+      b[at + 6] = clamp(lie.stand(x + ax * out, c.z + az * out) - ground, -2, 2);
+      b[at + 7] = q1;
+      // (on a slope its lower end lies deeper, and there the ground may be lower still)
+      b[at + 8] = 0;
+      for (let i = 0; i < 3 && !lie.room; i++) {
+        const under = out - sin(tilt) * (sunkOf(b[at + 4], tilt) + b[at + 8]);
+        b[at + 8] = max(clamp(ground + b[at + 6] - lie.stand(x + ax * under, c.z + az * under), 0, 2.5) / max(cos(tilt), 0.45), b[at + 8]);
+      }
+      sum += b[at] + b[at + 2] + b[at + 3] + b[at + 6] + b[at + 8];
+    }
+    // (a place whose ground is not known yet is asked again)
+    if (!Number.isFinite(sum)) { c.no = NaN; c.n = 0; c.at[3] = 0; }
+    return c;
+  }
+  /** Where a cluster stands across the way. (A room may draw in as it goes over into its other form.) */
+  const acrossOf = (c, lie) => lie.x(c.z) + c.side * (lie.room ? min(c.off, lie.wide * 0.84 * lie.free) : c.off);
+  /** The tip of its middle block, `up` of the way out of the ground, into `tip`. */
+  const tip = { x: 0, y: 0, z: 0 };
+  function tipOf(c, lie, up) {
+    const long = c.at[3] * up * 0.97;
+    const out = sin(c.at[2]) * long;
+    const x = acrossOf(c, lie);
+    tip.x = x + c.at[0] * out; tip.y = lie.stand(x, c.z) - c.deep + cos(c.at[2]) * long; tip.z = c.z + c.at[1] * out;
+    return tip;
+  }
+
+  /** Which cluster a tube comes from to this one, the last before it that is high enough (`from`, else no number), and how high it rises over both (`rise`). Told once, from the way's own height
+   * and never from the eye's: a tube stays as it is however high the eye flies. */
+  const BACK = 8;
+  function tie(c, lie, by, step) {
+    const least = lie.room ? WILD.roomTall : WILD.tall;
+    c.from = NaN;
+    c.tied = true;
+    if (c.at[3] <= least) return;
+    for (let no = c.no + 1; no <= c.no + BACK; no++) {
+      const a = clusterOf(no, lie, by, step);
+      if (a.no !== no) { c.tied = false; return; }
+      if (a.at[3] <= least) continue;
+      const { x: ax, y: ay, z: az } = tipOf(a, lie, 1);
+      const { x: bx, y, z: bz } = tipOf(c, lie, 1);
+      // over the way it leaves the flight room, a little to both sides too; beside it, and in space far under it, it only lifts a little
+      const [u, v] = [ax - lie.x(az), bx - lie.x(bz)];
+      const cross = u * v < 0 ? abs(u) / (abs(u) + abs(v)) : -1;
+      const room = lie.room ? lie.high * 0.36 : WILD.over;
+      const overAt = (share) => lie.way(lerp(az, bz, share)) + room - lerp(ay, y, share);
+      if (cross < 0 || (lie.floats && !lie.room && overAt(cross) > 18)) c.rise = lie.room ? lie.high * 0.12 : 2.5;
+      else {
+        c.rise = lie.room ? lie.high * 0.3 : 5;
+        for (let i = -1; i < 2; i++) { const share = clamp(cross + (i * (lie.room ? 1.5 : 2.5)) / (abs(u) + abs(v))); c.rise = max(c.rise, overAt(share) / max(sin(share * Math.PI), 0.25)); }
+      }
+      if (Number.isFinite(c.rise)) c.from = no; else c.tied = false;
+      return;
+    }
+  }
+
+  /** The eye, and how far beside the way it is, for `freeOf`; and the rod a thing is for it: its two ends and how thick it is. */
+  const eye = { x: 0, y: 0, z: 0, beside: 0 };
+  const rod = { x0: 0, y0: 0, z0: 0, x1: 0, y1: 0, z1: 0, r: 0 };
+  /** The block `at` of a cluster as the hardest blow has it, so that a snare changes nothing in what the lens leaves of it: `deep` in the ground, `up` of the way out of it. */
+  function rodOf(c, at, x, y, deep, up) {
+    const b = c.at;
+    const lean = b[at + 2];
+    const long = (b[at + 3] + thrown(at, b[at + 3], HARDEST)) * up;
+    const k = sin(lean);
+    const dy = cos(lean);
+    const from = b[at + 5] * 1.2 - k * deep;
+    const to = b[at + 5] * 1.2 + k * long;
+    rod.x0 = x + b[at] * from; rod.y0 = y - dy * deep; rod.z0 = c.z + b[at + 1] * from;
+    rod.x1 = x + b[at] * to; rod.y1 = y + dy * long; rod.z1 = c.z + b[at + 1] * to;
+    rod.r = b[at + 4] * 1.16 + long * lean * 0.1; // (with what the blow leans it out)
+  }
+  /** How much of the rod is left for the lens, 0 to 1: the less the nearer the eye will pass it as it goes on along the way, and the sooner it is there. */
+  function freeOf(lie) {
+    const { x0, y0, z0, x1, y1, z1, r } = rod;
+    const ahead = eye.z - max(z0, z1) - r;
+    if (ahead > LENS.far) return 1;
+    const ax = x0 - eye.x;
+    const ay = y0 - eye.y;
+    const az = z0 - eye.z;
+    const bx = x1 - x0;
+    const by = y1 - y0;
+    const bz = z1 - z0;
+    // how far off it is, and how near the eye will pass it
+    const k = clamp(-(ax * bx + ay * by + az * bz) / max(bx * bx + by * by + bz * bz, 1e-6));
+    const far = hypot(ax + bx * k, ay + by * k, az + bz * k) - r;
+    const u0 = x0 - lie.x(z0) - eye.beside;
+    const u1 = x1 - lie.x(z1) - eye.beside - u0;
+    const q = clamp(-(u0 * u1 + ay * by) / max(u1 * u1 + by * by, 1e-6));
+    const pass = hypot(u0 + u1 * q, ay + by * q) - r;
+    return smooth(max((pass - LENS.near) / LENS.wide, (ahead - LENS.gone) / (LENS.far - LENS.gone))) * smooth((far - LENS.least) / LENS.wide);
+  }
+
+  /** What a tube between two clusters reads: its two ends, how high it rises, where the roof of a room is over it (`roof`, `wall`, the way at both ends), its colour, how much of it is there (`k`) and how the light runs in it. */
+  const link = { roof: 0, wall: 0, wa: 0, wb: 0, y: 0, ax: 0, ay: 0, az: 0, bx: 0, by: 0, bz: 0, rise: 0, k: 0, since: 0, late: 0, power: 0, calm: 1, come: 0, wide: 0, t: 0, c: null };
+  const linked = (share, w) => {
+    const l = link;
+    const arc = sin(share * Math.PI);
+    const since = l.since - share * l.late;
+    const p = blow(since - share * 0.1) * l.power * l.calm;
+    w[0] = lerp(l.ax, l.bx, share); w[1] = lerp(l.ay, l.by, share) + arc * (l.rise + p * 1.2); w[2] = lerp(l.az, l.bz, share) + sin(share * 14 + l.t * 2) * 0.16 * arc;
+    if (l.roof > 0) w[1] = min(w[1], l.y + l.roof * sqrt(max(1 - ((w[0] - lerp(l.wa, l.wb, share)) / l.wall) ** 2, 0.1)));
+    // (a flight that climbs may come through it: there it is thin and gives no light)
+    const near = smooth((hypot(w[0] - eye.x, w[1] - eye.y, w[2] - eye.z) - LENS.tube) / LENS.tube);
+    w[3] = l.wide * l.k * near * (1 + p * 0.5);
+    w[4] = l.c.r; w[5] = l.c.g; w[6] = l.c.b;
+    // (the light goes from the one that is lit first to the next)
+    const run = exp(-((share - since * 2.4) ** 2) * 9);
+    w[7] = (0.12 + (since >= 0 ? exp(-since * 2.1) * 0.9 * l.power * (0.5 + run) : 0)) * l.come * l.k * near * smooth(share * 14) * smooth((1 - share) * 14);
+  };
+
+  const inside = (x, z, lie) => (lie.room ? clamp(x, lie.x(z) - lie.wide * 0.93, lie.x(z) + lie.wide * 0.93) : x);
+
+  function wild(o) {
+    const { lie, cam, come, t, colours, hit, both, joined, calm, wild: by } = o;
+    const reach = lie.room ? WILD.roomReach : lie.folded ? WILD.foldReach : WILD.reach;
+    const gap = lie.room ? ROWS.roomGap : ROWS.gap;
+    const step = reach / by.many;
+    const power0 = min(hit.k, HARDEST);
+    const first = floor((cam.z + WILD.behind) / step);
+    const last = floor((cam.z - reach * (1 + WILD.grow)) / step);
+    eye.x = cam.x; eye.y = cam.y; eye.z = cam.z; eye.beside = cam.x - lie.x(cam.z);
+    // it grows beyond the reach, all of them when they first come, the near ones first
+    const grown = (off) => spring((come * 1.7 - (max(off, 0) / gap) * 0.07) * 1.6) * smooth((reach * (1 + WILD.grow) - off) / (reach * WILD.grow));
+    for (let no = first; no >= last; no--) {
+      const c = clusterOf(no, lie, by, step);
+      const { z, side } = c;
+      const off = cam.z - z;
+      const late = max(off, 0) / gap;
+      const up = grown(off);
+      if (up <= 0.01 || c.no !== no || off < -WILD.behind) continue;
+      const x = acrossOf(c, lie);
+      const foot = lie.stand(x, z) - c.deep;
+      if (!Number.isFinite(foot)) continue;
+      // the light goes down the way from one to the next, from side to side with each hit
+      const mine = both || mod(hit.n, 2) === (side > 0 ? 1 : 0);
+      const since = hit.since - late * 0.055;
+      const power = (mine ? 1 : 0.25) * power0;
+      const c1 = mine ? colours[0] : colours[1];
+      const c2 = mine ? colours[2] : colours[0];
+      for (let j = 0; j < c.n; j++) {
+        const at = j * BLOCK;
+        const ax = c.at[at];
+        const az = c.at[at + 1];
+        const thick = c.at[at + 4];
+        const q = c.at[at + 7];
+        const p = blow(since - j * 0.05) * power * calm;
+        const g = (0.05 + (since > j * 0.05 ? exp(-(since - j * 0.05) * 2.3) : 0) * power * 1.1) * come;
+        // the blow drives it out of the ground along its own way, and away from the others
+        const tilt = c.at[at + 2] * (1 + p * 0.14);
+        const whole = (c.at[at + 3] + thrown(j, c.at[at + 3], p)) * up;
+        const deep = lie.floats ? thick * 0.7 : sunkOf(thick, tilt) + c.at[at + 8];
+        const k = sin(tilt);
+        const dy = cos(tilt);
+        const root = c.at[at + 5] * (1 + p * 0.3);
+        // (before the eye it goes back to its root, and what is in the ground with it: on a slope that would hang in the air)
+        const y = foot + c.at[at + 6];
+        rodOf(c, at, x, y, deep, up);
+        const free = freeOf(lie);
+        if (!j) c.free = free;
+        if (free <= 0.004) continue;
+        const high = whole * free;
+        const some = min(free * 2, 1);
+        const sunk = deep * some;
+        const out = root + (k * (high - sunk)) / 2;
+        fresh(q, KIND.crystal);
+        stand(ax * k, dy, az * k, q * 9 + j);
+        piece.x = inside(x + ax * out, z, lie); piece.z = z + az * out; piece.y = y + (dy * (high - sunk)) / 2;
+        piece.hx = piece.hz = thick * (0.4 + 0.6 * min(up, 1)) * (0.2 + 0.8 * some); piece.hy = (high + sunk) / 2;
+        piece.sides = 6;
+        piece.bevel = min(0.04, thick * 0.12);
+        piece.tip = clamp((thick * (1.5 + q * 1.5)) / (high + sunk), 0.06, 0.42);
+        piece.narrow = 0.06 + q * 0.12;
+        piece.foot = clamp(sunk / (high + sunk), 0.05, 0.45); // (what is in the ground runs to a point: where nothing hides it they grow out of one short root)
+        paint(c1, c2, q);
+        piece.heart = g * 0.62; piece.seam = g * 0.8; piece.down = g * 0.7; piece.dark = 0.15;
+        put(piece);
+      }
+      if (c.n < WILD.most - 1) {
+        // a splinter lies at its foot, and jumps with it
+        const q = own(no * 4, side, 11);
+        const a = q * TAU;
+        const w = clamp(c.high * 0.045, 0.08, 0.5) * (0.6 + q * 0.6) * min(up, 1);
+        const p = blow(since - 0.03 - q * 0.12) * power * calm;
+        const far = c.foot * (1.8 + q * 1.3) + w;
+        fresh(q, KIND.crystal);
+        piece.x = x + (c.off - far < WILD.clear + 1 || lie.room ? side * -abs(cos(a)) * min(far, c.off * 0.2) : cos(a) * far); piece.z = z + sin(a) * far;
+        piece.y = lie.stand(piece.x, piece.z) - c.deep + w * 0.25 + p * (0.8 + q * 1.6) * min(w * 2.5, 1);
+        stand(cos(a * 3) * 0.8, 1, sin(a * 3) * 0.8, q * 9 + p * 2);
+        rod.x0 = rod.x1 = piece.x; rod.y0 = rod.y1 = piece.y; rod.z0 = rod.z1 = piece.z; rod.r = w * 1.7;
+        const free = freeOf(lie);
+        piece.hx = w * free; piece.hz = w * free * 0.8; piece.hy = w * free * 1.7;
+        piece.sides = 6; piece.bevel = w * free * 0.2; piece.tip = 0.4;
+        paint(c1, c2, q);
+        const g = (0.05 + (since > 0 ? exp(-since * 2.3) : 0) * power * 1.1) * come;
+        piece.seam = g * 0.7; piece.heart = g * 0.6; piece.dark = 0.45;
+        if (free > 0.02) put(piece);
+      }
+      // its shade on the ground and the light it throws there, less the farther off it is
+      if (off < gap * 5) stood(x, foot, z, clamp(c.foot * 2.6, 0.8, 4));
+      const lit = (since > 0 ? exp(-since * 2.3) : 0) * power * 1.1 * come * clamp((gap * 4 - off) / gap) * clamp(c.high / 5, 0.3, 1);
+      if (lit > 0) lamp(x - side * 3, foot + (lie.room ? 1.6 : 3), z, lie.room ? 4.5 : 7, c1, lit);
+      if (!joined || off > reach * WILD.tube) continue;
+      // a tube of gas from tip to tip, on from the last one that is high enough
+      if (!c.tied) tie(c, lie, by, step);
+      const a = Number.isNaN(c.from) ? null : clusterOf(c.from, lie, by, step);
+      if (!a || a.no !== c.from) continue;
+      const l = link;
+      const upA = grown(cam.z - a.z);
+      ({ x: l.ax, y: l.ay, z: l.az } = tipOf(a, lie, upA));
+      ({ x: l.bx, y: l.by, z: l.bz } = tipOf(c, lie, up));
+      l.wa = lie.x(l.az);
+      l.wb = lie.x(l.bz);
+      l.roof = lie.room ? lie.high * 0.9 : 0;
+      l.wall = lie.round ? lie.wide : 1e4;
+      l.y = lie.room ? lie.y(z) : 0;
+      l.rise = c.rise * min(up, 1);
+      l.late = max((l.az - l.bz) / gap, 0) * 0.055;
+      l.since = since + l.late;
+      l.power = hit.k; l.calm = calm; l.come = come; l.t = t;
+      // (it comes thin, and is gone where the lens has taken one of its ends)
+      l.k = smooth((reach * WILD.tube - off) / (reach * 0.15)) * min(up, 1) * min(upA, 1) * min(a.free, c.free);
+      l.wide = lie.room ? 0.2 : 0.38;
+      l.c = side > 0 ? colours[0] : colours[1];
+      if (l.k > 0.01 && Number.isFinite(l.ay + l.by)) thread(28, 0.5, linked, 2, 1.4);
     }
   }
 

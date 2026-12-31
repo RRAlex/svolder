@@ -15,19 +15,24 @@
 // are spent chasing it; when the last of them has not held 60, the target becomes 30 and the
 // budget goes back to the least step that holds 30 (the costs it read on the way down name it).
 // The draws a second are the verdict as much as the times are (the GPU time leaves out the
-// compositor), and a hitch is not one: giving 60 up or taking the effects waits for the slowness
-// to last. A step back up comes after a calm spell and is on trial; one that is too much is undone
-// and the way up shuts for a while (longer each time); a step given up is not tried again for
-// five minutes, unless the rate alone gave it up and a chase found it raised nothing (or it is a
-// live VJ's rung). A chase keeps its steps until the rate has held its floor for a spell, so a rate
-// that hovers at the floor does not walk the ladder down. A live VJ's rung costs nothing while its feature rests, so a step back up into one
-// counts only the draws in which that feature drew (`drew`: a drift held, a heavy moment or a frame
-// warp, a world's own effects, the lenses at once): with none the trial waits, the way up stays
-// shut, and a kept tier names the step below it. 30 is never for good: 60 is tried again, on
-// trial at the end of the backdrop's steps (or where it stands, when the GPU's own time says that is
-// cheap at 60 too), whenever its wait is over (a few minutes, seeded jitter, for as long as the page
-// holds 30), the draws hold 30 and the picture has been calm for a spell, and a failed trial goes
-// back to 30 at once. A GPU that is clearly idle climbs back on a shorter calm spell. At 30,
+// compositor), and a hitch is not one: giving 60 up or taking the effects waits for the slowness to last.
+// Draws that come late while the frame's own cost does not explain it are the rate's to judge (others have
+// the card or the processors; or the browser tells no GPU time): the rate goes down by stops big enough to be
+// seen in it (the end of the quiet steps, all but the frame's own size, two steps of that size), keeps a stop
+// that raised the draws and goes back up from one that did not, so nothing is given up for nothing; where
+// nothing raised them it rests, longer each time. Once the draws hold their floor, what was taken so comes
+// back on trial, a stop or a few steps at a time, then 60 is tried: a load that ends gives the picture back
+// in seconds, and one that comes and goes makes each way back wait longer. A step the frame's own cost gave
+// up comes back after a calm spell and is on trial; one that is too much is undone and the way up shuts for a
+// while (longer each time); it is not tried again for five minutes. A live VJ's rung costs nothing while its
+// feature rests, so a step back up into one counts only the draws in which that feature drew (`drew`: a drift
+// held, a heavy moment or a frame warp, a world's own effects, the lenses at once): with none the trial
+// waits, the way up stays shut, and a kept tier names the step below it. 30 is never for good: 60 is tried
+// again, on trial at the end of the backdrop's steps (or where it stands, when the GPU's own time says that
+// is cheap at 60 too; or where 60 has held before, and then within a minute), whenever its wait is over (a
+// few minutes, seeded jitter, for as long as the page holds 30), the draws hold 30 and the picture has been
+// calm for a spell, and a failed trial goes back to 30 at once; once it holds, what was given up for it comes
+// back as after a load. A GPU that is clearly idle climbs back on a shorter calm spell. At 30,
 // while the GPU's own time says that it is not what is slow, the steps end with the backdrop's. The
 // draws-a-second floors follow the display's own rate (what the offered frames measure): a 50 Hz
 // screen paces the 30 cap as 25 and is not slow for it. A saved tier is keyed by the tier, the GPU
@@ -36,7 +41,8 @@
 // Pure and time-based: the draw time, the GPU time (where the browser gives one) and the clock
 // (seconds) are handed in, so the same draws give the same steps at 30, 60 or 144 a second;
 // `forceDrawMs(ms)` hands in a fixed draw time for the checks. The `Detail` pref: 'auto' is all of
-// the above, 'high' pins the top (no step down, 60), 'low' pins the whole ladder (30).
+// the above, 'high' keeps the top at whatever draws a second the card gives from 30 up, and under 30 steps down
+// as 'auto' does at 30 (60 is never tried for); 'low' pins the whole ladder (30).
 //
 //   createBudget({ coarse, start, detail, device, seed })   `seed` (the retry of 60's jitter),
 //                                     `size(w, h, density)`, `device(id)` (the GPU,
@@ -116,16 +122,52 @@ export const BUDGET = Object.freeze({
    * least time between two verdicts. */
   windowS: 1,
   evalS: 0.03,
-  /** How many steps the chase of 60 (or of 30) on the rate alone takes before it asks whether they
-   * raised the rate (the ladder's steps are small: one or two of the backdrop's details may change
-   * the rate by less than a draw a second), and the draws a second they must add for the chase to
-   * be worth going on. */
-  chaseSteps: 5,
-  chaseGain: 4,
-  /** How long the draws a second must stay at or over the floor before the way back to 60 is tried,
-   * seconds (a chase itself ends only after `upAfterS` at the floor: a rate that hovers at the floor
-   * crosses it now and then, and a chase that forgot its steps at each crossing would walk the whole
-   * ladder down and never ask whether they helped). */
+  /** A chase of the rate goes down from stop to stop (`stopsOf`), each big enough to be seen in the draws a second, and keeps a
+   * stop when it raised them by this factor (`chaseGain` for the quiet steps together, `chaseGainLook` for each stop past
+   * them): from the full picture to the end of the quiet steps, to all but the frame's own size, then by two steps of that size. */
+  chaseGain: 1.1,
+  chaseGainLook: 1.2,
+  /** Two rates this near to each other are the same: what lies between them helped nothing. */
+  chaseSame: 1.05,
+  /** How long after a move its draws are still the ones asked for before it, seconds, and what a rate is read from at least: so
+   * many draws, or so many seconds of them. */
+  chaseSettleS: 0.4,
+  chaseDraws: 16,
+  chaseReadS: 2.5,
+  /** How long no chase of 60 begins after one that gave nothing, seconds: 60 is given up at once then. After a chase from 60 that
+   * gave everything back, the whole way down for 60 is not walked again for as long either: 60 is only on trial. */
+  vain60S: 600,
+  /** The rate rule decides, not the cost's, when the draws come further apart than this many times their own cost and one of the
+   * display's frames explain (others have the card); once a chase is on, further than their cost and that frame. */
+  chaseApart: 1.25,
+  /** The GPU's time at one step moved by this share of itself: another place is drawn. */
+  otherPlace: 0.3,
+  /** What a chase took comes back once the draws have held their floor for `backS`, a stop at a time, each on trial for
+   * `backTrialS`. A stop that was too much is halved while more than `backFine` steps are left between; then a step is tried,
+   * and the wait before the next doubles to `backMaxS`; each that holds is followed at once by twice as many, `backMost` at
+   * most. A load that comes again within `againS` of what came back (it comes and goes) doubles the wait to `againMaxS`, and a
+   * trial then lasts an eighth of it, so that the load is met by the first of them. Over `nearShare` of the floor it takes
+   * `backFine` steps, not a stop. */
+  backS: 4,
+  backMaxS: 32,
+  backTrialS: 2.5,
+  backFine: 5,
+  backMost: 8,
+  nearShare: 0.9,
+  againS: 60,
+  againMaxS: 240,
+  /** What came back held its rate and then lost a quarter of it (`restShare`): the load is back, whatever the step. Nothing
+   * comes back for `cameBackS` then, four times as long at each such time within `againS` of the one before, up to
+   * `againMaxS`: a load that comes and goes finds the picture mostly where it left it. */
+  cameBackS: 8,
+  /** The rate where the rule rests, or where what was taken did not reach the floor, is read again every `easeS` seconds: a rise by
+   * `chaseGainLook` (the load is less) tries a stop back though the floor is not held, for as long as the draws come nearly as often
+   * without it; a fall under `restShare` of it (a load came) ends the rest. */
+  easeS: 4,
+  restShare: 0.75,
+  /** A step back up on the GPU's time must keep the draws a second it had, but for so many. */
+  paceSlack: 4,
+  /** How long the draws a second must stay at or over the floor before the way back to 60 is tried, seconds. */
   chaseKeepS: 3,
   /** How long a rate must stay low before it counts, seconds. */
   lowForS: 1,
@@ -141,9 +183,13 @@ export const BUDGET = Object.freeze({
   costKeepS: 120,
   /** The most the rate rule stays off after a chase of 30 raised nothing, seconds: `retryStepS` the
    * first time, doubling each time the next chase finds nothing again (a page the display or the CPU
-   * starves below 30 does not shed the VJ's rungs every five minutes for nothing); the rate held for
-   * `held60S` starts it again. */
+   * starves below 30 does not shed the quiet steps every five minutes for nothing); the rate held for
+   * `held60S` starts it again. What is kept for a rate that stays under its floor is weighed against the step the chase began at
+   * as often. */
   rateOffMaxS: 1200,
+  /** How long it stays off the first time, seconds: the others' share of the card wanders, so one chase that raised nothing is looked
+   * at again (not one of the frame's own size, which is seen), and only the next that finds the same is worth `retryStepS`. */
+  lookAgainS: 15,
   /** How long a step back up is on trial, seconds, how long the way up then shuts, and the most
    * that doubles to. */
   trialS: 5,
@@ -157,7 +203,8 @@ export const BUDGET = Object.freeze({
   /** How long 60 stays given up after the quiet steps did not hold it (or a trial of it failed),
    * seconds, doubling each time to the most, each wait moved by up to `retry60Jitter` of itself
    * (seeded): 60 is tried again every 3 to 5 minutes for as long as the page holds 30, on trial, so
-   * a load that ends gives 60 back without a reload. */
+   * a load that ends gives 60 back without a reload. Where 60 has held before, with no less picture than now, it is tried after
+   * `backS`, doubling to `againS`. */
   retry60S: 60,
   retry60MaxS: 240,
   retry60Jitter: 0.25,
@@ -172,7 +219,7 @@ export const BUDGET = Object.freeze({
   /** How long a probe reads fast, seconds. */
   probeS: 2,
   /** The kept tier's format version, and the most steps it may name. */
-  version: 10,
+  version: 11,
   maxStep: 44,
 });
 
@@ -221,13 +268,15 @@ export function tierKey(device, base, cuts = 0) {
   return `${device ?? ''}|${Math.round(base * 20)}${cuts ? `+${cuts}` : ''}`;
 }
 
-/** The live VJ's rungs at the head of the ladder: the drift at half size, off, the heavy frame moments off, the
- * abstract worlds' own effects off. */
+/** The live VJ's rung on a desktop: the drift's image at half size. No step there switches an effect off: which transitions, moments,
+ * lenses and scene effects can come is the same on every card, and what a slow one gives up is size and detail. */
+const DESK_LADDER = Object.freeze([Object.freeze({ what: 'drift', value: 0.5 })]);
+/** A phone's, all shed from its start: the drift at half size, off, the heavy frame moments off, the abstract worlds' own effects off. */
 const VJ_LADDER = Object.freeze([
   Object.freeze({ what: 'drift', value: 0.5 }), Object.freeze({ what: 'drift', value: 0 }), Object.freeze({ what: 'vjfx', value: 0 }),
   Object.freeze({ what: 'wfx', value: 0 }),
 ]);
-/** The lenses at once (3, 2, 1) the post chain's slots draw, after the VJ's other rungs. */
+/** The lenses at once (3, 2, 1) the post chain's slots draw, after the VJ's other rungs; a phone's too. */
 const LENS_LADDER = Object.freeze([Object.freeze({ what: 'lenses', value: 2 }), Object.freeze({ what: 'lenses', value: 1 })]);
 /** The SMAA pass, the first rung of all (shed first: it is the one that costs most): on and off, grouped with the VJ's rungs
  * (it comes first and is no part of the chase's backdrop steps). */
@@ -270,7 +319,7 @@ export function ladderOf(base, coarse = false, megapixels = 0) {
     full *= BUDGET.scaleStep;
     cuts.push({ what: 'scale', value: full, group: 'backdrop', cut: cuts.length + 1 });
   }
-  const out = [...SMAA_LADDER, ...VJ_LADDER, ...LENS_LADDER, ...cuts].map((step) => ({ ...step }));
+  const out = [...SMAA_LADDER, ...(coarse ? [...VJ_LADDER, ...LENS_LADDER] : DESK_LADDER), ...cuts].map((step) => ({ ...step }));
   // a phone starts with the edge smoothing shed (its rung comes with the head's, before the backdrop's)
   if (coarse) out.push({ what: 'fxaa', value: 0, group: 'vj' });
   const backFloor = coarse ? BUDGET.phoneBackFloor : 0;
@@ -311,6 +360,16 @@ export function ladderOf(base, coarse = false, megapixels = 0) {
     }
   }
   return out;
+}
+
+/** Where a chase of the rate stops on ladder `lad` to read what the steps gave (step counts): the end of the backdrop's first round,
+ * of the quiet steps, all but the frame's own size, then every second step of that size, and the end. */
+export function stopsOf(lad) {
+  const quiet = lad.findIndex((s) => groupOfStep(s) !== 'backdrop' && groupOfStep(s) !== 'vj');
+  const frame = lad.findIndex((s) => s.what === 'scale' && groupOfStep(s) === 'hero');
+  const out = [lad.findLastIndex((s) => s.what === 'sky'), quiet, frame];
+  for (let i = frame + 2; frame > 0 && i < lad.length; i += 2) out.push(i);
+  return [...new Set([...out.filter((i) => i > 0), lad.length])].sort((a, b) => a - b);
 }
 
 /** The levels at the top of the ladder for a base scale `base`. */
@@ -371,9 +430,9 @@ function stepOfLevel(lad, lvl) {
  * The step-down for a scene. `coarse` (a finger for a pointer: a phone) aims at 30 and starts one
  * backdrop step down with the live VJ's rungs shed; `start` (`{ v, key, step, fps }`, the kept tier) is where a viewer's next visit
  * begins when its key is the one of this tier, GPU (`device`: an id, or null until `device(id)`
- * says it) and size class; otherwise the visit starts at the top with a probe. `detail` ('auto',
- * 'high', 'low') pins the top or the whole ladder: the start and the draw times then change
- * nothing.
+ * says it) and size class; otherwise the visit starts at the top with a probe. `detail` 'high' starts
+ * at the top whatever was kept and gives up only what 30 a second needs; 'low' pins the whole ladder:
+ * the start and the draw times then change nothing.
  */
 export function createBudget({
   coarse = false, start = null, detail = 'auto', device = '', seed = JITTER_SEED,
@@ -412,10 +471,14 @@ export function createBudget({
   let evalAt = null;
   let freshAt = null;
   let calmSince = null;
+  /** Since when the draw's own script is over the limit past the quiet steps, beside a GPU that holds. */
+  let slowDrawFrom = null;
   let lowSince = null;
   let overSince = null;
   /** Since when the draws come too late at 30 beside a GPU and a processor that have time to spare, past the quiet steps. */
   let vainSince = null;
+  /** Since when High, whole and not held to 30, comes at under 30. */
+  let tooSlowSince = null;
   /** Since when the draws a second have held their floor (or were not read), the clock; null while
    * they are under it. */
   let rateOkSince = null;
@@ -425,15 +488,48 @@ export function createBudget({
   let giveUpFor = BUDGET.retry60S;
   let rateOffUntil = -Infinity;
   let rateOffFor = BUDGET.retryStepS;
+  /** Whether a chase has raised nothing already, since the rate last held or fell. */
+  let vainOnce = false;
+  /** The draws a second when the rule began its rest. */
+  let restRate = 0;
+  /** The least rate read since `leastFrom`. */
+  let leastRate = Infinity;
+  let leastFrom = -Infinity;
+  /** When a stop was last tried back because the load was less, and how long the next such try waits. */
+  let easedAt = -Infinity;
+  let easeWait = BUDGET.backS;
   /** A step up on trial, or the retry of 60: `{ from, fps, until, rung, drawn, at }`; `rung` is the VJ's step it
    * gives back (null for another), `drawn` the seconds of draws in which its feature drew, `at` the last draw's
    * clock. */
   let trial = null;
-  /** The chase of 60 by the rate alone: `{ rate, steps, from }` at its start, its steps so far and
-   * the step it began at. */
+  /** The chase of the rate, while it has steps out: `{ from, fps, at, kept, rate, rates, deep, bad, wait, stride, eased }`: the step, the
+   * target and the time it began at; the last stop that is known to have helped and the draws a second there; those read at each step; the step
+   * the load was met at (`deep`, 0: none yet), the one known to be too much on the way back (`bad`, null: none), how long the floor
+   * must be held before the next, and how many steps that takes (0: as `giveBack` finds). */
   let chase = null;
-  /** The same at 30: `{ rate, steps, from }`, the step it began at. */
-  let chase30 = null;
+  let stops = [];
+  /** The first wait of the next chase's way back, and when the last one ended. */
+  let backWait = BUDGET.backS;
+  let backAt = -Infinity;
+  /** The floor of 30 on this display, draws a second. */
+  let floor30 = rateFloors(60).f30;
+  /** Until when nothing comes back because the load does, how long the next time, and when it last did. */
+  let holdUntil = -Infinity;
+  let cameFor = BUDGET.cameBackS;
+  let cameAt = -Infinity;
+  /** When something last came back and held. */
+  let heldAt = -Infinity;
+  /** Until when the frame's own size is not given up for the rate: it gave nothing. */
+  let sizeUntil = -Infinity;
+  /** Until when 60 is given up without a chase. */
+  let vainUntil = -Infinity;
+  /** Until when 60, tried where a chase from it has given all back, is only a trial there, not the whole way down the quiet steps. */
+  let walkedUntil = -Infinity;
+  /** The step 60 last held its floor at for `upAfterS` (null: none): 60 is tried again there too, and that does not wait for `giveUp60Until`. */
+  let home = null;
+  /** The draws since the last move settled, or since the rate fell: from when, and how many. */
+  let paceFrom = null;
+  let paceN = 0;
   let probing = start !== null;
   let probeEnd = null;
   /** When each step was last given up (the clock), so a step up is not tried again soon. */
@@ -441,11 +537,15 @@ export function createBudget({
   /** The ms a frame cost at each step the budget has stood on, and when it was read. */
   let costs = [];
   let costAt = [];
+  /** The GPU's own ms at each step, where it tells them, and when. */
+  let ownGpu = [];
+  let ownGpuAt = [];
   /** The frame's megapixels at the base scale, once its size is known, and how many size steps a ladder for so many begins with. */
   let area = 0;
   const cutsOf = (mp) => ladderOf(base, coarse, mp).filter((s) => s.cut).length;
   const key = () => tierKey(dev, base, ladder.filter((s) => s.cut).length);
   let ladder = ladderOf(base, coarse);
+  stops = stopsOf(ladder);
   let lv = null;
   /** The GPU's own time as last read, and when: a page of a few draws a second has seconds without a reading. */
   let gpuLast = null;
@@ -563,12 +663,20 @@ export function createBudget({
     return hz;
   }
 
-  const limit = () => (target === 60 ? BUDGET.limit60Ms : BUDGET.limit30Ms);
+  /** (High asks for 30 at the least, however many more it shows.) */
+  const limit = () => (target === 60 && mode !== 'high' ? BUDGET.limit60Ms : BUDGET.limit30Ms);
 
   /** How long a verdict to give up 60 or the look must last: none for another step. */
   function holdFor() {
     if (target === 60 && n >= quiet()) return trial && trial.fps === 30 ? BUDGET.lowForS : BUDGET.lowBottomS;
     return lookNext() ? BUDGET.lowLookS : BUDGET.lowForS;
+  }
+
+  /** How long a low rate must last: as `holdFor`, but no longer once it is under 30's floor at the end of the quiet steps, or once the
+   * chase has seen it last. */
+  function lateFor(f30) {
+    if (chase !== null && !trial && (stampLen < f30 || target === 30)) return BUDGET.lowForS;
+    return holdFor();
   }
 
   function reset(seconds) {
@@ -581,7 +689,9 @@ export function createBudget({
     lowSince = null;
     overSince = null;
     vainSince = null;
+    tooSlowSince = null;
     rateOkSince = null;
+    paceFrom = null;
     freshAt = seconds;
   }
 
@@ -606,9 +716,9 @@ export function createBudget({
   /** 60 is given up: the target is 30 from the least step that holds it, and 60 is tried again
    * after a while (longer each time). */
   function giveUp60(seconds, to = stepFor30(n, seconds)) {
+    comesAgain(seconds);
     giveUp60Until = seconds + giveUpFor * (1 + BUDGET.retry60Jitter * (2 * jitter() - 1));
     giveUpFor = Math.min(BUDGET.retry60MaxS, giveUpFor * 2);
-    chase = null;
     return move(seconds, to, 30);
   }
 
@@ -620,12 +730,18 @@ export function createBudget({
   function lower(seconds, cost, byRate = false, toQuiet = false) {
     costs[n] = cost;
     costAt[n] = seconds;
+    // (a draw that is slow for a moment is no cost of the step's: only the GPU's own time is)
+    if (trial?.back) return takeBack(seconds, gpuLastAt === seconds && gpuLast > limit());
     if (trial && (trial.rung || seconds <= trial.until)) {
       const { from, fps } = trial;
       trial = null;
       // the retry of 60 was too much: back to 30 at once, and the next waits longer
       // (from past the quiet steps, whose end the GPU's own time says holds 30 with room: there, not as low as it was)
-      if (fps !== target) return giveUp60(seconds, n < from && gpuLastAt === seconds && cost <= 0.8 * BUDGET.limit30Ms ? n : from);
+      if (fps !== target) {
+        backAt = -Infinity;
+        backWait = Math.max(backWait, Math.min(BUDGET.againS, backWait * 2));
+        return giveUp60(seconds, n < from && gpuLastAt === seconds && cost <= 0.8 * BUDGET.limit30Ms ? n : from);
+      }
       // the step up on trial was too much: back, and the way up shuts for longer
       blockedUntil = seconds + blockFor;
       blockFor = Math.min(BUDGET.heldMaxS, blockFor * 2);
@@ -635,13 +751,213 @@ export function createBudget({
     if (!byRate || groupOfStep(ladder[n]) !== 'vj') failedAt[n] = seconds;
     if (target === 60 && n >= quiet()) return giveUp60(seconds);
     const far = cost > BUDGET.farOver * limit() && n + 1 < (target === 60 || toQuiet ? quiet() : total());
-    return move(seconds, n + (far ? 2 : 1));
+    const to = n + (far ? 2 : 1);
+    // (what the way back must not pass, also where the step went before its time was read at leisure)
+    if (!byRate && gpuLastAt === seconds && gpuLast > limit()) {
+      ownGpu[n] = gpuLast;
+      ownGpuAt[n] = seconds;
+    }
+    // the cost took it, whatever the rate says: the chase goes on from there
+    if (chase?.kept === n) chase.kept = to;
+    return move(seconds, to);
   }
 
-  /** The steps from `from` to the current one were given up by a chase of the rate that did not
-   * raise it: they were not what held the rate down, so they are open to come back. */
-  function forgive(from) {
-    for (let i = Math.max(0, from); i < n; i++) failedAt[i] = undefined;
+  /** The draws a second since the last move settled, or since the rate fell. */
+  const pace = (seconds) => (paceFrom === null || seconds <= paceFrom ? stampLen : paceN / (seconds - paceFrom));
+
+  /** The draws come late whatever they cost: down to the next stop, for as long as the stops raise the rate. What gave nothing goes
+   * back up, what helped is kept. `more`: whether the steps past the quiet ones may help (not beside a GPU that is idle). */
+  function late(seconds, cost, f30, more) {
+    const rate = pace(seconds);
+    costs[n] = cost;
+    costAt[n] = seconds;
+    if (target === 30 && seconds - heldAt < BUDGET.againS && rate < BUDGET.restShare * f30) cameBack(seconds);
+    if (chase === null) {
+      if (target === 60 && seconds < vainUntil) return giveUp60(seconds, n);
+      comesAgain(seconds);
+      // a rest that ended early, by a fall of the rate: another load
+      if (seconds < rateOffUntil) vainOnce = false;
+      chase = {
+        from: n, fps: target, kept: n, rate, rates: [], deep: 0, bad: null, wait: backWait, stride: 0, eased: null, at: seconds,
+      };
+    }
+    // the load is back before all of it was given back: to where it was held, at once
+    if (n < chase.deep) {
+      if (chase.rate < Math.min(f30, BUDGET.chaseSame * rate)) return without(seconds, rate, chase.rate);
+      if (chase.deep - n > BUDGET.backFine) comesAgain(seconds);
+      Object.assign(chase, {
+        kept: chase.deep, bad: n, wait: backWait, stride: 0, eased: null, rate: Infinity,
+      });
+      return move(seconds, chase.deep);
+    }
+    chase.rates[n] = rate;
+    const end = quiet();
+    if (n === chase.kept) chase.rate = Math.min(chase.rate, rate);
+    else if (n >= Math.min(end, total())) {
+      if (rate < (n > end ? BUDGET.chaseGainLook : BUDGET.chaseGain) * chase.rate) return giveUpChase(seconds, f30);
+      chase.kept = n;
+      chase.rate = rate;
+    }
+    if (target === 60 && n >= end && rate >= f30) return settle30(seconds);
+    let to = n < end || (more && n < total()) ? stops.find((x) => x > n) : n;
+    // on the way back, just under the floor: a few steps are enough
+    if (chase.deep && rate > BUDGET.nearShare * f30) to = Math.min(to, n + BUDGET.backFine);
+    // the frame's own size gave nothing lately: it is not tried again, whoever has the card
+    if (seconds < sizeUntil && ladder[to - 1]?.what === 'scale' && groupOfStep(ladder[to - 1]) === 'hero') to = n;
+    if (to === n && target === 30) return rest(seconds, rate);
+    // the look goes only where the quiet steps have had their time
+    if (n >= end && seconds - freshAt < BUDGET.lowLookS) return false;
+    chase.bad = n;
+    return n >= end && target === 60 ? giveUp60(seconds, to) : move(seconds, to);
+  }
+
+  /** The load is back after it let go (see `cameBackS`). */
+  function cameBack(seconds) {
+    if (seconds - cameAt >= BUDGET.againS + cameFor) cameFor = BUDGET.cameBackS;
+    cameAt = seconds;
+    heldAt = -Infinity;
+    holdUntil = seconds + cameFor;
+    cameFor = Math.min(BUDGET.againMaxS, cameFor * 4);
+  }
+
+  /** The draws come late again: soon after something came back, the load comes and goes, and the next way back waits longer. */
+  function comesAgain(seconds) {
+    if (seconds - backAt >= BUDGET.againS) return;
+    backAt = -Infinity;
+    backWait = Math.max(backWait, Math.min(BUDGET.againMaxS, backWait * 2));
+  }
+
+  /** The rate rule rests at 30 with `rate` draws a second: what is left to give up does not help. `sure`: no second look at it. */
+  function rest(seconds, rate, sure = true) {
+    restRate = rate;
+    if (!sure && !vainOnce) {
+      vainOnce = true;
+      rateOffUntil = seconds + BUDGET.lookAgainS;
+      return false;
+    }
+    rateOffUntil = seconds + rateOffFor;
+    rateOffFor = Math.min(BUDGET.rateOffMaxS, rateOffFor * 2);
+    return false;
+  }
+
+  /** The steps since the last stop that helped gave nothing: back to it, or as far as the frame's own cost allows. */
+  function giveUpChase(seconds, f30) {
+    const { from, kept, rate } = chase;
+    // (the frame's own size is seen: it is not given up a second time to make sure)
+    const sure = level().scale < base - EPS;
+    if (sure) sizeUntil = seconds + BUDGET.retryStepS;
+    const back = Math.min(n, Math.max(kept, stepFor30(n, seconds)));
+    if (back <= from) chase = null;
+    else Object.assign(chase, { kept: back, bad: null });
+    if (rate < f30) rest(seconds, rate, sure);
+    if (target === 60 && chase === null) vainUntil = seconds + BUDGET.vain60S;
+    return target === 60 ? giveUp60(seconds, back) : move(seconds, back);
+  }
+
+  /** The quiet steps raised the rate, not to 60: the target is 30 from the least stop that gave it. */
+  function settle30(seconds) {
+    const at = chase.rates.findIndex((r) => r > BUDGET.capFps);
+    const to = Math.max(at < 0 ? n : at, stepFor30(at < 0 ? n : at, seconds));
+    if (to <= chase.from) chase = null;
+    else Object.assign(chase, { kept: to, rate: chase.rates[to] ?? chase.rate });
+    return giveUp60(seconds, to);
+  }
+
+  /** The last step before this one whose GPU time, read lately, is over the limit (-1: none). */
+  function ownOver(seconds) {
+    let i = n - 1;
+    while (i >= 0 && !(ownGpu[i] > limit() && seconds - ownGpuAt[i] <= BUDGET.costKeepS)) i--;
+    return i;
+  }
+
+  /** The draws hold their floor: some of what the chase took comes back, on trial: a stop, or, where a step is known to be too much, half
+   * of the steps down to it, and one step where few are left; each that holds is followed by twice as many. */
+  function giveBack(seconds) {
+    const over = ownOver(seconds);
+    if (over >= chase.from) chase.bad = Math.max(chase.bad ?? 0, over);
+    const { from, bad, stride } = chase;
+    let to = stops.findLast((x) => x < n && x > from) ?? from;
+    if (stride) to = n - stride;
+    else if (bad !== null) to = n - bad > BUDGET.backFine ? (n + bad) >> 1 : n - 1;
+    chase.kept = n;
+    chase.rate = Infinity;
+    // held for so long, this step is where the load is met
+    chase.deep = chase.wait > BUDGET.backS ? n : Math.max(chase.deep, n);
+    return tryBack(seconds, Math.max(from, to));
+  }
+
+  /** Step `to` on trial for what a chase took (`rate`: the draws a second here, where they are under the floor). */
+  function tryBack(seconds, to, rate = null) {
+    const long = backWait > BUDGET.backMaxS ? backWait / 8 : BUDGET.backTrialS;
+    trial = {
+      from: n, fps: target, until: seconds + long, rung: null, drawn: 0, at: seconds, pace: null, back: true, rate,
+    };
+    return move(seconds, to);
+  }
+
+  /** The draws come nearly as often (`now` a second, `rate` with what was kept) without what came back, the floor held or not: it stays, and
+   * the next follows. */
+  function without(seconds, now, rate) {
+    easeWait = BUDGET.backS;
+    // (while some of it is still given up, the stops past it are looked at again soon: the load may be there as before)
+    const restS = n <= chase.from ? rateOffFor : BUDGET.lookAgainS;
+    if (n <= chase.from) chase = null;
+    else {
+      Object.assign(chase, {
+        kept: n, rate: now, deep: n, bad: null, stride: 0, wait: BUDGET.backS / 2, eased: rate,
+      });
+    }
+    restRate = now;
+    rateOffUntil = seconds + restS;
+    return false;
+  }
+
+  /** What came back was too much (`own`: by the frame's own cost, so the chase gives back no more than the steps after it). */
+  function takeBack(seconds, own) {
+    const { from, fps, rate, ok } = trial;
+    const now = pace(seconds);
+    trial = null;
+    if (!own && rate !== null && rate < BUDGET.chaseSame * now) return without(seconds, now, rate);
+    if (!own && (rate !== null || ok) && now < BUDGET.restShare * (rate ?? floor30)) cameBack(seconds);
+    if (rate !== null) easeWait = Math.min(BUDGET.againMaxS, easeWait * 2);
+    chase.eased = null;
+    // halfway to the step known to be too much is a search and goes on; a step, or a stop, is a try, and the next waits longer
+    const search = own || (chase.bad !== null && from - chase.bad > BUDGET.backFine);
+    if (!search) backWait = Math.max(backWait, Math.min(BUDGET.backMaxS, backWait * 2));
+    chase.wait = search ? BUDGET.backS / 2 : backWait;
+    chase.bad = n;
+    chase.deep = from;
+    chase.stride = 0;
+    // the frame's own cost keeps this step given up, whoever else has the card
+    if (own) chase.from = n + 1;
+    if (chase.from >= from) chase = null;
+    return move(seconds, from, fps);
+  }
+
+  /** What came back held: the next follows at once, after a search's step in a moment. At the step the chase began at it is over, and
+   * where it began at 60 that is the target again: once in `vain60S` as on a first visit, else on trial. */
+  function heldBack(seconds) {
+    const search = chase.bad !== null && !chase.stride && trial.from - chase.bad > BUDGET.backFine;
+    chase.stride = search || (chase.bad === null && !chase.stride) ? 0 : Math.min(BUDGET.backMost, 2 * (trial.from - n));
+    trial = null;
+    chase.kept = n;
+    if (n <= chase.bad) chase.bad = null;
+    chase.wait = search ? BUDGET.backS / 2 : 0;
+    chase.eased = null;
+    backAt = seconds;
+    heldAt = seconds;
+    if (n > chase.from) return false;
+    const { fps } = chase;
+    chase = null;
+    if (fps === target) return false;
+    // (not where the quiet steps would not make it cheap enough)
+    if (seconds >= walkedUntil && BUDGET.calm * costs[n] <= BUDGET.limit60Ms) {
+      walkedUntil = seconds + BUDGET.vain60S;
+      return move(seconds, n, fps);
+    }
+    if (costs[n] > BUDGET.limit60Ms) return false;
+    trial = { from: n, fps: target, until: seconds + BUDGET.trialS + BUDGET.lowForS };
+    return move(seconds, n, fps);
   }
 
   /** One step up, on trial; whether the render scale changed. `pace` is the draws a second it must keep (null: any). */
@@ -677,12 +993,15 @@ export function createBudget({
       base = next;
       area = mp;
       ladder = lad;
+      stops = stopsOf(ladder);
       costs = [];
       costAt = [];
+      ownGpu = [];
+      ownGpuAt = [];
       failedAt = [];
       trial = null;
       chase = null;
-      chase30 = null;
+      home = null;
       lv = null;
       sized = true;
       if (was) reset(null);
@@ -718,8 +1037,14 @@ export function createBudget({
       const want = DETAILS.includes(next) ? next : 'auto';
       // the pref is read again and again: only a change of it ends a held step
       if (want === mode || (mode === 'hold' && want === 'auto')) return false;
+      // from High the budget starts afresh: what High gave up for 30 says nothing of 60
+      if (mode === 'high' && want === 'auto') {
+        n = floorStep();
+        target = coarse ? 30 : 60;
+      }
       mode = want;
       trial = null;
+      chase = null;
       reset(null);
       pin();
       return api.scale !== was;
@@ -786,6 +1111,7 @@ export function createBudget({
       const was = api.scale;
       mode = 'hold';
       trial = null;
+      chase = null;
       n = Math.max(floorStep(), Math.min(total(), step));
       target = fps === 30 ? 30 : 60;
       lv = null;
@@ -800,7 +1126,7 @@ export function createBudget({
     sample({
       ms, gpuMs = null, seconds, gpuAt = seconds, full = false, drew = null,
     }) {
-      if (mode !== 'auto') {
+      if (mode !== 'auto' && mode !== 'high') {
         const was = api.scale;
         pin();
         return api.scale !== was;
@@ -816,6 +1142,11 @@ export function createBudget({
       stampAt[(stampHead + stampLen) % CAP] = seconds;
       if (stampLen < CAP) stampLen++;
       else popStamp();
+      if (paceFrom !== null) paceN++;
+      else if (seconds - freshAt >= BUDGET.chaseSettleS) {
+        paceFrom = seconds;
+        paceN = 0;
+      }
       while (stampLen && stampAt[stampHead] < seconds - 1) popStamp();
       const slot = (winHead + winLen) % CAP;
       winAt[slot] = seconds;
@@ -851,6 +1182,12 @@ export function createBudget({
       const cost = Math.max(cpuMid ?? 0, gpuMid ?? 0);
       if (gpuMid !== null) {
         gpuLast = gpuMid;
+        if (seconds - freshAt >= windowS + BUDGET.chaseSettleS) {
+          // the same step costs something else now: another place is drawn, and what was read at the others is of the old one
+          if (Math.abs(gpuMid - ownGpu[n]) > BUDGET.otherPlace * ownGpu[n]) ownGpu = [];
+          ownGpu[n] = gpuMid;
+          ownGpuAt[n] = seconds;
+        }
         gpuLastAt = seconds;
       }
       const gpuNow = target === 30 && seconds - gpuLastAt <= BUDGET.costKeepS ? gpuLast : null;
@@ -863,71 +1200,108 @@ export function createBudget({
       // a draw time is not forced (it is the real clock's, not the forced one's); the floor is
       // what the display can give
       const floors = rateFloors(displayHz(seconds));
-      const minFps = target === 60 ? floors.f60 : floors.f30;
+      const minFps = target === 60 && mode !== 'high' ? floors.f60 : floors.f30;
+      floor30 = floors.f30;
       // the rate is read whenever it means something (the real clock, every frame asked); while the
       // rule rests (`rateOffUntil`) it takes no step but still says whether the rate holds
       const rateRead = forced === null && full;
       const readable = seconds - freshAt >= 1 - EPS;
       const slowRead = rateRead && readable && stampLen < minFps;
-      // a rest of the rule is for the chase of 30; a trial of 60 is judged by the rate whatever the rest
-      const slowRate = slowRead && !stay && (target === 60 || seconds >= rateOffUntil);
       // past the quiet steps with a GPU and a processor that have time to spare, and still too few draws: what was given up
       // there does not help, and it can be what holds the rate down (an integrated card with little to do clocks down, and
       // each frame misses its turn). It comes back at once, and the rate rule rests
-      if (slowRead && stay && !(cpuMid > limit()) && target === 30 && n > quiet() && !coarse) vainSince ??= seconds;
+      if (slowRead && stay && !(cpuMid > limit()) && target === 30 && n > quiet() && !coarse && chase === null && !trial) vainSince ??= seconds;
       else vainSince = null;
       if (vainSince !== null && seconds - vainSince >= BUDGET.lowLookS - EPS) {
         const to = quiet();
-        forgive(to);
-        trial = null;
-        chase30 = null;
+        for (let i = to; i < n; i++) failedAt[i] = undefined;
+        restRate = stampLen;
         rateOffUntil = seconds + rateOffFor;
         rateOffFor = Math.min(BUDGET.rateOffMaxS, rateOffFor * 2);
         return move(seconds, to, 30);
       }
-      if (slowRate) lowSince ??= seconds;
-      else lowSince = null;
+      if (trial?.back && rateRead && readable && !slowRead) trial.ok = true;
+      // a rest of the rule is for the chase of 30; a trial of 60 is judged by the rate whatever the rest, and so is what a chase
+      // took or gave back last
+      const open = trial?.back || (chase !== null && n > chase.kept);
+      const resting = seconds < rateOffUntil && stampLen >= BUDGET.restShare * restRate;
+      const slowRate = slowRead && (open || n < chase?.deep || (!stay && (target === 60 || !resting)));
+      if (!slowRate) lowSince = null;
+      else if (lowSince === null) {
+        lowSince = seconds;
+        // the rate fell some time after the move: its draws are counted from here
+        if (seconds - freshAt > BUDGET.windowS + BUDGET.chaseSettleS) {
+          paceFrom = seconds;
+          paceN = 0;
+        }
+      }
       // the rate held: at or over its floor (or not read) since `rateOkSince`; the first second
       // after a move is no reading either way
       if (slowRead) rateOkSince = null;
       else if (readable || !rateRead) rateOkSince ??= seconds;
-      // the 60 retry's gate: the rate at its floor for `chaseKeepS`; a chase ends only after `upAfterS`
-      const rateHeld = rateOkSince !== null && seconds - rateOkSince >= BUDGET.chaseKeepS - EPS;
-      const chaseOver = rateOkSince !== null && seconds - rateOkSince >= BUDGET.upAfterS - EPS;
-      if (rateRead && rateOkSince !== null && seconds - rateOkSince >= BUDGET.held60S - EPS) rateOffFor = BUDGET.retryStepS;
-      const lowFor = holdFor();
-      if (lowSince !== null && seconds - lowSince >= lowFor - EPS) {
-        lowSince = null;
-        if (target === 30) {
-          // at 30 the rate is the verdict too (the times leave out the compositor's share): a step
-          // down, however the GPU time reads; `chaseSteps` that do not raise it are not the way:
-          // the draws are as many as the display gives, and the budget goes back to where it began
-          chase30 ??= { rate: stampLen, steps: 0, from: n };
-          if (chase30.steps >= BUDGET.chaseSteps && stampLen < chase30.rate + BUDGET.chaseGain) {
-            const back = chase30.from;
-            chase30 = null;
-            forgive(back);
-            rateOffUntil = seconds + rateOffFor;
-            rateOffFor = Math.min(BUDGET.rateOffMaxS, rateOffFor * 2);
-            return move(seconds, back, 30);
+      const okFor = rateOkSince === null ? -1 : seconds - rateOkSince + EPS;
+      // High shows the whole picture at whatever the card gives from 30 up; under that, for a spell, it steps down at 30 as Auto does
+      if (mode === 'high' && target === 60) {
+        if (cost <= limit() && !slowRead) tooSlowSince = null;
+        else tooSlowSince ??= seconds;
+        const wait = cost > BUDGET.farOver * limit() ? BUDGET.lowForS : BUDGET.lowLookS;
+        return tooSlowSince !== null && seconds - tooSlowSince >= wait - EPS ? move(seconds, n, 30) : false;
+      }
+      // the 60 retry's gate: the rate at its floor for `chaseKeepS`
+      const rateHeld = okFor >= BUDGET.chaseKeepS;
+      if (rateRead && okFor >= BUDGET.held60S) {
+        rateOffFor = BUDGET.retryStepS;
+        vainOnce = false;
+      }
+      if (rateRead && target === 60 && okFor >= BUDGET.upAfterS) home = n;
+      if (rateRead && chase === null && okFor >= BUDGET.againS && (target === 60 || home === null || home > n)) backWait = BUDGET.backS;
+      if (rateRead && !trial && lowSince === null && paceFrom !== null && seconds - paceFrom >= (chase?.eased ? BUDGET.chaseReadS : BUDGET.easeS)) {
+        const rate = pace(seconds);
+        paceFrom = seconds;
+        paceN = 0;
+        // a rest is ended by a fall from the rate that lasted, not from a peak
+        leastRate = Math.min(leastRate, rate);
+        if (seconds - leastFrom >= BUDGET.held60S) {
+          restRate = Math.max(restRate, leastRate);
+          leastRate = Infinity;
+          leastFrom = seconds;
+        }
+        // what is kept for a rate that stays under its floor: seen again where the load is less than it was, and now and then at the
+        // step the chase began at (it may give nothing now)
+        if (chase !== null && slowRead) {
+          // (a page that starts draws late too, and gets quicker by itself: in the chase's first seconds the rate is only read)
+          const young = seconds - chase.at < BUDGET.lookAgainS;
+          const eased = chase.eased !== null || (!young && rate >= BUDGET.chaseGainLook * chase.rate && seconds - easedAt >= easeWait
+            && seconds >= holdUntil);
+          if (!eased) chase.rate = young ? rate : Math.min(chase.rate, rate);
+          const stop = eased ? stops.findLast((x) => x < n && x > chase.from) ?? chase.from : chase.from;
+          // (not to a step whose own GPU time is over the limit, nor from one that is near it: the cost would only take it again)
+          const to = gpuNow > BUDGET.nearShare * limit() ? n : Math.max(stop, ownOver(seconds) + 1);
+          if (to < n && (eased || seconds - freshAt >= rateOffFor)) {
+            chase.deep = n;
+            if (eased) easedAt = seconds;
+            chase.rate = chase.eased ?? rate;
+            return tryBack(seconds, to, chase.rate);
           }
-          // a VJ rung gives no rate while V rests: it is not one of the chase's steps
-          if (groupOfStep(ladder[n]) !== 'vj') chase30.steps++;
-          return lower(seconds, cost, true, gpuHolds);
+          // nothing more comes back this way
+          if (to >= n) chase.eased = null;
         }
-        // the draws do not come at 60, whatever the times say: the quiet steps are spent until they
-        // do. When `chaseSteps` of them have not raised the rate the screen cannot show 60, and the
-        // budget aims at 30 from the least step that holds it.
-        chase ??= { rate: stampLen, steps: 0, from: n };
-        if (chase.steps >= BUDGET.chaseSteps && stampLen < chase.rate + BUDGET.chaseGain) {
-          forgive(chase.from);
-          return giveUp60(seconds);
-        }
-        if (groupOfStep(ladder[n]) !== 'vj') chase.steps++;
-        return lower(seconds, cost, true);
+      }
+      const lowFor = lateFor(floors.f30);
+      // a frame whose own cost is over the limit and explains how far apart the draws are is the cost's to judge
+      const byCost = cost > limit() && !stay && !(slowRate && 1000 / stampLen > (chase ? 1 : BUDGET.chaseApart) * cost + 1000 / 60);
+      if (!byCost && lowSince !== null && seconds - lowSince >= lowFor - EPS
+          && (paceN >= BUDGET.chaseDraws || seconds - paceFrom >= BUDGET.chaseReadS)) {
+        lowSince = null;
+        if (trial?.back) return takeBack(seconds, false);
+        // a step back up on trial, or the retry of 60, is judged by the rate as by the times
+        if (trial && (trial.rung || seconds <= trial.until)) return lower(seconds, cost, true);
+        trial = null;
+        return late(seconds, cost, floors.f30, !(gpuHolds && gpuNow < BUDGET.calm * BUDGET.limit30Ms));
       }
       if (seconds - freshAt < windowS - EPS) return false;
       if (cost > limit() && !stay) {
+        if (!byCost) return false;
         // a second over is a hitch where the step would give up 60 or take the look: that waits
         // for it to last, unless it is far over
         const wait = holdFor();
@@ -940,38 +1314,55 @@ export function createBudget({
       overSince = null;
       costs[n] = cost;
       costAt[n] = seconds;
+      if (trial?.back) {
+        if (seconds > trial.until && rateOkSince !== null) return heldBack(seconds);
+        return false;
+      }
       if (trial && trialHeld(seconds)) {
-        if (stampLen < trial.pace - BUDGET.chaseGain) {
+        if (stampLen < trial.pace - BUDGET.paceSlack) {
           trial.until = seconds;
           return lower(seconds, cost);
+        }
+        // 60 holds again: what was given up comes back as a chase's does, but for a step its own cost gave up lately
+        if (trial.fps !== target && rateRead) {
+          let from = n;
+          while (from > floorStep() && seconds - (failedAt[from - 1] ?? -Infinity) >= BUDGET.retryStepS) from--;
+          if (from < n) {
+            chase = {
+              from, fps: target, kept: n, rate: stampLen, rates: [], deep: 0, bad: null, wait: 0, stride: 0, eased: null,
+            };
+          }
         }
         trial = null;
         blockFor = BUDGET.heldS;
       }
-      // a chase is over once the rate has held for a spell, not at one crossing of the floor
-      if (chaseOver) {
-        chase = null;
-        chase30 = null;
-      }
       if (target === 60 && rateOkSince !== null && seconds - rateOkSince >= BUDGET.held60S) giveUpFor = BUDGET.retry60S;
+      // what a chase took comes back first; where the draw itself is what is slow now, it is not the chase's any more
+      if (stay && n > quiet() && cpuMid > limit()) slowDrawFrom ??= seconds;
+      else slowDrawFrom = null;
+      if (slowDrawFrom !== null && seconds - slowDrawFrom >= BUDGET.upAfterS) chase = null;
+      if (chase !== null) return okFor >= chase.wait && seconds >= holdUntil ? giveBack(seconds) : false;
+      // High, whole again and with room at 30: as many draws as the card gives
+      if (mode === 'high' && !trial && n <= floorStep() && cost <= 0.8 * limit() && rateHeld && seconds - freshAt >= BUDGET.upAfterS - EPS) {
+        return move(seconds, n, 60);
+      }
       // 30 is not for good: once its wait is over and the picture has been calm for a spell, 60 is
       // tried at the end of the quiet steps, on trial (a failed one goes back to 30 at once); not
       // while the draws do not even hold 30 (the page is starved, not the GPU: the trial would fail
       // for nothing), nor while the draw is over 30's limit
-      if (target === 30 && cost <= limit() && !coarse && !trial && seconds >= giveUp60Until
-          && seconds - freshAt >= BUDGET.upAfterS - EPS && rateHeld) {
+      if (mode !== 'high' && target === 30 && cost <= limit() && !coarse && !trial && seconds - freshAt >= BUDGET.upAfterS - EPS && rateHeld
+          && seconds >= holdUntil) {
         const bottom = quiet();
-        const read = costs[bottom];
-        const hopeless = read !== undefined && read !== null
-          && seconds - costAt[bottom] <= BUDGET.retryCostS
-          && read > BUDGET.retryOverX * BUDGET.limit60Ms;
-        if (!hopeless) {
+        const over = (step, x) => costs[step] > x * BUDGET.limit60Ms && seconds - costAt[step] <= BUDGET.retryCostS;
+        // where 60 has held before, with no less picture than now, it is tried again soon: what took it may be over
+        const atHome = home !== null && home <= n && okFor >= backWait && !over(home, 1);
+        if (atHome || (seconds >= giveUp60Until && !over(bottom, BUDGET.retryOverX))) {
           trial = { from: n, fps: 30, until: seconds + BUDGET.trialS + BUDGET.lowForS };
+          backAt = seconds;
           // where the GPU's own time says this step is cheap at 60 too, the backdrop's steps would
-          // add nothing the trial can measure: it is tried here, not at their end (from where the
-          // way back up is a calm spell a step)
+          // add nothing the trial can measure: it is tried here, not at their end
           const cheap = gpuMid !== null && cost <= BUDGET.calm * BUDGET.limit60Ms;
-          return move(seconds, cheap ? Math.min(n, bottom) : bottom, 60);
+          return move(seconds, atHome ? home : cheap ? Math.min(n, bottom) : bottom, 60);
         }
       }
       // a step past the quiet ones comes back on the GPU's time alone while the draw's own is not calm; it must keep
@@ -1016,6 +1407,7 @@ export function createBudget({
       giveUp60Until = -Infinity;
       rateOffUntil = -Infinity;
       rateOffFor = BUDGET.retryStepS;
+      vainOnce = false;
       failedAt = [];
     },
   };

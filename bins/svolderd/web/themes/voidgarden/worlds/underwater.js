@@ -31,7 +31,7 @@
 
 import {
   ABYSS_DIM, DIVE_DEPTH, DIVE_RAMP, FLECKS, GRADE, JELLY, PULSE_S, SURFACE_RISE, bubblePosition, createHazeHook, pieceAt, createKelpWindow,
-  fleckPosition, jellyPosition, kelpPosition, lifeColour, seabedNode, seabedY, setVary, setWater, surfaceMaterial, varyOf, waterBag, waterColour, KELP,
+  fleckPosition, jellyPosition, kelpPosition, lifeColour, seabedNode, seabedY, setVary, setWater, surfaceMaterial, varyOf, waterBag, waterOver, KELP,
 } from '../tsl/underwater.js';
 import {
   ABYSS, ICE, WATERLINE, iceCover, waterColourWith,
@@ -246,7 +246,7 @@ export const createUnderwater = () => {
       const bag = waterBag(ctx.S);
       hooks.vertex ??= (p) => seabedNode(ctx.S, p);
       hooks.vertex.dry = true; // the land makes a river-less ground for the sea (layers/land.js)
-      hooks.colour ??= (c) => waterColour(ctx.S, ctx.u, c);
+      hooks.colour ??= (c) => waterOver(ctx.S, ctx.u, () => c.rgb);
       hooks.post ??= createHazeHook(ctx.S, ctx.u);
       post = hooks.post;
       identity = ctx.world.post;

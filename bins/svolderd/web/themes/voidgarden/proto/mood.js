@@ -13,12 +13,12 @@
 //               so do two parts of one song. (`tempo` and `minor` do not change within a song: they are the first alone.)
 //   MIDDLE             a mood that leans to neither side: each measure halfway
 //   MOOD               the numbers
-//   createMood()       `{ now, lately, side, change, step(beats, input), forget() }`: `now` the measures with `sure` (0 to 1, how much of a song with a beat has been
-//                      heard; under `MOOD.seeded` the visit's seed decides) and `key` (how sure `minor` is); `lately` the same over the last few beats alone, for what
+//   createMood()       `{ now, lately, side, change, step(beats, input), forget() }`: `now` the measures with `sure` (0 to 1, how much of the song has been
+//                      heard, whatever plays in it; under `MOOD.seeded` the visit's seed decides) and `key` (how sure `minor` is); `lately` the same over the last few beats alone, for what
 //                      is chosen beat by beat (./figures.js); `side` which side has been louder in them, -1 the left, 1 the right; `change` how much the last bars
 //                      differ from those before them, 0 to 1
-//     `input`          `{ raw, hits, bpm, harmony, beaten, on }`: the features, the drum hits of this step, whether the song has a beat, whether
-//                      there is music to hear
+//     `input`          `{ raw, hits, bpm, harmony, beaten, plain, on }`: the features, the drum hits of this step, whether kicks tell the song's beat, the beats of this
+//                      step that count where they do not (./score.js), whether there is music to hear
 //   moodFor(out, heard, seed)   writes the measures a place goes by into `out`: the music's, and the seed's own as far as nothing is known
 //   moodOf(song, seed)          the same, of this moment, for a place that is made with `seed` (`song`: ./score.js, or null), with `usual`
 //                      `{ mid, spread }`: how bright the songs before it were, for what is chosen against them and not against all music
@@ -49,7 +49,7 @@ export const MOOD = Object.freeze({
   /** The beats the drum hits are evened out over. */
   even: 4,
   /** The song's own range counts for so much, once so many bars are heard, and for less when it is narrower than this share of the whole one: a song
-   * that goes on as it began has none. */
+   * that goes on as it began has none. Bars without a kick count for it once the song is known by them: a short opening is no part of it. */
   own: 0.5,
   ownBars: 24,
   narrow: 0.3,
@@ -83,7 +83,7 @@ export function createMood() {
   const low = new Float64Array(K);
   const high = new Float64Array(K);
   const x = new Float64Array(K);
-  const s = { beats: 0, bars: 0, hum: 0, hits: 0 };
+  const s = { beats: 0, bars: 0, plain: 0, hum: 0, hits: 0 };
   const now = { sure: 0, key: 0 };
   const lately = { sure: 0, key: 0 };
   for (const name of MEASURES) { now[name] = 0.5; lately[name] = 0.5; }
@@ -91,7 +91,7 @@ export function createMood() {
   const [BASS, BRIGHT, DENSE, LOUD, TEMPO, MINOR, TUNE, HUM] = MEASURES.keys();
 
   self.forget = () => {
-    Object.assign(s, { beats: 0, bars: 0, hum: 0, hits: MOOD.range.dense[1] / 2 });
+    Object.assign(s, { beats: 0, bars: 0, plain: 0, hum: 0, hits: MOOD.range.dense[1] / 2 });
     for (const name of MEASURES) { now[name] = 0.5; lately[name] = 0.5; }
     now.sure = 0;
     now.key = 0;
@@ -112,7 +112,7 @@ export function createMood() {
     return at + (within - at) * own * clamp(wide / MOOD.narrow);
   }
 
-  self.step = (beats, { raw, hits, bpm, harmony, beaten, on }) => {
+  self.step = (beats, { raw, hits, bpm, harmony, beaten, plain = 0, on }) => {
     if (!on || !(beats > 0)) return self;
     const bass = raw?.bass ?? 0;
     s.hum = Math.min(bass, s.hum + MOOD.humRise * beats);
@@ -132,10 +132,11 @@ export function createMood() {
     const a = Math.max(1 - Math.exp(-beats / MOOD.slow), beats / s.beats);
     const b = Math.max(1 - Math.exp(-beats / MOOD.before), beats / s.beats);
     const c = Math.max(1 - Math.exp(-beats / MOOD.lately), beats / s.beats);
-    s.bars += beaten ? beats / 4 : 0;
+    if (beaten) s.bars += beats / 4; else s.plain += plain / 4;
     now.key += (key - now.key) * a;
-    now.sure = clamp(s.bars / MOOD.sureBars);
-    const own = MOOD.own * clamp(s.bars / MOOD.ownBars);
+    now.sure = clamp((s.bars + s.plain) / MOOD.sureBars);
+    const ranged = s.bars + Math.max(0, s.plain - MOOD.sureBars);
+    const own = MOOD.own * clamp(ranged / MOOD.ownBars);
     let sum = 0;
     let most = 0;
     for (let i = 0; i < K; i++) {
@@ -145,7 +146,7 @@ export function createMood() {
       before[i] += (clamp(v) - before[i]) * b;
       last[i] += (clamp(v) - last[i]) * c;
       const at = clamp(slow[i]);
-      if (now.sure < 0.5) { low[i] = at; high[i] = at; } else { low[i] = Math.min(low[i], at); high[i] = Math.max(high[i], at); }
+      if (ranged < MOOD.sureBars / 2) { low[i] = at; high[i] = at; } else { low[i] = Math.min(low[i], at); high[i] = Math.max(high[i], at); }
       now[MEASURES[i]] = heard(i, at, own);
       lately[MEASURES[i]] = heard(i, last[i], own);
       if (HEARD_IN.includes(i)) { const d = Math.abs(clamp(before[i]) - at); sum += d; most = Math.max(most, d); }
