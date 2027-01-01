@@ -120,6 +120,15 @@
 :is(#vg-dash, #vg-card) .vg-detail code { font-family: var(--vg-mono); color: var(--vg-teal-key); }
 :is(#vg-dash, #vg-card) .vg-tryline { margin: 0; display: flex; gap: 12px; align-items: center; justify-content: center; flex-wrap: wrap; }
 :is(#vg-dash, #vg-card) .vg-retry { color: var(--vg-mid); font: 400 .85rem/1.2 var(--vg-mono); }
+/* `Use this computer`, a step quieter than `Try now`: a hairline and the quieter ink */
+:is(#vg-dash, #vg-card) .vg-tryline .vg-k[data-act="use-computer"] {
+  border-color: var(--vg-hair); color: var(--vg-mid);
+}
+/* beside both keys the seconds have a line of their own: the centred keys stay where they are */
+:is(#vg-dash, #vg-card) .vg-tryline .vg-k[data-act="use-computer"] ~ .vg-retry { flex-basis: 100%; text-align: center; }
+@media (max-width: 719px), (pointer: coarse) and (max-height: 500px) {
+  :is(#vg-dash, #vg-card) .vg-tryline .vg-k { min-height: 44px; }
+}
 
 /* the dash: two glass capsules in the bottom corners (a phone: one capsule, the features chip and a
    sheet). The theme's own night shows through them; they fade away with the rest of the chrome after

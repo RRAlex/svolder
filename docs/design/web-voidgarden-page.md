@@ -26,7 +26,8 @@ keyboard focus in the corners and a mouse over them hold it up; the input that w
 
 **States** (the core's `page-mood.js`). `data-mood` on the page is `ok`, `unreachable`, `lost`, `wait` or `nocap`;
 the scene dulls and is redrawn 500 ms apart while reading again or resting, the dash is inert while out
-of reach or lost, and a quiet line or a card (with `Try now`) says so in words. The press that wakes a
+of reach or lost, and a quiet line or a card (with `Try now` and `Use this computer`) says so in words. The press
+that wakes a
 faded card only wakes it.
 
 **The HUD** (`hud.js`, `hud-wire.js`) has three modules of real readings. *Host*: output, format, the

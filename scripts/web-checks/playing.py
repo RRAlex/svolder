@@ -923,6 +923,14 @@ for viz_off, width in [(False, 820), (False, 1100), (False, 1280),
             check('  the hops put out of sight stay in the page, and the dots name them',
                   len(fit['kept']) == fit['cut'] and fit['title'] is not None
                   and all(text in fit['title'] for text in fit['kept']), fit)
+            # (each layout of a fit may scroll the page)
+            touched = b.page("""(async () => {
+              const { fitPath } = await import(new URL('assets/themes/ember/playing.js', document.baseURI));
+              let n = 0;
+              const seen = new MutationObserver((all) => { n += all.length; });
+              seen.observe(document.querySelector('.np-path'), { childList: true, subtree: true, attributes: true });
+              fitPath(); await null; seen.disconnect(); return n; })()""")
+            check('  the same row in the same card is not fitted again', touched == 0, touched)
             b.ev("document.querySelector('.p-band').style.setProperty('--band-h', '180px')")
             b.sleep(0.5)
             fit = b.ev(PATH)

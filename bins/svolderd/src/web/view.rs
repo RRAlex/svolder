@@ -201,6 +201,10 @@ pub(crate) struct Card {
     pub(crate) retry_in: Option<u64>,
     /// Whether it offers Try now.
     pub(crate) try_now: bool,
+    /// Whether an attempt runs now, for a viewer who may write: Try now keeps its place, without
+    /// effect, until the next attempt is scheduled.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) trying: bool,
 }
 
 /// One active fault: what it is and what the profile advises.
@@ -223,6 +227,7 @@ impl Card {
             faults: Vec::new(),
             retry_in: None,
             try_now: false,
+            trying: false,
         }
     }
 }
@@ -467,6 +472,7 @@ fn card(s: &Snapshot) -> Option<Card> {
     let waiting = |card: Card| Card {
         retry_in: s.info.retry_in_secs,
         try_now: s.info.retry_in_secs.is_some() && s.access.writes && !s.access.guest,
+        trying: s.info.retry_in_secs.is_none() && s.access.writes && !s.access.guest,
         ..card
     };
     if let Some(why) = s.info.unreachable.as_ref().filter(|_| !s.info.connected) {

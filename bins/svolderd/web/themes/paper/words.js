@@ -117,6 +117,7 @@ export const WORDS = {
   deviceSettings: 'Device settings…',
   deviceFacts: 'Devices…',
   tryNow: 'try now',
+  useComputer: 'use this computer',
   retryIn: (secs) => (secs > 0 ? `trying again in ${secs} s` : 'trying again now'),
   /** The key list's line: `T for themes`. */
   keyHint: (k) => `${k.key} for ${k.words.toLowerCase()}`,

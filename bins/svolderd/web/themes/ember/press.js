@@ -10,7 +10,11 @@
 // guest cannot use, which says so; Sign out; and Try now.
 
 import { ember, mine } from './bind.js';
-import { request } from './keep.js';
+import { pressCard, request } from './keep.js';
+import { steadyVolume, whilePressed } from '../../core/page-mood.js';
+
+/** The knob's keys a press of which can only make it quieter: Mute is one while it is not pressed. */
+const QUIETER = '.vol-btns [data-step="-1"], .mute[aria-pressed="false"]';
 
 /** The JSON a control's `data-json` holds, or `{}`. */
 function bodyOf(element) {
@@ -167,6 +171,19 @@ export function installPress(given) {
 
   // Try now on the lost-link card.
   document.addEventListener('click', (event) => {
-    if (event.target.closest('[data-try]')) ember.core.actions.connect();
+    if (event.target.closest('[data-try]:not([data-trying])')) ember.core.actions.connect();
+    // `Use this computer` on the same card
+    if (event.target.closest('[data-use-computer]')) {
+      ember.core.computer.use(event, { focus: () => document.getElementById('side-computer') });
+    }
   }, mine());
+
+  // A swap of the card would take a key from under the pointer or the Space held on it: it waits
+  // while one of the card's keys is pressed (keep.js).
+  whilePressed(document, '#part-card button', () => pressCard(true), () => {
+    pressCard(false);
+    ready();
+  }, mine().signal);
+  // A tap on the dial's ring asks for the level there.
+  steadyVolume(document.body, 'sv-knob', (el) => el.closest(QUIETER) !== null, mine().signal);
 }

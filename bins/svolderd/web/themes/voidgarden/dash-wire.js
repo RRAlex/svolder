@@ -84,13 +84,19 @@ export function wireDash(vg, { now, schedule } = {}) {
   // ---- the page's state ----
   const held = wireCard({
     box: slot, core, signal, now, retry: 'vg-retry', connect: (device) => core.actions.connect({ device }),
+    // on a phone the switch is in the sheet: closed, the key that opens it takes the focus
+    use: (event) => core.computer.use(event, {
+      focus: () => page.querySelector(phone() && !sheetOpen() ? '#vg-more' : '#vg-side-computer'),
+    }),
   });
 
   function drawScene(model) {
     mood = moodOf(model, view.state, view.capture);
     page.dataset.mood = mood;
     const down = mood === 'unreachable' ? heldCard(model) : null;
-    const html = drawCard('vg', 'vg-cardbox', down, { quiet: inertOf(model), now: now() });
+    const html = drawCard('vg', 'vg-cardbox', down, {
+      quiet: inertOf(model), computer: core.computer.offered(model), now: now(),
+    });
     held.put(down, html);
     const said = quietOf(mood, view.state, view.capture);
     if (line.textContent !== said) line.textContent = said;

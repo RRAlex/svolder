@@ -1076,6 +1076,8 @@ def stage_strip(b, d):
           state_.get('popup') == 'sound' and state_.get('page') == 'loudness', state_)
     b.page("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))")
     poll(lambda: b.page('__core.router.state().popup') is None)
+    # (the history's step back may come a moment later, and would close what is opened before it)
+    time.sleep(0.5)
     tap(b, '[data-act="cstage"][data-stage="eq"]')
     poll(lambda: b.page('__core.router.state().popup') == 'sound')
     state_ = b.page('__core.router.state()')

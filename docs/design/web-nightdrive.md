@@ -264,8 +264,9 @@ page](web-nightdrive-sheet.md).
 - **Stream lost.** The scene is drawn dull under a veil, the quiet line says `Reconnecting to
   svolder…`, the dash and the HUD are inert and the mountains lie flat.
 - **A device out of reach** (a lost link, waiting, resting). The scene is dull (greys from
-  `PALETTE`, the road stopped, the mountains flat), a card in the middle says why with `Try now` and
-  `next try in 12 s` from the daemon's `retry_in`, and the dash is inert. The last heard volume stays
+  `PALETTE`, the road stopped, the mountains flat), a card in the middle says why with `Try now`,
+  `Use this computer` and `next try in 12 s` from the daemon's `retry_in`, and the dash is inert. The last heard
+  volume stays
   in view, dimmed.
 - **Reading again or resting.** The scene is dull, the quiet line says `reading the device again…`
   or that the page is paused while hidden. A dull scene is drawn `STILL_PACE` (500 ms) apart.

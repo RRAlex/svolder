@@ -191,6 +191,18 @@ export function fitPath() {
   const root = part();
   const path = root?.querySelector('.np-path');
   if (!root || !path) return;
+  const asItStands = () => `${root.clientWidth}x${root.clientHeight} ${path.outerHTML}`;
+  if (path === fitted.path && asItStands() === fitted.as) return;
+  fit(root, path);
+  fitted = { path, as: asItStands() };
+}
+
+/** The row fitted last, and how the fit left it and the card's size: a fit of the same again would only put
+ * every hop back and take it away again, and the browser may scroll the page at each of these layouts. */
+let fitted = { path: null, as: '' };
+
+/** The fit itself, of the row `path` in the card `root`. */
+function fit(root, path) {
   path.querySelector('.np-more')?.remove();
   for (const hop of path.querySelectorAll('.np-cut')) hop.classList.remove('np-cut');
   const limit = () => root.getBoundingClientRect().bottom - CHIP_FOOT;

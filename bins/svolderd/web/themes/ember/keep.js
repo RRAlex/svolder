@@ -41,6 +41,15 @@ export function staleTone() {
   waiting.add('part-tone');
 }
 
+/** Whether the pointer is down on a key of the card: the card's swap waits then, whatever the
+ * browser, since a key that is moved under the pointer can lose its click. */
+let cardPressed = false;
+
+/** The pointer went down on a key of the card (`on`), or was let go. */
+export function pressCard(on) {
+  cardPressed = on;
+}
+
 /** Note the button a stepper hold is on (`null` when the hold ends). */
 export function grip(button) {
   gripped = button;
@@ -75,12 +84,16 @@ export function inUse(part) {
 /** The focusable things of a kept element, in order. */
 const FOCUSABLE = 'button, input, select, [tabindex]';
 
+/** The focusable things of the kept element `keeper`: itself (a key), or what it holds. */
+const focusables = (keeper) => (keeper.matches?.(FOCUSABLE) ? [keeper]
+  : [...keeper.querySelectorAll(FOCUSABLE)]);
+
 /** The kept element holding `active` and its place among the kept element's focusable things,
  * or nothing: noted before a swap that would put the element back and drop its focus. */
 export function remember(active) {
   const keeper = active?.closest?.('[hx-preserve]');
   if (moves() || !keeper?.id) return null;
-  const index = [...keeper.querySelectorAll(FOCUSABLE)].indexOf(active);
+  const index = focusables(keeper).indexOf(active);
   return index < 0 ? null : { id: keeper.id, index };
 }
 
@@ -90,7 +103,8 @@ export function remember(active) {
 export function refocus(noted, find = (i) => document.getElementById(i),
   active = document.activeElement) {
   if (active && active !== document.body) return;
-  const target = noted && find(noted.id)?.querySelectorAll(FOCUSABLE)[noted.index];
+  const keeper = noted && find(noted.id);
+  const target = keeper && focusables(keeper)[noted.index];
   target?.focus?.({ preventScroll: true });
 }
 
@@ -105,6 +119,10 @@ export function holds(id, find = (i) => document.getElementById(i), also = () =>
     waiting.add(id);
     return true;
   }
+  if (cardPressed && id === 'part-card') {
+    waiting.add(id);
+    return true;
+  }
   if (moves() || !KEEPERS.includes(id) || !inUse(find(id))) return false;
   waiting.add(id);
   return true;
@@ -114,7 +132,8 @@ export function holds(id, find = (i) => document.getElementById(i), also = () =>
  * is the page's own holds, as for [`holds`]. */
 export function release(reload, find = (i) => document.getElementById(i), also = () => false) {
   for (const id of [...waiting]) {
-    if (inUse(find(id)) || (toneHolds > 0 && id === 'part-tone') || also(id)) continue;
+    if (inUse(find(id)) || (toneHolds > 0 && id === 'part-tone')
+      || (cardPressed && id === 'part-card') || also(id)) continue;
     waiting.delete(id);
     reload(id);
   }
@@ -141,5 +160,6 @@ export function reset() {
   waiting.clear();
   working.clear();
   gripped = null;
+  cardPressed = false;
   toneHolds = 0;
 }

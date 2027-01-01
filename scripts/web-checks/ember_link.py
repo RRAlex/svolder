@@ -20,6 +20,7 @@ import time
 
 import common
 from tally import BOOT, check, done, poller
+import use_computer
 
 browser = sys.argv[1] if len(sys.argv) > 1 else 'chromium'
 poll = poller(8.0, 0.15)
@@ -39,6 +40,12 @@ READ = """(() => { const l = document.getElementById('part-link'); if (!l) retur
     inside: [...l.querySelectorAll('*')].some((e) => e.tabIndex >= 0 || e.hasAttribute('tabindex')),
     tabbable: l.tabIndex >= 0 }; })()"""
 
+
+# the card as the daemon sends it while an attempt runs, held against the stream until `__attemptOver()`
+ATTEMPT = """(() => { const m = __core.model; const was = m.applyPart; const url = m.shown();
+  const card = { ...m.raw().device.card }; m.applyPart = (u, n, v) => (n === 'card' ? undefined : was.call(m, u, n, v));
+  was.call(m, url, 'card', { ...card, retry_in: null, try_now: false, trying: true });
+  window.__attemptOver = () => { m.applyPart = was; was.call(m, url, 'card', card); }; return 1; })()"""
 
 def make(size):
     return common.Chromium(size=size) if browser == 'chromium' else common.Firefox(size=size)
@@ -90,6 +97,19 @@ for label, size in (('a desktop 1280x800', (1280, 800)), ('a phone 390x844', (39
               down and down['text'] != 'connected' and down['wordShown'] and down['dotColour'] != good
               and down['after'] and down['gap'] <= 30, [good, down])
         check(f'trouble_shows_its_word_and_changes_the_dot: on {label} the name follows the state', ax(b) == ['img', down['text']], ax(b))
+        high = b.page("[...document.querySelectorAll('#part-card button')]"
+                      ".map((e) => e.getBoundingClientRect().height)")
+        check(f'use_this_computer: on {label} the card\'s keys are 40 px high or more, 44 on a phone',
+              len(high) == 2 and all(h >= (44 if size[0] < 720 else 40) for h in high), high)
+        strength = "Number(getComputedStyle(document.querySelector('#try-now')).opacity)"
+        b.page(ATTEMPT)
+        check(f'  while an attempt runs `Try now` is greyed on {label}',
+              bool(poll(lambda: b.page(strength) < 1, 4.0)), b.page(strength))
+        b.page('(window.__attemptOver(), 1)')
+        check(f'  and at full strength again when it can be pressed on {label}',
+              bool(poll(lambda: b.page(strength) == 1, 4.0)), b.page(strength))
+        use_computer.case(b, check, poll, '#use-computer', '#side-computer', '#side-dac', try_key='#try-now',
+                          quieter=('.vol-btns [data-step="-1"]', 'sv-knob .mute'))
         errs = b.errors if browser == 'chromium' else b.collect_errors()
         check(f'  no page error on {label}', [e for e in errs if 'favicon' not in e] == [], errs[:3])
     finally:
@@ -153,8 +173,10 @@ try:
     check('the_dot_follows_the_device_shown: after a switch the dot is in the row of the new name, level with it',
           bool(after) and after['dev'][0] <= after['link'][0] and after['link'][2] >= after['dev'][2] - 2
           and after['link'][3] <= after['dev'][3] + 2, [before, after])
-    b.page(SET % (json.dumps('off'), json.dumps('not connected')))
-    trouble = poll(lambda: (lambda g: g if g['word'] == 'not connected' and g['shown'] else None)(b.page(PLACE)), 5.0)
+    # the stream of the device just switched to may still open and put its own word back: set it before each read
+    trouble = poll(lambda: (b.page(SET % (json.dumps('off'), json.dumps('not connected'))),
+                            (lambda g: g if g['word'] == 'not connected' and g['shown'] else None)(b.page(PLACE)))[1],
+                   5.0)
     check('the_dot_follows_the_device_shown: and the word of its state is drawn beside the new name',
           bool(trouble) and trouble['sameRow'] and trouble['name'] == 'Amp', trouble)
     b.page("__core.actions.showDevice('Gungnir%202')")

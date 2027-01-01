@@ -1721,4 +1721,108 @@ await ok('a_press_or_a_key_of_the_persons_own_after_the_answer_ends_the_focus_wa
   }
 });
 
+await ok('the_card_of_a_device_that_cannot_be_used_offers_this_computer', () => {
+  const held = (kind) => ({ kind, title: 't' });
+  const withCard = (kind, over = {}) => rig({ device: { ...dacDevice, card: held(kind) }, ...over });
+  for (const kind of ['warn', 'dim']) {
+    const r = withCard(kind);
+    assert.equal(r.computer.offered(), true, kind);
+    assert.equal(r.computer.view().offered, true, `${kind}: on the view too`);
+  }
+  assert.equal(withCard('warn', { viewer: GUEST }).computer.offered(), true, 'a guest may look');
+  assert.equal(withCard('fault').computer.offered(), false, 'a fault leaves the controls live');
+  assert.equal(rig().computer.offered(), false, 'no card');
+  assert.equal(withCard('warn', { computer: modelOf({ unavailable: 'no pw-cli' }) }).computer.offered(), false);
+  assert.equal(withCard('warn', { computer: null }).computer.offered(), false, 'no computer served');
+  const there = withCard('warn');
+  there.computer.flip('computer');
+  assert.equal(there.computer.offered(), false, 'on the computer\'s side');
+  for (const state of ['waiting', 'resting']) {
+    const r = withCard('warn');
+    r.store.setState(state);
+    assert.equal(r.computer.offered(), false, state);
+  }
+});
+
+await ok('use_is_the_switchs_flip_writes_nothing_and_passes_the_focus_on', () => {
+  const r = rig({ device: { ...dacDevice, card: { kind: 'warn', title: 't' } }, viewer: GUEST });
+  const heard = [];
+  r.computer.on((e) => heard.push(e.type));
+  const did = [];
+  const key = { ownerDocument: { activeElement: null }, focus: () => did.push('focus') };
+  r.computer.use();
+  assert.equal(r.computer.side(), 'computer');
+  assert.deepEqual(heard, ['flip']);
+  assert.equal(readSide(r.storage), 'computer', 'the side is kept as the switch keeps it');
+  assert.deepEqual(r.posts, []);
+  assert.deepEqual(did, [], 'a pointer press moves no focus');
+  r.computer.use(null, { focus: () => key });
+  assert.deepEqual(did, ['focus']);
+});
+
+await ok('a_second_tap_on_the_place_of_use_is_dropped_and_any_other_press_goes_through', () => {
+  const r = rig({ device: { ...dacDevice, card: { kind: 'warn', title: 't' } } });
+  const press = (x, type = 'pointerdown') => {
+    const heard = new Map();
+    const win = {
+      addEventListener: (t, fn) => heard.set(t, fn), removeEventListener: (t) => heard.delete(t),
+    };
+    r.computer.use({ detail: 1, clientX: 100, clientY: 100, target: { ownerDocument: { defaultView: win } } });
+    const did = [];
+    const event = {
+      type, clientX: x, clientY: 100,
+      preventDefault: () => did.push('prevented'), stopImmediatePropagation: () => did.push('stopped'),
+    };
+    heard.get(type)?.(event);
+    return { did, heard, event };
+  };
+  const near = press(120);
+  assert.deepEqual(near.did, ['prevented', 'stopped'], 'the second tap is heard by nothing');
+  for (const type of ['mousedown', 'pointerup', 'mouseup', 'click', 'dblclick']) {
+    near.did.length = 0;
+    near.heard.get(type)({ ...near.event, type });
+    assert.deepEqual(near.did, ['prevented', 'stopped'], type);
+  }
+  const far = press(130);
+  assert.deepEqual(far.did, [], 'a press elsewhere goes through');
+});
+
+await ok('every_tap_on_the_place_is_dropped_for_half_a_second_and_keys_are_not', async () => {
+  const r = rig({ device: { ...dacDevice, card: { kind: 'warn', title: 't' } } });
+  const heard = new Map();
+  const win = { addEventListener: (t, fn) => heard.set(t, fn), removeEventListener: (t) => heard.delete(t) };
+  r.computer.use({ detail: 1, clientX: 100, clientY: 100, target: { ownerDocument: { defaultView: win } } });
+  const send = (type, detail = 1, x = 100) => {
+    let stopped = false;
+    heard.get(type)?.({
+      type, detail, clientX: x, clientY: 100, preventDefault() {}, stopImmediatePropagation: () => { stopped = true; },
+    });
+    return stopped;
+  };
+  const tap = (x) => ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click'].map((t) => send(t, 1, x));
+  const wait = (ms) => new Promise((done) => setTimeout(done, ms));
+  for (const count of [2, 3, 4]) {
+    assert.deepEqual(tap(100), [true, true, true, true, true], `tap ${count}`);
+    await wait(60);
+  }
+  assert.deepEqual(tap(200), [false, false, false, false, false], 'elsewhere');
+  assert.deepEqual(tap(100), [true, true, true, true, true], 'and the place again');
+  send('pointerdown');
+  assert.equal(send('click', 0), false, 'a key passes');
+  send('pointerup');
+  await wait(600);
+  assert.deepEqual(tap(100), [false, false, false, false, false], 'after the half second');
+});
+
+await ok('the_second_draw_takes_the_focus_from_the_body_alone', async () => {
+  const r = rig({ device: { ...dacDevice, card: { kind: 'warn', title: 't' } } });
+  const doc = { activeElement: null, body: {} };
+  const did = [];
+  const key = { ownerDocument: doc, focus: () => { did.push('focus'); doc.activeElement = key; } };
+  r.computer.use(null, { focus: () => key });
+  doc.activeElement = { other: true };
+  await new Promise((done) => setTimeout(done, 90));
+  assert.deepEqual(did, ['focus'], 'what the person went to keeps the focus');
+});
+
 console.log(`core-computer.mjs: ${n} passed`);

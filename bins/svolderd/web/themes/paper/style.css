@@ -484,6 +484,17 @@
 .p-detail code { font: 400 .92em var(--paper-mono); }
 .p-tryline { margin-top: 6px; }
 .p-retry { font-style: italic; color: var(--paper-print-dim); margin-left: 8px; }
+/* `use this computer`, a step quieter than `try now` */
+.paper .p-w.p-use {
+  color: var(--paper-print-soft); text-decoration-color: var(--paper-print-dim); text-decoration-thickness: 1px;
+}
+.paper .p-w.p-use:hover { color: var(--paper-pencil); text-decoration-color: var(--paper-pencil); }
+.paper #p-try + .p-use { margin-left: 12px; }
+@media (pointer: coarse), (max-width: 719px) {
+  .p-tryline .p-w { display: inline-flex; align-items: center; min-height: 44px; }
+  /* beside both words a phone has no room for the seconds: a line of their own, whatever they say */
+  .p-tryline .p-use ~ .p-retry { display: block; margin-left: 0; }
+}
 
 /* ---- the footer ---- */
 

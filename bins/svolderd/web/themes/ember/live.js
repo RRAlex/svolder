@@ -83,6 +83,8 @@ function lostLink() {
  * card is gone, with no "Looking for" or passphrase card in its place, the link is back: its dot
  * rings once and a toast says which device it reached. */
 function linkBack(core, lost) {
+  // the computer's side has no card and no link: nothing came back there
+  if (core.computer.side() === 'computer') return;
   if (lost === undefined || lost !== shown() || lostLink() !== undefined) return;
   if (document.querySelector('#screen .view')?.querySelector('.card.warn, .card.dim')) return;
   reconnectedAt = performance.now();
@@ -150,6 +152,18 @@ export function installLive(core, hooks, signal) {
   }
   note(SWAPPED);
 
+  /** Whether the card on the page offers the computer. */
+  let offered = core.computer.offered();
+
+  /** Draw the card again where what it offers has changed: the computer became usable or stopped
+   * being so, or the page began to wait. */
+  function offerChanged() {
+    const now = core.computer.offered();
+    if (now === offered) return;
+    offered = now;
+    swap(['card']);
+  }
+
   /** Whether the computer is the side shown. */
   const onComputer = () => core.computer.view()?.side === 'computer';
 
@@ -165,6 +179,7 @@ export function installLive(core, hooks, signal) {
     swapParts(core, ['link', 'switch']);
     note(SWAPPED);
     noteComputer();
+    offered = core.computer.offered();
     linkBack(core, lost);
     hooks.screenIn();
   }
@@ -196,6 +211,7 @@ export function installLive(core, hooks, signal) {
     if (same) {
       swap(onComputer() ? SWAPPED.filter((name) => !COMPUTER_PARTS.includes(name)) : SWAPPED, true);
       computerChanged();
+      offerChanged();
     } else swapScreen();
     paintLost();
   }
@@ -221,6 +237,7 @@ export function installLive(core, hooks, signal) {
       swapScreen();
       return;
     }
+    offerChanged();
     const now = computerState();
     if (now !== drawnComputer) {
       drawnComputer = now;
@@ -260,6 +277,7 @@ export function installLive(core, hooks, signal) {
       wasLost = lost;
       effects.lost(lost);
     }
+    offerChanged();
     paintLost();
   }
 

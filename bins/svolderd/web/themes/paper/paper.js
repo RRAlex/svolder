@@ -140,7 +140,9 @@ function mount(root, core, { signal }) {
   });
   wireControls({ root, core, live, act, signal });
   wirePresets({ root, core, live, act, signal });
-  wireDevice({ root, core, act, signal });
+  wireDevice({
+    root, core, live, act, signal,
+  });
   // Paper has no key of the whole page: binding the table binds none, and says at once when an
   // entry cannot be read.
   core.keys.bind(KEYS, { signal });

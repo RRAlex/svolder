@@ -44,7 +44,7 @@ function rig({ side = 'device', raw = 40 } = {}) {
   const core = strict('core', {
     prefs: {},
     computer: strict('computer', {
-      side: () => state.side, view: () => null, on: () => () => {}, toneOf: () => null,
+      side: () => state.side, view: () => null, on: () => () => {}, toneOf: () => null, offered: () => false,
     }),
     model: strict('model', {
       part: (name) => (name === 'volume' ? { ...volume, raw: state.raw } : null),

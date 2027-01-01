@@ -6,7 +6,9 @@
 // Run: node nightdrive-states.mjs
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { drawCard as cardOf, moodOf, quietOf } from '../../../bins/svolderd/web/core/page-mood.js';
+import {
+  drawCard as cardOf, moodOf, quietOf, whilePressed,
+} from '../../../bins/svolderd/web/core/page-mood.js';
 import { drawFaults } from '../../../bins/svolderd/web/themes/nightdrive/draw/facts.js';
 import { drawDash } from '../../../bins/svolderd/web/themes/nightdrive/draw/dash.js';
 import { topLine } from '../../../bins/svolderd/web/themes/nightdrive/hud.js';
@@ -72,10 +74,24 @@ ok('an_unreachable_card_has_try_now_and_the_seconds', () => {
   // a viewer who may not write has the key drawn quiet
   assert.match(drawCard(held, { quiet: true }), /id="nd-try" class="nd-k cy quiet" data-act="try" aria-disabled="true"/);
   assert.equal(drawCard(null), '');
+  // `Use this computer`, where the core offers it: after Try now, never quiet; alone on a card with no retry
+  assert.doesNotMatch(html, /use-computer/);
+  assert.match(drawCard(held, { quiet: true, computer: true }),
+    /Try now<\/button><button type="button" id="nd-use" class="nd-k" data-act="use-computer">Use this computer<\/button>/);
+  assert.match(drawCard(pageOf('refused').device.card, { computer: true }),
+    /<p class="nd-tryline"><button[^>]*id="nd-use"/);
   // the words of a card are escaped
   const hostile = drawCard({ title: '<b>x</b>', detail: '"><img>', retry_in: null, try_now: false });
   assert.doesNotMatch(hostile, /<b>x|<img/);
   assert.doesNotMatch(drawCard(held), /style=/);
+});
+
+ok('while_an_attempt_runs_try_now_keeps_its_place_quiet', () => {
+  const held = { ...pageOf('lost').device.card, try_now: false, retry_in: null, trying: true };
+  const html = drawCard(held, { computer: true, now: 5000 });
+  assert.match(html, /id="nd-try" class="nd-k cy quiet" data-act="try" aria-disabled="true" data-trying="">Try now</);
+  assert.match(html, /<span class="nd-retry" data-secs="0" data-drawn="5000">trying again now</);
+  assert.match(html, /id="nd-use"/);
 });
 
 ok('a_fault_keeps_the_controls_live', () => {
@@ -106,5 +122,42 @@ ok('no_capture_says_why', () => {
   assert.equal(quietOf('wait', 'waiting', RUNNING), 'reading the device again…');
   assert.equal(quietOf('wait', 'resting', RUNNING), 'Paused while the page is hidden; it reads the device again when shown.');
 });
+
+// a touch says its click a task after its `pointerup`: what waits for the press waits for the click
+{
+  const heard = new Map();
+  const win = { addEventListener: (t, fn) => heard.set(t, fn), removeEventListener: (t) => heard.delete(t) };
+  const own = new Map();
+  const box = { ownerDocument: { defaultView: win }, addEventListener: (t, fn) => own.set(t, fn) };
+  let ups = 0;
+  let downs = 0;
+  whilePressed(box, 'button', () => { downs++; }, () => { ups++; }, new AbortController().signal);
+  const wait = (ms) => new Promise((done) => setTimeout(done, ms));
+  const down = () => own.get('pointerdown')({ target: { closest: () => true } });
+  const up = () => heard.get('pointerup')({ type: 'pointerup', pointerType: 'touch' });
+  down();
+  up();
+  await wait(30);
+  assert.equal(ups, 0, 'a finger: the release waits for the click');
+  heard.get('click')({});
+  await wait(10);
+  assert.equal(ups, 1);
+  down();
+  up();
+  await wait(450);
+  assert.equal(ups, 2, 'and 400 ms at most where none comes');
+  console.log('ok a_fingers_press_holds_until_its_click');
+  down();
+  up();
+  await wait(100);
+  down();
+  await wait(400);
+  assert.equal(ups, 2, 'a press that begins while the one before waits for its click keeps the hold');
+  up();
+  heard.get('click')({});
+  await wait(10);
+  assert.deepEqual([downs, ups], [3, 3], 'and gives it back once');
+  console.log('ok two_presses_of_a_finger_share_one_hold');
+}
 
 console.log(`nightdrive-states.mjs: ${n} passed`);

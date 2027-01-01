@@ -619,7 +619,19 @@ Night drive keeps two keys left of the menu button (on a phone one `DAC │ PC` 
 Flipping writes nothing, and the side is yours: it is kept in your browser, other viewers keep theirs,
 and a guest can flip to look but every control stays quiet. Where the computer cannot be used, a
 sentence says why (`computer controls unavailable: no pw-cli on this computer`) in the switch's
-place and the device's side stays.
+place and the device's side stays. While the card says the device cannot be used (off, out of
+reach, looked for, refused, no Bluetooth, no device at all; Signal with no device has no switch and
+no button) and the computer can, the card has a `Use this computer` button (Paper: `use this computer`),
+beside `Try now` where there is one, a guest's too: a press is the switch's own flip, further taps on the
+same place within half a second are dropped, and from the keyboard the focus goes to the switch (a phone's
+Void Garden: to the key that opens it). While an attempt runs `Try now` keeps its place, quiet, and does
+nothing.
+
+In Ember, Signal and Paper things come and go by themselves (the card, a line about the connection, the
+song, the switch between the two sides) and move the volume on the screen, also where the page is scrolled
+to its end and gets shorter. For half a second after such a move the volume takes no press, so that one
+aimed at what stood there a moment ago never makes it louder. The buttons for quieter and mute are heard
+at once, and so is the keyboard.
 
 On the computer side, Ember and Paper show the chain under the mode: each stage with its level (EQ
 in dB, Loudness in %, Space with its kind and dB, and Tube in dB while the chain holds the stage,

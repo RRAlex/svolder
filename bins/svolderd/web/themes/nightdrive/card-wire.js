@@ -4,9 +4,9 @@
 // the card in the middle of the scene while the shown device is out of reach, and the quiet line that
 // says what is not as usual (the stream lost, the page reading again or resting, no music analysis). The
 // dash is out of reach (`inert`) while the device is out of reach, and the whole page but its words while the
-// stream is lost. `Try now` asks the daemon to connect to the shown device through the core
-// (a viewer who may not write taps it and the core says why nothing happens); the seconds to the next
-// try count down once a second while the page is on show.
+// stream is lost. `Use this computer` on the card flips the page to the computer's side. `Try now` asks the
+// daemon to connect to the shown device through the core (a viewer who may not write taps it and the core
+// says why nothing happens); the seconds to the next try count down once a second while the page is on show.
 
 import {
   drawCard, heldCard, inertOf, moodOf, quietOf, wireCard as wireHeld,
@@ -28,13 +28,16 @@ export function wireCard({
   const card = wireHeld({
     box, core, signal, retry: 'nd-retry',
     connect: (device) => act.act('connect', true, (actions) => actions.connect({ device })),
+    use: (event) => core.computer.use(event, { focus: () => root.querySelector('#nd-side-computer') }),
   });
 
   function draw(model) {
     const mood = moodOf(model, view.state, view.capture);
     page.dataset.mood = mood;
     const held = mood === 'unreachable' ? heldCard(model) : null;
-    const html = drawCard('nd', 'nd-card', held, { quiet: inertOf(model), now: Date.now() });
+    const html = drawCard('nd', 'nd-card', held, {
+      quiet: inertOf(model), computer: core.computer.offered(model), now: Date.now(),
+    });
     card.put(held, html);
     box.hidden = html === '';
     const said = quietOf(mood, view.state, view.capture);

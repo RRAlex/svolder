@@ -66,6 +66,7 @@ import time
 
 import common
 from tally import BOOT, check, done, poller
+import use_computer
 
 browser = sys.argv[1] if len(sys.argv) > 1 else 'chromium'
 
@@ -1022,7 +1023,8 @@ def one_listener(b, d):
     b.press('T')
     click_el(b, '#picker .tcard[data-theme=paper]')
     poll(lambda: b.page("!!document.getElementById('p-needle')"))
-    time.sleep(0.5)
+    # (the volume takes no press for half a second after it has come to its place)
+    time.sleep(1.5)
     b.page('window.__posts.length = 0')
     click_el(b, '[data-act=volume-up]')
     time.sleep(1.0)
@@ -1820,7 +1822,7 @@ def the_states():
     # a device out of reach: the card is the red note under the title; try now posts connect
     gone = b = None
     try:
-        gone = common.Daemon('gungnir2-v2')
+        gone = common.Daemon('gungnir2-v2', host='fake')
         b = make()
         gone.drop()
         forget(b, gone)
@@ -1838,6 +1840,11 @@ def the_states():
         check('  its title sits under the title line, with `try now` and the seconds to the next try',
               got['title'].endswith('is out of reach') and got['below'] and got['try'] == 'try now'
               and (got['retry'] or '').startswith('trying again') and got['notes'] == 1, got)
+        # first seen away with no side kept, the page opens on the computer's side: the button is the device's side's
+        use_computer.back_to(b, poll, '#p-side-dac')
+        use_computer.case(b, check, poll, '#p-use-computer', '#p-side-computer', '#p-side-dac',
+                          words='use this computer', try_key='#p-try',
+                          quieter=('[data-act="volume-down"]', '[data-act="mute"]'))
         click_el(b, '#p-card [data-act=try]')
         check('  `try now` posts connect', poll(lambda: posts_to(b, '/connect') == ['{}'], 5.0),
               posts_to(b, '/connect'))

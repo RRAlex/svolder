@@ -929,6 +929,11 @@ ok('the_lost_card_offers_try_now_and_the_seconds', () => {
   assert.ok(fault.includes('Over-current') && fault.includes('Power-cycle the device'), fault);
   assert.ok(card(held, { quiet: true }).includes('aria-disabled="true"'), 'a viewer who may not write gets it inert');
   assert.equal(card(null), '');
+  assert.ok(!html.includes('use-computer'));
+  assert.match(card(held, { quiet: true, computer: true }),
+    /Try now<\/button><button type="button" class="sg-btn sg-pill sg-use" data-act="use-computer" id="sg-use">Use this computer<\/button>/);
+  assert.match(card(pageOf('refused').device.card, { computer: true }),
+    /<p class="sg-tryline"><button[^>]*id="sg-use"/);
   for (const state of ['waiting', 'resting']) {
     const html2 = card(stateCard(state));
     assert.ok(html2.includes('sg-card sg-wait') && !html2.includes('data-act'), state);
@@ -1555,6 +1560,14 @@ ok('the_hops_stand_at_k_over_n_plus_1_of_the_line', () => {
     }
   }
   assert.deepEqual([1, 2, 3].map((i) => xOf(i - 1, 3)), [25, 50, 75], 'three hops: 1/4, 1/2, 3/4');
+});
+
+ok('a_page_with_no_device_offers_no_computer_and_an_attempt_keeps_try_now', () => {
+  const page = { ...pageOf('lost'), device: undefined, card: { kind: 'dim', title: 't', detail: 'd' } };
+  const offers = { ...view, state: 'open', computer: { offered: () => true } };
+  assert.doesNotMatch(openers.none(page, {}, offers), /use-computer/);
+  const held = { kind: 'warn', title: 't', detail: 'd', trying: true };
+  assert.match(card(held, { computer: true }), /sg-btn sg-pill quiet" data-act="try" id="sg-try" data-trying="" aria-disabled="true"/);
 });
 
 console.log(`signal-draw.mjs: ${n} passed`);

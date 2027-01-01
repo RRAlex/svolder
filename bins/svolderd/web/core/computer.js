@@ -16,6 +16,7 @@
 
 import { storedSide, writeSide } from './prefs.js';
 import { NO_DEVICES } from './stream.js';
+import { dropPresses, heldCard } from './page-mood.js';
 import { dbText } from './words.js';
 import { F_MAX, F_MIN, logFreqs, POINTS, responseDb, xOf, yOf } from './tone-curve.js';
 
@@ -320,6 +321,33 @@ export function createPending({ store, fetch }) {
   };
 }
 
+/** Give the focus to the element `find()` names once a flip's draw has put it on the page: now, and
+ * again after a draw that comes a moment later, where that draw left the focus on the body. */
+function focusDrawn(find) {
+  const give = (lostOnly) => {
+    const el = find();
+    if (!el) return;
+    const at = el.ownerDocument.activeElement;
+    if (at === el || (lostOnly && at && at !== el.ownerDocument.body)) return;
+    el.focus({ preventScroll: true });
+  };
+  give(false);
+  setTimeout(() => give(true), 60);
+}
+
+/** How soon after a press of `Use this computer`, and how near it, a press is a second tap of it. */
+const AGAIN_MS = 500;
+const AGAIN_PX = 24;
+
+/** Drop further taps on the place of the click `first`: the card goes with the flip, and what the
+ * computer's side puts under the finger would take them. */
+function dropSecondPress(first) {
+  const win = first.target?.ownerDocument?.defaultView;
+  if (!win) return;
+  dropPresses(win, AGAIN_MS, (event) => (
+    Math.hypot(event.clientX - first.clientX, event.clientY - first.clientY) <= AGAIN_PX));
+}
+
 /** The core's `computer` over `store`: the kept side (in `storage`), the parts of the computer's
  * controls, and the points a tap makes. `pending` is the values this viewer is changing. */
 export function createComputer({ store, storage, pending }) {
@@ -520,8 +548,32 @@ export function createComputer({ store, storage, pending }) {
     },
 
     /**
+     * Whether the card of the shown device offers the computer (`Use this computer`): a card that
+     * says the device cannot be used now (a fault's card does not: its controls are live), on a
+     * page that neither waits nor rests, on the device's side of a switch whose computer can be
+     * used. A viewer who may not write is offered it too: looking at the other side changes nothing.
+     */
+    offered(page = store.page()) {
+      const held = heldCard(page);
+      const state = store.state?.();
+      if (!held || held.kind === 'fault' || state === 'waiting' || state === 'resting') return false;
+      const sw = computer.switchOf(page);
+      return sw !== null && sw.side === 'dac' && !sw.unavailable;
+    },
+
+    /** A press of the card's `Use this computer`, whose click is `event`: the switch's own flip. A
+     * second tap on the same place is dropped. The button goes with the card, so after a press
+     * from the keyboard (a click with no pointer) the focus goes to the element `focus()` names,
+     * the page's side switch. */
+    use(event, { focus = null } = {}) {
+      computer.flip('computer');
+      if (event?.detail > 0) dropSecondPress(event);
+      else if (focus) focusDrawn(focus);
+    },
+
+    /**
      * What a page's drawing needs of the computer, or `null` where there is no switch (no device
-     * shown, or no computer in the model): `{ side, sw, writes, picked, volume, tone, eq }`. `volume`
+     * shown, or no computer in the model): `{ side, sw, writes, picked, offered, volume, tone, eq }`. `volume`
      * and `tone` are made when first read, and only on the computer side (`null` on the device's);
      * so is `eq`, the light read of the EQ's state (`eqOf`) for a part that needs no curve.
      */
@@ -542,6 +594,7 @@ export function createComputer({ store, storage, pending }) {
         sw,
         writes: Boolean(page.viewer?.writes),
         picked: point,
+        get offered() { return computer.offered(page); },
         get volume() { return volume(); },
         get tone() { return tone(); },
         get eq() { return eq(); },

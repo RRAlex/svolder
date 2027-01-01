@@ -246,8 +246,9 @@ first and the core took it over.
   inert.
 - **A device out of reach** (a lost link, waiting, resting). The line dashes into a hollow ring at
   the DAC, red for a lost link and amber for waiting or resting. Everything after it is still and
-  dimmed. A card in the open area says why, with `Try now` and `next try in 12 s` from the daemon's
-  `retry_in`; the last heard volume and curve stay in view, dimmed and inert. The player and the
+  dimmed. A card in the open area says why, with `Try now`, `Use this computer` (the computer's hop chosen)
+  and `next try in 12 s` from the daemon's `retry_in`; the last heard volume and curve stay in view, dimmed and
+  inert. The player and the
   computer keep flowing.
 - **A fault on a connected device.** The ring at the device is red and the card's words are in the
   open area, but the controls stay live: the daemon's own refusals apply.

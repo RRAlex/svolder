@@ -8,6 +8,21 @@ SPDX-License-Identifier: GPL-3.0-or-later
 Each version below becomes the top of its release notes. 0.25.4 is the first version with
 downloads; the versions before it were source only.
 
+## 0.52.0
+
+- **A button `Use this computer` where the device cannot be used.** While it is off or out of reach, or there is no
+  Bluetooth, the card on the web page has this button, beside `Try now` where there is one. One press takes you to this
+  computer's own volume and tone. All five themes have it, and it does the same as the page's own switch between the two
+  sides.
+- **`Try now` keeps its place while svolder tries.** It went away for those seconds, and what stood beside it moved.
+- **A tap no longer makes it louder because the page has just moved.** In Ember, Signal and Paper things come and go
+  by themselves: the message about the device, a line about the connection, the switch between the two sides, the song.
+  The volume then moved under your finger, and a tap meant for `Try now`, `Mute` or `+` could land on the loud end of
+  the scale, in tests with Ember from 13 to 123 of 127. In Paper, scrolled to its end, the end of a song was enough.
+  Now the volume takes no tap for half a second after it has moved, except on `−` and on `Mute`.
+- **Ember says `Reconnected to ...` only when the device is back.** It said so too when you went over to the computer's
+  side while the device was out of reach.
+
 ## 0.51.4
 
 - **Void Garden: one stop less after a scene change.** About two seconds after many changes of scene the picture stood

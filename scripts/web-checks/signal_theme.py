@@ -72,6 +72,7 @@ import time
 
 import common
 from tally import BOOT, check, done, poller
+import use_computer
 
 browser = sys.argv[1] if len(sys.argv) > 1 else 'chromium'
 
@@ -1096,11 +1097,11 @@ def the_point_drag(b, d):
     ok = poll(lambda: bands(d)[1][:2] == [want_f, want_g], 8.0)
     check('a_point_drag_sets_a_band: band 2 lands on the steps nearest the release point',
           ok, [bands(d)[1], [want_f, want_g]])
-    after = points(b)
-    two = next(p for p in after['points'] if p['band'] == 2)
+    second = lambda: next(p for p in points(b)['points'] if p['band'] == 2)
     at_x = gx + 1000 * math.log(steps['bands'][1]['f'][want_f][0] / 20) / math.log(1000) / 1000 * gw
-    check('  the point stands where the written steps put it', abs(two['cx'] - at_x) <= 1.5
-          and abs(two['cy'] - y1) <= gh / 128 + 2, [two, at_x, y1])
+    # (the page hears of the written steps a moment after the daemon has them)
+    check('  the point stands where the written steps put it', poll(
+        lambda: abs(second()['cx'] - at_x) <= 1.5 and abs(second()['cy'] - y1) <= gh / 128 + 2, 3.0), [second(), at_x, y1])
     check('  no page error', errors(b) == [], errors(b)[:3])
 
 
@@ -2556,7 +2557,10 @@ def the_cover(b, d):
             b.page(SWAP % (json.dumps(first.split('v=')[1]), json.dumps('Daemon')))
             time.sleep(0.3)
         b.page(SWAP % (json.dumps('deadbeefdeadbeef'), json.dumps('Event %d' % n)))
-        poll(lambda: 'Event %d' % n in b.page("document.getElementById('sg-open').textContent"), 5.0)
+        # (after such a push the page learns anew that the cover fails: the next event waits for that)
+        poll(lambda: b.page("""(() => { const open = document.getElementById('sg-open');
+          return open.textContent.includes('Event %d') && ![...document.querySelectorAll('.sg-cover')].some((c) =>
+            c.querySelector('img')?.src.endsWith('deadbeefdeadbeef') && getComputedStyle(c).display !== 'none'); })()""" % n), 5.0)
     inserted = b.page("(() => { window.__count(window.__mo.takeRecords()); window.__mo.disconnect(); return window.__inserted; })()")
     check('the_failed_cover_does_not_flash_back: six more events with the 404 cover, and no cover box is '
           'inserted again in the bar or the player', inserted == 0, inserted)
@@ -2760,6 +2764,8 @@ def a_lost_device():
           opacity: getComputedStyle(document.getElementById('sg-volume')).opacity })""")
         check('  the last heard volume and curve are dimmed and inert',
               got['inert'] == [True, True] and got['live'] == 0 and float(got['opacity']) < 0.6, got)
+        use_computer.case(b, check, poll, '#sg-use', '#sg-line [data-hop="computer"]', '#sg-line [data-hop^="device:"]',
+                          try_key='#sg-try', quieter=('#sg-vdown', '#sg-mute'))
         click_el(b, '#sg-try')
         check('  `Try now` posts connect', poll(lambda: posts_to(b, '/connect') == ['{}'], 5.0), posts_to(b, '/connect'))
         check('  no page error', errors(b) == [], errors(b)[:3])

@@ -16,6 +16,7 @@ import {
 } from './computer.js';
 import { mayWrite } from '../../../core/write.js';
 import { attr, esc } from '../../../core/html.js';
+import { STATES } from '../../../core/page-mood.js';
 
 /** The part's root asks htmx to swap it out of band. */
 const swap = (oob) => attr('hx-swap-oob', oob ? 'true' : null);
@@ -36,18 +37,27 @@ function link(device, page, { oob } = {}) {
 }
 
 /** The card above the view: the device's, or the page's when it has no device to show. */
-function card(device, page, { oob } = {}) {
+function card(device, page, { oob, computer } = {}) {
   const c = device ? device.card : page.card;
   if (!c) return '';
   const body = c.faults.length === 0
     ? `<p>${c.spans.map((s) => (s.code ? `<code>${esc(s.text)}</code>` : esc(s.text))).join('')}</p>`
     : `<ul>${c.faults.map((f) => `<li><strong>${esc(f.label)}</strong>${f.advice ? ` ${esc(f.advice)}` : ''}</li>`).join('')}</ul>`;
-  const countdown = none(c.retry_in) ? ''
-    : `<div class="countdown"${attr('data-secs', c.retry_in)}><i></i></div>`;
-  const tryNow = c.try_now
-    ? '<button type="button" class="btn" id="try-now" hx-preserve="true" data-try>Try now</button>'
+  // while an attempt runs the bar and `Try now` keep their places
+  const secs = c.trying ? 0 : c.retry_in;
+  const countdown = none(secs) ? ''
+    : `<div class="countdown"${attr('data-secs', secs)}><i></i></div>`;
+  const busy = c.trying && !c.try_now;
+  const tryNow = c.try_now || c.trying
+    ? '<button type="button" class="btn" id="try-now" hx-preserve="true" data-try'
+      + `${busy ? ' aria-disabled="true" data-trying' : ''}>Try now</button>`
     : '';
-  return `<div id="part-card" class="card ${esc(c.kind)}" role="status"${swap(oob)}><h2>${esc(c.title)}</h2>${body}${countdown}${tryNow}</div>`;
+  const use = computer?.offered
+    ? '<button type="button" class="btn quieter" id="use-computer" hx-preserve="true" data-use-computer>'
+      + `${STATES.useComputer}</button>` : '';
+  const keys = tryNow || use ? `<div class="cardkeys">${tryNow}${use}</div>` : '';
+  return `<div id="part-card" class="card ${esc(c.kind)}" role="status"`
+    + `${busy ? ' data-trying' : ''}${swap(oob)}><h2>${esc(c.title)}</h2>${body}${countdown}${keys}</div>`;
 }
 
 /** One control, by its kind, with a space either side as the controls list sets it. */

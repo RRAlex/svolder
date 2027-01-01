@@ -84,7 +84,7 @@ export function screen(page, order, computer = null) {
   const zones = order ?? resolveOrder(null, device.layout);
   const inert = device.locked ? ' inert' : '';
   const column = (zone) => `<div class="col"${inert}>${sections(drawnIn(zone, device, computer), device, page, computer)}</div>`;
-  const card = device.card ? included(PARTS.card(device, page, { oob: false })) : '';
+  const card = device.card ? included(PARTS.card(device, page, { oob: false, computer })) : '';
   const view = `<div role="group"${attr('aria-label', `${device.name}, ${device.family_word}`)} class="view ${kind(device, order, computer)}${device.away ? ' away' : ''}"${computer ? attr('data-side', computer.side) : ''}${attr('data-device', device.url)}${attr('data-name', device.name)}${attr('data-family', device.family)}${attr('data-glow', fixedEven(device.glow, 2))}${attr('data-shape', device.shape)}> ${card} ${band(zones.band, device, page, computer)} ${column(zones.left)} ${column(zones.right)} ${included(PARTS.facts(device, page, { oob: false }))} </div>`;
   const strip = `<script type="application/json" id="strip">${block(page.strip ?? {})}</script>`;
   const steps = device.tone_steps != null

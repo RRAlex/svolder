@@ -607,6 +607,7 @@ fn the_states_are_cards() {
     };
     let card = screen(&shot(&trying, &p, &seen)).card.expect("a card");
     assert_eq!((card.retry_in, card.try_now), (None, false));
+    assert!(card.trying, "the key keeps its place");
     let info = info("Aegir 2");
     let fault = vec![read(&p, "fault_overtemp", "true")];
     let card = screen(&shot(&info, &p, &fault)).card.expect("a card");
@@ -626,7 +627,8 @@ fn the_states_are_cards() {
         refused: true,
         ..info.clone()
     };
-    assert_eq!(screen(&shot(&refused, &p, &[])).card.unwrap().kind, "dim");
+    let card = screen(&shot(&refused, &p, &[])).card.unwrap();
+    assert_eq!((card.kind, card.trying), ("dim", false));
     let unseen = Snapshot {
         profile: None,
         ..shot(&info, &p, &[])
@@ -698,6 +700,7 @@ fn a_device_after_a_restart_looks_for_the_device_and_keeps_try_now() {
         ..shot(&waiting, &p, &[])
     };
     assert!(!screen(&guest).card.unwrap().try_now);
+    assert!(!screen(&guest).card.unwrap().trying);
     // Between attempts is not the only time: an attempt under way has no countdown and no Try now.
     let trying = DeviceInfo {
         retry_in_secs: None,
@@ -705,6 +708,7 @@ fn a_device_after_a_restart_looks_for_the_device_and_keeps_try_now() {
     };
     let card = screen(&shot(&trying, &p, &[])).card.unwrap();
     assert_eq!((card.retry_in, card.try_now), (None, false));
+    assert!(card.trying);
     assert!(!card.detail.contains("Next attempt"), "{}", card.detail);
 }
 

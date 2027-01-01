@@ -71,6 +71,12 @@ let retryLeft = 0;
  * new wait, whose first number is its length.
  */
 function countdowns() {
+  // `Try now` is a kept element: a swap leaves its attributes, so they follow the card's here
+  const key = document.getElementById('try-now');
+  const busy = Boolean(key?.closest('#part-card')?.hasAttribute('data-trying'));
+  key?.toggleAttribute('data-trying', busy);
+  if (busy) key.setAttribute('aria-disabled', 'true');
+  else key?.removeAttribute('aria-disabled');
   const bar = document.querySelector('.countdown[data-secs]');
   if (!bar) {
     retryLeft = 0;

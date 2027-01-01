@@ -8,7 +8,7 @@
 // model holds, not from the swap that was held. Run: node keep.mjs
 import assert from 'node:assert/strict';
 import {
-  clear, drawNewest, holdTone, holds, modelName, moves, release,
+  clear, drawNewest, holdTone, holds, modelName, moves, pressCard, refocus, release, remember,
 } from '../../../bins/svolderd/web/themes/ember/keep.js';
 import { createStore } from '../../../bins/svolderd/web/core/store.js';
 
@@ -144,6 +144,33 @@ ok('a_use_of_the_pages_own_holds_a_swap_the_same_way_and_the_part_names_map_to_t
   open = false;
   release((id) => ids.push(id), find, also);
   assert.deepEqual(ids, ['part-presets'], 'closed: it is drawn');
+  reset();
+});
+
+ok('a_kept_key_that_has_the_focus_is_given_it_back_after_the_swap', () => {
+  reset();
+  const key = { matches: () => true, querySelectorAll: () => [], id: 'use-computer' };
+  let focused = 0;
+  key.focus = () => { focused++; };
+  const noted = remember({ closest: () => key, ...{} });
+  assert.equal(noted, null, 'an element inside a key is not the key');
+  const active = Object.assign(key, { closest: () => key });
+  const own = remember(active);
+  assert.deepEqual(own, { id: 'use-computer', index: 0 });
+  refocus(own, () => key, null);
+  assert.equal(focused, 1);
+  reset();
+});
+
+ok('the_card_waits_while_one_of_its_keys_is_pressed_even_where_a_kept_element_moves', () => {
+  reset();
+  globalThis.Element = { prototype: { moveBefore() {} } };
+  assert.equal(holds('part-card', find), false);
+  pressCard(true);
+  assert.equal(holds('part-card', find), true);
+  assert.deepEqual(reloaded(), [], 'pressed: nothing read');
+  pressCard(false);
+  assert.deepEqual(reloaded(), ['part-card']);
   reset();
 });
 

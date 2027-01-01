@@ -328,6 +328,20 @@ ok('a_lost_link_draws_the_card_as_the_red_note_with_try_now', () => {
   assert.ok(detail.includes('<code>svolder setup</code>'), detail);
 });
 
+ok('the_card_offers_this_computer_in_papers_small_letters', () => {
+  const offers = { ...view, computer: { offered: () => true } };
+  const drawn = (name, how) => {
+    const page = pageOf(name);
+    return SECTIONS.card(page, page.device, how);
+  };
+  assert.ok(!drawn('lost', view).includes('use-computer'));
+  const lost = tags(drawn('lost', offers), 'button');
+  assert.deepEqual(lost.map((b) => [b['data-act'], b.text]), [['try', 'try now'], ['use-computer', 'use this computer']]);
+  const refused = drawn('refused', offers);
+  assert.match(refused, /<p class="p-detail p-tryline"><button[^>]*id="p-use-computer"/);
+  assert.ok(!refused.includes('aria-disabled'), 'never quiet');
+});
+
 ok('faults_are_listed_under_the_red_note', () => {
   const { device, html } = sectionOf('fault', 'card');
   const note = tags(html, 'p').find((p) => classesOf(p).includes('red'));

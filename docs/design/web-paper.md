@@ -271,7 +271,7 @@ an opener is told by its underline. The minus sign (U+2212) is in both faces.
 - **Resting.** Nothing visible.
 - **A device out of reach, or a fault.** The card's title is the red note under the title, in
   pencil; its detail is in print, then the faults with their advice, `try now` (underlined, when
-  the daemon offers it) and `trying again in 12 s` from the daemon's `retry_in` (`trying again
+  the daemon offers it), `use this computer` and `trying again in 12 s` from the daemon's `retry_in` (`trying again
   now` at 0). A page with no device draws only the card.
 - **A refused write.** The core's toast shows, and the value springs back from the store's re-read.
 

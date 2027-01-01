@@ -49,8 +49,8 @@ CORE_CURVE = ['F_MAX', 'F_MIN', 'PEAK_SHOWN_DB', 'POINTS', 'RANGE_DB', 'VIEW_HEI
               'clippingPeak', 'dbAt', 'hzAt', 'linePath', 'logFreqs', 'markerPoint', 'peakDb',
               'peakWords', 'responseDb', 'xOf', 'yOf']
 CORE_COMPUTER = ['addAt', 'bypassOf', 'drawable', 'eqOf', 'flip', 'kept', 'levelsOf', 'nextFree',
-                 'on', 'pick', 'picked',
-                 'repick', 'resync', 'side', 'switchOf', 'tone', 'toneOf', 'track', 'view',
+                 'offered', 'on', 'pick', 'picked',
+                 'repick', 'resync', 'side', 'switchOf', 'tone', 'toneOf', 'track', 'use', 'view',
                  'volumeOf']
 CORE_ACTIONS = ['applySetting', 'autoEqImport', 'autoEqPreview', 'autoEqSearch', 'autoEqUpload',
                 'canWrite', 'computer', 'connect', 'deletePreset', 'holdVolume', 'hops', 'identify',
@@ -72,7 +72,7 @@ CORE_HAND = ['active', 'begin', 'blur', 'burst', 'canGrab', 'cancel', 'destroy',
              'escape', 'finishBurst', 'key', 'lost', 'move', 'session', 'step', 'switched',
              'touchEnd', 'touchMove', 'touchStart', 'up', 'watchTouch', 'wheel']
 CORE_TABLE = ['keep', 'pick', 'reset', 'restore', 'reveal', 'scrolled', 'updateMore']
-CORE_VIEW = ['eq', 'picked', 'side', 'sw', 'tone', 'volume', 'writes']
+CORE_VIEW = ['eq', 'offered', 'picked', 'side', 'sw', 'tone', 'volume', 'writes']
 # the stack of modals, the router of the history and the frame, which every popup and theme stand on
 CORE_MODAL = ['close', 'closeAll', 'key', 'open', 'opened']
 CORE_ROUTER = ['close', 'open', 'pushState', 'register', 'shown', 'state', 'step']

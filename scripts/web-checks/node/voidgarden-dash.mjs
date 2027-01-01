@@ -19,7 +19,9 @@ import { createKeys } from '../../../bins/svolderd/web/core/keys.js';
 import { createPrefs } from '../../../bins/svolderd/web/core/prefs.js';
 import { repeat } from '../../../bins/svolderd/web/core/repeat.js';
 import { KEYS } from '../../../bins/svolderd/web/themes/voidgarden/key-table.js';
-import { drawCard as cardOf, moodOf, quietOf } from '../../../bins/svolderd/web/core/page-mood.js';
+import {
+  drawCard as cardOf, moodOf, quietOf, wireCard,
+} from '../../../bins/svolderd/web/core/page-mood.js';
 import { drawDash, volumeWords } from '../../../bins/svolderd/web/themes/voidgarden/draw/dash.js';
 import { wireDash } from '../../../bins/svolderd/web/themes/voidgarden/dash-wire.js';
 import { debugOf, fpsLine, readoutLines, shedOf, withSwitches } from '../../../bins/svolderd/web/themes/voidgarden/debug.js';
@@ -125,6 +127,8 @@ function stage({
       on: (fn) => on('computer', fn),
       volumeOf: () => ({ pct: 42, muted: false, inert: false }),
       flip: (to) => did.push(['flip', to]),
+      offered: () => state.offers === true,
+      use: (event) => did.push(['use', event.detail === 0]),
     },
     actions: {
       canWrite: () => state.page.viewer.writes === true,
@@ -254,6 +258,26 @@ await ok('the_card_escapes_the_words_and_says_try_now_and_the_seconds', () => {
   assert.match(html, /data-secs="5" data-drawn="1000">next try in 5 s</);
   assert.match(drawCard({ title: 't', try_now: true }, { quiet: true }), /vg-k cy quiet" data-act="try" aria-disabled="true"/);
   assert.equal(drawCard(null), '');
+});
+
+await ok('the_card_offers_this_computer_where_the_core_does_and_a_press_is_the_cores', () => {
+  const s = stage();
+  const card = { kind: 'warn', title: 'D is out of reach', detail: 'gone', spans: [], try_now: true, retry_in: 9 };
+  s.state.page = pageOf(device({ card }));
+  s.emit('model');
+  assert.equal(s.card.querySelector('#vg-use'), null);
+  s.state.offers = true;
+  s.emit('host');
+  const key = s.card.querySelector('#vg-use');
+  assert.equal(key.textContent, 'Use this computer');
+  key.focus();
+  s.state.page = pageOf(device({ card: { ...card, retry_in: 8 } }));
+  s.emit('model');
+  assert.equal(s.card.querySelector('#vg-use'), key, 'the seconds leave the key alone');
+  assert.equal(s.document.activeElement, key);
+  key.click();
+  assert.deepEqual(s.did.at(-1), ['use', true], 'a click with no pointer is a key: it passes the focus on');
+  s.stop();
 });
 
 // ---- the states ----
@@ -749,7 +773,7 @@ await ok('the_mount_binds_a_and_each_press_moves_the_panel_one_mode_and_keeps_it
   const strict = (core) => core;
   const core = strict({
     prefs: createPrefs('voidgarden', storage),
-    computer: { side: () => 'device', view: () => null, on: () => () => {} },
+    computer: { side: () => 'device', view: () => null, on: () => () => {}, offered: () => false },
     model: {
       part: () => null, shown: () => 'D', page: () => ({}), state: () => 'open', on: () => () => {}, device: () => null,
     },
@@ -1167,6 +1191,42 @@ await ok('explore_works_whatever_the_device_a_page_out_of_reach_keeps_the_scenes
   s.redraw();
   for (const kind of ['seed', 'scene', 'effect']) assert.equal(s.dash.querySelector(`#vg-ex-${kind}`).inert, false, kind);
   s.stop();
+});
+
+await ok('the_cards_keys_keep_the_focus_and_a_press_while_it_is_drawn_again', async () => {
+  const doc = domPage('<div id="box"></div>').document;
+  const box = doc.querySelector('#box');
+  const stop = new AbortController();
+  const did = [];
+  const card = wireCard({
+    box, core: { model: { shown: () => 'dac' } }, retry: 'vg-retry', signal: stop.signal,
+    connect: () => did.push('connect'), use: () => did.push('use'),
+  });
+  const draw = (held) => card.put(held, cardOf('vg', 'vg-cardbox', held, { computer: true, now: Date.now() }));
+  const lost = { kind: 'warn', title: 'out', detail: 'Next attempt in 5 s.', retry_in: 5, try_now: true };
+  draw(lost);
+  const key = box.querySelector('#vg-try');
+  key.focus();
+  draw({ ...lost, retry_in: undefined, try_now: false, trying: true });
+  assert.equal(box.querySelector('#vg-try'), key, 'an attempt draws nothing anew');
+  assert.equal(key.getAttribute('aria-disabled'), 'true');
+  key.click();
+  assert.deepEqual(did, [], 'and Try now does nothing');
+  draw(lost);
+  assert.equal(key.hasAttribute('aria-disabled'), false);
+  // another make-up: the focus goes back to the key of the same id
+  draw({ ...lost, title: 'looking' });
+  assert.equal(doc.activeElement.id, 'vg-try');
+  // a press under way holds it
+  const use = box.querySelector('#vg-use');
+  use.dispatchEvent(new doc.defaultView.KeyboardEvent('keydown', { key: ' ', bubbles: true }));
+  draw({ ...lost, title: 'else' });
+  assert.equal(box.querySelector('#vg-use'), use, 'held while Space is down');
+  doc.defaultView.dispatchEvent(new doc.defaultView.KeyboardEvent('keyup', { key: ' ' }));
+  timers.at(-1).fn(); // the file's own clock: the release of the press
+  assert.notEqual(box.querySelector('#vg-use'), use);
+  assert.equal(box.querySelector('h2').textContent, 'else');
+  stop.abort();
 });
 
 console.log(`voidgarden-dash: ${n} ok`);

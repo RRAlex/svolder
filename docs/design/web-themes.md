@@ -123,7 +123,7 @@ open) reads `api/v1/fleet` and moves the page as a `fleet` event would.
 | --- | --- |
 | `model` | the store above |
 | `actions` | every write, as one call: `pressVolume` (so many steps), `setVolume` (a touch at a level), `holdVolume` and `pullVolume` (a pointer took hold of the volume, and where it is now), `stopClimb`, `setControl`, `setMode`, `setBand`, `setLoudness`, `recallPreset`, `savePreset`, `renamePreset`, `deletePreset`, `recallSlot`, `saveSlot`, `applySetting`, `connect`, `identify`, `renameDevice`, `setProfile`, `setPassphrase`, `makeDefault`, `removeDevice`, `press`, `signOut`, `signInPrompt`, `showDevice`, `hops` (`add`, `edit`, `remove`, `move`) and `walk` (`start`, `answer`, `back`, `cancel`) |
-| `computer` | the computer's side of the page, by device: its view (`view`, `side`, `tone`, `volumeOf`, `switchOf`), the point picked (`pick`, `picked`, `repick`) and where a new point goes (`addAt`, `nextFree`); its writes are `actions.computer` |
+| `computer` | the computer's side of the page, by device: its view (`view`, `side`, `tone`, `volumeOf`, `switchOf`), whether a device's card offers `Use this computer` (`offered`: a card that is no fault's, not while the page waits or rests, the device's side of a usable computer) and that button's press (`use`, the switch's flip), the point picked (`pick`, `picked`, `repick`) and where a new point goes (`addAt`, `nextFree`); its writes are `actions.computer` |
 | `volume` | the volume of the shown device as it is drawn: `step()`, the goal with the page's own gestures on it, `null` while it was never read; `on(fn)` hears its changes; `own(raw)` whether the page's own hand left it there ([volume-gestures.md](volume-gestures.md#the-web-page)) |
 | `prefs` | the mounted theme's own preferences, kept in `localStorage` under `svolder.theme.<id>.<key>`, every access guarded |
 | `scheme` | light or dark for the theme: follows the system, with the person's word kept |
@@ -328,6 +328,9 @@ learns it once. Each line names its check, or says which theme does not keep it 
   of its style, not a gap to close. Night drive's dash keeps all of it (`nightdrive_theme.py`,
   `the_dash_runs_minus_mute_plus_input_track_transport_device` and
   `holding_plus_repeats_and_the_release_ends_it`).
+- **No press makes it louder because the page has moved.** Where something around the volume can come or go by
+  itself (Ember, Signal, Paper) the theme calls `steadyVolume` (`core/page-mood.js`): for half a second after the
+  volume has moved on the screen it takes no press but one for quieter or mute (`card_goes`, `use_computer.py`).
 - **Now playing: the title, the artist, the transport as inline SVG, and the cover when there is
   one**, each theme styling it (Paper draws it in monochrome). The cover is a fact in
   `themeFactsOf(device)`, so `completeness.py` fails a theme that does not show it. That pass runs

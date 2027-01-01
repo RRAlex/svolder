@@ -97,7 +97,7 @@ export function createLive({ core, root, signal, view }) {
     box.innerHTML = html;
     const scroller = box.querySelector('#p-ptsbox');
     if (scroller && scrolled > 0) scroller.scrollTop = scrolled;
-    if (focused) box.querySelector(focused)?.focus();
+    if (focused) box.querySelector(focused)?.focus({ preventScroll: true });
     // The slot the frame's button sits over is part of the title, which was just drawn again.
     if (name === 'title') core.frame.anchor(box.querySelector('.paper-slot'), { fixed: true });
     return true;
@@ -173,6 +173,8 @@ export function createLive({ core, root, signal, view }) {
       draw('playing');
       draw('title');
       draw('notes');
+      // the card offers the computer while it can be used
+      draw('card');
     });
   }
   // The person flipped the side: whatever was open or in hand on the other side ends (as for
@@ -209,6 +211,8 @@ export function createLive({ core, root, signal, view }) {
     view.state = state;
     stillness();
     draw('title');
+    // a page that waits or rests offers no computer on its card
+    draw('card');
   });
 
   if (signal.aborted) stop();

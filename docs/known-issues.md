@@ -35,6 +35,15 @@ that branch rather than listed here.
 
 ### Bluetooth and devices
 
+- [bug] **A touch on the web page can stop the daemon while a slow Kara is on its way.** It takes a Kara that
+  needs about a second to answer (the one measured needs 200 ms), and three volumes asked for within seconds: a
+  louder one by another front end, then one above three quarters, and, while the Kara is still on its way to the
+  first, another of those on the page. The unit starts the daemon again after five seconds. The Kara goes on to
+  the first of the three, and the other two are lost (`bins/svolderd/src/writer.rs`, `act`).
+- [bug] **A louder volume can be set though the device was switched off.** When you switch the device off at its
+  own button just after asking for a louder volume, while another change (input, gain) is still on its way, the
+  louder volume is still written and the device comes back on with it (`bins/svolderd/src/device/commands.rs`,
+  `send`).
 - [limit] **An adapter with no `Modalias` cannot be opened.** The Bluetooth library svolder opens
   adapters through (btleplug 0.13 over bluez-async 0.9) leaves an adapter that exposes no
   `Modalias` property out of its list, and some on-board and UART controllers expose none, so a

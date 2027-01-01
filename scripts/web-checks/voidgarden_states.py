@@ -24,6 +24,7 @@ import sys
 import time
 
 import common
+import use_computer
 import voidgarden_base as vb
 from voidgarden_base import DEVICE, check, load, make, poll
 
@@ -81,6 +82,8 @@ def out_of_reach_shows_the_card(cell):
         check('  the dash is out of reach but for the side switch and the scene\'s explore keys',
               {'volume-up:vg-vup', 'volume-down:vg-vdown', 'mute:vg-mute'} <= out
               and all(k.startswith(('side', 'explore')) for k in free) and any(k.startswith('explore') for k in free), inert)
+        use_computer.case(b, check, poll, '#vg-use', '#vg-side-computer', '#vg-side-dac', try_key='#vg-try',
+                          keys_work=True)
         vb.open_menu(b)
         vb.click_el(b, '#menu-vg-controls')
         check('  Controls… (the menu\'s row) still opens the popup', poll(lambda: b.page('__core.router.state().popup') == 'controls', 3.0), b.page('__core.router.state()'))

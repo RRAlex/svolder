@@ -16,6 +16,7 @@ top is faded. The node harness nightdrive-states.mjs has the mood and the card's
 Usage: python3 nightdrive_states.py chromium|firefox"""
 import nightdrive_base as base
 from nightdrive_base import *  # noqa: F401,F403 (the shared helpers, by their own names)
+import use_computer
 
 PERF = '__core.theme.driver.perf()'
 TUNE = '__core.theme.driver.tune()'
@@ -124,6 +125,7 @@ def the_card(d, b):
           b.page(DASH_INERT) is True and b.page(f'({OPACITY})("#nd-dash")') < 0.8, [b.page(DASH_INERT), b.page(f'({OPACITY})("#nd-dash")')])
     check('  no embers, wet road or haze in trouble: the perf readout says the wet road is not drawn and the look is dull',
           b.page("__core.theme.driver.mood().dull") is True and b.page("__core.theme.driver.mood().flat") is True, b.page('__core.theme.driver.mood()'))
+    use_computer.case(b, check, poll, '#nd-use', '#nd-side-computer', '#nd-side-dac', try_key='#nd-try', keys_work=True)
     b.page(REC)
     click_el(b, '#nd-try')
     posts = poll(lambda: [u for u, body, _ in b.page('window.__posts') if u.endswith('/connect')], 4.0)

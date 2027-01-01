@@ -570,7 +570,16 @@ body.signin { min-height: 100vh; display: grid; align-items: center; padding: 28
 .card ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; font-size: 14px; }
 .card.fault li { color: var(--err); }
 .card.fault li strong { font-weight: 600; margin-right: 4px; }
-.card .btn { justify-self: start; margin-top: 8px; }
+.cardkeys { display: flex; flex-wrap: wrap; gap: 8px; justify-self: start; margin-top: 8px; }
+.card .cardkeys .btn { margin-top: 0; }
+/* `Use this computer`, a step quieter than `Try now` */
+.card .btn.quieter { background: transparent; border-color: var(--hair); color: var(--dim); }
+.card .btn.quieter:hover { border-color: var(--hair-3); color: var(--ink); }
+/* while an attempt runs `Try now` keeps its place, at half strength, and answers no pointer */
+.card .cardkeys .btn[aria-disabled=true] { opacity: .5; cursor: default; }
+.card .cardkeys .btn[aria-disabled=true]:hover, .card .cardkeys .btn[aria-disabled=true]:active {
+  border-color: var(--hair-2); transform: none;
+}
 .countdown { display: block; height: 3px; border-radius: 2px; background: var(--seg-off);
   overflow: hidden; margin-top: 8px; }
 .countdown i { display: block; height: 100%; width: var(--rp, 100%); background: var(--warn);

@@ -31,7 +31,9 @@ Object.assign(globalThis, {
   cancelAnimationFrame() {},
 });
 const { wireVolume: wirePaper } = await import('../../../bins/svolderd/web/themes/paper/volume-wire.js');
+const { wireDevice: wirePaperDevice } = await import('../../../bins/svolderd/web/themes/paper/device-wire.js');
 const { wireVolume: wireSignal } = await import('../../../bins/svolderd/web/themes/signal/volume-wire.js');
+const { dropPresses, steadyVolume, whilePressed } = await import('../../../bins/svolderd/web/core/page-mood.js');
 const { wireDash: wireNight } = await import('../../../bins/svolderd/web/themes/nightdrive/dash-wire.js');
 const { wireDash: wireVoid } = await import('../../../bins/svolderd/web/themes/voidgarden/dash-wire.js');
 const { ember } = await import('../../../bins/svolderd/web/themes/ember/bind.js');
@@ -123,7 +125,9 @@ const themes = {
     const { core, store } = p;
     const control = new AbortController();
     act.actions = core.actions;
-    Object.assign(core.computer, { view: () => null, bypassOf: () => null, on: () => () => {} });
+    Object.assign(core.computer, {
+      view: () => null, bypassOf: () => null, on: () => () => {}, offered: () => false,
+    });
     core.eq = { bands: { wheelSteps: () => 1 } };
     core.frame = { covered: () => false, toast() {} };
     const buttons = onButtons(core, (by) => doc.querySelector(`#nd-dash [data-act="volume-${by > 0 ? 'up' : 'down'}"]`));
@@ -136,7 +140,7 @@ const themes = {
   void_garden(p) {
     const { core } = p;
     const control = new AbortController();
-    Object.assign(core.computer, { view: () => null, on: () => () => {} });
+    Object.assign(core.computer, { view: () => null, on: () => () => {}, offered: () => false });
     Object.assign(core, {
       freeze, prefs: null, frame: { covered: () => false, fade() {} }, driver: { controls: {} },
       lifecycle: { watchVisible: () => ({ stop() {} }) }, router: { state: () => ({}) },
@@ -497,4 +501,407 @@ await ok('ember_the_computers_volume_keeps_its_own_ask', async () => {
 });
 
 assert.equal(wordsOf(level(3).raw), '3 dB');
+/** Paper's volume on a sheet below the card, over the page `p`, both wired by the theme: it stands as far down as
+ * the card was last drawn high (`draw(height, html)`), and `click` is a whole press of the mouse or of a finger. */
+function paperSheet(p) {
+  const sheet = doc.createElement('div');
+  sheet.innerHTML = '<button id="above"></button><section id="p-card"></section>';
+  const box = doc.getElementById('p-volume');
+  box.replaceWith(sheet);
+  sheet.append(box);
+  const card = sheet.querySelector('#p-card');
+  let height = 90;
+  Object.defineProperty(box, 'offsetTop', { configurable: true, get: () => height });
+  card.innerHTML = '<button class="p-w" data-act="use-computer">use this computer</button>';
+  const r = slider(p, 'p-volume', (view) => paperVolume(p.store.page(), p.store.device(), view), wirePaper,
+    { track: '#p-ruler', slider: '#p-needle', grip: '#p-needle', num: '.p-num' });
+  const control = new AbortController();
+  wirePaperDevice({
+    root: sheet,
+    core: {
+      ...p.core, freeze: { keeper: () => ({ take() {}, dropLater() {} }) }, lifecycle: { watchVisible: () => ({ stop() {} }) },
+    },
+    live: {},
+    act,
+    signal: control.signal,
+  });
+  const say = (el, types, detail = 1) => types.forEach((type) => el.dispatchEvent(mouse(type, { clientX: 60, detail })));
+  return {
+    sheet,
+    card,
+    ruler: box.querySelector('#p-ruler'),
+    word: (name) => box.querySelector(`[data-act="${name}"]`),
+    say,
+    click: (el) => say(el, ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']),
+    async draw(now, html) {
+      height = now;
+      card.innerHTML = html;
+      await tick();
+    },
+    stop() {
+      r.stop();
+      control.abort();
+      delete box.offsetTop;
+      sheet.replaceWith(box);
+    },
+  };
+}
+
+await ok('papers_volume_hears_no_press_just_after_the_card_moved_it', async () => {
+  const p = volumePage(40);
+  const {
+    sheet, ruler, word, say, click, draw, stop,
+  } = paperSheet(p);
+  let above = 0;
+  sheet.querySelector('#above').addEventListener('click', () => { above++; });
+
+  await draw(0, '');
+  for (const el of [ruler, word('volume-up')]) {
+    click(el);
+    await tick();
+    assert.deepEqual(p.did(), [], `a press aimed at the card that went is heard by nothing: ${el.outerHTML.slice(0, 60)}`);
+  }
+  click(sheet.querySelector('#above'));
+  assert.equal(above, 1, 'what stands above the card did not move');
+  say(word('volume-up'), ['click'], 0);
+  await tick();
+  assert.equal(p.did().at(-1).by, 1, 'a key is heard');
+
+  await new Promise((done) => setTimeout(done, 550));
+  // the card moves the sheet again while a press is down: that press is dropped to its end
+  const before = p.posts.length;
+  await draw(90, '<p>out of reach</p>');
+  say(word('volume-up'), ['pointerdown', 'mousedown']);
+  await draw(120, '<p>looking for it</p>');
+  say(word('volume-up'), ['pointerup', 'mouseup', 'click']);
+  await tick();
+  assert.equal(p.posts.length, before, 'a press in the middle of two moves is dropped to its end');
+  await new Promise((done) => setTimeout(done, 550));
+  // the seconds of the card change no height
+  await draw(120, '<p>looking for it, 3 s</p>');
+  click(word('volume-up'));
+  await tick();
+  assert.ok(p.posts.length > before, 'after the half second a press is heard, also while the seconds count');
+  stop();
+});
+
+await ok('a_tap_that_began_on_the_card_makes_it_no_louder_by_what_came_under_the_finger', async () => {
+  // (the browser makes the click of a tap of what is under the finger at its end)
+  const gestures = (by) => ['api/v1/devices/dac/volume/gestures', { from: 'page', gestures: [{ by, do: 'press', n: 1 }] }];
+  const sets = {
+    'volume-up': [], 'volume-down': [gestures(-1)], mute: [['api/v1/devices/dac/controls/mute', { value: true }]],
+  };
+  for (const [name, posts] of Object.entries(sets)) {
+    const p = volumePage(40);
+    const {
+      sheet, card, word, say, draw, stop,
+    } = paperSheet(p);
+    const lifted = [];
+    sheet.addEventListener('pointerup', (event) => lifted.push(event.target.dataset.act), { once: true });
+    await draw(90, '<p>out of reach</p>');
+    say(card.querySelector('p'), ['pointerdown']);
+    await draw(0, '');
+    say(word(name), ['pointerup', 'mousedown', 'mouseup', 'click']);
+    await tick();
+    assert.deepEqual(p.posts, posts, `its click on ${name}: nothing but what is quieter`);
+    assert.deepEqual(lifted, [name], 'the release is heard');
+    stop();
+  }
+});
+
+await ok('a_press_of_mute_during_which_the_volume_moves_mutes', async () => {
+  const p = volumePage(40);
+  const { word, say, draw, stop } = paperSheet(p);
+  await draw(0, '');
+  say(word('mute'), ['pointerdown', 'mousedown']);
+  await draw(20, '<p>a line</p>');
+  say(word('mute'), ['pointerup', 'mouseup', 'click']);
+  await tick();
+  assert.deepEqual(p.posts, [['api/v1/devices/dac/controls/mute', { value: true }]]);
+  stop();
+});
+
+await ok('paper_quieter_and_mute_are_heard_at_once_after_the_card_moved_them', async () => {
+  const p = volumePage(40);
+  const on = paperSheet(p);
+  await on.draw(0, '');
+  on.click(on.word('volume-down'));
+  await tick();
+  assert.deepEqual(p.did().map(({ by }) => by), [-1], 'quieter, one step');
+  on.click(on.word('mute'));
+  await tick();
+  assert.deepEqual(p.posts.at(-1), ['api/v1/devices/dac/controls/mute', { value: true }], 'mute');
+  on.stop();
+
+  const silent = volumePage(40, { more: { muted: true } });
+  const off = paperSheet(silent);
+  await off.draw(0, '');
+  off.click(off.word('mute'));
+  await tick();
+  assert.deepEqual(silent.posts, [], 'an unmute is dropped as what is louder is');
+  off.stop();
+});
+
+await ok('a_volume_that_has_moved_hears_no_press_for_a_moment_whatever_moved_it', async () => {
+  const at = doc.getElementById('ember');
+  const was = at.innerHTML;
+  at.innerHTML = '<p>a line</p><button id="above"></button><div><section class="vol"><button id="less"></button>'
+    + '<button id="more"></button></section></div><button id="after"></button>';
+  const line = at.firstChild;
+  const box = at.querySelector('.vol');
+  const stands = { around: 50, box: 200, keys: 60 };
+  const page = { high: 1800, window: 800, scrolled: 1000 };
+  const ofPage = { scrollHeight: 'high', clientHeight: 'window', scrollTop: 'scrolled' };
+  for (const [name, of] of Object.entries(ofPage)) {
+    Object.defineProperty(doc.documentElement, name, { configurable: true, get: () => page[of] });
+  }
+  const scrolls = () => doc.dispatchEvent(new win.Event('scroll'));
+  Object.defineProperties(box, { offsetTop: { get: () => stands.box }, offsetParent: { value: box.parentElement } });
+  Object.defineProperty(box.parentElement, 'offsetTop', { get: () => stands.around });
+  for (const key of box.children) {
+    Object.defineProperties(key, { offsetTop: { get: () => stands.keys }, offsetParent: { value: box } });
+  }
+  const control = new AbortController();
+  const heard = [];
+  at.addEventListener('click', (event) => heard.push(event.target.id));
+  const all = () => {
+    heard.length = 0;
+    for (const el of at.querySelectorAll('button')) {
+      ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click'].forEach((type) => el.dispatchEvent(mouse(type, { detail: 1 })));
+    }
+    return heard.join(' ');
+  };
+  const settle = () => new Promise((done) => setTimeout(done, 550));
+  const whole = 'above less more after';
+
+  steadyVolume(at, '.vol', (el) => el.id === 'less', control.signal);
+  line.textContent = 'the same line, other words';
+  await tick();
+  assert.equal(all(), whole, 'what does not move it drops nothing');
+  const moves = {
+    'its line is longer': () => { stands.box += 25; line.textContent = 'a line that wraps'; },
+    'a line is hidden': () => { stands.box -= 25; line.hidden = true; },
+    'a class changes': () => { stands.box += 110; at.classList.toggle('waiting'); },
+    'what it stands in moves': () => { stands.around -= 30; line.textContent = 'a line'; },
+    'its keys move in it': () => { stands.keys += 20; line.textContent = ''; },
+    'the phone is turned': () => { stands.box += 300; win.dispatchEvent(new win.Event('resize')); },
+    'the page at its end is shorter': () => { page.high -= 80; page.scrolled -= 80; line.textContent = 'less'; },
+    'the window at the end of the page is higher': () => {
+      page.window += 60;
+      page.scrolled -= 60;
+      win.dispatchEvent(new win.Event('resize'));
+    },
+    'the page was shorter before anything was said': () => { page.high -= 50; page.scrolled -= 50; scrolls(); },
+    'the page was laid out twice, and the browser has scrolled it': async () => {
+      // (as it came the page was held still)
+      stands.around += 40;
+      page.high += 40;
+      page.scrolled += 40;
+      line.textContent = 'more above';
+      await tick();
+      assert.equal(all(), whole, 'held still, it hears every press');
+      scrolls();
+      page.scrolled -= 29;
+      line.textContent = 'again';
+    },
+    'the volume comes from nothing': async () => {
+      const home = box.parentElement;
+      box.remove();
+      await settle();
+      home.append(box);
+    },
+  };
+  for (const [what, move] of Object.entries(moves)) {
+    await move();
+    await tick();
+    assert.equal(all(), 'above less after', `${what}: nothing makes it louder, all else is heard`);
+    await settle();
+    line.textContent += '.';
+    await tick();
+    assert.equal(all(), whole, `${what}: after the half second every press is heard, also while the page is drawn`);
+  }
+  const stays = {
+    'a person scrolls': () => { page.scrolled -= 300; scrolls(); },
+    'a person scrolls, the page is drawn before it is said': () => { page.scrolled += 120; line.textContent = 'drawn'; },
+    'then the page is longer below': () => { scrolls(); page.high += 200; line.textContent = 'and so on'; },
+    'something comes above, and the browser holds the page still': () => {
+      stands.around += 90;
+      page.high += 90;
+      page.scrolled += 90;
+      line.textContent = 'more above';
+    },
+    'and says so': scrolls,
+    'a few pixels': () => { stands.box += 3; page.high += 3; line.textContent = 'rounded'; },
+  };
+  for (const [what, move] of Object.entries(stays)) {
+    move();
+    await tick();
+    assert.equal(all(), whole, `${what}: it stands where it was, or where the person has put it, and hears every press`);
+  }
+  stands.box += 3;
+  page.high += 3;
+  line.textContent = 'rounded again';
+  await tick();
+  assert.equal(all(), 'above less after', 'a few pixels and a few more are a move');
+  await settle();
+  // a person's scrolling just after a new layout: the event tells
+  page.high += 30;
+  line.textContent = 'longer';
+  await tick();
+  page.scrolled -= 70;
+  scrolls();
+  assert.equal(all(), whole, 'a person scrolls just after a new layout: every press is heard');
+  await settle();
+  const meanwhile = {
+    'a line comes above it and one goes below': () => { stands.around += 40; line.textContent = 'as long as before'; },
+    'the window is higher at the end of the page': () => {
+      page.window += 60;
+      page.scrolled -= 60;
+      win.dispatchEvent(new win.Event('resize'));
+    },
+  };
+  for (const [what, move] of Object.entries(meanwhile)) {
+    page.scrolled -= 10;
+    move();
+    await tick();
+    assert.equal(all(), 'above less after', `a person scrolls, and ${what}: a move all the same`);
+    await settle();
+  }
+  const fixed = box.parentElement;
+  fixed.style.position = 'fixed';
+  line.textContent = 'it does not go with the page any more';
+  await tick();
+  await settle();
+  page.high -= 200;
+  page.scrolled -= 200;
+  line.textContent = 'a shorter page behind it';
+  await tick();
+  assert.equal(all(), whole, 'what is fixed stands still while the page behind it is scrolled');
+  stands.box += 90;
+  line.textContent = 'the last';
+  await tick();
+  control.abort();
+  assert.equal(all(), whole, 'a theme that went drops nothing any more');
+  for (const name of Object.keys(ofPage)) delete doc.documentElement[name];
+  at.innerHTML = was;
+});
+
+await ok('a_right_press_on_a_key_of_the_card_holds_nothing', async () => {
+  // (its menu takes the release: the page never sees one)
+  const at = doc.getElementById('ember');
+  const was = at.innerHTML;
+  at.innerHTML = '<button class="key"></button>';
+  const control = new AbortController();
+  const held = [];
+  whilePressed(at, '.key', () => held.push('down'), () => held.push('up'), control.signal);
+  at.firstChild.dispatchEvent(mouse('pointerdown', { button: 2, buttons: 2 }));
+  assert.deepEqual(held, []);
+  at.firstChild.dispatchEvent(mouse('pointerdown'));
+  at.firstChild.dispatchEvent(mouse('pointerup'));
+  await tick();
+  assert.deepEqual(held, ['down', 'up'], 'the next press holds to its end');
+  control.abort();
+  at.innerHTML = was;
+});
+
+await ok('a_finger_that_holds_a_button_is_heard_when_it_lets_go_whatever_press_is_dropped_beside_it', async () => {
+  const at = doc.getElementById('ember');
+  const was = at.innerHTML;
+  at.innerHTML = '<button id="high"></button><button id="low"></button>';
+  const [high, low] = at.children;
+  const there = ({ target }) => target === low;
+  const heard = [];
+  const control = new AbortController();
+  const made = ['mousedown', 'mouseup', 'click'];
+  for (const type of ['pointerdown', 'pointerup', 'pointercancel', ...made]) {
+    at.addEventListener(type, (event) => heard.push(`${type} ${event.pointerId ?? 'on'} ${event.target.id}`), { signal: control.signal });
+  }
+  const finger = (pointerId, isPrimary) => (type, el) => el.dispatchEvent(
+    mouse(type, { detail: 1 }, { pointerId, isPrimary, pointerType: 'touch' }),
+  );
+  const makes = (el) => made.forEach((type) => el.dispatchEvent(new win.MouseEvent(type, { bubbles: true, detail: 1 })));
+  const whole = (id, el) => [`pointerdown ${id} ${el}`, `pointerup ${id} ${el}`, ...made.map((type) => `${type} on ${el}`)];
+  const said = () => heard.splice(0);
+
+  // the first finger is down before; the second's press is dropped, and nothing of the first's
+  const first = finger(2, true);
+  const second = finger(3, false);
+  first('pointerdown', high);
+  dropPresses(win, 60, there);
+  second('pointerdown', low);
+  assert.deepEqual(said(), ['pointerdown 2 high'], 'the second finger is not heard');
+  first('pointerup', high);
+  makes(high);
+  assert.deepEqual(said(), whole(2, 'high').slice(1), 'the first lets go, and is heard');
+  second('pointerup', low);
+  assert.deepEqual(said(), [], 'the release of a dropped press is dropped');
+
+  // the other way round: the first finger's press is dropped, a second one elsewhere is heard
+  finger(4, true)('pointerdown', low);
+  finger(5, false)('pointerdown', high);
+  finger(5, false)('pointerup', high);
+  assert.deepEqual(said(), whole(5, 'high').slice(0, 2), 'a press elsewhere is heard whole');
+
+  // the time is over, and the first finger is still down: its press is dropped to its end, no longer
+  await new Promise((done) => setTimeout(done, 90));
+  finger(9, false)('pointerdown', low);
+  assert.deepEqual(said(), ['pointerdown 9 low'], 'a press that begins after the time is heard');
+  finger(4, true)('pointerup', low);
+  makes(low);
+  assert.deepEqual(said(), [], 'a dropped press says nothing at its end either');
+  await tick();
+  finger(6, true)('pointerdown', low);
+  finger(6, true)('pointerup', low);
+  makes(low);
+  assert.deepEqual(said(), whole(6, 'low'), 'then every press is heard');
+
+  // a tap from before that ends after the time, while another finger's dropped press is still down
+  finger(10, true)('pointerdown', high);
+  dropPresses(win, 30, there);
+  finger(11, false)('pointerdown', low);
+  await new Promise((done) => setTimeout(done, 50));
+  finger(10, true)('pointerup', low);
+  makes(low);
+  assert.deepEqual(said(), ['pointerdown 10 high', 'pointerup 10 low', ...whole(10, 'low').slice(2)], 'after the time its click is heard too');
+  finger(11, false)('pointerup', low);
+  assert.deepEqual(said(), [], 'and the other press stays dropped');
+
+  // two quick taps on a busy page: the end of the first is not the end of the second, by the same pointer
+  dropPresses(win, 30, there);
+  const quick = finger(12, true);
+  quick('pointerdown', low);
+  quick('pointerup', low);
+  makes(low);
+  quick('pointerdown', low);
+  await new Promise((done) => setTimeout(done, 50));
+  quick('pointerup', low);
+  makes(low);
+  assert.deepEqual(said(), [], 'the second tap is dropped to its end as well');
+  await tick();
+
+  // a tap, and then a press that is held for longer than a touch may take to say its click
+  dropPresses(win, 30, there);
+  quick('pointerdown', low);
+  quick('pointerup', low);
+  makes(low);
+  await tick();
+  quick('pointerdown', low);
+  await new Promise((done) => setTimeout(done, 450));
+  quick('pointerup', low);
+  makes(low);
+  assert.deepEqual(said(), [], 'a dropped press that is held is dropped to its end');
+  await tick();
+
+  // a release that never came does not make the page deaf: the next first finger begins anew
+  dropPresses(win, 30, there);
+  finger(7, true)('pointerdown', low);
+  await new Promise((done) => setTimeout(done, 50));
+  finger(8, true)('pointerdown', high);
+  finger(8, true)('pointerup', high);
+  makes(high);
+  assert.deepEqual(said(), whole(8, 'high'), 'a lost release drops nothing after it');
+  control.abort();
+  at.innerHTML = was;
+});
+
 console.log(`${n} core-volume-wires checks passed`);

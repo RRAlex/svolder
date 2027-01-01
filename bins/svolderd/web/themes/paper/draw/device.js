@@ -4,6 +4,7 @@
 // and readings are that page's), and the card for a device out of reach or at fault, or for a
 // page with no device. Pure: the model in, markup out.
 
+import { hasTry, tryBusy } from '../../../core/page-mood.js';
 import { mayWrite } from '../../../core/write.js';
 import { WORDS } from '../words.js';
 import { esc } from '../../../core/html.js';
@@ -28,8 +29,9 @@ function detailOf(held) {
 
 /** The card under the title: what the page has to say before the device can be used (not
  * connected, a fault, no device yet): its title as the red note, its words in print, the faults
- * with their advice, `try now` where offered and the seconds to the next try. */
-export function card(page, dev, _view) {
+ * with their advice, `try now` and `use this computer` where offered and the seconds to the next
+ * try. */
+export function card(page, dev, view) {
   const held = dev?.card ?? page.card;
   if (!held) return '';
   const quiet = dev ? Boolean(dev.inert) : page.viewer?.writes === false;
@@ -38,9 +40,15 @@ export function card(page, dev, _view) {
     ? (held.spans?.length || held.detail ? `<p class="p-detail">${detailOf(held)}</p>` : '')
     : `<ul class="p-faults">${faults.map((x) => `<li><b>${esc(x.label)}</b>`
       + `${x.advice ? ` ${esc(x.advice)}` : ''}</li>`).join('')}</ul>`;
-  const retry = typeof held.retry_in === 'number'
-    ? ` <span class="p-retry" data-secs="${esc(held.retry_in)}">${esc(WORDS.retryIn(held.retry_in))}</span>` : '';
-  const act = held.try_now ? word('try', WORDS.tryNow, quiet, ' id="p-try"') : '';
+  const secs = held.trying ? 0 : held.retry_in;
+  const retry = typeof secs === 'number'
+    ? ` <span class="p-retry" data-secs="${esc(secs)}">${esc(WORDS.retryIn(secs))}</span>` : '';
+  const busy = tryBusy(held);
+  const act = hasTry(held)
+    ? word('try', WORDS.tryNow, quiet || busy, ` id="p-try"${busy ? ' data-trying=""' : ''}`) : '';
+  const use = view?.computer?.offered?.(page)
+    ? word('use-computer', WORDS.useComputer, false, ' id="p-use-computer"', 'p-use') : '';
   return `<div class="p-card"><p class="pn red card">${esc(held.title)}</p>${body}`
-    + `${act || retry ? `<p class="p-detail p-tryline">${act}${retry}</p>` : ''}</div>`;
+    + `${act || use || retry ? `<p class="p-detail p-tryline">${act}${use ? `${act ? ' ' : ''}${use}` : ''}`
+      + `${retry}</p>` : ''}</div>`;
 }

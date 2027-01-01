@@ -36,6 +36,8 @@ const ok = (name, fn) => {
     console.log('FAIL', name, '\n    ', String(e.message).split('\n').slice(0, 4).join('\n     '));
   }
 };
+// the fixtures hold a card's `Try now` without the row the theme puts its keys in
+const bare = (html) => html.replace(/<div class="cardkeys">(<button[^>]*id="try-now"[^>]*>Try now<\/button>)<\/div>/g, '$1');
 const differs = (ours, theirs) => {
   const result = sameHtml(ours, theirs);
   assert.equal(result.same, false, 'the comparison saw no difference');
@@ -330,7 +332,7 @@ for (const c of fixture.cases) {
   for (const part of PART_NAMES) {
     if (!(part in c.parts)) continue;
     ok(`${c.name}/${part}`, () => {
-      const ours = PARTS[part](device, c.page, { oob: true });
+      const ours = bare(PARTS[part](device, c.page, { oob: true }));
       const result = sameHtml(ours, c.parts[part]);
       assert.equal(
         result.same,
@@ -342,14 +344,14 @@ for (const c of fixture.cases) {
   // A page with no device to show draws its card on its own, as the screen holds it.
   if (!device) {
     ok(`${c.name}/card`, () => {
-      const ours = PARTS.card(null, c.page, { oob: false });
+      const ours = bare(PARTS.card(null, c.page, { oob: false }));
       const result = sameHtml(ours, c.screen);
       assert.equal(result.same, true, result.at);
     });
   }
   // The screen holds every part in its first-paint form, in the order the layout sets.
   ok(`${c.name}/screen`, () => {
-    const ours = screen(c.page);
+    const ours = bare(screen(c.page));
     const result = sameHtml(ours, c.screen);
     assert.equal(
       result.same,
@@ -358,7 +360,7 @@ for (const c of fixture.cases) {
     );
   });
   ok(`${c.name}/shell`, () => {
-    const ours = shell(c.page, WORDMARK);
+    const ours = bare(shell(c.page, WORDMARK));
     const theirs = bodyOf(c.shell);
     const result = sameHtml(ours, theirs.inner);
     assert.equal(
@@ -603,6 +605,23 @@ ok('try_now_keeps_its_id_and_is_preserved_across_the_card_swap', () => {
   const card = drawn('lost', 'card');
   assert.ok(card.includes('id="try-now" hx-preserve="true" data-try'), card);
   assert.match(card, /<div class="countdown" data-secs="\d+">/);
+});
+
+ok('the_card_offers_this_computer_after_try_now_in_one_row_kept_across_the_swap', () => {
+  const offered = (name) => {
+    const c = caseOf(name);
+    return PARTS.card(c.page.device, c.page, { oob: false, computer: { offered: true } });
+  };
+  assert.ok(!drawn('lost', 'card').includes('use-computer'));
+  assert.match(offered('lost'),
+    /<div class="cardkeys"><button[^>]*id="try-now"[^>]*>Try now<\/button><button type="button" class="btn quieter" id="use-computer" hx-preserve="true" data-use-computer>Use this computer<\/button><\/div>/);
+  assert.match(offered('refused'), /<div class="cardkeys"><button[^>]*id="use-computer"/);
+  assert.match(drawn('lost', 'card'), /<div class="cardkeys"><button[^>]*id="try-now"/, 'Try now alone too');
+  const c = caseOf('lost');
+  const trying = { ...c.page.device, card: { ...c.page.device.card, try_now: false, retry_in: null, trying: true } };
+  const busy = PARTS.card(trying, c.page, { oob: false, computer: { offered: true } });
+  assert.match(busy, /id="try-now" hx-preserve="true" data-try aria-disabled="true" data-trying>/);
+  assert.match(busy, /<div class="countdown" data-secs="0">/);
 });
 
 ok('an_unread_volume_reads_a_dash_and_a_muted_one_says_so', () => {
@@ -1216,7 +1235,8 @@ ok('the_pill_names_the_device_and_this_computer', () => {
   assert.match(html(c, 'switch', true), /^<span id="part-switch" class="sideseg" hx-swap-oob="true">/);
   // where the computer cannot be used the switch says why, in its own place
   const gone = viewOf('dac', { computer: computerModel(SEVEN, { unavailable: 'computer controls unavailable: pw-dump is missing' }) });
-  assert.match(html(gone, 'switch'), /role="status">computer controls unavailable: pw-dump is missing<\/span><\/span>$/);
+  assert.match(html(gone, 'switch'),
+    /role="status">computer controls unavailable: pw-dump is missing<\/span><\/span>$/);
   assert.equal(gone.view.side, 'dac');
 });
 
@@ -1362,7 +1382,8 @@ ok('the_editor_steps_the_point_in_hand_like_the_dac_table_does', () => {
 ok('the_lone_point_keeps_its_remove', () => {
   const one = html(viewOf('dac', { computer: computerModel([pt('PK', 1000, 0, 1)]) }), 'tone');
   assert.match(one, /aria-label="Remove point 1"[^>]*>×<\/button>/);
-  assert.match(html(viewOf('dac', { computer: computerModel([]) }), 'tone'), /class="pt" role="group" aria-label="Point 1" data-n="1"><span class="pn">1<\/span>/);
+  assert.match(html(viewOf('dac', { computer: computerModel([]) }), 'tone'),
+    /class="pt" role="group" aria-label="Point 1" data-n="1"><span class="pn">1<\/span>/);
   assert.match(html(viewOf('dac', { computer: computerModel([]) }), 'tone'), /Remove point 1/);
 });
 

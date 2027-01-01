@@ -669,8 +669,13 @@ span.sg-prm { border-color: transparent; cursor: default; }
 }
 .sg-card.sg-wait { border-color: color-mix(in srgb, var(--sg-computer) 35%, transparent); background: color-mix(in srgb, var(--sg-computer) 5%, transparent); }
 .sg-card code { font-family: ui-monospace, monospace; color: var(--sg-ink); }
-.sg-tryline { display: flex; align-items: center; gap: 14px; margin: 6px 0 0; }
+.sg-tryline { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; margin: 6px 0 0; }
+/* `Use this computer`, a step quieter than `Try now` */
+.sg-btn.sg-pill.sg-use { border-color: rgba(var(--sg-tint), .12); color: var(--sg-mid); }
+.sg-btn.sg-pill.sg-use:hover { border-color: rgba(var(--sg-tint), .4); color: var(--sg-ink); }
 .sg-retry { color: var(--sg-dim); font-variant-numeric: tabular-nums; }
+/* beside both keys a phone has no room for the seconds: a line of their own, whatever they say */
+@media (max-width: 719px) { .sg-tryline .sg-use ~ .sg-retry { flex-basis: 100%; } }
 .sg-stale { opacity: .4; }
 
 /* ---- the phone (P7b): the line is a strip across the top, the chosen hop boxed at its middle ---- */

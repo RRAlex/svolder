@@ -608,6 +608,12 @@
 .nd-detail code { font: 500 .95em var(--nd-mono); color: var(--nd-cyan-ink); }
 .nd-tryline { margin: 12px 0 0; display: flex; align-items: center; justify-content: center; gap: 14px; flex-wrap: wrap; }
 .nd-retry { font: 500 var(--nd-hud)/1.2 var(--nd-mono); letter-spacing: .08em; color: var(--nd-dim); }
+/* beside both keys the seconds have a line of their own: the centred keys stay where they are */
+.nd-tryline .nd-k[data-act="use-computer"] ~ .nd-retry { flex-basis: 100%; text-align: center; }
+/* `Use this computer`, a step quieter than `Try now`: no glow */
+.nd-tryline .nd-k[data-act="use-computer"] {
+  border-color: var(--nd-dim); color: var(--nd-mid); text-shadow: none; box-shadow: none;
+}
 
 /* the quiet line: under the outrun volume on a desktop, in the top column on a phone */
 .nd-quiet {

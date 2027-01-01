@@ -6,6 +6,7 @@
 // write goes through `core.actions` (the power and the switches are logged by `act`). A viewer who
 // may not write taps the same words and the core says why nothing happens.
 
+import { steadyVolume, whilePressed } from '../../core/page-mood.js';
 import { SETUP } from '../../core/popups/listed.js';
 import { ink } from './draw/notes.js';
 import { trackLine } from './notes.js';
@@ -14,14 +15,22 @@ import { WORDS, dateWords } from './words.js';
 /** How often the seconds, the note and the date are written again (ms). */
 const TICK_MS = 1000;
 
+/** Whether a press on `el` can only make it quieter: on `quieter`, and on `mute` while it says so. */
+function quieter(el) {
+  const word = el.closest('[data-act]');
+  const act = word?.dataset.act;
+  return act === 'volume-down' || act === 'c-down'
+    || ((act === 'mute' || act === 'c-mute') && word.textContent === WORDS.mute);
+}
+
 /** Wire the sections of the sheet in `root` until `signal` aborts. */
 export function wireDevice({
-  root, core, act, signal,
+  root, core, live, act, signal,
 }) {
   const store = core.model;
   const on = (id, fn) => root.querySelector(`#p-${id}`)?.addEventListener('click', (event) => {
     const el = event.target.closest?.('[data-act]');
-    if (el) fn(el, el.dataset.act);
+    if (el) fn(el, el.dataset.act, event);
   }, { signal });
 
   on('playing', (el, what) => {
@@ -45,8 +54,19 @@ export function wireDevice({
       { device: store.shown() })).catch(() => {});
   });
 
-  on('card', (_el, what) => {
-    if (what === 'try') core.actions.connect({ device: store.shown() });
+  // A redraw of the card (the seconds to the next try) waits while one of its words is pressed.
+  const keep = core.freeze.keeper(live, 'card');
+  const cardBox = root.querySelector('#p-card');
+  if (cardBox) {
+    whilePressed(cardBox, '.p-w', () => keep.take(), () => keep.dropLater(), signal);
+  }
+  steadyVolume(root, '#p-volume', quieter, signal);
+
+  on('card', (el, what, event) => {
+    if (what === 'try' && !el.hasAttribute('data-trying')) core.actions.connect({ device: store.shown() });
+    else if (what === 'use-computer') {
+      core.computer.use(event, { focus: () => root.querySelector('#p-side-computer') });
+    }
   });
 
   on('device', (_el, what) => {

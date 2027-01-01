@@ -30,7 +30,9 @@
 import { PHONE_MAX_PX } from '../../core/phone.js';
 import { registerTheme } from '../../core/registry.js';
 import { createAct } from '../../core/act.js';
-import { heldCard, wireCard } from '../../core/page-mood.js';
+import {
+  heldCard, steadyVolume, wireCard, whilePressed,
+} from '../../core/page-mood.js';
 import { deviceOld } from '../../core/old-readings.js';
 import { SETUP } from '../../core/popups/listed.js';
 import { ampScreen, viaScreen } from './draw/amp.js';
@@ -80,6 +82,10 @@ function dacScreen(page, _hop, view, stale = false) {
     + `<section id="sg-tone" class="sg-tone${mark}"${lock}>${toneBox(device)}${view.phone() ? modeRow(device) : ''}</section>`;
 }
 
+/** The keys a press of which can only make it quieter: a mute is one while it is not pressed. */
+const QUIETER = '[data-act="volume-down"], [data-act="cvol-down"], [data-act="mute"][aria-pressed="false"], '
+  + '[data-act="cmute"][aria-pressed="false"]';
+
 /** The families whose first screen is the DAC's: what the model has of them is drawn the same way. */
 const SCREENS = { dac: dacScreen, preamp: dacScreen };
 
@@ -104,6 +110,9 @@ function ampOpener(page, hop) {
   });
 }
 
+/** Whether the card of `page` offers the computer (`core.computer.offered`). */
+const offersComputer = (page, view) => Boolean(view.computer?.offered?.(page));
+
 /** What a device hop opens, by the family of the device: a DAC's first screen (only for the device
  * shown: a followed one has no part of the page to draw from), an amp's area (shown or followed). */
 openers.device = (page, hop, view) => {
@@ -115,7 +124,7 @@ openers.device = (page, hop, view) => {
   // heard dimmed and inert.
   const held = heldCard(page) ?? stateCard(view.state);
   if (!held) return page.device ? SCREENS[family](page, hop, view) : '';
-  const shown = card(held, { quiet: inertPage(page), now: view.now });
+  const shown = card(held, { quiet: inertPage(page), computer: offersComputer(page, view), now: view.now });
   if (!page.device) return shown;
   // A fault on a connected device leaves its controls live; only a link that is down stills them.
   if (held.kind === 'fault') return shown + SCREENS[family](page, hop, view);
@@ -320,7 +329,15 @@ function mount(root, core, { signal }) {
   wireCard({
     box: root.querySelector('#sg-open'), core, signal, retry: 'sg-retry',
     connect: (device) => act.act('connect', true, (actions) => actions.connect({ device })),
+    // This theme's switch is the computer's hop: a press chooses it, which flips the side.
+    use: (event) => {
+      view.choose('computer');
+      core.computer.use(event, { focus: () => band.querySelector('[data-hop="computer"]') });
+    },
   });
+  // A redraw of the open area (the seconds to the next try) waits while a key of the card is pressed.
+  whilePressed(root.querySelector('#sg-open'), '#sg-try, #sg-use', () => keep.take(), () => keep.dropLater(),
+    signal);
   // The shelf's own count of holds, for what is typed, asked or open in it.
   const shelfKeep = core.freeze.keeper(live, 'shelf');
   wireTone({ root, core, live, act, keep, shelfKeep, signal });
@@ -372,6 +389,7 @@ function mount(root, core, { signal }) {
   // never has to chase the page as it scrolls.
   core.frame.anchor(slot, { fixed: true });
   live.drawAll();
+  steadyVolume(root, '#sg-volume, #sg-cvolume', (el) => el.closest(QUIETER) !== null, signal);
   // Signal has no key of the whole page: binding the table binds none, and says at once when an
   // entry cannot be read.
   core.keys.bind(KEYS, { signal });
