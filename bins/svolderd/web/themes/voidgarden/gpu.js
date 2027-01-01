@@ -293,16 +293,19 @@ export const isCompiling = (renderer) => waiting.get(renderer) > 0;
  * goes on after a frame was drawn would make its pipeline from the last of those (the copy of the previous picture, for a
  * pass), which has no format any more once it is resized or freed, and `createRenderPipelineAsync` rejects that. The
  * compile's target is put back in the context whenever a step begins or goes on; a draw sets its own before it reads them.
- * A target that is not allocated (`has`: asking for it would make an empty record) leaves the context as it is.
+ * The compile's own target loses its textures to a new size too, until something draws into it: it gets them back
+ * first, at the size it has now, as the compile's start gave it them.
  */
 export function compileOwnFormats(renderer) {
   const begin = renderer._beginPreCompile?.bind(renderer);
   if (!begin) return;
   renderer._beginPreCompile = (state) => {
     begin(state);
-    const { renderTarget, renderContext } = state;
-    if (!renderTarget || !renderContext || !renderer._textures.has(renderTarget)) return;
-    const { textures, depthTexture } = renderer._textures.get(renderTarget);
+    const { renderTarget, renderContext, activeMipmapLevel } = state;
+    if (!renderTarget || !renderContext) return;
+    const allocated = renderer._textures;
+    if (!allocated.has(renderTarget)) allocated.updateRenderTarget(renderTarget, activeMipmapLevel);
+    const { textures, depthTexture } = allocated.get(renderTarget);
     renderContext.textures = textures;
     renderContext.depthTexture = depthTexture;
   };

@@ -37,6 +37,9 @@ browser, in every theme, with a probe modal and a probe popup (no popup of the p
                                         them opens nothing; a step past the popup changes the
                                         device only where the entry names another; a device shown
                                         from inside the popup closes it and takes its entries' place
+  the_second_press_beside_a_popup_makes_nothing_louder   the first press of a quick row on the
+                                        ground closes the popup; the others, on the volume that
+                                        lay under it, set nothing; one half a second later does
   a_theme_switch_closes_every_modal     the question over the picker is closed by a pick, and so is
                                         a popup, which opens again afterwards
   the_popups_are_centred_up_to_the_phone_width   (Ember) a toast is centred at 719 px wide and at
@@ -49,6 +52,7 @@ import sys
 import time
 
 import common
+import use_computer
 from voidgarden_base import STILL
 from tally import BOOT, check, done, poller
 
@@ -369,6 +373,39 @@ def theme_switch(b, theme):
     poll(lambda: b.page(f'!{OPEN}'))
 
 
+#: Where each theme's volume is louder, its step a press: Signal's line, the others' `+`.
+LOUDER = {'signal': '#sg-vtrack', 'ember': 'sv-knob .step[data-step="1"]', 'paper': '#p-volume [data-act="volume-up"]',
+          'nightdrive': '#nd-vup', 'voidgarden': '#vg-vup'}
+
+
+def second_press(b, theme):
+    """A double press on the ground beside a popup, and more: the first press closes it, and the others land on the volume
+    that lay under it."""
+    tag = f'the_second_press_beside_a_popup_makes_nothing_louder ({theme})'
+    raw = '__core.model.raw().device.volume.raw'
+    at = b.page(f"""(async () => {{ await __core.actions.setVolume(__core.model.raw().device.volume.lo + 30);
+      // (the page stands still as the popup closes: no focus to give back, no scroll to restore after the steps back before)
+      document.activeElement?.blur(); history.scrollRestoration = 'manual'; const e = document.querySelector({json.dumps(LOUDER[theme])}); e.scrollIntoView({{ block: 'center' }});
+      const r = e.getBoundingClientRect(); return [r.left + r.width * 0.7, r.top + r.height / 2]; }})()""")
+    time.sleep(0.8)
+    was = b.page(raw)
+    b.page("(__core.router.open('help'), 1)")
+    stands = poll(lambda: b.page('__core.modal.opened()'))
+    # (a narrow box: the volume stands in the middle of the window in Ember and Signal)
+    b.page("(document.querySelector('[role=dialog] > *').style.maxWidth = '200px', 1)")
+    time.sleep(0.5)
+    ground = b.page(f"document.elementFromPoint({at[0]}, {at[1]})?.matches('[role=dialog]')")
+    for i in range(6):
+        use_computer.press_at(b, at[0] + i % 2, at[1])
+        time.sleep(0.12)
+    time.sleep(0.6)
+    now = b.page(raw)
+    check(f'{tag}: the popup is closed, and the volume is as it was', stands is True and ground is True
+          and b.page('!__core.modal.opened()') is True and now == was, [stands, ground, was, now, at])
+    use_computer.press_at(b, *at)
+    check(f'{tag}: a press there half a second later is louder', poll(lambda: b.page(raw) > was) is True, [was, b.page(raw)])
+
+
 def phone_width(d):
     tag = 'the_popups_are_centred_up_to_the_phone_width'
     got = {}
@@ -405,6 +442,7 @@ def main():
                     own_sheet(b, theme)
                 device_switch(b, theme, urls)
                 router(b, theme, urls)
+                second_press(b, theme)
                 theme_switch(b, theme)
             finally:
                 b.close()

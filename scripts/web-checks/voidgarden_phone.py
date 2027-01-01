@@ -21,6 +21,7 @@ node harness voidgarden-dash.mjs holds the first-tap rule for both).
   the_phone_has_a_chip_and_one_capsule, the_sheet_opens_from_the_dots   the phone's state 1 and 3: 44 px targets, four lines, the whole title, a swipe or a tap above closes it
   the_desktop_has_two_capsules_and_tooltips, the_panel_stays_while_pinned   the corners, two-line tooltips on hover and focus, the pinned panel
   a_tap_opens_the_menu                    Chromium: a tap on the menu button opens the menu; a tap on a row takes it
+  every_tap_on_plus_is_heard_after_the_sheet_has_closed   Chromium: the volume's keys have not moved, though Mute came and went
   a_phone_starts_capped                   Chromium, `webgl2`: a coarse pointer begins capped at density 1
   no_console_error_warning_or_csp         every page: none
 the_explore_labels_are_one_line_with_a_fast_forward_glyph (360-412 wide, nothing cut, 44 px), the_phone_has_no_top_line,
@@ -602,6 +603,35 @@ def phone35(d, size, finger=True):
         b.close()
 
 
+def every_tap_on_plus_is_heard_after_the_sheet_has_closed(size):
+    """The sheet holds Mute, a part of the volume: that it comes and goes is no move of the bar's own keys. The taps come just
+    after the page has changed, as it does by itself every second: that tells of every move since the change before."""
+    quiet = common.Daemon('gungnir2-v2')
+    b = browser35(quiet, size)
+    try:
+        load(b, quiet)
+        poll(lambda: b.page("!!document.getElementById('vg-more')"), 10.0)
+        raw = '__core.model.raw().device.volume.raw'
+        x, y = common.center(b, '#vg-more')
+        changes = "(document.body.append(document.createElement('i')), 1)"
+        touch_at(b, x, y)
+        b.page(changes)
+        touch_at(b, size[0] / 2, 40)
+        poll(lambda: b.page("!document.getElementById('vg-mute').checkVisibility()"), 3.0)
+        before, (x, y) = b.page(raw), common.center(b, '#vg-vup')
+        b.page(changes)
+        for _ in range(4):
+            b.send('Input.dispatchTouchEvent', {'type': 'touchStart', 'touchPoints': [{'x': x, 'y': y, 'id': 1}]})
+            b.send('Input.dispatchTouchEvent', {'type': 'touchEnd', 'touchPoints': []})
+            time.sleep(0.08)
+        poll(lambda: b.page(raw) >= before + 4, 3.0)
+        check(f'every_tap_on_plus_is_heard_after_the_sheet_has_closed: [{size[0]}x{size[1]}] four quick taps are four steps',
+              b.page(CHROME)['sheet'] is None and b.page(raw) == before + 4, [before, b.page(raw)])
+    finally:
+        b.close()
+        quiet.stop()
+
+
 def the_phone_layout(d):
     """3.5's cases on the no-GPU cell: a phone, a bigger phone, a narrow mouse window, sideways, a wide window."""
     finger = vb.engine == 'chromium'
@@ -611,6 +641,7 @@ def the_phone_layout(d):
     phone35(d, (600, 800), finger=False)
     if finger:
         phone35(d, (844, 390), True)
+        every_tap_on_plus_is_heard_after_the_sheet_has_closed((390, 844))
     b = make('none', size=(1280, 800))
     try:
         load(b, d)

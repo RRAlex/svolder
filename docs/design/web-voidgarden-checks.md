@@ -267,8 +267,8 @@ one read: compile 3645 ms, first draw 647 ms.
 ## Limits of the checks
 
 The software renderer is not a GPU: the pixel checks are statistics, and a frame there takes seconds.
-The WebGPU tier is not measured on the test machine's GPU (the browser gives no adapter there), so every real-GPU
-number is the WebGL2 tier's. Contrast over the live scene is `voidgarden_overlay.py`'s worst backdrop
+On a real GPU Chromium gives a check WebGPU only with the flags of `vg_probe.py`'s host run; `make voidgarden-measure`
+has none, so its numbers are the WebGL2 tier's. Contrast over the live scene is `voidgarden_overlay.py`'s worst backdrop
 alone, and the no-GPU line's contrast is held in the baseline as a known failure.
 
 [Back to the web themes](web-themes.md).

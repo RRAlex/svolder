@@ -99,14 +99,15 @@ export function createComputerActions({
 
     setMute: (muted) => muteLane(Boolean(muted)),
 
-    /** Mute, or unmute when it is muted as drawn. A guest or a read-only page is turned away with
-     * its words; nothing is written before the volume's first read. */
-    async toggleMute() {
+    /** Mute, or unmute when it is muted: as drawn, or as `was` has it, for a key that was pressed
+     * (`mutedAtPress`, page-mood.js). A guest or a read-only page is turned away with its words;
+     * nothing is written before the volume's first read. */
+    async toggleMute(was) {
       const away = turnedAway();
       if (away) return away;
       const read = store.page().host?.computer?.volume;
       if (!read && held.get('volume') === null) return { ok: false, status: 0, inert: true };
-      const muted = held.get('mute')?.value ?? read?.muted ?? false;
+      const muted = was ?? held.get('mute')?.value ?? read?.muted ?? false;
       return muteLane(!muted);
     },
     setMode: (mode) => modeLane(mode === 'eq'),

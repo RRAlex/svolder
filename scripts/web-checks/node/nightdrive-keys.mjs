@@ -6,13 +6,15 @@
 // keeps the page from scrolling, the system's own repeat is no second press, nothing steps while a
 // control has the focus, while something stands over the page, with a modifier or once another
 // listener has taken the key, and the release ends the held key. A key kept down says so to the volume's
-// asker, a notch of the wheel never. A jsdom page (apt `node-jsdom`).
+// asker, a notch of the wheel never, and a turn of the wheel begun in a popup ends with it. A jsdom page (apt
+// `node-jsdom`).
 // Run: node nightdrive-keys.mjs
 import assert from 'node:assert/strict';
 import { page } from './dom.mjs';
 import { createKeys } from '../../../bins/svolderd/web/core/keys.js';
 import { KEYS } from '../../../bins/svolderd/web/themes/nightdrive/key-table.js';
 import { wireVolumeKeys } from '../../../bins/svolderd/web/themes/nightdrive/volume-keys.js';
+import { steadyWheel } from '../../../bins/svolderd/web/core/page-mood.js';
 import { repeat } from '../../../bins/svolderd/web/core/repeat.js';
 import { wireDash } from '../../../bins/svolderd/web/themes/nightdrive/dash-wire.js';
 
@@ -234,6 +236,45 @@ ok('a_notch_of_the_wheel_over_the_number_is_never_a_held_press', () => {
     p.document.querySelector('.nd-odb').dispatchEvent(new p.window.WheelEvent('wheel', { deltaY: -100, bubbles: true, cancelable: true }));
   }
   assert.deepEqual(asked.map(([by, , held]) => [by, held === true]), Array(5).fill([1, false]));
+  mount.abort();
+  p.window.close();
+});
+
+ok('a_turn_of_the_wheel_begun_in_a_popup_that_has_closed_makes_it_no_louder', () => {
+  const p = page('<div id="nightdrive"><div class="nd-scene"><p class="nd-vol"><b class="nd-odb">−20</b></p></div></div>'
+    + '<div id="popup"></div>');
+  globalThis.AbortController = p.window.AbortController;
+  const mount = new p.window.AbortController();
+  const steps = [];
+  let open = true;
+  let side = 'computer';
+  p.document.elementFromPoint = () => p.document.querySelector(open ? '#popup' : '.nd-odb');
+  steadyWheel(p.document);
+  wireVolumeKeys({
+    page: p.document.getElementById('nightdrive'), nudge: (by) => steps.push(by), writable: () => true, side: () => side,
+    wheelSteps: (rest, dy) => ({ steps: dy < 0 ? 1 : -1, rest: 0 }), covered: () => open, signal: mount.signal,
+  });
+  let now = 10_000;
+  /** The steps that the notches `way` make, one each 60 ms: over the popup while it is open, then over the number. */
+  const turn = (...way) => {
+    steps.length = 0;
+    for (const deltaY of way) {
+      now += 60;
+      const event = new p.window.WheelEvent('wheel', { deltaY, bubbles: true, cancelable: true });
+      Object.defineProperty(event, 'timeStamp', { value: now });
+      p.document.elementFromPoint(0, 0).dispatchEvent(event);
+    }
+    return [...steps];
+  };
+  const [UP, DOWN] = [-100, 100];
+  assert.deepEqual(turn(UP, UP, UP), [], 'the popup lies over the number');
+  open = false;
+  assert.deepEqual(turn(UP, UP, UP, UP), [], 'and has closed in the middle of the turn');
+  assert.deepEqual(turn(DOWN), [-1], 'quieter is heard at once');
+  now += 1000;
+  assert.deepEqual(turn(UP, UP), [1, 1], 'the next turn is the number\'s');
+  side = 'device';
+  assert.deepEqual(turn(UP, UP), [], 'the computer has gone in the middle of the turn: the number is the device\'s');
   mount.abort();
   p.window.close();
 });

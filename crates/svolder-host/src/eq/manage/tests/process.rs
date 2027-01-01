@@ -3,6 +3,8 @@
 
 //! The process manager: the chain as a detached process, found by its command line.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use super::*;
 
 #[tokio::test]
@@ -349,4 +351,65 @@ async fn the_reaper_thread_is_named() {
     .await;
     held.signal(libc::SIGTERM);
     assert!(named, "no thread is named svolder-eq-reap");
+}
+
+#[tokio::test]
+async fn a_new_process_shows_no_command_line_until_its_program_is_loaded() {
+    let argv = Argv::new("/nowhere/pipewire", "/home/me/eq.conf");
+    let ours = b"/nowhere/pipewire\0-c\0/home/me/eq.conf\0";
+    let looks = |shown: &[Option<&[u8]>]| {
+        let mut shown: std::collections::VecDeque<_> =
+            shown.iter().map(|raw| raw.map(<[u8]>::to_vec)).collect();
+        move || shown.pop_front().expect("it is not looked at again")
+    };
+    let within = Duration::from_secs(20);
+    assert!(
+        argv.came_up(within, looks(&[Some(b""), Some(b""), Some(ours)]))
+            .await,
+        "on a busy computer the program is loaded late"
+    );
+    assert!(argv.came_up(within, looks(&[Some(ours)])).await);
+    assert!(
+        !argv.came_up(within, looks(&[Some(b""), None])).await,
+        "it ended before it was loaded"
+    );
+    assert!(!argv.came_up(within, looks(&[None])).await);
+    assert!(
+        !argv
+            .came_up(within, looks(&[Some(b"/nowhere/other\0")]))
+            .await,
+        "another program is no late one"
+    );
+    assert!(
+        !argv
+            .came_up(Duration::from_millis(120), || Some(Vec::new()))
+            .await,
+        "one that never loads is given up"
+    );
+}
+
+/// What the kernel shows of a process whose program is loaded late: nothing at the first look.
+fn late(pid: u32) -> Option<Vec<u8>> {
+    match LOOKS.fetch_add(1, Ordering::Relaxed) {
+        0 => Some(Vec::new()),
+        _ => command_line(pid),
+    }
+}
+
+/// How often [`late`] has been asked.
+static LOOKS: AtomicUsize = AtomicUsize::new(0);
+
+#[tokio::test]
+async fn an_apply_waits_for_a_process_whose_program_is_loaded_late() {
+    let f = Fixture::new();
+    let host = Host {
+        shown: late,
+        ..f.host(Manager::Process)
+    };
+    let state = host
+        .apply(request("HD 650"))
+        .await
+        .expect("the process runs, whatever its first look shows");
+    assert!(state.on);
+    assert_eq!(LOOKS.load(Ordering::Relaxed), 2, "it was looked at again");
 }

@@ -18,6 +18,14 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+/// How often a process that is waited for is looked at again.
+const LOOK_AGAIN: Duration = Duration::from_millis(50);
+
+/// The command line of process `pid` as the kernel shows it, `None` when there is no such process.
+pub(super) fn command_line(pid: u32) -> Option<Vec<u8>> {
+    std::fs::read(format!("/proc/{pid}/cmdline")).ok()
+}
+
 /// The command line of the chain: the program, `-c`, and the config.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Argv {
@@ -49,9 +57,31 @@ impl Argv {
 
     /// Whether process `pid` runs exactly this command line.
     pub(super) fn runs(&self, pid: u32) -> bool {
-        let Ok(raw) = std::fs::read(format!("/proc/{pid}/cmdline")) else {
-            return false;
-        };
+        command_line(pid).is_some_and(|raw| self.is(&raw))
+    }
+
+    /// Whether a process just started with this command line runs it, by what `shown` says at each
+    /// look: its command line, `None` once it has gone. The kernel shows an empty one until the
+    /// program is loaded, which takes its time on a busy computer, so such a process is looked at
+    /// again, `within` at most.
+    pub(super) async fn came_up(
+        &self,
+        within: Duration,
+        mut shown: impl FnMut() -> Option<Vec<u8>>,
+    ) -> bool {
+        let until = Instant::now() + within;
+        loop {
+            match shown() {
+                Some(raw) if raw.is_empty() && Instant::now() < until => {
+                    tokio::time::sleep(LOOK_AGAIN).await;
+                }
+                raw => return raw.is_some_and(|raw| self.is(&raw)),
+            }
+        }
+    }
+
+    /// Whether `raw`, a command line as the kernel shows it, is this one.
+    fn is(&self, raw: &[u8]) -> bool {
         let mut seen: Vec<&[u8]> = raw.split(|byte| *byte == 0).collect();
         // The command line ends with a NUL, which leaves one empty piece at the end.
         if seen.last().is_some_and(|last| last.is_empty()) {
@@ -167,7 +197,7 @@ pub(super) async fn gone(pid: u32, argv: &Argv, within: Duration) -> bool {
         if Instant::now() >= deadline {
             return false;
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        tokio::time::sleep(LOOK_AGAIN).await;
     }
     true
 }

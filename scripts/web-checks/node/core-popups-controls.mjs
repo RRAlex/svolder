@@ -496,9 +496,13 @@ await ok('presets_save_rename_and_delete_ask_in_place_and_name_the_device', asyn
   r.window.close();
 });
 
+/** Until the volume of a popup that has just been opened hears a raise (`steadyVolume`, core/page-mood.js). */
+const standsStill = () => new Promise((done) => { setTimeout(done, 550); });
+
 await ok('a_key_press_on_a_stepper_steps_once_and_a_pointer_press_steps_once_not_twice', async () => {
   const r = rig();
   await r.open();
+  await standsStill();
   const up = r.q('[data-act="volume-up"]');
   // a pointer press steps (the core's repeat) and the click after it does not step again
   const press = new r.window.MouseEvent('pointerdown', { bubbles: true, cancelable: true, button: 0 });
@@ -516,9 +520,59 @@ await ok('a_key_press_on_a_stepper_steps_once_and_a_pointer_press_steps_once_not
   r.window.close();
 });
 
+await ok('a_volume_that_moves_in_the_popup_hears_no_raise_for_a_moment', async () => {
+  const r = rig({ computer: computerModel() });
+  // (jsdom lays nothing out: every element stands at one height)
+  let height = 40;
+  Object.defineProperty(r.window.HTMLElement.prototype, 'offsetTop', { configurable: true, get: () => height });
+  const press = (act) => {
+    const shape = { bubbles: true, cancelable: true, button: 0 };
+    for (const type of ['pointerdown', 'pointerup', 'click']) {
+      const event = new r.window.MouseEvent(type, { ...shape, detail: 1 });
+      Object.defineProperties(event, { pointerType: { value: 'mouse' }, pointerId: { value: 1 }, isPrimary: { value: true } });
+      r.q(`[data-act="${act}"]`).dispatchEvent(event);
+    }
+    return r.calls.splice(0).map(([name, by]) => `${name} ${by}`).join();
+  };
+  /** What makes its row of sides come or go: the page is read anew. */
+  const moves = async (by) => {
+    height += by;
+    const url = byName.dac.page.device.url;
+    r.core.model.setDevice(url, { ...structuredClone(byName.dac.page.device), name: `Device ${height}` });
+    await r.settle();
+  };
+  await r.open();
+  assert.equal(press('volume-up'), '', 'the popup has just come up under the finger');
+  assert.equal(press('volume-down'), 'pressVolume -1', 'quieter is heard at once');
+  await standsStill();
+  assert.equal(press('volume-up'), 'pressVolume 1');
+  await moves(80);
+  assert.equal(press('volume-up'), '', 'a press aimed at what stood there makes it no louder');
+  assert.equal(press('volume-down'), 'pressVolume -1', 'quieter here too');
+  assert.equal(press('mute'), 'setControl mute', 'and mute');
+  await standsStill();
+  await moves(0);
+  assert.equal(press('volume-up'), 'pressVolume 1', 'and louder after half a second');
+  await r.tap('[data-act="side"][data-side="computer"]');
+  await standsStill();
+  assert.equal(press('c-volume-up'), 'computer.step 1');
+  await moves(80);
+  assert.equal(press('c-volume-up'), '', 'the computer\'s volume has moved');
+  assert.equal(press('c-volume-down'), 'computer.step -1');
+  assert.match(press('c-mute'), /^computer.toggleMute/);
+  await standsStill();
+  r.q('[data-popup-close]').click();
+  await r.settle();
+  await r.settle();
+  await r.open();
+  assert.equal(press('c-volume-up'), '', 'the popup has come up again');
+  r.window.close();
+});
+
 await ok('a_held_raise_ends_when_the_stream_is_lost', async () => {
   const r = rig();
   await r.open();
+  await standsStill();
   // jsdom says a page is hidden, which ends every hold at its first repeat
   Object.defineProperty(r.window.document, 'hidden', { value: false, configurable: true });
   r.core.model.setState('open');
@@ -541,6 +595,7 @@ await ok('a_plus_kept_down_says_so_from_its_second_step_on', async () => {
   for (const hand of ['pointer', 'enter']) {
     const r = rig();
     await r.open();
+    await standsStill();
     Object.defineProperty(r.window.document, 'hidden', { value: false, configurable: true });
     r.core.model.setState('open');
     if (hand === 'pointer') {
@@ -662,6 +717,7 @@ await ok('what_svolderd_says_of_a_press_is_shown_in_the_popups_line', async () =
 
 await ok('a_held_raise_over_the_real_actions_ends_when_the_stream_is_lost', async () => {
   const r = await volumeRig();
+  await standsStill();
   // jsdom says a page is hidden, which ends every hold
   Object.defineProperty(r.document, 'hidden', { value: false, configurable: true });
   const up = r.q('[data-act="volume-up"]');

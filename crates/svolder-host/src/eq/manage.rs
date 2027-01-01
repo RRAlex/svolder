@@ -39,7 +39,9 @@ use super::failure::{EqFailure, refusal};
 use super::live;
 use super::paths::{EqPaths, absolute, is_executable, on_path};
 use super::points::Points;
-use super::process::{Argv, Held, desktop_program, gone, parse_pid_file, spawn_detached};
+use super::process::{
+    Argv, Held, command_line, desktop_program, gone, parse_pid_file, spawn_detached,
+};
 use super::status::Status;
 use super::systemd::UserSystemd;
 use super::tube::{self, TubeConf};
@@ -72,6 +74,9 @@ const KILL_WAIT: Duration = Duration::from_secs(1);
 
 /// How long a new process is watched for an early exit.
 const START_WATCH: Duration = Duration::from_millis(300);
+
+/// How long a new process may take after [`START_WATCH`] until its program is loaded.
+const LOADS: Duration = Duration::from_secs(2);
 
 /// How long the chain's sink is waited for after the chain started, before it is made the
 /// default output.
@@ -230,6 +235,8 @@ pub struct Host {
     /// How long a new process is watched for an early exit: [`START_WATCH`], longer in a test whose
     /// `pipewire` is to die, since a machine under load may take longer to run it at all.
     start_watch: Duration,
+    /// What shows a new process's command line: [`command_line`], a late program's in a test.
+    shown: fn(u32) -> Option<Vec<u8>>,
     /// What the last apply said about the tube stage when it left it out of the chain.
     tube_note: Mutex<Option<String>>,
     /// The last [`Host::keep_conf`] asked for the tube node and wrote the config without it.
@@ -273,6 +280,7 @@ impl Host {
             plugins: absolute(&paths.plugins_dir),
             dump: PwDump::from_env(),
             start_watch: START_WATCH,
+            shown: command_line,
             tube_note: Mutex::new(None),
             kept_without_tube: std::sync::atomic::AtomicBool::new(false),
             apply_ended_chain: std::sync::atomic::AtomicBool::new(false),
@@ -863,7 +871,7 @@ impl Host {
             return Err(cannot_write(&pid_file, e));
         }
         tokio::time::sleep(self.start_watch).await;
-        match argv.runs(held.pid()) {
+        match argv.came_up(LOADS, || (self.shown)(held.pid())).await {
             true => Ok(()),
             false => Err(refusal(
                 "pipewire exited right after it started",

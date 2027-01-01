@@ -50,7 +50,9 @@ import math
 import os
 import re
 import sys
+import threading
 import time
+import urllib.request
 
 import common
 from tally import BOOT, check, done, poller
@@ -259,6 +261,29 @@ def volume(b, d):
     tap(b, '#sg-cmute')
     time.sleep(0.5)
     check('minus_plus_mute_set_the_computer_volume: unmute', b.page(f'{COMPUTER}.volume.muted') is False)
+    # the open area is drawn anew in the middle of a press (a new level does it)
+    forget(b)
+    b.page("(document.addEventListener('pointerdown', () => setTimeout(() => __core.model.emit('fleet',"
+           " __core.model.page().fleet), 100), { capture: true, once: true }),"
+           " window.__key = document.querySelector('#sg-cmute'), 1)")
+    b.click(*common.center(b, '#sg-cmute'), held=0.25)
+    got = poll(lambda: posts(b, 'api/v1/host/mute'))
+    check('minus_plus_mute_set_the_computer_volume: a press on Mute is heard though the area is drawn anew in the middle of it',
+          [p[1] for p in got] == [{'muted': True}] and b.page("window.__key !== document.querySelector('#sg-cmute')"), got)
+    tap(b, '#sg-cmute')
+    time.sleep(0.5)
+    b.page(f"(document.addEventListener('pointerup', () => {{ window.__then = {COMPUTER}.volume.muted; }},"
+           " { capture: true, once: true }), 1)")
+    threading.Timer(0.25, lambda: urllib.request.urlopen(urllib.request.Request(
+        f'{d.url}api/v1/host/mute', data=b'{"muted": true}', method='POST',
+        headers={'Content-Type': 'application/json', 'Origin': d.url.rstrip('/')}), timeout=10).read()).start()
+    b.click(*common.center(b, '#sg-cmute'), held=0.6)
+    time.sleep(1.0)
+    check('minus_plus_mute_set_the_computer_volume: a press on Mute during which another hand mutes leaves it muted',
+          b.page('window.__then') is True and b.page(f'{COMPUTER}.volume.muted') is True,
+          [b.page('window.__then'), b.page(f'{COMPUTER}.volume')])
+    tap(b, '#sg-cmute')
+    time.sleep(0.5)
     # a press on the track and a key
     forget(b)
     rect = b.page("(() => { const r = document.querySelector('#sg-cvtrack').getBoundingClientRect();"

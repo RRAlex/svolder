@@ -200,6 +200,7 @@ impl Fixture {
         };
         Host {
             start_watch,
+            shown: command_line,
             off: false,
             container: false,
             wpctl: self.dir.join("wpctl").into(),

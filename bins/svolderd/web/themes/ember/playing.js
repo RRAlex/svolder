@@ -207,7 +207,7 @@ function fit(root, path) {
   for (const hop of path.querySelectorAll('.np-cut')) hop.classList.remove('np-cut');
   const limit = () => root.getBoundingClientRect().bottom - CHIP_FOOT;
   // The lowest shown child: the dots and the config chip are not always last in the row's order.
-  const lowest = () => Math.max(0, ...[...path.children]
+  const lowest = () => Math.max(...[...path.children]
     .filter((chip) => !chip.classList.contains('np-cut'))
     .map((chip) => chip.getBoundingClientRect().bottom));
   const over = () => path.getClientRects().length > 0 && lowest() > limit();

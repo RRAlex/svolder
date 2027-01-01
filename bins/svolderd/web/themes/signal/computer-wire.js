@@ -22,6 +22,7 @@ import { curveD, fillD } from '../../core/plot.js';
 import { closeAsk, shelfAsks } from './ask.js';
 import { fractionOf, lineHtml, stripHtml } from './draw/computer.js';
 import { dragAlong, sliderKeys } from '../../core/gestures.js';
+import { mutedAtPress } from '../../core/page-mood.js';
 import { CROSSFEED, LOUDNESS, SOUND, SPEAKERS, TUBE } from '../../core/popups/listed.js';
 import { closeList } from './lists.js';
 import { placeOpen } from './place.js';
@@ -491,6 +492,7 @@ export function wireComputer({
     }
   }
 
+  const wasMuted = mutedAtPress(root, '[data-act="cmute"]', () => volume()?.muted, signal);
   root.addEventListener('click', (event) => {
     const el = event.target.closest?.('[data-act]');
     if (!el || !ACTS.has(el.dataset.act) || !root.contains(el)) return;
@@ -501,7 +503,7 @@ export function wireComputer({
       return;
     }
     if (what === 'cmute') {
-      act.toggleMute().catch(() => {});
+      act.toggleMute(wasMuted(el, event)).catch(() => {});
       return;
     }
     // A word that cannot be used does nothing, but for the viewer the core turns away: that call

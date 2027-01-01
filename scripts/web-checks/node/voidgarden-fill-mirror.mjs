@@ -521,6 +521,9 @@ await okLater('the_mirror_is_prepared_through_the_real_record_and_a_take_adopts_
   const calls = [];
   const real = g.ctx.fill.prepare;
   g.ctx.fill.prepare = (module, seed, f, stage) => { const r = real(module, seed, f, stage); calls.push([module.name, r]); return r; };
+  // (the world on show has made uniforms of its own: the mirror's come after them)
+  const before = g.made.uniforms.length;
+  const un = (key) => g.made.uniforms[before + UN[key]].value;
   g.rt.prepare('mirror', 7, frameAt(-40));
   assert.equal(calls.length, 1, 'the runtime reached the kit');
   assert.equal(calls[0][0], 'mirror');
@@ -529,11 +532,11 @@ await okLater('the_mirror_is_prepared_through_the_real_record_and_a_take_adopts_
   assert.equal(record.module, g.mirror);
   assert.ok(g.made.compiles >= 1, 'compiled beside the world on show');
   const startA = g.ctx.fill.initialPair('mirror', 7).a;
-  assert.equal(g.made.uniforms[UN.formA].value, startA, 'the stage build wired the visit\'s first form');
+  assert.equal(un('formA'), startA, 'the stage build wired the visit\'s first form');
   // the host world's run is on show while the stage updates: the mirror's uniforms never take it
   for (let i = 0; i < 4; i++) g.rt.update(frameAt(-40 - i * 400));
-  assert.equal(g.made.uniforms[UN.formA].value, startA, 'a world made ahead never reads the live world\'s run');
-  assert.equal(g.made.uniforms[UN.blend].value, 0);
+  assert.equal(un('formA'), startA, 'a world made ahead never reads the live world\'s run');
+  assert.equal(un('blend'), 0);
   g.gate.open();
   await settle();
   const groups = g.made.groups;
@@ -546,7 +549,7 @@ await okLater('the_mirror_is_prepared_through_the_real_record_and_a_take_adopts_
   assert.equal(g.ctx.fill.live.module, g.mirror);
   assert.equal(record.rec.freed, false);
   g.rt.update(frameAt(-20));
-  assert.equal(g.made.uniforms[UN.formA].value, g.ctx.fill.surface.a, 'live now: the kit\'s run');
+  assert.equal(un('formA'), g.ctx.fill.surface.a, 'live now: the kit\'s run');
 });
 
 await okLater('a_dropped_prepare_frees_only_its_own_build_and_never_the_live_world_s', async () => {

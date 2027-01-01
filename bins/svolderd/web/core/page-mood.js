@@ -4,9 +4,10 @@
 // no music analysis), the words that say so, and the card of a device out of reach: its words, `Try
 // now`, `Use this computer` and the seconds to the next try,
 // which count down in place. A theme draws the card in its
-// own classes and decides what its scene and its keys do in each mood. And what a page that changes by
-// itself does to a press: the card's redraw waits for it (`whilePressed`), and the volume hears none
-// just after it has moved (`steadyVolume`, `dropPresses`).
+// own classes and decides what its scene and its keys do in each mood. And what a page that moves does
+// to a hand: the card's redraw waits for a press (`whilePressed`), the volume hears none just after it
+// has moved (`steadyVolume`, `dropPresses`) nor the second press of a double one that closed what lay over it
+// (`steadyPress`), and no control hears the wheel that scrolls the page (`steadyWheel`).
 
 import { esc } from './html.js';
 import { mayWrite } from './write.js';
@@ -196,9 +197,38 @@ export function dropPresses(win, ms, there) {
 const MOVED_PX = 4;
 const MOVED_MS = 500;
 
-/** Where `box` and each of its buttons stand, by the layout's own numbers (px; a transform is no move): the
- * `top` in the page, how far the page and the panes around it are `scrolled`, and how far they can be, the
- * `room`. What is fixed does not go with the page's scrolling. */
+/** When what stands around a place was last scrolled, or a volume has last moved: element -> ms. */
+const stirred = new WeakMap();
+/** The volumes of the page: a function that gives the one an event of the pointer is on, or `null`, and with it
+ * whether a press on an element there can only make it quieter. */
+const volumes = new Map();
+const volumeAt = (at) => [...volumes.keys()].reduce((found, on) => found ?? on(at), null);
+/** The notches of the wheel that are no control's. */
+const pagesOwn = new WeakSet();
+
+/** Name a volume for `steadyWheel` and `steadyPress`, until `signal` aborts: `on(event)` gives whatever is the same
+ * as long as the pointer is on the same volume, and `null` where it is on none; `quieter(element)` as `steadyVolume`
+ * has it. */
+export function nameVolume(on, quieter, signal) {
+  volumes.set(on, quieter);
+  signal.addEventListener('abort', () => volumes.delete(on), { once: true });
+}
+
+/** Whether `steadyWheel` keeps this notch of the wheel from the controls: for one that listens on the window. */
+export const isPagesOwn = (event) => pagesOwn.has(event);
+
+/** How far `el` stands from the page's top or left (`edge`: 'offsetTop' or 'offsetLeft'), by the layout's own
+ * numbers (px): a transform is no move. */
+function offsetOf(el, edge) {
+  let far = 0;
+  for (let at = el; at; at = at.offsetParent) far += at[edge];
+  return far;
+}
+
+/** Where `box` and each of its buttons stand: how far from the page's `edge` (px), how far the page and the
+ * panes around it are `scrolled`, and how far they can be, the `room`. What is fixed does not go with the
+ * page's scrolling, and what is not laid out stands at `Infinity`. To the side only the box counts: its own words
+ * (`Mute`, `Muted`) move its buttons there. */
 function standing(box, win) {
   let scrolled = 0;
   let room = 0;
@@ -207,11 +237,12 @@ function standing(box, win) {
     scrolled += at.scrollTop;
     room += at.scrollHeight - at.clientHeight;
   }
-  return [box, ...box.querySelectorAll('button')].map((el) => {
-    let top = 0;
-    for (let at = el; at; at = at.offsetParent) top += at.offsetTop;
-    return { top, scrolled, room };
-  });
+  const place = (el, edge, far) => (
+    { edge: el.checkVisibility() ? offsetOf(el, edge) : Infinity, scrolled: far, room });
+  return [
+    place(box, 'offsetLeft', 0),
+    ...[box, ...box.querySelectorAll('button')].map((el) => place(el, 'offsetTop', scrolled)),
+  ];
 }
 
 /**
@@ -219,18 +250,18 @@ function standing(box, win) {
  * goes or changes its height by itself (the card, a line about the stream, the side switch, the song), and
  * a press aimed at what stood there a moment ago would set a level nobody asked for. So the volume, what
  * `css` finds in `root`, hears no press of a pointer for a moment after it or one of its buttons has moved
- * on the screen, until `signal` aborts. A person's scrolling is no such move; the browser's own is one,
- * when the page has become shorter than it was scrolled. What can only make it quieter, by
+ * on the screen or has come up, until `signal` aborts. A person's scrolling is no such move; the browser's own
+ * is one, when the page has become shorter than it was scrolled. What can only make it quieter, by
  * `quieter(element)`, hears every press: it does no harm wherever that was aimed, and who wants quiet
- * waits for nothing.
+ * waits for nothing. `steadyWheel` and `steadyPress` know it as a volume of the page.
  */
 export function steadyVolume(root, css, quieter, signal) {
   const doc = root.ownerDocument;
   const win = doc.defaultView;
   const places = () => [...root.querySelectorAll(css)].flatMap((box) => standing(box, win));
-  const onScreen = ({ top, scrolled }) => top - scrolled;
-  const there = ({ target }) => !signal.aborted && root.contains(target) && Boolean(target.closest?.(css))
-    && !quieter(target);
+  const onScreen = ({ edge, scrolled }) => edge - scrolled;
+  const boxOf = ({ target }) => (root.contains(target) ? target.closest?.(css) ?? null : null);
+  const there = (event) => !signal.aborted && boxOf(event) !== null && !quieter(event.target);
   let last = places();
   let stood = last.map(onScreen);
   let anew = -Infinity;
@@ -238,27 +269,127 @@ export function steadyVolume(root, css, quieter, signal) {
     const now = places();
     const time = win.performance.now();
     const all = (fits) => now.length === last.length && now.every(fits);
-    const asItWas = all(({ top, room }, i) => top === last[i].top && room === last[i].room);
+    // what has gone moves nothing, and is somewhere new when it comes back
+    stood = stood.map((at, i) => (now[i]?.edge === Infinity ? Infinity : at));
+    const asItWas = all(({ edge, room }, i) => edge === last[i].edge && room === last[i].room);
     if (!asItWas) anew = time;
     // Where nothing is laid out anew, what has scrolled it is a person, whether the event is said yet or not.
     // Just after a new layout only the event tells: a script may lay the page out twice before a look and
     // leave it as it was, and the browser scrolls it each time.
     if (asItWas && (type === 'scroll' || time - anew >= MOVED_MS)) {
       stood = stood.map((at, i) => at + last[i].scrolled - now[i].scrolled);
-    } else if (!all((place, i) => Math.abs(onScreen(place) - stood[i]) < MOVED_PX)) {
+    } else if (!all((place, i) => onScreen(place) === stood[i] || Math.abs(onScreen(place) - stood[i]) < MOVED_PX)) {
       stood = now.map(onScreen);
+      for (const box of root.querySelectorAll(css)) stirred.set(box, time);
       // one that still runs goes on: it may have a press to drop to its end
       dropPresses(win, MOVED_MS, there);
     }
     last = now;
   };
   const seen = new win.MutationObserver(look);
+  // (`data-sheet`: Void Garden's sheet on a phone, which holds its Mute)
   seen.observe(doc.body, {
-    childList: true, characterData: true, subtree: true, attributeFilter: ['class', 'hidden'],
+    childList: true, characterData: true, subtree: true, attributeFilter: ['class', 'hidden', 'data-sheet'],
   });
   win.addEventListener('resize', look, { signal });
   doc.addEventListener('scroll', look, { capture: true, passive: true, signal });
   signal.addEventListener('abort', () => seen.disconnect(), { once: true });
+  nameVolume(boxOf, quieter, signal);
+}
+
+/** How soon after a press, and how near it (px), another is the second of a double one. */
+const AGAIN_MS = 500;
+const AGAIN_PX = 24;
+
+/** Drop the further taps on the place of `first` (a press's or a click's event), those that `which` says. */
+export function dropAgain(first, which = () => true) {
+  const win = first.target?.ownerDocument?.defaultView;
+  if (!win) return;
+  dropPresses(win, AGAIN_MS, (event) => which(event)
+    && Math.hypot(event.clientX - first.clientX, event.clientY - first.clientY) <= AGAIN_PX);
+}
+
+/**
+ * Keep every volume of `doc` from the second press of a double one that began on something else, and from every further
+ * one of such a row. A press that closes what lies over the page (a popup by its ground or its `Close`, a menu, the
+ * picker of themes) leaves the next one to what it lay over, and there a volume would take it for a level. What can
+ * only make it quieter hears it.
+ */
+export function steadyPress(doc) {
+  const win = doc.defaultView;
+  const louder = (event) => [...volumes].some(([on, quieter]) => on(event) !== null && !quieter(event.target));
+  const near = (event, at) => event.timeStamp - at.timeStamp < AGAIN_MS
+    && Math.hypot(event.clientX - at.clientX, event.clientY - at.clientY) <= AGAIN_PX;
+  /** The last release of a row that began elsewhere. */
+  let last = null;
+  let elsewhere = false;
+  win.addEventListener('pointerdown', (event) => {
+    elsewhere = volumeAt(event) === null || (last !== null && near(event, last));
+  }, { capture: true, passive: true });
+  win.addEventListener('pointerup', (event) => {
+    last = elsewhere ? event : null;
+    if (elsewhere) dropAgain(event, louder);
+  }, { capture: true, passive: true });
+}
+
+/** How long the wheel rests before its next notch is another turn, ms. */
+const REST_MS = 500;
+
+/**
+ * Let no control of the page `doc` take the wheel out of a turn that scrolls the page. The page moves
+ * under a pointer that stands still, so a dial or a point of a graph can come under it, and the notches
+ * that follow would turn it: louder, where the page is scrolled up. So a turn that scrolls what stands
+ * around the pointer is the page's until the wheel has rested, also where the page has come to its end
+ * meanwhile, and a turn that a control has taken stays the control's. A volume (`steadyVolume`, `nameVolume`)
+ * may also come to the pointer without any scrolling, in the place of another too, and no turn that began
+ * elsewhere or just after that makes it louder. Quieter it hears at once, unless it came there in a turn down.
+ */
+export function steadyWheel(doc) {
+  let before = null;
+  let on = null;
+  let pages = false;
+  doc.addEventListener('scroll', (event) => { stirred.set(event.target, event.timeStamp); },
+    { capture: true, passive: true });
+  // (on the window, before any control of the page: one listens there, and asks `isPagesOwn`)
+  doc.defaultView.addEventListener('wheel', (event) => {
+    const lately = (at) => event.timeStamp - at < REST_MS;
+    const volume = volumeAt(event);
+    const goesOn = before !== null && lately(before.timeStamp);
+    const taken = goesOn && volume === on && before.defaultPrevented;
+    // the volume stands where the last notch was too: it came to the pointer, not the pointer to it
+    const came = goesOn && volume !== null && volume === volumeAt({
+      clientX: before.clientX, clientY: before.clientY, target: doc.elementFromPoint(before.clientX, before.clientY),
+    });
+    pages = (pages && goesOn) || (came && volume !== on);
+    for (let el = event.target; el && !pages && !taken; el = el.parentNode) {
+      pages = lately(stirred.get(el) ?? -Infinity);
+    }
+    // (Chromium lets no notch of a turn that has scrolled the page be prevented: what the volume heard shows here)
+    const heard = volume === on && !isPagesOwn(before);
+    const quieter = volume !== null && event.deltaY > 0 && (heard || !(came && before.deltaY > 0));
+    if (pages && !quieter) pagesOwn.add(event);
+    before = event;
+    on = volume;
+  }, { capture: true, passive: true });
+  // (what wakes a faded page listens on `doc` as well, and still hears every notch)
+  doc.addEventListener('wheel', (event) => { if (isPagesOwn(event)) event.stopPropagation(); },
+    { capture: true, passive: true });
+}
+
+/**
+ * Whether the volume was muted when the press on its key began, by what the key said (`aria-pressed`) and by the model
+ * (`muted()`) alike: only then does the press unmute. Another hand may mute before the press is over, or just before it
+ * and the key does not say so yet, and the click would take that back. Returns `at(key, event)`, for the click `event` on
+ * `key`, one that `css` finds in `root`; a click with no pointer means what stands now.
+ */
+export function mutedAtPress(root, css, muted, signal) {
+  const then = new WeakMap();
+  const now = (key) => key.getAttribute('aria-pressed') === 'true' && Boolean(muted());
+  root.addEventListener('pointerdown', ({ target }) => {
+    const key = target.closest?.(css);
+    if (key) then.set(key, now(key));
+  }, { capture: true, signal });
+  return (key, event) => (event.detail > 0 ? then.get(key) : undefined) ?? now(key);
 }
 
 /**

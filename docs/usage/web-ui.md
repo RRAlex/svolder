@@ -546,6 +546,11 @@ Down for eight and Home for the lowest. A device with a silence step has a deten
 between silence and the step above it takes four steps of travel, so a wheel or a drag does not fall
 into silence by accident. Mute is the button between − and +.
 
+A turn of the wheel that scrolls the page goes on scrolling it when the dial, or a point of a tone
+curve, comes under the pointer, in every theme. So does one during which something above the dial goes and
+the dial moves there. Let the wheel rest for half a second: the next turn is the dial's. Quieter does not
+wait: turned back down, the wheel lowers the volume at once.
+
 The dial lights its ticks up to the level and draws the cap's tick, a red zone where a boosting EQ
 curve can clip, and, while the volume climbs, the target; a note under it says what a boost peaks
 at, in a slot that is kept for it so that its coming moves nothing below. The cursor says how the
@@ -631,7 +636,9 @@ In Ember, Signal and Paper things come and go by themselves (the card, a line ab
 song, the switch between the two sides) and move the volume on the screen, also where the page is scrolled
 to its end and gets shorter. For half a second after such a move the volume takes no press, so that one
 aimed at what stood there a moment ago never makes it louder. The buttons for quieter and mute are heard
-at once, and so is the keyboard.
+at once, and so is the keyboard. The volume in the Controls popup does the same, also for half a second
+after the popup has opened, and so do the keys of Void Garden's bar when the switch or the song beside them
+goes.
 
 On the computer side, Ember and Paper show the chain under the mode: each stage with its level (EQ
 in dB, Loudness in %, Space with its kind and dB, and Tube in dB while the chain holds the stage,

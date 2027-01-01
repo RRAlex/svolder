@@ -948,6 +948,17 @@ for viz_off, width in [(False, 820), (False, 1100), (False, 1280),
             fit = b.ev(PATH)
             check('  and the row comes back whole when the card does', fit['cut'] == 0
                   and fit['more'] == 0 and fit['inside'], fit)
+            # the card fitted again while the page is scrolled past it, above the window's edge
+            b.ev("(document.body.style.paddingBottom = '3000px', window.scrollTo(0, 2500),"
+                 " document.querySelector('.p-band').style.setProperty('--band-h', '300px'), 1)")
+            b.sleep(0.5)
+            fit = b.ev(PATH)
+            above = b.ev("document.querySelector('.np-path').getBoundingClientRect().bottom < 0")
+            check('  a row that fits stays whole where the page is scrolled past it',
+                  above and fit['cut'] == 0 and fit['more'] == 0, [above, fit])
+            b.ev("(document.body.style.removeProperty('padding-bottom'), window.scrollTo(0, 0),"
+                 " document.querySelector('.p-band').style.removeProperty('--band-h'), 1)")
+            b.sleep(0.5)
             # the arrows around hops put out of sight: the dots draw none when no hop stands after
             # them, and a hop put out of sight keeps its arrow for a screen reader (clipped)
             arrows = b.ev("""(() => {

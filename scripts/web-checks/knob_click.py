@@ -4,14 +4,16 @@
 stands for; a click above three quarters climbs; a click while a climb shows only stops it; a
 cap held in [web] max_volume_db holds a click too; a press that moves 10 px is a drag; a click in
 the centre, on the readout, in the SVG's corners and in the gap at the bottom writes nothing, and
-one on the step already held leaves the volume there; holding + or - repeats the step and a release ends it; a tap under
+one on the step already held leaves the volume there; holding + or - repeats the step and a release ends it; a turn of
+the wheel that scrolls the page until the dial lies under the pointer leaves the volume alone, as does one during which
+the dial comes there by itself or another one takes its place, and turned back at once it is quieter; a tap under
 Chromium's touch emulation jumps like a click. Numbers from the page, no pictures.
 Usage: python3 knob_click.py chromium|firefox"""
 import math
 import sys
 
 import common
-from tally import check, done
+from tally import BOOT, check, done
 
 browser = sys.argv[1] if len(sys.argv) > 1 else 'chromium'
 
@@ -94,8 +96,21 @@ def hold_at(b, x, y, secs):
     b.sleep(0.3)
 
 
-def make(daemon, **kw):
-    b = (common.Chromium if browser == 'chromium' else common.Firefox)(size=(1280, 1100), **kw)
+def notches(b, x, y, dy, n):
+    """`n` notches of the wheel in one turn, one every 60 ms, with the pointer at (x, y)."""
+    if browser == 'chromium':
+        b.send('Input.dispatchMouseEvent', {'type': 'mouseMoved', 'x': x, 'y': y})
+        for _ in range(n):
+            b.send('Input.dispatchMouseEvent', {'type': 'mouseWheel', 'x': x, 'y': y, 'deltaX': 0, 'deltaY': dy})
+            b.sleep(0.06)
+    else:
+        b._post('/actions', {'actions': [{'type': 'wheel', 'id': 'wheel', 'actions': [
+            {'type': 'scroll', 'origin': 'viewport', 'x': int(x), 'y': int(y), 'deltaX': 0, 'deltaY': dy, 'duration': 0},
+            {'type': 'pause', 'duration': 60}] * n}]})
+
+
+def make(daemon, size=(1280, 1100), **kw):
+    b = (common.Chromium if browser == 'chromium' else common.Firefox)(size=size, **kw)
     b.goto(daemon.url + '?effects=off', settle=1.0)
     b.ev(HOOK)
     b.sleep(0.5)
@@ -223,6 +238,101 @@ try:
 finally:
     b.close()
     dac.stop()
+
+# The wheel and the dial: a turn that scrolls the page goes on scrolling it where the dial comes under the pointer, and at
+# the page's end, where nothing scrolls any more, it still does not turn the dial; nor does one during which the dial comes
+# there by itself, or another one takes its place. Quieter is heard at once, and the next turn is the dial's.
+NOTED = """(() => { window.__notches = []; window.addEventListener('wheel', (e) => window.__notches.push(e.timeStamp),
+  { capture: true, passive: true }); return 1; })()"""
+LONGEST = 'Math.max(0, ...window.__notches.map((t, i, all) => (i ? t - all[i - 1] : 0)))'
+
+
+def turn(b, begin, *parts):
+    """One turn of the wheel in `parts`, after `begin` and a rest: the dial before and after it. Done again while a busy
+    machine leaves half a second between two of its notches, which makes two turns of it."""
+    for _ in range(5):
+        begin()
+        b.sleep(1.0)
+        before = state(b)
+        b.ev('(window.__notches.length = 0, 1)')
+        for part in parts:
+            part()
+        longest = b.ev(LONGEST)
+        b.sleep(0.8)
+        if longest < 450:
+            break
+    return before, state(b)
+
+
+far = common.Daemon('gungnir2-v2')
+b = make(far, size=(1280, 720))
+try:
+    b.ev(NOTED)
+    s = state(b)
+    x, y = s['cx'], s['cy']
+    down = round(s['r'] + 150)
+
+    def scroll(to):
+        return lambda: b.ev(f'(window.scrollTo(0, {to}), 1)')
+
+    def wheel(dy, n, at=None):
+        return lambda: notches(b, *(at or (x, y)), dy, n)
+
+    def under():
+        return b.ev(f"!!document.elementFromPoint({x}, {y})?.closest('sv-knob')")
+
+    was, now = turn(b, scroll(down), wheel(-100, 14))
+    check('a turn of the wheel that scrolls the page up to the dial leaves the volume alone',
+          b.ev('window.scrollY') == 0 and under() and now['raw'] == was['raw'] and now['posts'] == was['posts'], [was, now])
+    was, now = turn(b, scroll(0), wheel(-100, 1))
+    check('  the next turn, begun on the dial, is a step a notch', now['raw'] == was['raw'] + 1, [was, now])
+    was, now = turn(b, scroll(down), wheel(-100, 14), wheel(100, 3))
+    check('  scrolled up to the dial and turned back at once, it is quieter by a step a notch',
+          now['raw'] == was['raw'] - 3, [was, now])
+    was, now = turn(b, scroll(0), wheel(60, 2, at=(10, y)), lambda: notches(b, x, state(b)['cy'], 100, 3))
+    check('  scrolled down beside the dial, and the pointer moved onto it at once, it is quieter by a step a notch',
+          now['raw'] == was['raw'] - 3, [was, now])
+
+    def above(high):
+        return lambda: b.ev(f"(document.querySelector('.app').style.paddingTop = '{high}', window.scrollTo(0, 0), 1)")
+
+    there = []
+    was, now = turn(b, above('400px'), wheel(-100, 3), lambda: there.append(under()), above(''), wheel(-100, 4))
+    check('a turn of the wheel during which the dial comes under the pointer by itself makes it no louder',
+          not any(there) and under() and now['raw'] == was['raw'], [there, was, now])
+finally:
+    b.close()
+    far.stop()
+
+both = common.Daemon('gungnir2-v2', host='fake')
+b = make(both, size=(1280, 720))
+try:
+    b.ev(NOTED)
+    b.page(BOOT)
+    b.ev("(document.querySelector('#part-switch .opt[data-side=\"computer\"]').click(), 1)")
+    b.sleep(1.0)
+    s = state(b)
+    x, y = s['cx'], s['cy']
+    notches(b, x, y, 100, 10)
+    b.sleep(1.5)
+    b.page("""(() => { const whole = structuredClone(__core.model.raw());
+      window.__computer = (on) => { const m = structuredClone(whole); if (!on) m.host.computer = null; __core.model.replace(m);
+        return 1; }; return 1; })()""")
+    side = "document.querySelector('sv-knob').hasAttribute('data-computer') ? 'computer' : 'device'"
+    on_it = []
+    device = b.page('__core.model.raw().device.volume.raw')
+    for _ in range(6):
+        was, now = turn(b, lambda: b.page('__computer(true)'), lambda: notches(b, x, y, -100, 3),
+                        lambda: b.sleep(0.15), lambda: on_it.append([b.ev(side), state(b)['raw']]),
+                        lambda: b.page('__computer(false)'), lambda: notches(b, x, y, -100, 4))
+        # (news of the computer that was on its way puts it back)
+        if b.ev(side) == 'device':
+            break
+    check("a turn on the computer's dial during which the computer goes does not go on at the device's",
+          on_it[-1] == ['computer', was['raw'] + 3] and b.ev(side) == 'device' and now['raw'] == device, [was, on_it, now, device])
+finally:
+    b.close()
+    both.stop()
 
 # a cap held in [web] max_volume_db holds a click too
 capped = common.Daemon('gungnir2-v2', web='auth = "none"\nmax_volume_db = -40.0')

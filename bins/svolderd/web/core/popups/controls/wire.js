@@ -19,12 +19,17 @@
 // keys to `onKey`.
 
 import { askForm, askQuestion } from '../../inline-ask.js';
+import { steadyVolume } from '../../page-mood.js';
 import { keyClicks } from '../../repeat.js';
 import { ASK_MS } from '../../volume-ask.js';
 import { SOUND } from '../listed.js';
 import {
   IDS, WORDS, pageHtml, sayHtml, sectionsOf, sideHtml, volumeWords,
 } from './draw.js';
+
+/** Whether a press on `el` can only make it quieter: a mute is such a key while it is not pressed. */
+const quieter = (el) => el.closest('[data-act="volume-down"], [data-act="c-volume-down"], '
+  + '[data-act="mute"][aria-pressed="false"], [data-act="c-mute"][aria-pressed="false"]') !== null;
 
 /** The popup's part for the router: `{ show(page), hide(), onKey(event) }`, over `core`, drawn into
  * `frame` (popups/frame.js). */
@@ -463,7 +468,8 @@ export function wire({ core, frame }) {
 
   return {
     show() {
-      if (!open) {
+      const opens = !open;
+      if (opens) {
         open = true;
         opening += 1;
         aborter = new AbortController();
@@ -480,6 +486,8 @@ export function wire({ core, frame }) {
           core.computer.on(refresh), core.volume.on(refresh),
         ];
       }
+      // the row with the two sides comes and goes above it, and it comes up itself with the first drawing
+      if (opens) steadyVolume(frame.el, '#ctl-volume, #ctl-c-volume', quieter, aborter.signal);
       draw();
     },
     hide() {

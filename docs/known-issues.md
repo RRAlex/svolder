@@ -792,7 +792,13 @@ that branch rather than listed here.
   below the one svolder shows, waits for that report, two seconds at most, and is not written when
   the device turns out to be lower already (`crates/svolder-ble/src/session.rs`, `unheard`). A `−`
   behind such a number waits with it. A number above the one shown goes out at once, as a raise,
-  and so does `svolder raw`. So does a mute.
+  up to three quarters of the range (one above that may be lost, as the next entry says), and so does
+  `svolder raw`. So does a mute.
+- [limit] **A volume above three quarters, asked for just after the device is switched on, can be lost.** Where the
+  device was switched on at its own button and its first report comes more than 0.3 seconds after you asked, nothing
+  is written. The page's dial goes back without a message, and the HTTP API and an MCP client are answered with the
+  level from before, not with a refusal. On a new link the volume stops at three quarters. Ask again. `svolder set`
+  is carried out (`crates/svolder-ble/src/session.rs`, `last_look`).
 - [limit] **Just after the device is switched on or connected again, a louder volume can go before a lower one.**
   A louder level may go out before the device has said where its volume stands. A stop, a `−` or a lower level
   right behind it waits for the device's answer, so the louder one is heard until then, two seconds at most. Where
@@ -1299,11 +1305,9 @@ that branch rather than listed here.
   comes sooner there, not in proportion: the card still draws the others' frames between two of the scene's.
   Beside one or two other full-size pages the scene draws about 1.6 times as often as with its full picture on
   WebGPU, 1.2 to 1.4 times on WebGL2, and stays under 30 (read on one Radeon; `budget.js`).
-- [observed] **WebGPU is the less measured tier.** Every real-GPU measurement was made on WebGL2,
-  because the test machine's browser offers no WebGPU adapter. On Firefox the same GPU's WebGPU draws
-  the top step at about half the rate of its WebGL2 (the time goes outside the render and compute
-  passes), which is why *Auto* measures both on a first visit and keeps the faster
-  (`tier-probe.js`, `budget.js`).
+- [observed] **Firefox's WebGPU can draw the top step at about half the rate of its WebGL2.** It was seen on
+  the test machine's GPU; the time goes outside the render and compute passes. So *Auto* measures both on a
+  first visit and keeps the faster (`tier-probe.js`, `budget.js`).
 - [limit] **A song with a beat but no kick drum is played as quiet music.** Its shapes and colours are its own
   since 0.51.1, but the lights and the loop of a groove stay away (`proto/score.js`).
 - [limit] **The tunnel lined with books is the dearest scene.** On an integrated GPU at 1440p a frame takes

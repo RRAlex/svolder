@@ -12,6 +12,7 @@ import { climbing } from '../../core/volume-gestures.js';
 import { fractionOf, rawAt, showVolume } from './draw/volume.js';
 import { dragAlong, sliderKeys } from '../../core/gestures.js';
 import { keyClicks } from '../../core/repeat.js';
+import { mutedAtPress } from '../../core/page-mood.js';
 
 const STEPS = '[data-act="volume-down"], [data-act="volume-up"]';
 
@@ -148,6 +149,7 @@ export function wireVolume({
 
   const clicks = keyClicks();
   box.addEventListener('keydown', clicks.note, { signal });
+  const wasMuted = mutedAtPress(box, '[data-act="mute"]', () => volume()?.muted, signal);
   box.addEventListener('click', (event) => {
     const word = event.target.closest?.('[data-act]');
     if (!word || !word.closest('#sg-volume')) return;
@@ -156,7 +158,7 @@ export function wireVolume({
     if (word.matches(STEPS)) {
       if (event.detail === 0) press(word.dataset.act === 'volume-up' ? 1 : -1, clicks.held(event));
     } else if (word.dataset.act === 'mute' && v) {
-      const value = !v.muted;
+      const value = !wasMuted(word, event);
       act.act('mute', value, (actions) => actions.setControl(word.dataset.key, { value }))
         .catch(() => {});
     }

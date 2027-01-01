@@ -33,7 +33,9 @@ Object.assign(globalThis, {
 const { wireVolume: wirePaper } = await import('../../../bins/svolderd/web/themes/paper/volume-wire.js');
 const { wireDevice: wirePaperDevice } = await import('../../../bins/svolderd/web/themes/paper/device-wire.js');
 const { wireVolume: wireSignal } = await import('../../../bins/svolderd/web/themes/signal/volume-wire.js');
-const { dropPresses, steadyVolume, whilePressed } = await import('../../../bins/svolderd/web/core/page-mood.js');
+const {
+  dropPresses, isPagesOwn, mutedAtPress, nameVolume, steadyPress, steadyVolume, steadyWheel, whilePressed,
+} = await import('../../../bins/svolderd/web/core/page-mood.js');
 const { wireDash: wireNight } = await import('../../../bins/svolderd/web/themes/nightdrive/dash-wire.js');
 const { wireDash: wireVoid } = await import('../../../bins/svolderd/web/themes/voidgarden/dash-wire.js');
 const { ember } = await import('../../../bins/svolderd/web/themes/ember/bind.js');
@@ -649,17 +651,23 @@ await ok('a_volume_that_has_moved_hears_no_press_for_a_moment_whatever_moved_it'
     + '<button id="more"></button></section></div><button id="after"></button>';
   const line = at.firstChild;
   const box = at.querySelector('.vol');
-  const stands = { around: 50, box: 200, keys: 60 };
+  const stands = {
+    around: 50, box: 200, keys: 60, aside: 300, louder: 90,
+  };
   const page = { high: 1800, window: 800, scrolled: 1000 };
   const ofPage = { scrollHeight: 'high', clientHeight: 'window', scrollTop: 'scrolled' };
   for (const [name, of] of Object.entries(ofPage)) {
     Object.defineProperty(doc.documentElement, name, { configurable: true, get: () => page[of] });
   }
   const scrolls = () => doc.dispatchEvent(new win.Event('scroll'));
-  Object.defineProperties(box, { offsetTop: { get: () => stands.box }, offsetParent: { value: box.parentElement } });
+  Object.defineProperties(box, {
+    offsetTop: { get: () => stands.box }, offsetLeft: { get: () => stands.aside }, offsetParent: { value: box.parentElement },
+  });
   Object.defineProperty(box.parentElement, 'offsetTop', { get: () => stands.around });
   for (const key of box.children) {
-    Object.defineProperties(key, { offsetTop: { get: () => stands.keys }, offsetParent: { value: box } });
+    Object.defineProperties(key, {
+      offsetTop: { get: () => stands.keys }, offsetLeft: { get: () => stands.louder }, offsetParent: { value: box },
+    });
   }
   const control = new AbortController();
   const heard = [];
@@ -684,6 +692,7 @@ await ok('a_volume_that_has_moved_hears_no_press_for_a_moment_whatever_moved_it'
     'a class changes': () => { stands.box += 110; at.classList.toggle('waiting'); },
     'what it stands in moves': () => { stands.around -= 30; line.textContent = 'a line'; },
     'its keys move in it': () => { stands.keys += 20; line.textContent = ''; },
+    'what stands beside it goes': () => { stands.aside -= 190; line.textContent = 'no switch'; },
     'the phone is turned': () => { stands.box += 300; win.dispatchEvent(new win.Event('resize')); },
     'the page at its end is shorter': () => { page.high -= 80; page.scrolled -= 80; line.textContent = 'less'; },
     'the window at the end of the page is higher': () => {
@@ -731,6 +740,7 @@ await ok('a_volume_that_has_moved_hears_no_press_for_a_moment_whatever_moved_it'
       line.textContent = 'more above';
     },
     'and says so': scrolls,
+    'its own words move a key to the side': () => { stands.louder += 18; line.textContent = 'muted'; },
     'a few pixels': () => { stands.box += 3; page.high += 3; line.textContent = 'rounded'; },
   };
   for (const [what, move] of Object.entries(stays)) {
@@ -783,6 +793,267 @@ await ok('a_volume_that_has_moved_hears_no_press_for_a_moment_whatever_moved_it'
   control.abort();
   assert.equal(all(), whole, 'a theme that went drops nothing any more');
   for (const name of Object.keys(ofPage)) delete doc.documentElement[name];
+  at.innerHTML = was;
+});
+
+// (as the page does it once, when it starts)
+steadyWheel(doc);
+
+await ok('a_key_of_the_volume_that_goes_moves_nothing_and_one_that_comes_up_hears_no_press_for_a_moment', async () => {
+  const at = doc.getElementById('ember');
+  const was = at.innerHTML;
+  at.innerHTML = '<button id="more" class="vol"></button><div><button id="unmute" class="vol"></button></div>';
+  const [more, sheet] = at.children;
+  const unmute = sheet.firstChild;
+  unmute.checkVisibility = () => sheet.dataset.sheet === 'open';
+  Object.defineProperty(unmute, 'offsetTop', { get: () => (unmute.checkVisibility() ? 300 : 0) });
+  const control = new AbortController();
+  const heard = [];
+  at.addEventListener('click', (event) => heard.push(event.target.id));
+  const taps = (...els) => {
+    heard.length = 0;
+    for (const el of els) {
+      ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click'].forEach((type) => el.dispatchEvent(mouse(type, { detail: 1 })));
+    }
+    return heard.join(' ');
+  };
+  const settle = () => new Promise((done) => setTimeout(done, 550));
+  const opens = async (on) => { if (on) sheet.dataset.sheet = 'open'; else delete sheet.dataset.sheet; await tick(); };
+
+  steadyVolume(at, '.vol', () => false, control.signal);
+  await opens(true);
+  assert.equal(taps(more, unmute), '', 'the sheet has just put it under the finger');
+  await settle();
+  assert.equal(taps(more, unmute), 'more unmute', 'after the half second it is heard');
+  await opens(false);
+  assert.equal(taps(more, more), 'more more', 'the sheet is closed, and the volume stands where it stood');
+  more.append('a new level');
+  await tick();
+  assert.equal(taps(more, more), 'more more', 'nor does the next change of the page tell of a move');
+  await opens(true);
+  assert.equal(taps(unmute), '', 'it is back at its old place, where something else was a moment ago');
+  await settle();
+  control.abort();
+  at.innerHTML = was;
+});
+
+await ok('a_wheel_that_scrolls_the_page_turns_nothing_that_comes_under_the_pointer', () => {
+  const at = doc.getElementById('ember');
+  const was = at.innerHTML;
+  at.innerHTML = '<p>words</p><div class="pane"><i class="dial"></i></div><ol></ol>';
+  const [words, pane, list] = at.children;
+  const dial = pane.firstChild;
+  const control = new AbortController();
+  let turned = 0;
+  dial.addEventListener('wheel', (event) => { event.preventDefault(); turned += 1; });
+  let woke = 0;
+  doc.addEventListener('wheel', () => { woke += 1; }, { capture: true, signal: control.signal });
+  let now = 10_000;
+  const say = (type, el) => {
+    const event = new win.Event(type, { bubbles: type === 'wheel', cancelable: type === 'wheel' });
+    Object.defineProperty(event, 'timeStamp', { value: now });
+    el.dispatchEvent(event);
+  };
+  /** How many of the notches `els` are turned on, one each `gap` ms, turn the dial. */
+  const notches = (gap, ...els) => {
+    const before = turned;
+    for (const el of els) { now += gap; say('wheel', el); }
+    return turned - before;
+  };
+  const rest = () => { now += 5000; };
+
+  assert.equal(notches(60, dial, dial, dial), 3, 'the pointer is on it, the page stands still');
+  rest();
+  notches(60, words);
+  say('scroll', doc);
+  assert.equal(notches(60, dial, dial), 0, 'the page brought it there in the middle of a turn');
+  assert.equal(notches(400, dial, dial, dial), 0, 'nor later in that turn, where the page is at its end');
+  assert.equal(notches(510, dial), 1, 'the wheel has rested');
+  rest();
+  say('scroll', pane);
+  assert.equal(notches(60, dial), 0, 'what it stands in scrolls');
+  rest();
+  say('scroll', list);
+  assert.equal(notches(60, dial), 1, 'another list scrolls');
+  rest();
+  notches(60, dial);
+  say('scroll', doc);
+  assert.equal(notches(60, dial, dial), 2, 'a turn that the dial has taken stays its own, whatever moves');
+  notches(60, words);
+  say('scroll', doc);
+  assert.equal(notches(60, dial), 0, 'until it leaves the dial and scrolls the page');
+  assert.equal(woke, 17, 'what listens on the document hears every notch');
+  control.abort();
+  at.innerHTML = was;
+});
+
+await ok('a_volume_that_has_come_to_the_pointer_is_turned_no_louder_and_hears_quieter_at_once', async () => {
+  const at = doc.getElementById('ember');
+  const was = at.innerHTML;
+  at.innerHTML = '<p>words</p><div class="vol"><i class="dial"></i></div><div class="graph"></div><div class="popup"></div>'
+    + '<div class="vol"></div>';
+  const [words, box, graph, popup, other] = at.children;
+  const dial = box.firstChild;
+  let top = 100;
+  Object.defineProperty(box, 'offsetTop', { get: () => top });
+  let now = 1_000_000;
+  Object.defineProperty(win.performance, 'now', { configurable: true, value: () => now });
+  const control = new AbortController();
+  const heard = [];
+  for (const [el, name] of [[dial, ''], [graph, 'graph '], [other, 'other ']]) {
+    el.addEventListener('wheel', (event) => { event.preventDefault(); heard.push(name + (event.deltaY < 0 ? 'up' : 'down')); });
+  }
+  steadyVolume(at, '.vol', () => false, control.signal);
+  const closes = new AbortController();
+  steadyVolume(at, '.popup', () => false, closes.signal);
+  // and a volume whose theme listens on the window, before the page's own listeners
+  const number = doc.body.appendChild(doc.createElement('b'));
+  nameVolume((event) => (event.target === number ? number : null), () => false, control.signal);
+  win.addEventListener('wheel', (event) => {
+    if (event.target === number && !isPagesOwn(event)) heard.push(event.deltaY < 0 ? 'up' : 'down');
+  }, { capture: true, signal: control.signal });
+  const [UP, DOWN] = [-100, 100];
+  let pointer = 50;
+  let cancelable = true;
+  const under = new Map();
+  doc.elementFromPoint = (x) => under.get(x) ?? null;
+  /** What the notches `way` on `el`, which is where the pointer is, one each 60 ms, turn. */
+  const turn = (el, ...way) => {
+    under.set(pointer, el);
+    heard.length = 0;
+    for (const deltaY of way) {
+      now += 60;
+      const event = new win.WheelEvent('wheel', { bubbles: true, cancelable, deltaY, clientX: pointer, clientY: 50 });
+      Object.defineProperty(event, 'timeStamp', { value: now });
+      el.dispatchEvent(event);
+    }
+    return heard.join(' ');
+  };
+  const rest = () => { now += 5000; };
+  const moves = async () => { top += 30; words.textContent = `it stands at ${top}`; await tick(); };
+  const scrolls = () => {
+    const event = new win.Event('scroll');
+    Object.defineProperty(event, 'timeStamp', { value: now });
+    doc.dispatchEvent(event);
+  };
+
+  await moves();
+  assert.equal(turn(dial, ...Array(12).fill(UP)), '', 'just after it has moved no notch of a turn is louder, also later in it');
+  rest();
+  assert.equal(turn(dial, UP, DOWN), 'up down', 'the wheel has rested');
+  await moves();
+  assert.equal(turn(dial, UP), 'up', 'a turn that the dial has taken stays its own, whatever moves');
+  rest();
+  await moves();
+  assert.equal(turn(dial, DOWN, DOWN, UP, DOWN), 'down down down', 'quieter is heard at once, and louder still not');
+
+  rest();
+  turn(words, UP, UP);
+  await moves();
+  assert.equal(turn(dial, ...Array(12).fill(UP)), '', 'it has moved there in the middle of a turn');
+  rest();
+  turn(words, UP);
+  assert.equal(turn(dial, UP, UP), '', 'it was there all the time, and what lay over it has gone');
+  rest();
+  turn(popup, UP);
+  assert.equal(turn(dial, UP, UP), '', 'a popup that has a volume of its own has gone from over it');
+  rest();
+  turn(dial, UP);
+  assert.equal(turn(other, UP, UP), '', 'the one that the turn was on has gone, and another stands there');
+  rest();
+  turn(words, UP);
+  pointer += 200;
+  assert.equal(turn(dial, UP, UP), 'up up', 'the pointer has come to it');
+  rest();
+  turn(graph, UP);
+  assert.equal(turn(dial, UP, DOWN), 'down', 'a turn that another control has taken');
+  rest();
+  turn(graph, DOWN);
+  assert.equal(turn(dial, DOWN, DOWN), '', 'nor does it go on quieter there');
+  rest();
+  turn(graph, UP);
+  await moves();
+  pointer += 200;
+  assert.equal(turn(dial, UP, DOWN), 'down', 'the pointer has come from that control to it, just after it has moved');
+
+  rest();
+  turn(words, UP);
+  scrolls();
+  assert.equal(turn(dial, UP, DOWN, DOWN, UP, DOWN), 'down down down', 'the page is scrolled up to it, and then the wheel is turned back');
+  rest();
+  turn(words, UP);
+  scrolls();
+  cancelable = false;
+  assert.equal(turn(dial, UP, DOWN, DOWN, DOWN), 'down down down', 'nor is it lost where a browser lets no notch be prevented');
+  cancelable = true;
+  rest();
+  turn(words, DOWN);
+  scrolls();
+  assert.equal(turn(dial, DOWN, DOWN), '', 'the page is scrolled down, over it');
+  rest();
+  turn(words, DOWN);
+  scrolls();
+  pointer += 200;
+  assert.equal(turn(dial, DOWN, DOWN, UP), 'down down', 'the page was scrolled down beside it, and the pointer has come to it');
+  rest();
+  assert.equal(turn(dial, DOWN), 'down', 'the wheel has rested');
+  turn(words, DOWN);
+  rest();
+  await moves();
+  assert.equal(turn(dial, DOWN), 'down', 'and what it scrolled before is over');
+  rest();
+  turn(words, UP);
+  scrolls();
+  assert.equal(turn(graph, UP, DOWN), '', 'what is no volume waits for the rest both ways');
+  rest();
+  turn(words, UP);
+  assert.equal(turn(number, UP, UP, DOWN), 'down', 'the volume that listens on the window hears the same');
+  rest();
+  assert.equal(turn(number, UP), 'up', 'the wheel has rested');
+  number.remove();
+  rest();
+  control.abort();
+  closes.abort();
+  turn(words, UP);
+  scrolls();
+  assert.equal(turn(dial, DOWN), '', 'the volume of a theme that went is none any more');
+  delete win.performance.now;
+  delete doc.elementFromPoint;
+  at.innerHTML = was;
+});
+
+await ok('a_press_on_mute_unmutes_only_what_was_muted_when_it_began', () => {
+  const at = doc.getElementById('ember');
+  const was = at.innerHTML;
+  at.innerHTML = '<button aria-pressed="false"><i>Mute</i></button>';
+  const key = at.firstChild;
+  const control = new AbortController();
+  let muted = false;
+  const wasMuted = mutedAtPress(at, 'button', () => muted, control.signal);
+  const heard = [];
+  at.addEventListener('click', (event) => heard.push(wasMuted(event.target.closest('button'), event)), { signal: control.signal });
+  const mutes = (on, drawn = on) => { muted = on; key.setAttribute('aria-pressed', String(drawn)); };
+  const press = (...during) => {
+    key.firstChild.dispatchEvent(mouse('pointerdown'));
+    during.forEach((fn) => fn());
+    key.firstChild.dispatchEvent(mouse('click', { detail: 1 }));
+    return heard.pop();
+  };
+  assert.equal(press(), false);
+  assert.equal(press(() => mutes(true)), false, 'another hand mutes before the release');
+  assert.equal(press(), true, 'the next press means what stands then');
+  assert.equal(press(() => mutes(false)), true, 'another hand unmutes before the release');
+  mutes(true, false);
+  assert.equal(press(), false, 'it is muted, and the key does not say so yet');
+  mutes(false, true);
+  assert.equal(press(), false, 'the key still says that it is');
+  mutes(true);
+  key.click();
+  assert.equal(heard.pop(), true, 'a click by a key, too');
+  mutes(false);
+  key.click();
+  assert.equal(heard.pop(), false, 'whatever the last press of a pointer was');
+  control.abort();
   at.innerHTML = was;
 });
 
@@ -901,6 +1172,57 @@ await ok('a_finger_that_holds_a_button_is_heard_when_it_lets_go_whatever_press_i
   makes(high);
   assert.deepEqual(said(), whole(8, 'high'), 'a lost release drops nothing after it');
   control.abort();
+  at.innerHTML = was;
+});
+
+await ok('a_second_press_that_began_on_something_else_makes_nothing_louder', async () => {
+  const at = doc.getElementById('ember');
+  const was = at.innerHTML;
+  at.innerHTML = '<div class="popup"></div><div class="vol"><i class="down"></i><i class="up"></i></div><b class="keys"></b>';
+  const [popup, box, keys] = at.children;
+  const [down, up] = box.children;
+  const control = new AbortController();
+  steadyVolume(at, '.vol', (el) => el === down, control.signal);
+  nameVolume(({ target }) => (target === keys ? keys : null), () => false, control.signal);
+  steadyPress(doc);
+  const heard = [];
+  for (const [el, name] of [[popup, 'popup'], [down, 'quieter'], [up, 'louder'], [keys, 'keys']]) {
+    for (const type of ['pointerdown', 'click']) el.addEventListener(type, () => heard.push(type === 'click' ? 'click' : name));
+  }
+  /** A whole press on `el`, heard now and made `ago` ms before. */
+  const press = (el, clientX, ago = 0) => {
+    for (const type of ['pointerdown', 'pointerup', 'click']) {
+      const event = mouse(type, { clientX, clientY: 50, detail: 1 });
+      Object.defineProperty(event, 'timeStamp', { value: win.performance.now() - ago });
+      el.dispatchEvent(event);
+    }
+    return heard.splice(0).join(' ');
+  };
+  const wait = (ms) => new Promise((done) => setTimeout(done, ms));
+  assert.equal(press(popup, 100), 'popup click');
+  assert.equal(press(up, 104), '', 'what closed the popup is pressed again, and the volume lay under it');
+  assert.equal(press(down, 104), 'quieter click', 'quieter is heard at once');
+  press(popup, 100);
+  assert.equal(press(keys, 97), '', 'the same for a volume that is only named');
+  press(popup, 100);
+  assert.equal(press(up, 130), 'louder click', 'the hand has gone there');
+  assert.equal(press(up, 131) + press(up, 130), 'louder clicklouder click', 'a double press on the volume itself');
+  await wait(520);
+  press(popup, 100);
+  for (const x of [101, 99, 102, 100]) {
+    await wait(200);
+    assert.equal(press(up, x), '', 'a row of presses goes on');
+  }
+  await wait(520);
+  assert.equal(press(up, 100), 'louder click', 'half a second after its last it is another press');
+  await wait(520);
+  press(popup, 100, 700);
+  assert.equal(press(up, 100, 100), '', 'a busy page that hears both at once: nobody saw what the first one closed');
+  await wait(520);
+  assert.equal(press(up, 100), 'louder click', 'and then it has been seen');
+  control.abort();
+  press(popup, 100);
+  assert.equal(press(up, 100), 'louder click', 'the volume of a theme that went is none any more');
   at.innerHTML = was;
 });
 

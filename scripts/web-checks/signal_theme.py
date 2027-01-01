@@ -9,7 +9,8 @@ tasks add the rest of the open area's checks here.
   the_line_shows_every_hop_in_order             player, computer, the device, then its hops
   declared_hops_are_rings_and_live_ones_dots    plain rings for what svolder does not drive
   a_click_moves_the_box                         the box and the open area follow the hop clicked
-  a_draw_between_press_and_release              a draw between a click's press and release keeps the click
+  a_draw_between_press_and_release              a draw between a click's press and release keeps the click, on a
+                                                hop and on `Mute`
   a_draw_in_a_drag                              a draw in a finger drag keeps the track where the finger has it
   left_right_move_the_choice                    arrows, Home and End on the line
   the_dots_move_while_playing_and_stop_on_pause
@@ -68,6 +69,7 @@ import json
 import os
 import math
 import sys
+import threading
 import time
 
 import common
@@ -331,8 +333,8 @@ REDRAW_BETWEEN = COUNT_DRAWS.replace('return true;', """document.addEventListene
 
 
 def a_draw_between_press_and_release(b, d):
-    """The line is drawn again whenever the model changes; a draw between a press and its release must
-    not cost the click (the two must land on one element)."""
+    """The line and the open area are drawn again whenever the model changes; a draw between a press and
+    its release must not cost the click (the two must land on one element)."""
     for hop in ('computer', 'hop:HD 650'):
         forget(b, d)
         load(b, d, route=True)
@@ -346,6 +348,25 @@ def a_draw_between_press_and_release(b, d):
               got and b.page('window.__redraws') >= 2
               and b.page(f"window.__mark === document.querySelector('#sg-line [data-hop=\"{hop}\"]')"),
               [b.page(CHOSEN), b.page('window.__redraws')])
+    forget(b, d)
+    load(b, d, route=True)
+    for want in (True, False):
+        b.page("(window.__mark = document.getElementById('sg-mute'), document.addEventListener('pointerdown',"
+               " () => setTimeout(() => __core.model.emit('fleet', __core.model.page().fleet), 100),"
+               " { capture: true, once: true }), 1)")
+        b.click(*common.center(b, '#sg-mute'), held=0.25)
+        got = poll(lambda: volume(d)['muted'] is want, 3.0)
+        check(f'  a press on {"`Mute`" if want else "`Unmute`"} is heard though the open area is drawn anew in the '
+              'middle of it', got and poll(lambda: b.page("window.__mark !== document.getElementById('sg-mute')"), 3.0),
+              [volume(d)['muted'], b.page("window.__mark !== document.getElementById('sg-mute')")])
+    b.page("(document.addEventListener('pointerup', () => { window.__then = __core.model.raw().device.volume.muted; },"
+           " { capture: true, once: true }), 1)")
+    threading.Timer(0.25, d.write, (DEVICE, 'mute', True)).start()
+    b.click(*common.center(b, '#sg-mute'), held=0.6)
+    time.sleep(1.0)
+    check('  a press on `Mute` during which another hand mutes leaves it muted',
+          b.page('window.__then') is True and volume(d)['muted'] is True, [b.page('window.__then'), volume(d)['muted']])
+    d.write(DEVICE, 'mute', False)
     check('  no page error', errors(b) == [], errors(b)[:3])
 
 

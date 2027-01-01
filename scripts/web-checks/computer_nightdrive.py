@@ -1143,13 +1143,22 @@ def touch(d, size):
             b.send('Input.dispatchTouchEvent', {'type': 'touchEnd', 'touchPoints': []})
 
         def curve_up(at):
-            """The curve is up (a window this size is slow to draw, and the curve's grace after the last touch may
-            have run out): a touch on the scene only shows it, and the bubbles are read after."""
-            if b.page(TUNE)['m'] >= 0.5:
-                return
+            """The curve has just come up, so that its grace of 1.5 s is all there (a window this size is slow to draw,
+            and what is left from the last touch may run out before the next one): once it is down, a touch on the
+            scene only shows it, and the bubbles are read after."""
+            poll(lambda: b.page(TUNE)['m'] <= 0, 5.0)
             touch_at([at])
             lift()
             poll(lambda: b.page(TUNE)['m'] >= 0.5, 2.0)
+
+        def light(band, at):
+            """A tap on the bubble of `band` lights its bell (a slow page may still show the one before, and its
+            diamonds)."""
+            curve_up(at)
+            touch_at([at])
+            lift()
+            poll(lambda: b.page(TUNE)['lit'] == band, 4.0)
+            b.sleep(0.4)
         t = b.page(TUNE)
         spot0 = (t['w'] * 0.5, t['H'] + 0.02 * t['h'])
         # the first touch only shows the curve
@@ -1168,6 +1177,7 @@ def touch(d, size):
                     break
             if spot:
                 break
+        curve_up(spot)
         touch_at([spot])
         lift()
         b.sleep(1.0)
@@ -1284,9 +1294,7 @@ def touch(d, size):
         peaks = [bub for bub in t['bubbles'] if kinds[bub['band'] - 1] == 'PK']
         pick = next((bub for bub in peaks if 3 <= bub['band'] <= 4), peaks[0] if peaks else None)
         band, (bx, by) = pick['band'], (pick['x'], pick['y'])
-        touch_at([(bx, by)])
-        lift()
-        b.sleep(0.4)
+        light(band, (bx, by))
         clear(b)
         t = b.page(TUNE)
         diamond = next((dm for dm in t['diamonds'] if dm['side'] == 'hi'), None)
@@ -1311,14 +1319,12 @@ def touch(d, size):
         shelf = next(((bub['band'], bub['x'], bub['y']) for bub in t['bubbles'] if kinds[bub['band'] - 1] != 'PK'), None)
         apart = None
         if shelf:
-            sband, sx, sy = shelf
-            touch_at([(sx, sy)])
-            lift()
-            b.sleep(0.4)
+            sband = shelf[0]
             # a shelf's diamond stands apart from its bubble at some widths only: the Q is set until it does
             for q in (0.178, 0.25, 0.35, 0.5, 0.7, 1.0, 1.5, 2.0, 3.0, 4.0, 8.0):
                 b.page(f"__core.actions.computer.setPoint({sband}, {{ q: {q} }}, {{ done: true }}).then(() => 1)")
                 b.sleep(0.7)
+                light(sband, next((bub['x'], bub['y']) for bub in b.page(TUNE)['bubbles'] if bub['band'] == sband))
                 t = b.page(TUNE)
                 mark = next((bub for bub in t['bubbles'] if bub['band'] == sband), None)
                 # a finger's width from every bubble, so no bubble is within the touch reach of the press

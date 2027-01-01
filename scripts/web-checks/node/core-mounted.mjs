@@ -293,6 +293,8 @@ await ok('the_help_key_opens_help_only_while_no_sheet_stands_over_the_page', asy
 
 await ok('an_element_that_is_hidden_is_no_last_focus', async () => {
   const r = rig([dialTheme('one')]);
+  // (a browser that cannot say whether an element is drawn)
+  delete r.window.Element.prototype.checkVisibility;
   await r.mount('one');
   const deep = r.document.getElementById('deep');
   const dial = r.document.querySelector('.dial');

@@ -11,7 +11,8 @@
 // rows, a table) needs no page at all and imports nothing from here.
 //
 // What jsdom does not do: it lays nothing out (every size and place is 0, `elementFromPoint` is
-// not there), knows no `inert` (a harness reads `el.inert` as the flag the page set), runs no
+// not there; `page()` answers `checkVisibility` by the `hidden` attribute and an inline `display: none`),
+// knows no `inert` (a harness reads `el.inert` as the flag the page set), runs no
 // media query, and a step of its history lands in a later task than a browser's (wait for
 // `popstate`). Those belong to a browser check.
 //
@@ -55,6 +56,9 @@ globalThis.setTimeout = (fn, ...rest) => (fn.name === 'look' ? 0 : later(fn, ...
 export function page(html = '', { url = 'http://svolder.test/' } = {}) {
   const { window } = new JSDOM(`<!doctype html><html><body>${html}</body></html>`, { url });
   const { document } = window;
+  window.Element.prototype.checkVisibility = function checkVisibility() {
+    return this.isConnected && !this.closest('[hidden], [style*="display: none"]');
+  };
   const key = (name, { on = document.activeElement ?? document.body, ...init } = {}) => {
     const event = new window.KeyboardEvent('keydown', {
       key: name, bubbles: true, cancelable: true, ...init,

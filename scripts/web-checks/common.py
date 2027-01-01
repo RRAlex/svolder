@@ -570,8 +570,11 @@ class Chromium:
         self.send('Input.dispatchKeyEvent', {**base, 'type': 'keyUp'})
         self.sleep(0.15)
 
-    def click(self, x, y):
+    def click(self, x, y, held=0.0):
+        """A click of the left button, which stays down for `held` seconds."""
         for kind in ('mouseMoved', 'mousePressed', 'mouseReleased'):
+            if kind == 'mouseReleased' and held:
+                self.sleep(held)
             self.send('Input.dispatchMouseEvent', {'type': kind, 'x': x, 'y': y,
                                                    'button': 'left', 'clickCount': 1})
         self.sleep(0.2)
@@ -852,11 +855,13 @@ class Firefox:
             {'type': 'keyDown', 'value': k}, {'type': 'keyUp', 'value': k}]}]})
         self.sleep(0.15)
 
-    def click(self, x, y):
+    def click(self, x, y, held=0.0):
+        """A click of the left button, which stays down for `held` seconds."""
         self._post('/actions', {'actions': [{'type': 'pointer', 'id': 'mouse',
                                              'parameters': {'pointerType': 'mouse'}, 'actions': [
             {'type': 'pointerMove', 'duration': 0, 'origin': 'viewport', 'x': int(x), 'y': int(y)},
-            {'type': 'pointerDown', 'button': 0}, {'type': 'pointerUp', 'button': 0}]}]})
+            {'type': 'pointerDown', 'button': 0}, {'type': 'pause', 'duration': int(held * 1000)},
+            {'type': 'pointerUp', 'button': 0}]}]})
         self.sleep(0.2)
 
     def drag(self, x0, y0, x1, y1):

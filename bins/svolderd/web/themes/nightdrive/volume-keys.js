@@ -10,6 +10,7 @@
 // step when nothing has the keyboard focus, never while something stands over the page (the sheet, a question, a popup or a menu: the frame's `covered`); a key held repeats as a held `+` does (the core's pause and pace); a key
 // wakes a faded dash like any key. `←` and `→` are not read here, and a control that has the focus keeps its own keys.
 
+import { isPagesOwn, nameVolume } from '../../core/page-mood.js';
 import { REPEAT_AFTER_MS, REPEAT_EVERY_MS } from '../../core/repeat.js';
 
 const KEYS = { ArrowUp: 1, ArrowDown: -1 };
@@ -70,15 +71,22 @@ export function wireVolumeKeys({
   doc.addEventListener('visibilitychange', () => { if (doc.hidden) end(); }, { signal });
   signal.addEventListener('abort', end, { once: true });
 
+  /** Whether `event` is over the volume's number, and nothing else is there. */
+  const onNumber = ({ clientX, clientY, target }) => {
+    const figure = page.querySelector('.nd-vol .nd-odb');
+    if (!figure || covered() || !page.querySelector('.nd-scene')?.contains(target)) return false;
+    const box = figure.getBoundingClientRect();
+    return clientX >= box.left && clientX <= box.right && clientY >= box.top && clientY <= box.bottom;
+  };
+  // (the number is the other side's once the side has changed)
+  nameVolume((event) => (onNumber(event) ? `number ${side()}` : null), () => true, signal);
+
   // The wheel over the volume's number: up is louder. It is not the keyboard's: a control that has the focus does not
   // stop it. It is marked handled (`preventDefault`, which keeps the mountains' wheel out) but not stopped, so the HUD's
   // and the dash's wake still hear it; this runs first, so a faded number is seen as it was and that wheel only wakes.
+  // A turn begun in a popup that has closed meanwhile is not the number's (`steadyWheel`, core/page-mood.js).
   win.addEventListener('wheel', (event) => {
-    const figure = page.querySelector('.nd-vol .nd-odb');
-    if (!figure || event.ctrlKey || covered()) return;
-    const box = figure.getBoundingClientRect();
-    const over = event.clientX >= box.left && event.clientX <= box.right && event.clientY >= box.top && event.clientY <= box.bottom;
-    if (!over || !page.querySelector('.nd-scene')?.contains(event.target)) return;
+    if (event.ctrlKey || isPagesOwn(event) || !onNumber(event)) return;
     event.preventDefault();
     if (page.classList.contains('nd-faded')) return;
     const got = wheelSteps(rest, event.deltaY, event.deltaMode);

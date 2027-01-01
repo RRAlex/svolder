@@ -39,6 +39,7 @@ import { debugOf } from '../../../bins/svolderd/web/themes/voidgarden/debug.js';
 import { BUDGET, ladderOf } from '../../../bins/svolderd/web/themes/voidgarden/budget.js';
 import { cases, n } from './tally.mjs';
 import { Group, Mesh, own, quiet } from './fixtures/stand-ins.mjs';
+import { stubWebGpu } from './fixtures/stub-webgpu.mjs';
 
 const { ok, okLater } = cases(process.argv[2]);
 
@@ -1632,21 +1633,94 @@ await okLater('a_step_of_a_compile_reads_the_formats_of_its_own_target_whatever_
   Object.assign(state.renderContext, shared());
   renderer._beginPreCompile(state);
   assert.deepEqual(state.renderContext, mine, 'and again when it goes on after a pause');
-  const freed = {};
-  state = { renderTarget: freed, renderContext: shared() };
+  // a target with no textures (a new size threw them away) is given them as the renderer gives them to a draw
+  const again = { textures: ['its new colour'], depthTexture: 'its new depth' };
+  renderer._textures.updateRenderTarget = (to) => { renderer._textures.set(to, again); };
+  const resized = {};
+  state = { renderTarget: resized, renderContext: shared() };
   renderer._beginPreCompile(state);
-  assert.deepEqual(state.renderContext, other, 'a target that is not allocated leaves the context as it is');
-  assert.ok(!renderer._textures.has(freed), 'and gets no record');
-  for (const none of [{ renderTarget: null, renderContext: shared() }, { renderTarget: target, renderContext: undefined }]) {
+  assert.deepEqual(state.renderContext, again, 'and the step reads those');
+  const untouched = {};
+  for (const [renderTarget, renderContext] of [[null, shared()], [untouched, undefined]]) {
+    const none = { renderTarget, renderContext };
     const before = none.renderContext && { ...none.renderContext };
     renderer._beginPreCompile(none);
     assert.deepEqual(none.renderContext, before, 'the canvas, or a compile with no context yet, is left alone');
   }
+  assert.ok(!renderer._textures.has(untouched));
   const gl = await make(false);
   gl._textures.set(target, mine);
   state = { renderTarget: target, renderContext: shared() };
   gl._beginPreCompile(state);
   assert.deepEqual(state.renderContext, other, 'the WebGL2 tier keys no pipeline by its target: the renderer is left as it is');
+});
+
+await okLater('a_target_that_gets_a_new_size_under_its_compile_has_its_textures_back_for_the_next_step', async () => {
+  // three's own renderer, which throws a target's textures away at its new size and makes them at the next draw into it
+  const card = stubWebGpu();
+  const errors = [];
+  const say = console.error;
+  console.error = (...words) => errors.push(words.join(' '));
+  try {
+    const gpu = await createGpu({ canvas: card.canvas(64, 40) });
+    const { T, S, renderer } = gpu;
+    // every program is held between its text and the card, as a pause for a frame does, while `meanwhile` runs
+    let meanwhile = () => {};
+    const build = renderer._nodes.getForRenderAsync;
+    renderer._nodes.getForRenderAsync = async function getForRenderAsync(...what) {
+      const text = await build.apply(this, what);
+      const state = renderer._precompilationState;
+      renderer._finishPreCompile();
+      await settle();
+      meanwhile();
+      renderer._beginPreCompile(state);
+      return text;
+    };
+    const camera = new T.PerspectiveCamera();
+    camera.position.z = 3;
+    const sceneOf = (k) => {
+      const mesh = new T.Mesh(new T.PlaneGeometry(), new T.MeshBasicNodeMaterial());
+      mesh.material.colorNode = S.vec3(S.uv().mul(k), k);
+      return new T.Scene().add(mesh);
+    };
+    for (const [k, options, size, kind] of [
+      // as the edge pass's in a window that grows, and the world's once its post hook has gone
+      [0.5, { depthBuffer: false }, [80, 50], { formats: ['rgba8unorm'], depth: null }],
+      [0.25, { type: T.HalfFloatType }, [1, 1], { formats: ['rgba16float'], depth: 'depth24plus' }],
+    ]) {
+      const [target, scene] = [new T.RenderTarget(64, 40, options), sceneOf(k)];
+      gpu.drawTargets = () => [{ target }];
+      card.programs.length = 0;
+      const none = card.bytes();
+      const held = size[0] * size[1] * (kind.depth ? 12 : 4);
+      meanwhile = () => target.setSize(...size);
+      renderer.depth = target.depthBuffer; // (a compile keys its depth from the renderer, as the chain sets it)
+      await gpu.compile(scene, camera);
+      const made = card.programs.map(({ formats, depth, ahead }) => ({ formats, depth, ahead }));
+      assert.deepEqual(made, [{ ...kind, ahead: true }]);
+      assert.equal(card.bytes() - none, held, 'it holds the textures of its new size, once');
+      renderer.setRenderTarget(target);
+      gpu.render(scene, camera);
+      renderer.setRenderTarget(null);
+      assert.equal(card.programs.length, 1, 'and the draw finds the program: it makes none');
+      assert.equal(card.bytes() - none, held, 'nor a texture');
+      target.dispose();
+      assert.equal(card.bytes(), none);
+    }
+    // one let go for good under its compile still gives the program its formats, and goes with the renderer
+    const gone = new T.RenderTarget(64, 40);
+    gpu.drawTargets = () => [{ target: gone }];
+    card.programs.length = 0;
+    meanwhile = () => gone.dispose();
+    await gpu.compile(sceneOf(0.75), camera);
+    assert.deepEqual(card.programs.map(({ formats, depth }) => [formats, depth]), [[['rgba8unorm'], 'depth24plus']]);
+    await renderer.dispose();
+    assert.equal(card.textures.size, 0);
+    assert.deepEqual(errors, []);
+  } finally {
+    console.error = say;
+    card.remove();
+  }
 });
 
 await okLater('what_is_freed_under_a_compile_of_its_scene_stays_freed', async () => {

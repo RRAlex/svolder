@@ -328,20 +328,20 @@ learns it once. Each line names its check, or says which theme does not keep it 
   of its style, not a gap to close. Night drive's dash keeps all of it (`nightdrive_theme.py`,
   `the_dash_runs_minus_mute_plus_input_track_transport_device` and
   `holding_plus_repeats_and_the_release_ends_it`).
-- **No press makes it louder because the page has moved.** Where something around the volume can come or go by
-  itself (Ember, Signal, Paper) the theme calls `steadyVolume` (`core/page-mood.js`): for half a second after the
-  volume has moved on the screen it takes no press but one for quieter or mute (`card_goes`, `use_computer.py`).
-- **Now playing: the title, the artist, the transport as inline SVG, and the cover when there is
-  one**, each theme styling it (Paper draws it in monochrome). The cover is a fact in
-  `themeFactsOf(device)`, so `completeness.py` fails a theme that does not show it. That pass runs
-  at 1280 by 900 in Chromium with Ember's sections in their usual order; Ember drops its cover in a
-  Now playing cell under 400 px wide (an arranged band of three sections), where the fact is not
-  shown and the check does not look. With no cover Paper and Signal draw no box and leave no gap; Ember keeps the
-  box empty so its card does not move. Each theme's own check covers the cover going and a new
-  track (`signal_theme.py`, `paper.py`, `playing.py`). Transport as inline SVG: Ember, Signal and Night drive.
-  Night drive shows the cover in its dash, between the input and the title, and draws no box when
-  there is none (`nightdrive_theme.py`, `the_dash_shows_the_cover_when_there_is_one`).
-  Not yet: Paper's transport is written words, by its design.
+- **No press and no wheel makes it louder because the page has changed.** A volume takes no press for half a second after
+  it has moved on the screen (`steadyVolume` in `core/page-mood.js`: Ember, Signal, Paper, the Controls popup, Void
+  Garden; `use_computer.py`), nor in any theme the second of a double press whose first was on what lay over it
+  (`steadyPress`, `modal.py`), nor a turn of the wheel that scrolls the page or began before the volume came to the
+  pointer, until the wheel has rested (`steadyWheel`, `knob_click.py`). Quieter and mute are heard at once.
+- **Now playing: the title, the artist, the transport as inline SVG, and the cover when there is one**, each theme
+  styling it (Paper draws it in monochrome). The cover is a fact in `themeFactsOf(device)`, so `completeness.py` fails
+  a theme that does not show it. That pass runs at 1280 by 900 in Chromium with Ember's sections in their usual order;
+  Ember drops its cover in a Now playing cell under 400 px wide (an arranged band of three sections), where the fact is
+  not shown and the check does not look. With no cover Paper and Signal draw no box and leave no gap; Ember keeps the
+  box empty so its card does not move. Each theme's own check covers the cover going and a new track
+  (`signal_theme.py`, `paper.py`, `playing.py`). Transport as inline SVG: Ember, Signal and Night drive. Night drive
+  shows the cover in its dash, between the input and the title, and draws no box when there is none
+  (`nightdrive_theme.py`, `the_dash_shows_the_cover_when_there_is_one`). Not yet: Paper's transport, words by design.
 - **The tone curve: drag a point, the wheel or a pinch for Q.** Kept by Ember, Signal and Night
   drive, Paper without the pinch ([checks](web-curve-dragging.md#which-themes-keep-it)).
 - **The overlay of an imported preset** (`tone.overlay`, [autoeq.md](autoeq.md#the-web-routes)),

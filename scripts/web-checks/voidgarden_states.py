@@ -18,6 +18,7 @@ the page's, not a tier's.
   a_guest_taps_get_the_cores_words         a real guest: no card, a tap on `+` writes nothing and says why, `A` still cycles the panel
   a_refused_write_toasts                   the daemon refuses a rename onto a name taken and the core toasts its words
   a_card_while_faded_wakes_the_dash        faded, then the device drops: the page is up and the card on show, and the fade stays off
+  a_key_that_slides_under_a_press_makes_it_no_louder  the side switch or the player's keys leave the bar just before a press aimed at them lands
 Usage: python3 voidgarden_states.py chromium|firefox [none,webgl2]"""
 import re
 import sys
@@ -235,6 +236,40 @@ def a_card_while_faded_wakes_the_dash(cell):
         d.stop()
 
 
+# the page's model with the device's volume low, and a part of it taken away
+LOW = """(() => { const live = structuredClone(__core.model.raw()); const v = live.device.volume;
+  v.raw = Math.round(v.lo + 0.15 * (v.hi - v.lo)); v.muted = false;
+  window.__now = (less) => { const m = structuredClone(live); less(m); window.__sent = []; __core.model.replace(m); return 1; }; return 1; })()"""
+GOES = [((1280, 720), '.vg-swkeys', 'm.host.computer = null', 'the side switch goes'),
+        ((360, 740), '[data-act="play"]', 'for (const p of [m.host, m.device.playing]) p.buttons = false', "the player's key goes")]
+
+
+def a_key_that_slides_under_a_press_makes_it_no_louder(cell, d):
+    b = fresh(cell, d)
+    try:
+        load(b, d)
+        time.sleep(1.0)
+        b.page(use_computer.REC)
+        b.page(LOW)
+        for size, aimed, less, what in GOES:
+            b.resize(*size)
+            wrote, under = [], set()
+            for across in (0.02, 0.1, 0.25, 0.4, 0.55, 0.7, 0.85, 0.98):
+                b.page('__now(() => {})')
+                time.sleep(0.7)
+                x, y = b.page(f"""(() => {{ const r = document.querySelector({aimed!r}).getBoundingClientRect();
+                  return [r.left + {across} * r.width, r.top + r.height / 2]; }})()""")
+                b.page(f'__now((m) => {{ {less}; }})')
+                there, sent = use_computer.under_press(b, round(x), round(y), ('#vg-vdown', '#vg-mute'))
+                under.add(there)
+                wrote += [f'{across} {u}' for u in sent]
+            check(tag(cell, f'a_key_that_slides_under_a_press_makes_it_no_louder: {what} at {size[0]}x{size[1]}'),
+                  'volume-up' in under and wrote == [], [wrote, sorted(map(str, under))])
+        check('  no page error', errors(b) == [], errors(b)[:3])
+    finally:
+        b.close()
+
+
 d = common.Daemon('gungnir2-v2', host='fake')
 try:
     for cell in CELLS:
@@ -245,6 +280,7 @@ try:
         a_guest_taps_get_the_cores_words(cell)
         a_refused_write_toasts(cell, d)
         a_card_while_faded_wakes_the_dash(cell)
+        a_key_that_slides_under_a_press_makes_it_no_louder(cell, d)
 finally:
     d.stop()
 vb.done('voidgarden_states.py')

@@ -335,7 +335,7 @@ MUTATIONS = {
     'the wheel over the number needs the focus free': ([
         ('computer_nightdrive.py', None, ['the_wheel_and_the_arrows_step_the_volume: and the wheel over the number still steps the volume']),
     ], [
-        (N + 'volume-keys.js', "if (!figure || event.ctrlKey || covered()) return;", "if (!figure || event.ctrlKey || busy()) return;"),
+        (N + 'volume-keys.js', "if (!figure || covered() || ", "if (!figure || busy() || "),
     ]),
     'the amp\'s gauge labels are dim again': ([
         (PHONE, ['the_amp_panel_contrast'], ['  every text in it keeps 4.5:1']),

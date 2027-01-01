@@ -1494,6 +1494,11 @@ await ok('nudge_steps_the_volume_by_one_or_by_a_larger_step_and_mute_toggles_wha
   await c.toggleMute();
   assert.deepEqual(r.posts.at(-1), ['api/v1/host/mute', { muted: true }]);
   await flush();
+  for (const was of [true, false]) {
+    await c.toggleMute(was);
+    assert.deepEqual(r.posts.at(-1), ['api/v1/host/mute', { muted: !was }], 'as it was when its key was pressed, whatever is drawn');
+    await flush();
+  }
   const unread = rig({ computer: modelOf({ volume: null }) });
   assert.equal((await unread.actions.computer.nudge(10)).inert, true);
   assert.equal((await unread.actions.computer.toggleMute()).inert, true);

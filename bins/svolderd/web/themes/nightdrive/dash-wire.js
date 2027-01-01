@@ -19,12 +19,15 @@ import {
   drawDash, markCoverFailed, moveProgress, placeFills, switchKeys,
 } from './draw/dash.js';
 import { pressEqKey } from './eq-key.js';
-import { inertOf } from '../../core/page-mood.js';
+import { inertOf, nameVolume } from '../../core/page-mood.js';
 import { keyClicks } from '../../core/repeat.js';
 import { closeList, closeOf, openList } from './lists.js';
 import { wireVolumeKeys } from './volume-keys.js';
 
 const STEPS = '[data-act="volume-down"], [data-act="volume-up"]';
+/** The keys of the volume, and of them what can only make it quieter. */
+const VOLUME = `${STEPS}, [data-act="mute"]`;
+const QUIETER = '[data-act="volume-down"], [data-act="mute"][aria-pressed="false"]';
 
 /** How often the progress moves, ms. */
 const TICK_MS = 1000;
@@ -136,6 +139,9 @@ export function wireDash({
   const volumeKeys = wireVolumeKeys({
     page, nudge, writable, side: () => core.computer.side(), wheelSteps: core.eq.bands.wheelSteps, covered: () => core.frame.covered(), signal,
   });
+
+  nameVolume(({ target }) => (dash.contains(target) && target.closest?.(VOLUME) ? dash : null),
+    (el) => el.closest(QUIETER) !== null, signal);
 
   // Another device shown ends what a hand holds of the old one: a hold, a list.
   const offModel = store.on('model', () => {

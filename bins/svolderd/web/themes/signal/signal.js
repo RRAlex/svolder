@@ -335,9 +335,10 @@ function mount(root, core, { signal }) {
       core.computer.use(event, { focus: () => band.querySelector('[data-hop="computer"]') });
     },
   });
-  // A redraw of the open area (the seconds to the next try) waits while a key of the card is pressed.
-  whilePressed(root.querySelector('#sg-open'), '#sg-try, #sg-use', () => keep.take(), () => keep.dropLater(),
-    signal);
+  // A redraw of the open area (a new level, the seconds to the next try) waits while a key that is heard by
+  // its click is pressed.
+  whilePressed(root.querySelector('#sg-open'), '#sg-try, #sg-use, [data-act="mute"], [data-act="cmute"]',
+    () => keep.take(), () => keep.dropLater(), signal);
   // The shelf's own count of holds, for what is typed, asked or open in it.
   const shelfKeep = core.freeze.keeper(live, 'shelf');
   wireTone({ root, core, live, act, keep, shelfKeep, signal });

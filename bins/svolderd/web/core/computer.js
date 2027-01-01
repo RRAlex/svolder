@@ -16,7 +16,7 @@
 
 import { storedSide, writeSide } from './prefs.js';
 import { NO_DEVICES } from './stream.js';
-import { dropPresses, heldCard } from './page-mood.js';
+import { dropAgain, heldCard } from './page-mood.js';
 import { dbText } from './words.js';
 import { F_MAX, F_MIN, logFreqs, POINTS, responseDb, xOf, yOf } from './tone-curve.js';
 
@@ -335,19 +335,6 @@ function focusDrawn(find) {
   setTimeout(() => give(true), 60);
 }
 
-/** How soon after a press of `Use this computer`, and how near it, a press is a second tap of it. */
-const AGAIN_MS = 500;
-const AGAIN_PX = 24;
-
-/** Drop further taps on the place of the click `first`: the card goes with the flip, and what the
- * computer's side puts under the finger would take them. */
-function dropSecondPress(first) {
-  const win = first.target?.ownerDocument?.defaultView;
-  if (!win) return;
-  dropPresses(win, AGAIN_MS, (event) => (
-    Math.hypot(event.clientX - first.clientX, event.clientY - first.clientY) <= AGAIN_PX));
-}
-
 /** The core's `computer` over `store`: the kept side (in `storage`), the parts of the computer's
  * controls, and the points a tap makes. `pending` is the values this viewer is changing. */
 export function createComputer({ store, storage, pending }) {
@@ -567,7 +554,8 @@ export function createComputer({ store, storage, pending }) {
      * the page's side switch. */
     use(event, { focus = null } = {}) {
       computer.flip('computer');
-      if (event?.detail > 0) dropSecondPress(event);
+      // the card goes with the flip, and what the computer's side puts under the finger would take a second tap
+      if (event?.detail > 0) dropAgain(event);
       else if (focus) focusDrawn(focus);
     },
 

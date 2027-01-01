@@ -8,6 +8,7 @@
 // settles when the theme is on show.
 
 import { createCore } from './core.js';
+import { steadyPress, steadyWheel } from './page-mood.js';
 import { createSwitcher } from './switch.js';
 import { toast } from './toast.js';
 
@@ -45,6 +46,8 @@ export const core = createCore({
 });
 switcher = createSwitcher({ core, window, root: document.getElementById('theme') });
 core.remount = (options) => switcher.again(options);
+steadyPress(document);
+steadyWheel(document);
 
 /** Post the link's code to `login`, which ends the code whether or not this browser needed it. */
 function spend() {

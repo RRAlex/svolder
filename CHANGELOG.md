@@ -8,6 +8,30 @@ SPDX-License-Identifier: GPL-3.0-or-later
 Each version below becomes the top of its release notes. 0.25.4 is the first version with
 downloads; the versions before it were source only.
 
+## 0.52.1
+
+- **Scrolling the page no longer turns the volume.** When you scrolled up with the mouse wheel and Ember's dial came
+  under the pointer, the page stopped and the same turn made it louder, in a test by 12 steps of 127. The points of the
+  tone curves in Ember, Signal and Paper took the wheel the same way. Now a turn that scrolls the page goes on scrolling
+  it, and the dial takes the wheel again once it has rested for half a second. Turned back down, it is quieter at once.
+  The same holds when a popup over the volume closes in the middle of a turn, also for Night drive's large number.
+- **A double press that closes a popup sets no volume.** The first press, on the ground beside the popup, closed it, and
+  the second landed on the volume that lay under it: a step louder in every theme, and on Signal's line the level at that
+  place, in a test 89 of 127 instead of 30. Now such a press, and every further one of a quick row, is heard there only
+  when it makes it quieter.
+- **The volume in the Controls popup and in Void Garden's bar takes no tap just after it has moved.** In the popup a tap
+  on a heading could land on `+` when the row with the two sides came or went above it. In Void Garden a tap on the
+  switch or on the player's key could, when those went. `−` and `Mute` are still heard at once.
+- **Signal hears every press on `Mute`.** Just after the volume had changed, about one press in five went to nothing,
+  because the page drew the button anew in the middle of it. And `Mute` mutes, also when somebody else does so just
+  before or while you press it.
+- **Ember keeps the chips under the song while you are further down the page.** A new song there left only the row's
+  first word, and in Firefox on a phone the volume moved by a line.
+- **The EQ for this computer starts on a busy computer too.** svolder could say `pipewire exited right after it started`
+  while it was only slow to load. Now it waits for it, two seconds at most.
+- **Void Garden: a changed window size costs no picture of the next scene.** Where the size changed while the next scene
+  was made ready, a graphics program could fail and was made a second time, so the scene's first picture came late.
+
 ## 0.52.0
 
 - **A button `Use this computer` where the device cannot be used.** While it is off or out of reach, or there is no

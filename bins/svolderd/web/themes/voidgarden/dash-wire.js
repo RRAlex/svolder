@@ -29,7 +29,7 @@ import {
   closeList, closeOf, listen, openList,
 } from '../../core/list.js';
 import {
-  drawCard, heldCard, inertOf, moodOf, quietOf, wireCard,
+  drawCard, heldCard, inertOf, moodOf, quietOf, steadyVolume, wireCard,
 } from '../../core/page-mood.js';
 import { keyClicks } from '../../core/repeat.js';
 import { drawDash, markCoverFailed, volumeWords } from './draw/dash.js';
@@ -338,6 +338,9 @@ export function wireDash(vg, { now, schedule } = {}) {
   dash.addEventListener('contextmenu', (event) => {
     if (event.target.closest?.(STEPS)) event.preventDefault();
   }, { signal });
+  // The switch and the player's keys beside them come and go by themselves, and the bar moves up.
+  const QUIETER = '#vg-vdown, #vg-mute[aria-pressed="false"]';
+  steadyVolume(dash, '.vg-vgrp, #vg-mute', (el) => el.closest(QUIETER) !== null, signal);
 
   // Enter held on a key clicks it again at each of the system's repeats: those stop once the side
   // shown is no longer the first press's, and a raise also once the page may not repeat it.
