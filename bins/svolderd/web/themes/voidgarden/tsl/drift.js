@@ -60,13 +60,15 @@ const BLEED_MAX = 0.5;
 /** The length of the ease-out, seconds. */
 const EASE_S = 1;
 /** A camera move between two renders over this is a jump (a cut, a teleport, an altitude snap): metres
- * of its position, radians of its heading. */
+ * of its position, radians of its heading. Where the renders are far apart, on a slow page, it is no jump
+ * to come as far as a flight of `JUMP_MS` metres a second does in that time (none is as fast). */
 export const JUMP_M = 4;
+export const JUMP_MS = 120;
 export const JUMP_RAD = 0.5;
 
-/** Whether a camera that moved `metres` and turned `radians` since the last render jumped. */
-export function cameraJumped(metres, radians) {
-  return !(metres <= JUMP_M && radians <= JUMP_RAD);
+/** Whether a camera that moved `metres` and turned `radians` in the `seconds` since the last render jumped. */
+export function cameraJumped(metres, radians, seconds = 0) {
+  return !(metres <= Math.max(JUMP_M, JUMP_MS * seconds) && radians <= JUMP_RAD);
 }
 
 /** The centre of the block `px` lies in (`px` in pixels of a target with blocks of `block`). */
@@ -263,6 +265,9 @@ export function createDriftStage({
   // the camera's pose at the last render the stage drew: position, then the z axis of its matrix
   const pose = new Float64Array(6);
   let havePose = false;
+  // how old the drift is, and how old it was at that render, seconds
+  let age = 0;
+  let poseAge = 0;
   // whether the camera jumped since the last pose (stores this one)
   const jumpedNow = () => {
     if (!camera) return false;
@@ -273,7 +278,8 @@ export function createDriftStage({
       const dy = e[13] - pose[1];
       const dz = e[14] - pose[2];
       const dot = e[8] * pose[3] + e[9] * pose[4] + e[10] * pose[5];
-      jumped = cameraJumped(Math.sqrt(dx * dx + dy * dy + dz * dz), Math.acos(Math.min(1, Math.max(-1, dot))));
+      const turn = Math.acos(Math.min(1, Math.max(-1, dot)));
+      jumped = cameraJumped(Math.sqrt(dx * dx + dy * dy + dz * dz), turn, age - poseAge);
     }
     pose[0] = e[12];
     pose[1] = e[13];
@@ -282,6 +288,7 @@ export function createDriftStage({
     pose[4] = e[9];
     pose[5] = e[10];
     havePose = true;
+    poseAge = age;
     return jumped;
   };
 
@@ -320,6 +327,7 @@ export function createDriftStage({
       wantCapture = true;
     }
     wasCapture = Boolean(d.capture);
+    age = Number.isFinite(d.age) ? d.age : 0;
     driftEnvelope(d.age, d.dur, d.resolve, env);
     const k = Number.isFinite(d.k) ? Math.min(1, Math.max(0, d.k)) : 0;
     strengths.drift.value = env.hold * k;

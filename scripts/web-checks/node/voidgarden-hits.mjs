@@ -365,7 +365,9 @@ await ok('a_full_frame_hit_is_the_last_word_over_a_worlds_post_hook', async () =
   assert.equal(refs(createMirrorHook(R, parts)(tex, full), full), false, 'the mirror ignores full');
   // and the chain wires it so
   const src = (await import('node:fs')).readFileSync(new URL('../../../bins/svolderd/web/themes/voidgarden/tsl/post.js', import.meta.url), 'utf8');
-  assert.ok(/pipeline\.outputNode = worldOutput\(S, next, worldPass, hits\.uniforms\.full, hits\.uniforms\.turned\)/.test(src), 'setWorld uses worldOutput');
+  const output = 'worldOutput(S, hook, shown, hits.uniforms.full, hits.uniforms.turned)';
+  assert.ok(src.includes(`new T.RenderPipeline(renderer, ${output})`),
+    'a hook\'s output is worldOutput');
   assert.equal(src.match(/worldOutput\(S, [^)]*\)/g).filter((x) => !/full, hits\.uniforms\.turned\)$|hook, pass, full, turned\)$/.test(x)).length, 0, 'every pipeline hands both on');
 });
 

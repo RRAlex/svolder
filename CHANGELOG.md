@@ -8,6 +8,23 @@ SPDX-License-Identifier: GPL-3.0-or-later
 Each version below becomes the top of its release notes. 0.25.4 is the first version with
 downloads; the versions before it were source only.
 
+## 0.51.4
+
+- **Void Garden: one stop less after a scene change.** About two seconds after many changes of scene the picture stood
+  still for a moment, and for half a second or more the first time, because svolder made its largest graphics programs
+  anew for the next scene. Now it makes them once, when the page opens. Short stops while the next scene is made ready
+  are still there.
+- **The liquid blobs come more often.** They rise from the water of a river, and where the flight is fast they seldom
+  found a place. In a drop they now come in two of three such scenes; it was fewer than half.
+- **What made way for the camera comes back slowly.** A bar at the side of the way, or a stone of an arch, shot up again
+  close to the camera. Now it takes about a second.
+- **No look back into a tunnel.** When the next scene was a tunnel, the camera went on looking back into it to the end
+  of the bar. Now it turns home at once.
+- **A frozen moment in a tunnel stays in the tunnel.** On a page that was opened in a tunnel the camera could circle
+  something that is not shown there, far above it.
+- **The drift moves on a slow page too.** Where the old scene's colours are carried along by the new one's motion, they
+  stood still in a fast flight below about 20 pictures a second.
+
 ## 0.51.3
 
 - **Void Garden: the tall bars at both sides of the way come for a part of the song.** They stood there in nearly

@@ -40,6 +40,9 @@ WARPS = ['streaks', 'portal', 'fold', 'flash', 'drift', 'dip']
 PARTS = ['build', 'drop', 'groove', 'break', 'newtrack']
 # the longest a session waits for all its forced words to show and clear (s)
 WAIT = 60.0
+# the longest the switch waits for its effect to be on (s): a forced word waits for a downbeat and the next world's compile,
+# minutes by the clock on a busy software page; the wait ends as soon as it is on
+ON_S = 300.0
 
 # the page's steps, one record each: the bar (the beat over 4), whether it changed, the slots of V and the VJ's events
 REC = """(() => { window.__rec = []; let prev = null, last = null;
@@ -245,7 +248,7 @@ def switch_theme(b, d, cell):
         # no atmosphere: noir's pass (a world hook the chain takes with the visit) rebuilds the chain, which frees the drift's
         # field target once more than this check counts
         start(b, d, f'{words},world:ground,atmo:none', cell)
-        mid = bool(poll(lambda: b.page(ready), WAIT, 0.05))
+        mid = bool(poll(lambda: b.page(ready), ON_S, 0.05))
         check(f'[{cell}] {what} is on', mid, b.page(VJ))
         held = b.page(HELD)
         check(f'[{cell}] [{what}] the capture makes the held targets and the drift has its field target', bool(held) and held[1], held)

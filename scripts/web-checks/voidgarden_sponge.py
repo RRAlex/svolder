@@ -243,8 +243,12 @@ def a_still_picks_by_its_seed(b, d, cell):
     check(f'[{cell}] world:tunnel: the scene is on the {cell} tier and drew', start(b, d, 'world:tunnel', cell))
     last = ladder_rungs(b)[-1][0]
     # the live loop keeps drawing at the held rung (three draws) before the still is made: its frames are the last the pick could have read
+    # `d.frame` draws what is built and does not wait (a still does): a program that is still being made would be missing from it
     frame = f"""(async (step, seed) => {{ const d = {DRIVER}; d.hold(step, 60); const n = d.perf().draws; const t0 = performance.now();
       while (d.perf().draws < n + 3 && performance.now() - t0 < 40000) await new Promise((r) => setTimeout(r, 100));
+      const {{ isCompiling }} = await import(new URL('assets/themes/voidgarden/gpu.js', document.baseURI).href);
+      const t1 = performance.now();
+      while (isCompiling(d.layerCtx().gpu.renderer) && performance.now() - t1 < 120000) await new Promise((r) => setTimeout(r, 100));
       const f = await d.frame(seed, 20);
       return {{ lit: f.lit, places: f.places, luma: f.luma }}; }})"""
     a = b.page(frame + '(0, 11)')

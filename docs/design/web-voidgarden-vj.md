@@ -206,9 +206,9 @@ picture. Written in `tsl/drift.js` (the stage) with a pure half the node harness
   render's (`prevViewProj`), the difference being the block's vector, so every pixel of a block moves
   alike. A depth at the far plane (the sky) is a direction, so a turn smears it and a dolly does not.
   The depth is the last draw's, one frame behind (not visible in a smear).
-  All uv are y-down like `screenUV` (the vector's y is flipped in and out of clip space). A camera that
-  moved over 4 m or turned over 0.5 rad since the last render (a cut, a teleport, an altitude snap) skips
-  that render's advect: the old picture stays where it is. A capture before the chain's first draw waits.
+  All uv are y-down like `screenUV` (the vector's y is flipped in and out of clip space). A camera that turned over
+  0.5 rad since the last render or moved over 4 m (on a slow page: faster than 120 m a second, as no flight does) was
+  cut or teleported: that render has no advect, the old picture stays. A capture before the chain's first draw waits.
 - **Disocclusion**: where a vector leaves the frame the new picture replaces the held one; where a
   block's vector differs from a neighbour's by 2 to 7 px (an edge, an uncovered area) half of it is let
   in each frame, and the new world bleeds in as the drift ages (`driftEnvelope`: up to 0.5).
@@ -336,9 +336,9 @@ begins with under half a second in the ring is the live pose for the whole momen
 and `director` (bar phase) and `V.moment` / `V.warp`; scene-wire hands them in (`warpIn`).
 
 - **bullet**: `t`, `u.time`, `u.gt` stay at their first values and `dt` is 0 (so the particles and lights hold too)
-  while the camera swings 180 to 270 degrees round a subject, the nearest of the sculpture, the shown objects'
-  lights and the beacon bases between 6 and 70 u away (`pickPivot`; with none, the point `SWING_PIVOT`, 24 u, ahead),
-  looking at it; it stays 1.3 u over the land. A drawn place is made ahead of the flight only: there the camera swings to
+  while the camera swings 180 to 270 degrees round a subject, the nearest of the sculpture and, but in a place or tube,
+  the objects' lights and the beacon bases, 6 to 70 u away (`pickPivot`; with none, `SWING_PIVOT`, 24 u, ahead),
+  looking at it; it stays 1.3 u over the land. A drawn place is made ahead of the flight only: there the camera goes to
   one side, across to the other and home, nearer on the way, at the most 55 degrees (`PLACE_SWING_DEG`; less in a wide
   picture, whose side edge stays within `PLACE_EDGE_DEG` of straight ahead) and as far as the place has room. A held or
   replayed pose keeps the flight's anchor of its moment too (the place and the centre piece are set by it), and `rise`

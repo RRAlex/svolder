@@ -272,7 +272,7 @@ motes (separation, cohesion, alignment), on WebGL2 there is none and they fly on
 **A compute pass on WebGL2 may name at most four storage buffers** (each is a transform-feedback
 output); a fifth makes the pass write nothing and say nothing, so every pass is split to stay within it.
 
-**Post.** `tsl/post.js` is a chain (its nine shared bloom passes are wired once, by the first build of any composite: later builds of a spare or a lens plan never remake their pipelines): bloom with a second octave, anamorphic streaks, a chromatic split,
+**Post.** `tsl/post.js` is a chain (its nine shared bloom passes are wired once, by the first build of any composite: later builds of a lens plan never remake their pipelines): bloom with a second octave, anamorphic streaks, a chromatic split,
 grain, VHS bleed, datamosh, pixel sort, the lens, a 1-bit grade, barrel and heat haze. The
 accents (barcode, datamosh, pixel sort, VHS, flare) are Full only. Every read of the scene in the chain is held to 0 to `SCENE_MAX` a channel, 0 where it is no number (`soundColour`), so one pixel cannot take the picture over. The chain
 draws the scene once per frame, skips the effects that are at rest, and `nopost` bypasses it. A big
@@ -280,7 +280,7 @@ graph costs even where its branches are skipped, so the composite is built twice
 lean one with only what a picture at rest draws (barrel, chromatic split, light, tone, the drain and the
 cover (a mix each), vignette, grain, dither; its fragment shader 4 % of the full one's). A latch draws the
 full one from the first render in which any moment, hit, drift, lens, accent, haze, tear, 1-bit grade,
-or black hole has a strength over `REST_EPS` (a world's post hook is under both composites and forces neither), and the lean one again after `REST_RENDERS` (30)
+or black hole has a strength over `REST_EPS` (a world's post hook comes after either composite and forces neither), and the lean one again after `REST_RENDERS` (30)
 renders at rest; both are compiled at the first render, and at rest they are the same arithmetic, so a
 swap shows nothing. Both carry the film finish and end in the edge smoothing ([effects](web-voidgarden-effects.md#the-film-finish-and-the-edge-smoothing-tslpostjs)).
 

@@ -106,10 +106,13 @@ const FASTER = 2;
  * longer than `LEAST_S`. */
 const HASTE = Object.freeze({ from: 24, most: 1.7 });
 const hasteOf = (speed) => Math.min(HASTE.most, Math.max(1, speed / HASTE.from));
-/** In a fast flight: the paths, near the camera, where the centre piece leaves more room beside it, and how many of the ages
- * `SEEN` are looked at beforehand: the rest is `ride`'s. */
-const RUSH_PATHS = Object.freeze([[26, 17], [LIQUID.far, LIQUID.near], [LIQUID.far, 27]].map(Object.freeze));
+/** In a fast flight: the paths, near the camera, where the centre piece leaves more room beside it; how many of the
+ * ages `SEEN` and of the moments `LOOKS` (water) are looked at beforehand, the rest is `ride`'s; and the room a path
+ * keeps over the centre piece's disc, less than `SPARE`, so that more risings find a place. */
+const RUSH_PATHS = Object.freeze([[26, 17], [LIQUID.far, LIQUID.near], [LIQUID.far, 27], [20, 14]].map(Object.freeze));
 const RUSH_SEEN = 4;
+const RUSH_LOOKS = 7;
+const RUSH_SPARE = 0.08;
 /** The flight holds its pace while its speed is within this share of the eased one (or this many units a second) and it climbs or
  * dives no faster than `climb`, units a second. */
 const PACE = Object.freeze({ share: 0.12, least: 0.5, climb: 4 });
@@ -358,7 +361,8 @@ export const liquidLayer = (ctx, { asked = ASKED?.blobs ?? null } = {}) => {
     const mirror = ctx.land?.mirror;
     if (!mirror?.height) return true;
     const one = moment >= 0;
-    for (let i = 0; i < (one ? 1 : LOOKS); i++) {
+    const looks = haste > 1 ? RUSH_LOOKS : LOOKS;
+    for (let i = 0; i < (one ? 1 : looks); i++) {
       const age = one ? moment : (LIQUID.life * i) / (LOOKS - 1);
       footOf(camera, leadOf(age, at.near, at.far) + (one ? 0 : (speed * age) / haste), at, eye);
       if (mirror.height(eye.x, eye.z) >= WATER_LEVEL) return false;
@@ -578,6 +582,7 @@ export const liquidLayer = (ctx, { asked = ASKED?.blobs ?? null } = {}) => {
     const { x: hx, y: hy, r: hr } = discOf(camera, one);
     let room = 9;
     const looks = haste > 1 ? RUSH_SEEN : SEEN.length;
+    const spare = haste > 1 ? RUSH_SPARE : SPARE; // (a cluster that is up keeps `SPARE`: `ride`)
     for (let i = 0; i < (one ? 1 : looks); i++) {
       const age = one ? moment : SEEN[i];
       const view = one ? camera : later(camera, age / haste);
@@ -599,7 +604,7 @@ export const liquidLayer = (ctx, { asked = ASKED?.blobs ?? null } = {}) => {
         const vy = y - eye.y;
         const along = Math.min(1, Math.max(-1, ((hx - eye.x) * aspect * vx + (hy - eye.y) * vy) / Math.max(vx * vx + vy * vy, 1e-6)));
         const gap = Math.hypot((hx - eye.x) * aspect - vx * along, hy - eye.y - vy * along) - hr - (S * REACH * e[5]) / d;
-        if (gap < (one ? 0 : SPARE)) return HIDDEN;
+        if (gap < (one ? 0 : spare)) return HIDDEN;
         room = Math.min(room, gap);
       }
     }

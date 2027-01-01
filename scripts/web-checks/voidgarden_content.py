@@ -95,11 +95,11 @@ CASES = vb.page_js("""(async () => {
   let caught = null;
   renderer._nodes.getForRenderAsync = async function getForRenderAsync(ro, pause) {
     const built = await build.call(this, ro, pause);
-    if (caught && ro.material.name === 'RTT') {
+    if (caught && ro.material.name === 'RenderPipeline') {
       const hold = caught; caught = null;
       const state = renderer._precompilationState;
       renderer._finishPreCompile();
-      await hold(`RTT_${ro.material.id}`);
+      await hold(`RenderPipeline_${ro.material.id}`);
       renderer._beginPreCompile(state);
     }
     return built;

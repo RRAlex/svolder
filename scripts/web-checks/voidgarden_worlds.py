@@ -7,7 +7,8 @@ WebGPU switches); every cell is the software renderer.
   ground_frame_equals_base     `frame(seed, t)` for three seeds (the stills' own) with no world word: the readback
                                statistics are what the scene gave before the seams (recorded on the base, per
                                engine and tier, `BASE` below): the mean colour within 0.02/255, the lit pixels
-                               within 8; no console error or page error
+                               within 8; no console error or page error. A graphics card rounds otherwise, so the card
+                               in `CARD` has numbers of its own, by what the page says draws it
   every_world_kind_is_reachable
                                `?vg-debug=world:<kind>` for each of the eight kinds: the driver says the kind and
                                the layers the world hides (the sky and space hide the land, the river and the
@@ -36,7 +37,7 @@ WebGPU switches); every cell is the software renderer.
                                picture), and the identity puts the plain composite back
 Usage: python3 voidgarden_worlds.py chromium|firefox [webgl2,webgpu] [--record] [--only=<check function>]
 `--record` prints the base's frame statistics for `BASE` (run it with SMOKE_WEB at the base's web directory) and
-checks nothing. `BASE` goes red on any change of the stills' look (a land type, a palette, a layer): re-record it
+checks nothing. `BASE` and `CARD` go red on any change of the stills' look (a land type, a palette, a layer): re-record it
 then with the base at the look to record."""
 import json
 import os
@@ -79,6 +80,15 @@ BASE = {
         {'mean': [14.572, 12.614, 9.007], 'luma': 12.770, 'lit': 2922},
         {'mean': [38.180, 14.508, 16.177], 'luma': 19.661, 'lit': 6851},
         {'mean': [15.558, 9.004, 11.530], 'luma': 10.579, 'lit': 2245},
+    ],
+}
+# the same three seeds on a graphics card in place of the software renderer: Chromium's WebGPU on an AMD Radeon
+# (`driver.perf().words` is `WebGPU · amd`), recorded with `--record` there
+CARD = {
+    ('chromium', 'webgpu', 'WebGPU · amd'): [
+        {'mean': [14.564, 12.610, 9.000], 'luma': 12.764, 'lit': 2919},
+        {'mean': [38.167, 14.506, 16.174], 'luma': 19.656, 'lit': 6849},
+        {'mean': [15.553, 8.990, 11.519], 'luma': 10.568, 'lit': 2243},
     ],
 }
 MEAN_TOL = 0.02
@@ -136,16 +146,17 @@ def ended(recs, word):
 def ground_frame_equals_base(b, d, cell):
     check(f'[{cell}] the scene is on the {cell} tier and drew', start(b, d, 'vj:off,atmo:none', cell))
     got = b.page(FRAMES)
+    words = b.page(f'{DRIVER}.perf().words')
     if RECORD:
-        print(json.dumps({'engine': vb.engine, 'cell': cell, 'frames': got}))
+        print(json.dumps({'engine': vb.engine, 'cell': cell, 'words': words, 'frames': got}))
         return
-    want = BASE[(vb.engine, cell)]
+    want = CARD.get((vb.engine, cell, words), BASE[(vb.engine, cell)])
     if want is None:
         check(f'[{cell}] the base\'s statistics are recorded', False, got)
         return
     worst = max(abs(a - w) for g, ws in zip(got, want) for a, w in zip(g['mean'] + [g['luma']], ws['mean'] + [ws['luma']]))
     lit = max(abs(g['lit'] - ws['lit']) for g, ws in zip(got, want))
-    check(f'[{cell}] the ground\'s frames equal the base\'s (mean within {MEAN_TOL}/255, lit pixels within {LIT_TOL})',
+    check(f'[{cell}] the ground\'s frames equal the base\'s (mean within {MEAN_TOL}/255, lit pixels within {LIT_TOL}, drawn by {words})',
           worst <= MEAN_TOL and lit <= LIT_TOL, {'worst': round(worst, 4), 'lit': lit, 'got': got, 'want': want})
     found = vb.logs(b)
     check(f'[{cell}] no console error or warning, no CSP violation, no page error', found == [], found[:4])

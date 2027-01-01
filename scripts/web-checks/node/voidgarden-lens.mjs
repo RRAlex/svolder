@@ -1382,21 +1382,26 @@ ok('the lens plan is the lenses the draw draws: a slot counts only over the draw
   assert.deepEqual([...of(0, [{ style: 4, amt: 0.3 }])], [-1, 4, -1]);
 });
 
-/** The cache with fake pipelines: `compiled` finishes a compile by hand. */
+/** The cache with fake pipelines, drawing into `PLAIN` at first: a call of each `pending` ends a compile; `built` the
+ * plans in the order they were made, each with the target it was compiled for. */
+const PLAIN = { name: 'plain' };
+const WORLD = { name: 'world' };
 function fakePlans({ max = 3, webgpu = true } = {}) {
   const amts = [0, 0, 0];
   const styles = [0, 0, 0];
   const pending = [];
   const disposed = [];
+  const built = [];
   const plans = createLensPlans({
     slots: 3, max,
     amt: (i) => amts[i], style: (i) => styles[i],
     on: () => webgpu,
-    build: (s, hook) => ({ pipe: { s, hook }, dispose() { disposed.push(s.join()); } }),
-    compile: (entry, done) => { pending.push(done); },
+    target: PLAIN,
+    build: (s) => ({ pipe: { s }, dispose() { disposed.push(s.join()); } }),
+    compile: (entry, done) => { built.push(`${entry.pipe.s.join()} ${entry.target.name}`); pending.push(done); },
   });
   const set = (a, s) => { for (let i = 0; i < 3; i++) { amts[i] = a[i]; styles[i] = s[i]; } };
-  return { plans, set, pending, disposed };
+  return { plans, set, pending, disposed, built };
 }
 
 ok('the lens cache evicts the least recently used, never one compiling or drawn last frame', () => {
@@ -1462,36 +1467,26 @@ ok('after a lens ends the lean composite draws for as long as nothing else is in
   assert.equal(plans.choose(null, true), null, 'and the hold is over once another thing broke it');
 });
 
-ok('a plan still compiling when the world changes is freed when its compile settles, once', () => {
+ok('the lens plans of both targets are freed with the chain, one still compiling when its compile settles', () => {
   const { plans, set, pending, disposed } = fakePlans();
   set([1, 0, 0], [23, 0, 0]);
-  plans.choose(null, true); // built, compiling
-  plans.setHook(() => 0);
-  assert.deepEqual(disposed, [], 'no dispose while the compile is in flight');
-  assert.equal(plans.size, 0, 'it left the cache at once');
-  pending.forEach((done) => done());
-  pending.length = 0;
-  assert.deepEqual(disposed, ['23,-1,-1'], 'exactly one dispose after it settles');
-  // the same through warm and release
-  set([1, 0, 0], [24, 0, 0]);
-  plans.choose(null, true); pending.forEach((done) => done()); pending.length = 0;
-  plans.warm(() => 1);
-  plans.release();
-  assert.deepEqual(disposed, ['23,-1,-1'], 'the set warmed ahead is still compiling: not disposed yet');
-  pending.forEach((done) => done());
-  pending.length = 0;
-  assert.deepEqual(disposed, ['23,-1,-1', '24,-1,-1'], 'released ahead: freed on settle');
-  plans.warm(() => 2); plans.setHook(() => 3);
-  pending.forEach((done) => done());
-  assert.equal(disposed.length, 4, 'a set warmed for another hook is freed when a different hook is set');
+  plans.choose(null, true);
+  pending.splice(0).forEach((done) => done());
+  plans.warm(WORLD); // built for the other target, compiling
+  plans.dispose();
+  assert.deepEqual(disposed, ['23,-1,-1'], 'the one that was made, not the one whose compile is in flight');
+  assert.equal(plans.size, 0, 'both left the cache at once');
+  pending.splice(0).forEach((done) => done());
+  assert.deepEqual(disposed, ['23,-1,-1', '23,-1,-1'], 'exactly one dispose after it settles');
 });
 
 ok('the world\'s composites compile before the lens plan: warmWorld warms the plan only once its own compile is done', () => {
   const src = readFileSync(new URL('../../../bins/svolderd/web/themes/voidgarden/tsl/post.js', import.meta.url), 'utf8');
-  const warm = src.slice(src.indexOf('warmWorld(hook)'), src.indexOf('releaseWorld()'));
-  const at = warm.indexOf('lensPlans.warm(next)');
-  assert.ok(at > warm.indexOf('made.done ='), 'after the made.done chain is built');
-  assert.match(warm.slice(0, at).split('\n').pop(), /made\.done\.then\(\(\) => \{ if \(ahead === made\)/, 'inside the done callback, only while still ahead');
+  const warm = src.slice(src.indexOf('warmWorld(hook) {'), src.indexOf('releaseWorld() {'));
+  const at = warm.indexOf('lensPlans.warm(next ? worldTarget : aaTarget)');
+  assert.ok(at > warm.indexOf('const done = Promise.all('), 'after what is compiled for the hook is asked for');
+  const before = warm.slice(0, at).split('\n').pop();
+  assert.match(before, /^ +done\.then\(\(\) => \{ if \(ahead === made\) $/, 'when that is done, while still ahead');
 });
 
 ok('lens composites are built on WebGPU only', () => {
@@ -1505,23 +1500,30 @@ ok('lens composites are built on WebGPU only', () => {
   assert.equal(plans.choose(null, true), 'lean', 'the lean composite still draws once the lens is off');
 });
 
-ok('lens composites carry the world hook: a hook change rebuilds them, a set warmed ahead is taken', () => {
-  const { plans, set, pending, disposed } = fakePlans();
+ok('a lens composite is made once for a target, whatever worlds come and go, the next one\'s plan too', () => {
+  const { plans, set, pending, disposed, built } = fakePlans();
+  const end = () => pending.splice(0).forEach((done) => done());
   set([1, 0, 0], [23, 0, 0]);
   plans.choose(null, true);
-  pending.forEach((done) => done());
-  assert.equal(plans.choose(null, true).pipe.hook, null);
-  const hook = () => 0;
-  plans.warm(hook); // the plan drawn now, for the hook a world change brings
-  assert.equal(plans.ready([23, -1, -1]), true, 'the set in use is untouched');
-  pending.forEach((done) => done());
-  plans.setHook(hook);
-  assert.deepEqual(disposed, ['23,-1,-1'], 'the old hook\'s set is freed');
+  end();
+  const plain = plans.choose(null, true);
+  assert.equal(plain.target, PLAIN);
+  plans.warm(WORLD); // the plan drawn now, for the target a world change brings
+  assert.equal(plans.ready([23, -1, -1]), true, 'the ones in use are untouched');
+  end();
+  plans.setTarget(WORLD);
   const taken = plans.choose(null, true);
-  assert.equal(taken?.pipe.hook, hook, 'the warmed one draws at once (a lens in a world is a lens composite)');
-  plans.setHook(() => 1);
-  assert.equal(plans.size, 0, 'a hook that was not warmed starts empty');
-  assert.equal(plans.choose(null, true), null, 'and the full composite draws until its plan is compiled');
+  assert.equal(taken?.target, WORLD, 'the one made ahead draws at once (a lens in a world is a lens composite)');
+  plans.prepare([24, -1, -1]); // a plan asked for in this world
+  end();
+  for (const target of [PLAIN, WORLD, PLAIN]) {
+    plans.warm(target);
+    plans.setTarget(target);
+    assert.equal(plans.choose(null, true), target === PLAIN ? plain : taken, 'back in one it knows: its own');
+  }
+  assert.equal(plans.ready([24, -1, -1]), false, 'a plan made for the other target only is not ready for this one');
+  assert.deepEqual(built, ['23,-1,-1 plain', '23,-1,-1 world', '24,-1,-1 world'], 'each once');
+  assert.deepEqual(disposed, []);
 });
 
 // ---- the next lens is made ahead: the director's `next` plan, a bar before the pick

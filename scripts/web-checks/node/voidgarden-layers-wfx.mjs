@@ -47,6 +47,16 @@ ok('createLayers_wfx_false_reaches_the_atmosphere_record_before_any_update', () 
   assert.equal(on.ctx.atmo.wfx, true, 'the default is the full word');
 });
 
+ok('behind_its_first_picture_a_phone_makes_no_composite_for_a_worlds_hook', () => {
+  for (const wfx of [true, false]) {
+    const { ctx, list } = createLayers(fakeGpu('webgpu'), { seed: 5, wfx });
+    const asked = [];
+    list.find((l) => l.name === 'post').post.warmLate = (hooks) => { asked.push(hooks); };
+    ctx.chain.warmLate();
+    assert.deepEqual(asked, [wfx]);
+  }
+});
+
 ok('a_phone_first_frame_makes_no_glass_on_the_monolith', () => {
   const disposed = [];
   const was = T.Material.prototype.dispose;

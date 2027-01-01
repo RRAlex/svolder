@@ -244,8 +244,8 @@ export function createTimewarp() {
       act.swing = ((SWING_DEG[0] + (SWING_DEG[1] - SWING_DEG[0]) * r()) * Math.PI / 180) * calmF;
       act.dir = r() < 0.5 ? -1 : 1;
       const place = Boolean(input.terrain?.place);
-      // what a place hides (the beacons, the objects) is no subject there
-      const subjects = place ? { hero: input.subjects?.hero } : input.subjects;
+      // what a place or a tunnel hides (the beacons, the objects) is no subject there
+      const subjects = place || input.terrain?.tube ? { hero: input.subjects?.hero } : input.subjects;
       pickPivot(c.x, c.y, c.z, c.lookX - c.x, c.lookZ - c.z, subjects, input.terrain, pivot);
       act.pivotX = pivot.x;
       act.pivotY = pivot.subject ? pivot.y : NaN;

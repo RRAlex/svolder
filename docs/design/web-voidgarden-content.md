@@ -53,7 +53,7 @@ branches are skipped, so a lens costs nothing only where the lean composite draw
 the only effect in force the post chain draws a lens composite: the lean one with the lenses of the moment,
 built for their styles (each slot's style a constant, one style's code and no chain of branches; `tsl/lens-plans.js`
 keeps at most twelve, one per set of styles, least recently used out, never one still compiling or just drawn).
-A lens inside a world draws its lens composite too: each carries the world's post hook the way the lean composite does (a pass of its own under `worldOutput`), the set follows `setWorld`, and `warmWorld` builds the plan in use for the next world's hook. Each is compiled as the draw renders it (`compileNow`, in line with the renderer's other compiles) when a pick draws, and the full composite (the chain over every
+A lens inside a world draws its lens composite too, into the world's target like the lean one. A composite is made for one of the two targets: each target has its own twelve, which stay while the picture goes into the other, and `warmWorld` builds the plan in use for the one the next world draws into. Each is compiled as the draw renders it (`compileNow`, in line with the renderer's other compiles) when a pick draws, and the full composite (the chain over every
 style, in a loop over the slots) draws the lens until it is ready; with a moment, a hit, the drift or any other
 effect in force the full composite draws, as ever, and the lean composite draws the moment no lens is. Only on
 WebGPU: on WebGL2 a lens keeps the full composite and nothing is built (measured on SwiftShader, settled: -36 to -79 % frames against lean rest).

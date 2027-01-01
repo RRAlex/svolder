@@ -35,7 +35,7 @@ the camera, river and land in [web-voidgarden-flight.md](web-voidgarden-flight.m
   `update(frame)`. `prepare(kind, seed, frame)` makes a world ahead of that `select` and `build` (`kind` null lets it go;
   one world at a time; asking again for the same one does nothing; the world on show is not prepared, except that the ground is prepared again for another seed: its terrain set and atmosphere are made ahead; an abstract kind holds one build at a time, so a second world of its kind is not): the module builds
   and updates once on a scratch context (its own scene, hooks, terrain and land mirror; every other read falls through
-  to the real one), the land wires one material per ring and the chain one pipeline for the hooks it made
+  to the real one), the land wires one material per ring and the chain the small output of the post hook it made
   (`ctx.land.warmWorld`, `ctx.river.warmWorld`: the seed's water-kind sheet, taken by the river's `build` and freed by `releaseWorld` after the compile, `ctx.chain.warmWorld`) and all of it compiles in a scratch scene without drawing. On WebGPU the scene compiles once against each draw target of the post chain, with the camera's layers that target draws (`gpu.drawTargets`, `gpu.js` `compileInto`: the scene pass's target with every layer, the backdrop's target too where its formats differ), because a pipeline is keyed by its target's colour format, depth and samples; the canvas composites are keyed by the working colour space for the same reason. WebGL2 compiles as before. The `build`
   that follows for the same world and seed takes the bodies of a module that has `handOver(stage)` (the sky, space, the sea, the grid's horizon quad, the data columns: compiled materials that would cost a frame their shader build if made again; the twin makes them after the fill and the atmosphere, as a build does), frees the rest of the scratch module at once and builds the module for real; the programs and pipelines are found by their shader code in the renderer's cache, kept
   alive by the scratch twin's resources for 3 updates (the ground's frames count too: the layers tick the linger when the ground shows), and the land and the chain take what was warmed for their hooks (a
@@ -56,10 +56,17 @@ the camera, river and land in [web-voidgarden-flight.md](web-voidgarden-flight.m
   puts them back before the next world. A hook is one function the module makes once (in its factory), the same
   each build: the land (`ctx.land.applyWorld()`) and the chain (`ctx.chain.applyWorld()`) wire their material
   again only when a hook changed, so the ground draws the nodes it always had at no cost. `post` is not in the
-  composite: while it is not the identity the composite is drawn into a target of its own and the hook's node is
-  the pipeline's output (a pass and a material of their own, freed when the identity is back; the pass draws at each render of the chain, so a still in a live frame's task draws its own; the chain draws the scene itself before any composite reads it, at one render depth with a hook or none, as three keeps render objects per depth and a hook taken or let go would draw the scene in new ones and build their nodes again), so a heavy world
-  effect never sits in the shared shader as a skipped branch. A module that needs a pass of its own makes it in
-  `build` and frees it in `dispose`. Screen-space maths in a hook states its y convention (`screenUV` is y down).
+  composite, so a heavy world effect never sits in the shared shader as a skipped branch: while it is not the identity
+  the composite of the moment draws into the world's target, and the hook's node is the output of a small pipeline that
+  reads it and draws what the edge pass takes. The composites belong to no hook. Each is made once for either target,
+  the full one a program of 300000 characters over which a browser shows no picture for 0.1 s and more (seconds, when
+  the driver has never seen it): the page makes them behind its first picture (`warmLate`; where its budget starts
+  without `wfx`, the first hook has the world's pair made) and keeps them, and a change of hook makes, and frees, that
+  small output alone. A render that comes while a compile still makes what it would draw goes the other way for that
+  moment (the plain picture), never an empty one. The world's target is one pixel while no hook is in force. The chain
+  draws the scene itself before any composite reads it, at one render depth with a hook or none, as three keeps render
+  objects per depth. A module that needs a pass of its own makes it in `build` and frees it in `dispose`. Screen-space
+  maths in a hook states its y convention (`screenUV` is y down).
 - **`wfx`**: the abstract worlds' own effects (their passes: haze, rays, a field). `frame.wfx` in `update` is the
   budget's `wfx` read once at the world's first frame after `build` and kept for the visit, so a rung given up
   applies at the next world, never in the middle of one (a phone starts with it shed). It gates a world's extras

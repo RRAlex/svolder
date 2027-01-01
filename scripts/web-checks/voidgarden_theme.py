@@ -356,6 +356,17 @@ def the_fade_is_opacity_only_and_any_input_wakes(cell, d):
         b.close()
 
 
+# the scene seconds the steps have taken since the release, and (`before`) how many had passed when the step that brought the
+# drag's offset to rest began: under the spring's length of 1.2 s, whatever a step's own length
+SPRING = f"""(() => {{ const s = window.__spring = {{ s: 0, before: null }};
+  window.__vgSteps.addEventListener('step', (e) => {{ const p = {DRIVER}.perf().pointer;
+    if (p.pressed || p.reached.x === 0) {{ s.s = 0; s.before = null; return; }}
+    if (s.before !== null) return;
+    if (p.x === 0 && p.y === 0) s.before = s.s;
+    s.s += e.detail.dt; }});
+  return 1; }})()"""
+
+
 def the_mouse_drags_clicks_and_the_cursor_hides_with_the_chrome(cell, d):
     """A live scene at Full: the mouse's follow (none from the chrome), a drag swings and springs back, a click
     counts and a drag is no click, a press on the chrome is not the scene's, and the cursor hides over the scene
@@ -378,11 +389,17 @@ def the_mouse_drags_clicks_and_the_cursor_hides_with_the_chrome(cell, d):
         b.click(x, y)
         check('  the pointer on the chrome is not the scene\'s (no follow, no click counted)',
               b.page(ptr)['hover'] == {'x': 0, 'y': 0} and b.page(ptr)['clicks'] == clicks, [clicks, b.page(ptr)])
+        b.page(SPRING)
         b.drag(500, 400, 900, 440)
         got = b.page(ptr)
         check('  a drag is no click and has swung the camera', got['clicks'] == clicks, got)
         check('  the swing reached a share of its range (and is bounded)', 0.2 < got['reached']['x'] <= 1.0, got)
-        check('  and it springs back after the release', poll(lambda: abs(b.page(ptr)['x']) < 0.02, 40.0), b.page(ptr))
+        # the spring runs on the scene's time, a tenth of a second a step at most: a slow page takes a minute by the clock for its
+        # 1.2 s. The wait is for the rest (`SPRING`), and what is judged is the scene time the spring took to it
+        rested = poll(lambda: b.page('window.__spring.before !== null'), 300.0, 0.3)
+        before = b.page('window.__spring.before')
+        check(f'  and it springs back after the release (at rest on the first step past {before} s of scene time)',
+              rested and before < 1.25 and abs(b.page(ptr)['x']) < 0.02, [before, b.page('window.__spring'), b.page(ptr)])
         if vb.engine == 'chromium':
             # a live scene on software rendering holds each input up for a frame: a real press and release are
             # further apart than 250 ms there (Firefox's go through), so the pair is dispatched in one task

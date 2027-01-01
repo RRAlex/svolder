@@ -135,6 +135,10 @@ a snare is answered in the picture as often as with a column at every place (99 
 **The eye goes clear.** A shot flies beside the way as well, where the columns stand. One that the eye would pass nearer than 2 m goes back into the ground while it is 23 to 3 m ahead (`LENS.stout`, `clearOf`),
 and is whole where the eye leaves it 4 m. A rib counts with its whole bend, at rest and thrown, and slides back the way it bends, so that its end never comes down on the eye. What is passed far enough stays
 until it is 5 m behind. A bow of light is not there within 3.5 m of the eye.
+What made way, a column or a stone of an arch, comes back slowly, also where the eye slides off to the side right
+before it: half of it is there after 0.4 s, nearly all after a second, soft at both ends (`LENS.back`, `backAgain`; by
+the scene's time, so the rate of the pictures changes nothing, and nothing comes back while the time stands or runs
+back). A new visit, a cut of the eye to another place and a picture without it begin with what the eye leaves then.
 
 An arch stands at its place of the way; the bass is kept for a second (`PAST`), and each block hears it as much later as it is higher up and farther off.
 The stones of an arch that the flight would pass nearer than 2 m, a few of them, grow small in the same manner before it is there; the others stand as they are.

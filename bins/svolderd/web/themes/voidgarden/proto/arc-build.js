@@ -11,7 +11,9 @@
 //                          `foot(x, y, z, wide)` where something stands on the ground
 //     `reset(seed)`                    another visit: other proportions, nothing kept
 //     `arches(o)`, `rows(o)`, `moons(o)`   a frame of each. `o` holds `build` (an entry's word), `lie` (../layers/arc.js `survey`), `cam`, `come` (0 to 1: how far it has come),
-//                                      `t` (seconds), `colours` (the scene's three), `calm`, and what it plays:
+//                                      `t` (seconds), `pic` the number of the picture and `dt` the seconds since the
+//                                      one before it (what made way for the eye comes back by them),
+//                                      `colours` (the scene's three), `calm`, and what it plays:
 //        arches: `shape` (0 round, 1 pointed, 2 a horseshoe), `bass(delay)` the bass so many seconds ago, 0 to 1; `swing` the same as a spring that overshoots
 //        rows:   `sides` of a drum of stone or crystal, `hit` `{ n, since, k }`, `both` 1 when all play at once,
 //                `joined` for pairs with a bow of light over each, `gone` how far they have left, 0 to 1, `crystals`
@@ -59,9 +61,13 @@ export const WILD = Object.freeze({
  * ground while it is `far` to `gone` ahead; none is ever nearer than `least`. A tube is not there within `tube` of
  * it, and whole from twice as far. A column and a stone of an arch are `stout`: one that would leave the eye less
  * than that makes way in the same manner, and is whole where it leaves `soft` more; `behind` how far behind the eye
- * they are still there. */
+ * they are still there. They go as the eye comes, and come back with `back` (a second): half of one is there again
+ * after 0.37 s, nearly all after one. An eye that is `cut` farther away than it can fly, that many metres and metres a
+ * second, sees them as they are for it there; where no time passes that is the third number, metres, since a rewind
+ * brings it back along its way in a few pictures. */
 export const LENS = Object.freeze({
   near: 1.5, wide: 1.5, far: 23, gone: 3, least: 1.2, tube: 3.5, stout: 2, soft: 2, behind: 5,
+  back: 4.5, cut: Object.freeze([3, 150, 15]),
 });
 /** The stones: their ring is `wide` and `tall` of the half picture, however far off, so the middle of it stays free; its lowest point is its nearest, and it runs back from there over
  * twice `deep` of that distance (`roomDeep` in a room, whose way winds). A stone's size is `share` of the half picture's height at the nearest distance, `most` metres at the
@@ -124,7 +130,7 @@ export function createBuild({ put, thread, lamp, foot: stood, PIECE, KIND }) {
     s.seed = seed;
     s.vaults.clear();
     walk.at = answer.n = NaN;
-    for (const c of [...clusters, ...spans]) c.no = NaN;
+    for (const c of [...clusters, ...spans, ...columns]) c.no = NaN;
   };
 
   // ------------------------------------------------------------------ turning a piece
@@ -238,7 +244,11 @@ export function createBuild({ put, thread, lamp, foot: stood, PIECE, KIND }) {
       const fit = half / sum;
       const lay = (at, w, side, i, key0) => {
         const [q1, q2, q3] = [own(no * 17 + i, side, 3), own(no * 13 + i, side, 4), own(no * 7 + i, side, 5)];
-        v.blocks.push({ at, half: w / 2, own: q1, thick: lerp(...shape.thick, q2) * k * (key0 ? 1.3 : 1), deep: lerp(...shape.deep, q3) * k * (key0 ? 1.18 : 1), key: key0, loose: !key0 && i > 2 && q3 < shape.loose ? 1 : 0, tilt: (q2 - 0.5) * 0.12 });
+        v.blocks.push({
+          ...spared(), at, half: w / 2, own: q1, key: key0, tilt: (q2 - 0.5) * 0.12,
+          thick: lerp(...shape.thick, q2) * k * (key0 ? 1.3 : 1), deep: lerp(...shape.deep, q3) * k * (key0 ? 1.18 : 1),
+          loose: !key0 && i > 2 && q3 < shape.loose ? 1 : 0,
+        });
       };
       for (const side of [0, 1]) { let at = 0; lens.forEach((w0, i) => { const w = w0 * fit; lay(side ? line.whole - at - w / 2 : at + w / 2, w, side, i, false); at += w; }); }
       if (!line.ring) lay(line.whole / 2, shape.len[1] * 1.2 * k, 2, 0, true);
@@ -248,7 +258,12 @@ export function createBuild({ put, thread, lamp, foot: stood, PIECE, KIND }) {
       for (let i = 0; i * step < line.whole; i++) {
         const [q1, q2, q3] = [own(no * 17 + i, 1, 3), own(no * 13 + i, 2, 4), own(no * 7 + i, 3, 5)];
         const great = i % 4 === 1 ? 1 : 0;
-        v.spikes.push({ at: (i + q1 * 0.8) * step, own: q1, out: q2 < 0.36 && !great ? -0.55 : 1, lean: (q2 - 0.5) * 1.15, deep: (q3 - 0.5) * 1.3, high: (great ? 2.7 + q2 * 1.7 : 0.9 + q3 * 1.3) * (lie.room ? 0.52 : 1) * sqrt(more), wide: (great ? 0.62 : 0.34 + q1 * 0.2) * (lie.room ? 0.6 : 1) * more });
+        v.spikes.push({
+          ...spared(), at: (i + q1 * 0.8) * step, own: q1, out: q2 < 0.36 && !great ? -0.55 : 1,
+          lean: (q2 - 0.5) * 1.15, deep: (q3 - 0.5) * 1.3,
+          high: (great ? 2.7 + q2 * 1.7 : 0.9 + q3 * 1.3) * (lie.room ? 0.52 : 1) * sqrt(more),
+          wide: (great ? 0.62 : 0.34 + q1 * 0.2) * (lie.room ? 0.6 : 1) * more,
+        });
       }
     }
     s.vaults.set(key, v);
@@ -262,7 +277,7 @@ export function createBuild({ put, thread, lamp, foot: stood, PIECE, KIND }) {
     const [c, d] = colours;
     const first = floor((cam.z + 3) / gap - 0.5);
     const line0 = build === 'gas' || build === 'water' || build === 'swarm';
-    lookFrom(cam, lie);
+    lookFrom(o);
     for (let i = 0; i < many; i++) {
       const no = first - i;
       const v = vaultOf(no, build, lie, gap, bent);
@@ -298,7 +313,7 @@ export function createBuild({ put, thread, lamp, foot: stood, PIECE, KIND }) {
         const lift = (k * (0.35 + b.own * 0.95) + ring * up + loose * 0.7) * (lie.room ? 0.5 : 1) + (1 - g) * (6 + b.own * 7);
         const slide = (b.own - 0.5) * k * 0.5 + (b.loose ? b.own * 8 - 0.4 : 0);
         const [u, y] = [p.u + nu * lift, p.v + nv * lift - (1 - g) * 9];
-        const some = free(u, y, slide, max(b.thick, b.half));
+        const some = near || b.free < 1 ? backAgain(b, free(u, y, slide, max(b.thick, b.half))) : 1;
         if (some <= 0.02) continue;
         place(u, y, slide, piece);
         // its own x out of the arch, y along it, z along the flight
@@ -333,7 +348,8 @@ export function createBuild({ put, thread, lamp, foot: stood, PIECE, KIND }) {
         const l = hypot(nu, nv, b.deep);
         fresh(b.own, KIND.crystal);
         const middle = (high * 0.86) / l;
-        const some = free(p.u + nu * middle, p.v + nv * middle, b.deep * middle, high * 0.9);
+        const some = near || b.free < 1
+          ? backAgain(b, free(p.u + nu * middle, p.v + nv * middle, b.deep * middle, high * 0.9)) : 1;
         if (some <= 0.02) continue;
         const reach = high * 0.86 * some;
         place(p.u + (nu / l) * reach, p.v + (nv / l) * reach, (b.deep / l) * reach, piece);
@@ -446,6 +462,15 @@ export function createBuild({ put, thread, lamp, foot: stood, PIECE, KIND }) {
     no: NaN, pairs: false, group: new Int8Array(ROWS.span * 2), off: new Float32Array(ROWS.span * 2),
   });
   const spans = Array.from({ length: 4 }, spanLaid);
+  /** How much of a body the lens had left in the picture `pic` (`free`), and how fast it came back then (`speed`). */
+  const spared = () => ({ pic: NaN, free: 1, speed: 0 });
+  /** The same of each column that is near, in the place its number and its side give it. */
+  const columns = Array.from({ length: 32 }, () => ({ no: NaN, ...spared() }));
+  const columnOf = (no, side) => {
+    const c = columns[mod(no, columns.length / 2) * 2 + (side > 0 ? 1 : 0)];
+    if (c.no !== no) { c.no = no; c.pic = NaN; c.free = 1; }
+    return c;
+  };
   const pick = (list, q) => list[floor(q * list.length)];
   function spanOf(no, pairs) {
     const p = spans[mod(no, spans.length)];
@@ -548,7 +573,7 @@ export function createBuild({ put, thread, lamp, foot: stood, PIECE, KIND }) {
     const wide = lie.room ? min(lie.a * 0.82 * lie.free, 11.5) : lie.airy ? ROWS.airyWide : ROWS.wide;
     const root = lie.room ? 0.5 : 2.2; // how deep they stand in the ground
     const hidden = !lie.airy && !lie.floats; // (where no ground hides what goes down, it grows small)
-    lookFrom(cam, lie);
+    lookFrom(o);
     if (answer.n !== hit.n) { answer.n = hit.n; answer.all = !answered(o, first, many, gap, wide, tall); }
     const end = floor((cam.z - many * gap) / gap - 1);
     let count = 0;
@@ -584,9 +609,14 @@ export function createBuild({ put, thread, lamp, foot: stood, PIECE, KIND }) {
         const whole = tall * share * up;
         const bend = (lie.room ? 0.5 : 0.62) * lerp(0.3, 1.25, mark(72));
         const lean = (mark(73) - 0.5) * (lie.room ? 0.4 : 0.9);
-        // (before the eye it goes back into the ground, as it stands and as the hardest blow has it)
+        // (before the eye it goes back into the ground, as it stands and as the hardest blow has it; one that is not
+        // all back yet is asked for farther off too, where a rewind has taken the eye)
         const close = off < LENS.far + 12;
-        if (close) out *= clearOf(lie, form, px, level - root, z, whole, lie.room ? 0.62 : 1, bend, lean, fx, fz);
+        const body = columnOf(no, side);
+        if (close || body.free < 1) {
+          const free = clearOf(lie, form, px, level - root, z, whole, lie.room ? 0.62 : 1, bend, lean, fx, fz);
+          out *= backAgain(body, free);
+        }
         if (out <= 0.004) continue;
         const nth = count++;
         // (straight down; a rib slides back the way it bends, so that its end never comes down on the eye)
@@ -984,8 +1014,10 @@ export function createBuild({ put, thread, lamp, foot: stood, PIECE, KIND }) {
     }
   }
 
-  /** The eye, and how far beside the way it is, for `freeOf`; and the rod a thing is for it: its two ends and how thick it is. */
-  const eye = { x: 0, y: 0, z: 0, beside: 0 };
+  /** The eye, and how far beside the way it is, for `freeOf`, with the number of its picture and the seconds since the
+   * one before, no number where nothing goes on from that; and the rod a thing is for it: its two ends and how thick it
+   * is. */
+  const eye = { x: 0, y: 0, z: 0, beside: 0, pic: NaN, dt: NaN };
   const rod = { x0: 0, y0: 0, z0: 0, x1: 0, y1: 0, z1: 0, r: 0 };
   /** The block `at` of a cluster as the hardest blow has it, so that a snare changes nothing in what the lens leaves of it: `deep` in the ground, `up` of the way out of it. */
   function rodOf(c, at, x, y, deep, up) {
@@ -1000,8 +1032,30 @@ export function createBuild({ put, thread, lamp, foot: stood, PIECE, KIND }) {
     rod.x1 = x + b[at] * to; rod.y1 = y + dy * long; rod.z1 = c.z + b[at + 1] * to;
     rod.r = b[at + 4] * 1.16 + long * lean * 0.1; // (with what the blow leans it out)
   }
-  /** The eye as it is now. */
-  function lookFrom(cam, lie) { eye.x = cam.x; eye.y = cam.y; eye.z = cam.z; eye.beside = cam.x - lie.x(cam.z); }
+  /** The eye as it is now, the same for two things of one picture. */
+  function lookFrom({ cam, lie, pic = NaN, dt = NaN }) {
+    if (pic !== eye.pic) {
+      const far = hypot(cam.x - eye.x, cam.y - eye.y, cam.z - eye.z);
+      eye.dt = pic === eye.pic + 1 && far < (dt > 0 ? LENS.cut[0] + LENS.cut[1] * dt : LENS.cut[2]) ? dt : NaN;
+      eye.pic = pic;
+    }
+    eye.x = cam.x; eye.y = cam.y; eye.z = cam.z;
+    eye.beside = cam.x - lie.x(cam.z);
+  }
+  /** What the picture shows of a body of which the lens leaves `free`: less at once, so that the eye is clear in time;
+   * more only little by little, soft at both ends, as a spring that never swings over. `b` keeps it from one picture to
+   * the next; a body that was not in the last one is there as `free` has it. */
+  function backAgain(b, free) {
+    const off = b.free - free;
+    if (off < 0 && b.pic === eye.pic - 1 && eye.dt >= 0) {
+      const k = (b.speed + LENS.back * off) * eye.dt;
+      const fade = exp(-LENS.back * eye.dt);
+      b.free = min(free + (off + k) * fade, free);
+      b.speed = max((b.speed - LENS.back * k) * fade, 0);
+    } else { b.free = free; b.speed = 0; }
+    b.pic = eye.pic;
+    return b.free;
+  }
   /** How much of the rod is left for the lens, 0 to 1: the less the nearer the eye will pass it as it goes on along the way, and the sooner it is there. */
   function freeOf(lie, near = LENS.near, wide = LENS.wide) {
     const { x0, y0, z0, x1, y1, z1, r } = rod;
@@ -1058,7 +1112,7 @@ export function createBuild({ put, thread, lamp, foot: stood, PIECE, KIND }) {
     const power0 = min(hit.k, HARDEST);
     const first = floor((cam.z + WILD.behind) / step);
     const last = floor((cam.z - reach * (1 + WILD.grow)) / step);
-    lookFrom(cam, lie);
+    lookFrom(o);
     // it grows beyond the reach, all of them when they first come, the near ones first
     const grown = (off) => spring((come * 1.7 - (max(off, 0) / gap) * 0.07) * 1.6) * smooth((reach * (1 + WILD.grow) - off) / (reach * WILD.grow));
     for (let no = first; no >= last; no--) {

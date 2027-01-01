@@ -612,6 +612,31 @@ await ok('bullet_in_a_drawn_place_keeps_to_what_is_made', () => {
   for (const p of hill.at) assert.ok(p.x <= hill.from.x + 8 && Math.abs(p.y - hill.from.y) < 1e-9, 'not over the hill');
 });
 
+await ok('bullet_in_a_tunnel_circles_only_what_the_tunnel_shows', () => {
+  // a tunnel hides the ground's masts and the objects' lights: neither is a subject there, wherever they were left
+  const lights = { n: 1, pos: [6, 40, -40, 0] };
+  const left = { hero: { x: 2, y: 10, z: -54, hs: 0 }, lights, beacons: [{ x: 9, z: -36, y: 60 }] };
+  const run = (subjects) => {
+    const V = createV();
+    const tw = createTimewarp();
+    const l0 = live(3);
+    Object.assign(V.moment, { kind: 'bullet', dur: 4, k: 1, seed: 7, age: 0 });
+    V.level = 1;
+    const terrain = { tube: { b: 11 }, height: () => 0, flightX: () => l0.cam.x };
+    const at = [];
+    for (let i = 0; i <= 120; i++) {
+      V.moment.age = i * DT;
+      const { cam } = tw.step(DT, { cam: l0.cam, u: l0.u, t: 3, V, events: [], subjects, terrain });
+      at.push([cam.x, cam.y, cam.z, cam.lookX, cam.lookY, cam.lookZ]);
+    }
+    return at;
+  };
+  assert.deepEqual(run(left), run(null), 'the flight circles a hidden thing');
+  // the centre piece is shown there, and circled
+  const hero = { ...left.hero, hs: 4 };
+  for (const p of run({ ...left, hero })) near(p[3], hero.x, 1e-9, 'looking at the centre piece');
+});
+
 await ok('a_held_pose_keeps_the_flight_where_it_was', () => {
   // the flight goes on at 60 units a second behind a bullet, a stutter and a rewind
   const flight = (i) => { const l = live(3); l.cam.z = -2 * i; l.cam.lookZ = l.cam.z - 34; l.cam.anchorZ = l.cam.z; l.cam.anchorY = 5 + i * 0.01; return l; };

@@ -268,15 +268,18 @@ await ok('each_cut_kind_does_its_move_a_whip_a_snap_to_top_down_and_a_field_of_v
 await ok('a_whip_turns_the_view_once_through_with_the_camera_on_its_way_and_the_look_back_goes_home_in_one', async () => {
   /** Each step after a cut of `kind`, which falls on a downbeat at 120 bpm (`beats` false: nothing counts them): how far the camera is
    * from the same flight without it, and how far the view is turned from that one's (degrees). From the step `taken` on something stands
-   * beyond the centre piece, where the look back has its place. */
-  const against = (kind, beats = true, taken = Infinity) => {
+   * beyond the centre piece, where the look back has its place; from the step `tubed` on the scene is a tunnel. */
+  const against = (kind, beats = true, taken = Infinity, tubed = Infinity) => {
     const rigs = [kind, false].map((cut) => createRig({ seed: 9, force: { shot: 'orbit', cut } }));
     let now = 0;
     const terrain = { riverX: () => 0, height: () => 0, blocked: (x, y, z) => now >= 480 + taken && z < rigs[1].cam.z - 24 };
     const step = (i, section, sections) => {
       now = i;
       const events = beats && i % 30 === 0 ? [{ type: 'beat', beat: i / 30, bpm: 120 }] : [];
-      for (const r of rigs) r.step(1 / 60, { aspect: 1.6, features: { loud: 0.5 }, director: dir(section, sections), terrain, events });
+      const tube = { a: 34, b: 22, below: 0.55, holdX: 17 };
+      const scene = i < 480 + tubed ? terrain : { ...terrain, flightX: () => 0, flightY: () => 0, tube };
+      const input = { aspect: 1.6, features: { loud: 0.5 }, director: dir(section, sections), terrain: scene, events };
+      for (const r of rigs) r.step(1 / 60, input);
     };
     for (let i = 0; i < 480; i++) step(i, 'build', 1);
     return Array.from({ length: 300 }, (_, i) => {
@@ -314,6 +317,13 @@ await ok('a_whip_turns_the_view_once_through_with_the_camera_on_its_way_and_the_
   assert.ok(Math.min(...t.slice(0, back).map((x) => x.far)) > 30 && Math.max(...t.slice(back).map((x) => x.far)) < 0.01, `there or on its way, never between (home at step ${back})`);
   assert.ok(back === 40 && Math.abs(t[back].whip) > 0.4, `home at once, behind the blur (step ${back}, ${t[back]?.whip})`);
   assert.ok(Math.abs(t[back + 75].by) < 1, `and the view after it (${t[back + 75].by})`);
+  // so it does where the next scene lands in a tunnel while it is held: a tunnel is not looked back into
+  const u = against('reverse', true, Infinity, 40);
+  const out = u.findIndex((x) => x.far < 0.01);
+  const blurred = `home as the tunnel comes, behind the blur (step ${out}, ${u[out]?.whip})`;
+  assert.ok(out === 40 && Math.abs(u[out].whip) > 0.4, blurred);
+  const stays = Math.max(...u.slice(out).map((x) => x.far)) < 0.01 && Math.abs(u[out + 75].by) < 1;
+  assert.ok(stays, `and there to stay (${u[out + 75].by})`);
   const none = against('reverse', true, 0);
   assert.ok(Math.max(...none.map((x) => x.far)) < 0.01, `no place to look back from: the camera stays on its way (${Math.max(...none.map((x) => x.far))})`);
   through(none, 'a look back with no place');

@@ -4,7 +4,8 @@
 // tsl/drift.js): the pure half of the stage. The vector the shader reprojects a block's centre by is
 // checked against a pinhole camera worked out from scratch (a dolly and a yaw, 1280x800, the camera
 // of the scene's near and far), far depth moves with a rotation only, every pixel of a 16 px block
-// shares its centre's vector, and the envelope resolves on a snap or eases out over a second.
+// shares its centre's vector, and the envelope resolves on a snap or eases out over a second. The stage
+// itself, on stand-ins, moves the held picture in a fast flight however few pictures a second there are.
 // No DOM, no clock, no random. Run: node voidgarden-drift.mjs
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -12,6 +13,7 @@ import {
   BLOCK, JUMP_M, JUMP_RAD, blockOf, blockVector, cameraJumped, createDriftStage, driftEnvelope, reproject,
 } from '../../../bins/svolderd/web/themes/voidgarden/tsl/drift.js';
 import { cases, n } from './tally.mjs';
+import { quiet } from './fixtures/stand-ins.mjs';
 
 const { ok } = cases(process.argv[2]);
 const near = (got, want, eps, what) =>
@@ -278,6 +280,40 @@ ok('a_camera_jump_is_told_from_a_move', () => {
   assert.equal(cameraJumped(40, 0), true, 'a teleport');
   assert.equal(cameraJumped(0, Math.PI / 2), true, 'a cut to another heading');
   assert.equal(cameraJumped(NaN, 0), true, 'a nonsense move is not trusted');
+  // a fast flight, 84 metres a second, at 15 and at 10 pictures a second (a step is a tenth of a second at most)
+  for (const seconds of [1 / 15, 0.1]) {
+    assert.equal(cameraJumped(84 * seconds, 0, seconds), false, `a flight on a slow page, ${seconds}`);
+  }
+  assert.equal(cameraJumped(8.4, 0, 1 / 30), true, 'as far in one picture of a page that keeps up is a cut');
+  assert.equal(cameraJumped(40, 0, 0.1), true, 'a teleport on a slow page');
+  assert.equal(cameraJumped(JUMP_M, 0, -3), false, 'a drift that begins anew: the age runs back');
+});
+
+ok('a_fast_flight_moves_the_held_picture_at_any_rate_of_pictures', () => {
+  for (const rate of [60, 15, 10]) {
+    const held = Object.assign([0, 1].map(() => ({ width: W, height: H })), { capture: () => true, swap() {} });
+    const camera = { matrixWorld: { elements: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 5, 0, 1] } };
+    const S = new Proxy({ uniform: (value) => ({ value }) }, { get: (t, k) => t[k] ?? quiet() });
+    const stage = createDriftStage({
+      T: quiet(), S, renderer: quiet(), held, uniforms: quiet(), sceneAt: quiet(), depthTex: quiet(), camera,
+    });
+    const V = { drift: { on: true, age: 0, dur: 4, k: 1, resolve: 'snap', capture: true } };
+    const fly = (metres) => {
+      camera.matrixWorld.elements[14] -= metres;
+      stage.update(V);
+      stage.render();
+      V.drift.capture = false;
+      V.drift.age += 1 / rate;
+    };
+    fly(0);
+    assert.equal(stage.passes, 0, 'the first picture is kept, not moved');
+    for (let i = 0; i < 6; i++) fly(84 / rate);
+    assert.equal(stage.passes, 6, `84 metres a second at ${rate} pictures a second`);
+    fly(40);
+    assert.equal(stage.passes, 6, `a cut at ${rate} pictures a second leaves it where it is`);
+    fly(84 / rate);
+    assert.equal(stage.passes, 7, 'and the next one moves it again');
+  }
 });
 
 ok('a_stage_with_held_but_no_depth_throws', () => {

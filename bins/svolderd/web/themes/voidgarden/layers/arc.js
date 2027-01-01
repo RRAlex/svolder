@@ -78,6 +78,7 @@ export const arcLayer = (ctx) => {
   const at = { place: 'ground', seed: 0, still: false, shown: false };
   const st = {
     bass: 0, top: 0.2, low: 0, wave: [], waveN: null, t: 0, dt: 0, held: 0, form: {}, first: new Map(), swing: 0, speed: 0, heard: 0, past: new Float32Array(PAST.many), head: 0, since: 0,
+    pic: 0, // the number of the picture
   };
   let made = null;
   let nl = 0;
@@ -281,7 +282,11 @@ export const arcLayer = (ctx) => {
       const { rows } = buildsOf(at.place, lie.room);
       const which = buildOf(x, rows);
       const gone = (x.left ?? null) === null ? 0 : clamp((score.pos - x.left) / WAYSIDE.go);
-      build.rows({ build: which, sides: [4, 6, 8][firstOf('sides', SIDES)], lie, cam, come, gone, t: st.t, colours: [c, d, colours[2]], hit, both: arc.unison ? 1 : 0, joined: x.step % 2 === 1, calm: st.calm, crystals: st.crystals, wild: which === 'cluster-crystal' ? wildOf() : null });
+      build.rows({
+        build: which, sides: [4, 6, 8][firstOf('sides', SIDES)], lie, cam, come, gone, t: st.t, pic: st.pic, dt: st.dt,
+        colours: [c, d, colours[2]], hit, both: arc.unison ? 1 : 0, joined: x.step % 2 === 1, calm: st.calm,
+        crystals: st.crystals, wild: which === 'cluster-crystal' ? wildOf() : null,
+      });
     },
 
     sparks(x, c, d, hit, come, cam, score, un) {
@@ -324,7 +329,10 @@ export const arcLayer = (ctx) => {
 
     bows(x, c, d, hit, come, cam) {
       const { arches } = buildsOf(at.place, lie.room);
-      build.arches({ build: buildOf(x, arches), shape: firstOf('shape', SHAPES), lie, cam, come, t: st.t, colours: [c, d, colours[2]], bass: bassAt, swing: clamp(st.swing - st.heard + 0.25, -0.8, 0.8), calm: st.calm });
+      build.arches({
+        build: buildOf(x, arches), shape: firstOf('shape', SHAPES), lie, cam, come, t: st.t, pic: st.pic, dt: st.dt,
+        colours: [c, d, colours[2]], bass: bassAt, swing: clamp(st.swing - st.heard + 0.25, -0.8, 0.8), calm: st.calm,
+      });
     },
 
     tune(x, c, d, hit, come, cam, score) {
@@ -478,6 +486,7 @@ export const arcLayer = (ctx) => {
     },
     update(frame) {
       const { score } = ctx;
+      st.pic++; // (also a picture in which nothing is on top)
       if (word?.off || !made || !score) return;
       const live = frame.live ?? null;
       const played = frame.place ?? null;

@@ -1861,8 +1861,9 @@ export function createRig({ seed = 0, force = null } = {}) {
     sw.terrain = terrain;
     sw.short = Math.max(0, needAt(terrain, b.x, b.z) - b.y);
     sw.occ = Math.max(occOf(terrain, b.x, b.y, b.z), 0) + 0.8;
-    // a look back whose place the land takes goes home at once, from the whip's middle on, behind the blur; one that finds no place is a whip
-    if (kick.kind === 'reverse' && kick.yaw !== 0 && !fits(1, shotOk)) {
+    // a look back whose place the land takes, or a tunnel that arrives, goes home at once, from the whip's middle on,
+    // behind the blur; one that finds no place is a whip
+    if (kick.kind === 'reverse' && kick.yaw !== 0 && (terrain.tube || !fits(1, shotOk))) {
       if (kick.age <= dt) kick.kind = 'whip';
       else kick.home = kick.age - WHIP_HALF_S;
       whipTurn(kick.age - (kick.home ?? 0));

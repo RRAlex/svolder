@@ -2407,7 +2407,7 @@ version, and three entries (four while the daemon keeps scenes, below):
 │                                  │
 │  █▀▀▀ █  █ █▀▀█ █ ▄▄▄█ ████ █▀▀  │
 │  ▄▄▄█  ██  █▄▄█ █ █▄▄█ █▄▄▄ █    │
-│                          v0.51.3 │
+│                          v0.51.4 │
 │                                  │
 │             Settings             │
 │               Help               │
@@ -2427,7 +2427,7 @@ nothing in the menu there.
 │                                  │
 │  █▀▀▀ █  █ █▀▀█ █ ▄▄▄█ ████ █▀▀  │
 │  ▄▄▄█  ██  █▄▄█ █ █▄▄█ █▄▄▄ █    │
-│                          v0.51.3 │
+│                          v0.51.4 │
 │                                  │
 │             Settings             │
 │             Scenes z             │

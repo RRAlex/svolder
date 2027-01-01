@@ -1245,46 +1245,236 @@ ok('the_land_takes_the_materials_warmed_for_its_hooks_and_wires_nothing', () => 
   assert.equal(calls.b, 3, 'the rings are wired for the hooks that came');
 });
 
-ok('the_post_chain_takes_the_pipelines_warmed_for_its_hook_and_frees_the_others', async () => {
-  const made = [];
-  class Pipeline {
-    constructor(renderer, node) { this.outputNode = node; this.updates = 0; this.disposed = 0; made.push(this); }
+/** The post chain (the real code) over stand-ins: `made` every pipeline it makes (the full composite's, the lean one's,
+ * the edge pass's, then the others), `compiled` and `drawn` what it compiles and draws, each as `[which, where]`:
+ * 'full', 'lean', 'edge' or 'out1', 'out2'... (the later ones in the order they were made), into 'picture' (the edge
+ * pass's target), 'world' (another target, `at.world`) or 'canvas'. With `slow` a compile runs until `end()` ends the
+ * oldest. The renderer is WebGPU's, which alone has lens composites, and a uniform keeps the value it is given. */
+function hookStage({ slow = false } = {}) {
+  const at = { made: [], compiled: [], drawn: [], ends: [], world: null, chain: null };
+  let target = null;
+  class Target {
+    constructor(width, height) { Object.assign(this, { width, height, texture: {}, disposed: 0 }); }
 
-    set needsUpdate(v) { if (v) this.updates++; }
+    setSize(width, height) { Object.assign(this, { width, height }); }
+
+    dispose() { this.disposed++; }
+  }
+  const seen = (pipe) => {
+    const i = at.made.indexOf(pipe);
+    if (target && target !== at.chain.aaTarget) at.world = target;
+    const where = target === at.chain.aaTarget ? 'picture' : 'world';
+    return [['full', 'lean', 'edge'][i] ?? `out${i - 2}`, target === null ? 'canvas' : where];
+  };
+  const renderer = {
+    depth: true,
+    backend: { isWebGPUBackend: true },
+    render(pipe) { at.drawn.push(seen(pipe)); },
+    compileAsync(pipe) {
+      at.compiled.push(seen(pipe));
+      return slow ? new Promise((resolve) => { at.ends.push(resolve); }) : Promise.resolve();
+    },
+    getDrawingBufferSize: (v) => v,
+    getRenderTarget: () => target,
+    setRenderTarget(to) { target = to; },
+  };
+  class Pipeline {
+    constructor(_, node) { this.outputNode = node; this.disposed = 0; at.made.push(this); }
 
     dispose() { this.disposed++; }
 
-    render() {}
+    render() { renderer.render(this); }
   }
-  const T = own({ RenderPipeline: Pipeline });
-  const renderer = { compileAsync: () => Promise.resolve(), getDrawingBufferSize: (v) => v };
-  const chain = createPost({
-    T, S: quiet(), lib: quiet(), u: quiet(), scene: quiet(), camera: quiet(), renderer,
-  });
-  const [full, lean] = made;
-  assert.equal(made.length, 3, 'a pipeline for each composite, and the edge pass\'s');
-  made.length = 2; // the edge pass's pipeline takes no world hook
-  const H = (node) => node;
+  const T = own({ RenderPipeline: Pipeline, RenderTarget: Target });
+  const S = own({ uniform: (value) => own({ value }) });
+  at.chain = createPost({ T, S, lib: quiet(), u: quiet(), scene: quiet(), camera: quiet(), renderer });
+  at.chain.aaTarget.setSize(640, 400);
+  at.settled = async () => { for (let i = 0; i < 12; i++) await settle(); };
+  at.end = async () => { at.ends.shift()(); await at.settled(); };
+  /** What one render draws. */
+  at.draw = () => { at.drawn.length = 0; at.chain.render(); return at.drawn.slice(); };
+  return at;
+}
+
+await okLater('two_world_hooks_one_after_the_other_make_neither_composite_a_second_time', async () => {
+  const at = hookStage();
+  const { chain, made } = at;
+  assert.deepEqual(at.draw(), [['full', 'picture'], ['lean', 'picture'], ['edge', 'canvas']], 'the first makes both');
+  assert.deepEqual(at.draw(), [['lean', 'picture'], ['edge', 'canvas']], 'and the next draws the one of the moment');
+  chain.warmLate();
+  await at.settled();
+  assert.deepEqual(at.compiled, [['lean', 'world'], ['full', 'world']], 'both, for the target under a hook, behind it');
+  const composites = made.slice(0, 2);
+  const visits = [(picture) => picture, (picture) => picture.mul(0.9), null, (picture) => picture.mul(0.8)];
+  for (const hook of visits) {
+    at.compiled.length = 0;
+    const before = made.length;
+    chain.warmWorld(hook);
+    await at.settled();
+    const out = `out${made.length - 3}`;
+    assert.equal(made.length - before, hook ? 1 : 0, 'a pipeline for the hook: its output');
+    assert.deepEqual(at.compiled, hook ? [[out, 'picture']] : [], 'and nothing else is compiled');
+    chain.setWorld(hook);
+    for (const variant of ['lean', 'full']) {
+      chain.forceVariant(variant);
+      const drawn = [...(hook ? [[variant, 'world'], [out, 'picture']] : [[variant, 'picture']]), ['edge', 'canvas']];
+      assert.deepEqual(at.draw(), drawn, 'the composite of the moment, and the hook\'s picture of it');
+      assert.deepEqual(at.draw(), drawn, 'and every render draws its own');
+    }
+    chain.forceVariant(null);
+  }
+  assert.equal(chain.coldTakes, 0);
+  assert.deepEqual([chain.pipelines.full, chain.pipelines.lean], composites, 'the ones the chain began with');
+  assert.ok(composites.every((pipe) => pipe.disposed === 0));
+  chain.dispose();
+  assert.deepEqual(made.map((pipe) => pipe.disposed), made.map(() => 1), 'all are freed with the chain, once');
+  assert.equal(at.world.disposed, 1, 'and the world\'s target');
+});
+
+await okLater('a_page_whose_worlds_draw_no_effects_makes_the_composites_under_a_hook_with_its_first_hook', async () => {
+  const at = hookStage();
+  const { chain } = at;
+  at.draw();
+  chain.warmLate(false);
+  await at.settled();
+  assert.deepEqual(at.compiled, [], 'none behind the first picture');
+  for (const [hook, made] of [[(picture) => picture, [['lean', 'world'], ['full', 'world'], ['out1', 'picture']]],
+    [(picture) => picture.mul(0.9), [['out2', 'picture']]]]) {
+    at.compiled.length = 0;
+    chain.warmWorld(hook);
+    await at.settled();
+    assert.deepEqual(at.compiled, made);
+    chain.setWorld(hook);
+    assert.deepEqual(at.draw(), [['lean', 'world'], made.at(-1), ['edge', 'canvas']], 'drawn with what is there');
+  }
+});
+
+await okLater('the_post_chain_takes_the_output_warmed_for_its_hook_and_frees_the_others', async () => {
+  const at = hookStage();
+  const { chain, made } = at;
+  at.draw();
+  const H = (picture) => picture;
   chain.warmWorld(H);
-  assert.equal(made.length, 4, 'a spare for each composite');
-  const [spareFull, spareLean] = made.slice(2);
-  await settle();
+  await at.settled();
+  const own1 = made[3];
   chain.setWorld(H);
-  assert.equal(chain.pipelines.full, spareFull, 'the spare is the chain\'s full pipeline');
-  assert.equal(chain.pipelines.lean, spareLean, 'and its lean one');
-  assert.equal(full.disposed, 1, 'the ones it replaced are freed');
-  assert.equal(lean.disposed, 1);
-  assert.equal(spareFull.updates, 0, 'nothing is wired or built again');
-  // another hook than the one warmed: the spares are freed (after their compile) and the chain wires its own
-  chain.warmWorld((node) => node);
-  const [other, otherLean] = made.slice(4);
-  await settle();
-  chain.setWorld((node) => node.add(1));
-  await settle();
-  assert.equal(other.disposed, 1, 'a spare for another hook is freed');
-  assert.equal(otherLean.disposed, 1);
-  assert.equal(chain.pipelines.full, spareFull, 'the chain keeps its own pipeline');
-  assert.ok(spareFull.updates >= 1, 'and wires it for the hook');
+  assert.equal(chain.worldPipeline, own1, 'the output made ahead is the chain\'s');
+  assert.equal(made.length, 4, 'and nothing is made at the take');
+  // another hook than the one warmed: its output is freed and the chain makes the one it needs
+  chain.warmWorld((picture) => picture);
+  await at.settled();
+  chain.setWorld((picture) => picture.add(1));
+  await at.settled();
+  assert.equal(chain.coldTakes, 1);
+  assert.deepEqual([own1, made[4]].map((pipe) => pipe.disposed), [1, 1], 'the last one and the one not taken: freed');
+  assert.equal(chain.worldPipeline, made[5]);
+  // one let go of before it was taken
+  chain.warmWorld((picture) => picture.add(2));
+  chain.releaseWorld();
+  await at.settled();
+  assert.deepEqual([made[5], made[6]].map((pipe) => pipe.disposed), [0, 1], 'the one on show stays');
+  chain.setWorld(null);
+  await at.settled();
+  assert.equal(made[5].disposed, 1, 'no hook: no output');
+  assert.equal(chain.worldPipeline, null);
+});
+
+await okLater('what_a_compile_still_makes_is_not_drawn_the_picture_goes_the_other_way_until_it_is_there', async () => {
+  const straight = [['lean', 'picture'], ['edge', 'canvas']];
+  const through = (out) => [['lean', 'world'], [out, 'picture'], ['edge', 'canvas']];
+  const at = hookStage({ slow: true });
+  const { chain } = at;
+  at.draw();
+  // the first hook is taken while the composites for its target are being made
+  const first = (picture) => picture;
+  chain.warmWorld(first);
+  await at.settled();
+  chain.setWorld(first);
+  assert.deepEqual(at.draw(), straight, 'the plain picture');
+  await at.end();
+  assert.deepEqual(at.draw(), straight, 'one of the two is there');
+  await at.end();
+  assert.deepEqual(at.draw(), through('out1'), 'both are');
+  assert.deepEqual(at.compiled, [['lean', 'world'], ['full', 'world']], 'the output was taken before its turn came');
+  // a hook taken while its output is being made
+  const H = (picture) => picture.mul(0.9);
+  let ready = false;
+  chain.warmWorld(H).then(() => { ready = true; });
+  await at.settled();
+  assert.deepEqual([at.compiled.at(-1), ready], [['out2', 'picture'], false]);
+  chain.setWorld(H);
+  assert.deepEqual(at.draw(), straight, 'its output is still being made');
+  await at.end();
+  assert.equal(ready, true);
+  assert.deepEqual(at.draw(), through('out2'), 'and there it is');
+  // a page that begins in a world with a hook: the plain composites are made behind its first picture
+  const other = hookStage({ slow: true });
+  other.chain.setWorld(H);
+  assert.deepEqual(other.draw(), [['full', 'world'], ...through('out1')]);
+  other.chain.warmLate();
+  await other.settled();
+  assert.deepEqual(other.compiled, [['lean', 'picture']], 'being made');
+  other.chain.setWorld(null);
+  assert.deepEqual(other.draw(), through('out2'), 'the plain picture by way of the world\'s target');
+  await other.end();
+  await other.end();
+  assert.deepEqual(other.draw(), straight, 'and straight from then on');
+});
+
+await okLater('a_lens_composite_is_made_for_the_target_it_is_drawn_into_and_for_no_other', async () => {
+  const at = hookStage({ slow: true });
+  const { chain } = at;
+  const H = (picture) => picture;
+  /** What is compiled from here on, until nothing is left to compile. */
+  const all = async () => {
+    at.compiled.length = 0;
+    await at.settled();
+    while (at.ends.length > 0) await at.end();
+    return at.compiled.slice();
+  };
+  at.draw();
+  chain.warmLate();
+  await all();
+  // in a world with a hook the plan is made for the world's target, drawn there, and not made again at a later visit
+  chain.setWorld(H);
+  chain.update({ strengths: { lens: 1 }, lens: { style: 3 }, exposure: 1 }, 0);
+  assert.deepEqual(at.draw().slice(0, 2), [['full', 'world'], ['out1', 'picture']], 'the full one while it is made');
+  assert.deepEqual(await all(), [['out2', 'world']]);
+  assert.deepEqual(at.draw().slice(0, 2), [['out2', 'world'], ['out1', 'picture']]);
+  chain.setWorld(null);
+  assert.deepEqual(at.draw()[0], ['full', 'picture']);
+  assert.deepEqual(await all(), [['out3', 'picture']], 'another for the picture\'s own');
+  assert.deepEqual(at.draw()[0], ['out3', 'picture']);
+  // a hook taken while its output is being made: the picture goes straight, and no lens composite of the world's does
+  const next = (picture) => picture.mul(0.9);
+  chain.warmWorld(next);
+  await at.settled();
+  chain.setWorld(next);
+  assert.deepEqual(at.draw()[0], ['full', 'picture']);
+  assert.deepEqual(await all(), [], 'and none is made');
+  assert.deepEqual(at.draw().slice(0, 2), [['out2', 'world'], ['out4', 'picture']], 'the one from the first visit');
+});
+
+await okLater('the_worlds_target_has_the_pictures_size_only_while_a_world_draws_into_it', async () => {
+  const at = hookStage();
+  const { chain } = at;
+  at.draw();
+  chain.warmLate();
+  await at.settled();
+  const size = () => [at.world.width, at.world.height];
+  assert.deepEqual(size(), [1, 1], 'compiled against, never drawn into: one pixel');
+  chain.setWorld((picture) => picture);
+  at.draw();
+  assert.deepEqual(size(), [640, 400]);
+  chain.aaTarget.setSize(320, 200);
+  at.draw();
+  assert.deepEqual(size(), [320, 200], 'it follows the picture');
+  chain.setWorld((picture) => picture.mul(0.5));
+  at.draw();
+  assert.deepEqual(size(), [320, 200], 'from one hook to another it stays');
+  chain.setWorld(null);
+  at.draw();
+  assert.deepEqual(size(), [1, 1]);
 });
 
 ok('the_post_chain_draws_the_scene_at_one_render_depth_whatever_the_world_hook', () => {
@@ -1294,21 +1484,18 @@ ok('the_post_chain_draws_the_scene_at_one_render_depth_whatever_the_world_hook',
   const renderer = own({ depth: -1, compileAsync: () => Promise.resolve(), getDrawingBufferSize: (v) => v });
   const depths = [];
   const scenePass = own({ updateBefore(frame) { depths.push(frame.renderer.depth + 1); } });
-  // a composite's pipeline draws its quad, which reads the scene pass; with a world hook its output is the hook's pass,
-  // which draws the composite one render deeper (the chain's first two pipelines are the plain composites)
-  const plain = new Set();
+  // a composite's pipeline (the chain's first two) draws its quad, which reads the scene pass one render deeper
+  let made = 0;
   class Pipeline {
-    constructor(r, node) { this.outputNode = node; if (plain.size < 2) plain.add(node); }
-
-    set needsUpdate(v) {}
+    constructor() { this.composite = made++ < 2; }
 
     dispose() {}
 
     render() {
-      const deep = plain.has(this.outputNode) ? 1 : 2;
-      renderer.depth += deep;
+      if (!this.composite) return;
+      renderer.depth += 1;
       scenePass.updateBefore({ renderer });
-      renderer.depth -= deep;
+      renderer.depth -= 1;
     }
   }
   const chain = createPost({
@@ -1325,9 +1512,9 @@ ok('the_post_chain_draws_the_scene_at_one_render_depth_whatever_the_world_hook',
   assert.equal(drawn('a world hook wired at the take'), at, 'a world hook draws the scene at the depth the plain composite does');
   chain.setWorld(null);
   assert.equal(drawn('the hook let go'), at, 'and so does the plain composite again');
-  const made = (node) => node.add(1);
-  chain.warmWorld(made);
-  chain.setWorld(made);
+  const hook = (node) => node.add(1);
+  chain.warmWorld(hook);
+  chain.setWorld(hook);
   assert.equal(drawn('a hook made ahead and taken'), at, 'a hook made ahead and taken too');
   assert.equal(drawn('a second render'), at, 'and every render after it');
   assert.equal(at, 0, 'the depth of the chain\'s own render');
@@ -1550,27 +1737,40 @@ await okLater('gpu_and_post_dispose_free_nothing_a_compile_in_flight_reads_until
     });
   };
   class Pipeline { constructor(r, node) { this.outputNode = node; } dispose() {} render() {} }
-  const T = own({ RenderPipeline: Pipeline, RenderTarget: function RT() { return recorder('rt'); }, DepthTexture: function DT() { return recorder('depth'); } });
-  let passes = 0;
-  const S = own({ pass: () => recorder('scenePass'), rtt: () => recorder(`worldPass${passes++}`) });
+  let targets = 0;
+  const T = own({
+    RenderPipeline: Pipeline,
+    RenderTarget: function RT() {
+      const name = `target${targets++}`;
+      const made = recorder(name);
+      made.texture = { of: name };
+      return made;
+    },
+    DepthTexture: function DT() { return recorder('depth'); },
+  });
+  const read = []; // the targets whose picture a node reads, in order
+  const S = own({
+    pass: () => recorder('scenePass'),
+    texture: (texture) => { read.push(texture?.of); return quiet(); },
+  });
   const renderer = { compileAsync: () => Promise.resolve(), getDrawingBufferSize: (v) => v, setRenderTarget() {}, getRenderTarget: () => null };
   const chain = createPost({ T, S, lib: quiet(), u: quiet(), scene: quiet(), camera: quiet(), renderer });
   let done = null;
   const held = inLine(renderer, () => new Promise((r) => { done = r; }));
-  // a world pass taken from `ahead` before its own compile ended
+  // a hook taken before its compile ended: its output reads the world's target
   const hook = (t) => t;
-  const first = passes;
   chain.warmWorld(hook);
-  const mine = [`worldPass${first}`, `worldPass${first + 1}`];
+  const world = read.at(-1);
+  assert.match(world, /^target\d+$/);
   chain.setWorld(hook);
   await settle();
   chain.dispose();
-  assert.ok(!mine.some((n) => log.includes(n)), `post.dispose under a compile in flight keeps a world pass taken from ahead (${log})`);
+  assert.ok(!log.includes(world), `post.dispose under a compile in flight keeps the world's target (${log})`);
   assert.ok(!log.includes('scenePass') && !log.includes('depth'), `post.dispose under a compile in flight keeps the scene pass and the backdrop's depth (${log})`);
   done();
   await held;
   await settle();
-  assert.ok(log.includes('scenePass') && log.includes('depth') && mine.every((n) => log.includes(n)), `and frees them once it settled (${log})`);
+  assert.ok(['scenePass', 'depth', world].every((n) => log.includes(n)), `and frees them once it settled (${log})`);
 
   // SMAA asked where it cannot start (a backend that is not WebGPU): the pass drawn is the edge pass, and a still waits for nothing
   for (const webgpu of [false, true]) {
@@ -1630,51 +1830,12 @@ await okLater('the_chain_counts_a_world_hook_taken_cold_and_not_one_taken_ahead_
   chain.setWorld(hook);
   assert.equal(chain.coldTakes, 1, 'the same hook again is no take');
   chain.setWorld(null);
-  assert.equal(chain.coldTakes, 2, 'the cold return to the plain composite counts');
+  assert.equal(chain.coldTakes, 1, 'the return to the plain composite needs nothing made ahead');
+  chain.setWorld(hook);
+  assert.equal(chain.coldTakes, 2, 'the hook once more is a take of its own');
   chain.setWorld(null);
-  assert.equal(chain.coldTakes, 2, 'and the plain composite again is no take');
   assert.equal(chain.bloomIds.length, 9, 'nine bloom quads');
   assert.equal(new Set(chain.bloomIds).size, 9, 'with a material of its own each');
-});
-
-await okLater('each_render_of_the_chain_draws_the_world_pass_once_even_two_in_one_frame_of_three', async () => {
-  const { cardOf, createLayers } = await realLayers();
-  const renderer = {
-    compute() {}, render() {}, setRenderTarget() {}, getRenderTarget: () => null, getDrawingBufferSize: (v) => v.set(1280, 800),
-    // what the scene pass reads and sets around its draw (the chain draws it itself)
-    getOutputRenderTarget: () => null, getMRT: () => null, setMRT() {}, contextNode: null, lighting: null,
-  };
-  const gpu = { ...cardOf('webgl2'), renderer };
-  const { T, S } = gpu;
-  const chain = createLayers(gpu, { seed: 1 }).list.find((l) => l.name === 'post').post;
-  // three's node frame: a draw of a pipeline is a render of its own (a new render id) in the animation frame's id,
-  // and it runs the output's world pass through the frame as three does
-  const frame = new T.NodeFrame();
-  frame.renderer = renderer;
-  frame.frameId = 7;
-  const draws = [];
-  const own = S.RTTNode.prototype.updateBefore;
-  S.RTTNode.prototype.updateBefore = function count() { draws.push(this); };
-  try {
-    const passes = [];
-    chain.setWorld((pass) => { passes.push(pass); return pass.mul(0.9); });
-    chain.forceVariant('full');
-    const [full, lean] = passes;
-    const { pipelines } = chain;
-    pipelines.full.render = () => { frame.renderId++; frame.updateBeforeNode(full); };
-    pipelines.lean.render = () => { frame.renderId++; frame.updateBeforeNode(lean); };
-    pipelines.edge.render = () => {}; // the edge pass reads the composites' target: no world pass of its own
-    chain.render();
-    const once = draws.filter((p) => p === full).length;
-    assert.equal(once, 1, 'a render of the chain draws the world pass');
-    pipelines.full.render();
-    assert.equal(draws.filter((p) => p === full).length, 1, 'once: a draw of the pipeline after it reads that render\'s pass');
-    chain.render();
-    assert.equal(draws.filter((p) => p === full).length, 2,
-      'the next render of the chain in the same frame of three (a still drawn in a live frame\'s task) draws its own');
-  } finally {
-    S.RTTNode.prototype.updateBefore = own;
-  }
 });
 
 await okLater('a_river_warm_that_throws_leaves_prepare_built_when_shown_and_every_release_called', async () => {

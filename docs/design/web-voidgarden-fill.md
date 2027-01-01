@@ -197,9 +197,14 @@ foot is over the river's water along the whole path and no bank stands round it 
 takes a cluster of 0.8 or 0.65 the size. A rising with no such place tries again on every bar. None begins while a shot looks
 more than 0.8 rad away from the flight line, or in a scene with less than 8 s left before it may change: what rises is seen.
 
+In a fast flight (faster than 24 units a second) a rising lives faster and its place is looser, so that more of them
+find one: it drifts from 26 ahead to 17 (or 36 to 19, 36 to 27, 20 to 14), is looked at on screen at the first four ages
+only, keeps less room over the centre piece and has its water read for the first seven of nine moments of the path.
+
 While it is up, a drop that would run into a bank or come to the centre piece's body on screen is drawn in towards the core,
 and a cluster that the turning flight takes to the picture's side, or whose body comes to the centre piece's, goes under. `node/voidgarden-liquid-place.mjs` flies
-70 visits over the real land and holds both, and that few risings end within 8 s.
+70 visits over the real land, and 40 river visits through a drop, and holds how rarely a cluster touches a bank or the
+centre piece, that few risings end within 5 s and that most river visits of a drop have one.
 
 In a visit with a city a rising also needs a path 2.4 of its sizes clear of every tower; where a tower comes near, the drops are
 drawn in so that none reaches it, and a cluster that a faster flight brings to within 1.5 sizes of one goes under before it. Nothing

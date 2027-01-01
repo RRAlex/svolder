@@ -25,7 +25,9 @@ beat phase, the scene's own 8-bar boundaries among them; the scene wire hands th
 journey) starts a shot of its own, with no cut. A world of 12 to 24 bars takes 3 or 4 shots, now and then 2 (`node/voidgarden-camera-moves.mjs` counts
 60 worlds at 128 and at 174 bpm); with no beat counted it changes at once, as the music asks. On Full only a hard
 cut lands (whip-pan, snap to top-down, field-of-view punch, barrel roll, zoom-through, reverse: the view snaps round to
-look back at the hero from beyond it for a bar, and a whip takes it home on the downbeat, or at once where the land takes its place; where it has none the cut is a whip): a big hit (a `peak` event) or a drop's start arms a
+look back at the hero from beyond it for a bar, and a whip takes it home on the downbeat, or at once where the land
+takes its place or a tunnel arrives; with no place the cut is a whip): a big hit (a `peak` event) or a drop's start
+arms a
 seeded cut (the song's `cutRate`) for `CUT_ARM_S` and it lands on the next downbeat (a `beat` event while the director's beat phase is on a bar line, `barOf`), so
 never without a beat; a shot change on a phrase boundary counts as one too: its lens and height land in a moment, while the camera's
 place beside the line, its turn and its tilt go over softly (`toward`: about a second and a half for ten units; the flight's speed goes by the shot's turn, not by the way over). At

@@ -1352,6 +1352,10 @@ that branch rather than listed here.
   breakdown, the ink scene or a pass that is not ready changes the scene another way (`vj/conductor.js`).
   The tunnel's walls take only the flat land's sun lighting while the lamps carry the light
   (`worlds/tunnel.js`, `worlds/cave-mouth.js`).
+- [observed] **In Void Garden the picture can stand still for a moment a few seconds after a change of scene.**
+  The next scene's graphics programs are made then, one after the other, and while a large one is made the browser shows
+  no new picture: 0.05 to 0.5 s each on a busy computer, in front of the cave seven of them. (The largest programs of
+  all, those of the last pass, are made once, when the page opens, since 0.51.4.)
 - [observed] **The first compile of the tunnel and the first shatter can hitch once on a cold WebGPU
   start** (`worlds/tunnel.js`, `tsl/moments.js`).
 - [observed] **A jump into another world still holds a frame on a software renderer.** The next world is built

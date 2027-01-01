@@ -11,10 +11,10 @@
 //                                    levels `levelsOf` made: the plan the draw will want
 //   lensPlanDraw(parts)              `(plan, toned, reads, vuv)`: the lenses of a plan written into a composite
 //   createLensPlans(parts)           the cache of pipelines: `keyNow()`, `choose(forced, rest)`, `prepare(styles)`,
-//                                    `ready(styles)`, `setHook(hook)`, `warm(hook)`, `release()`, `size`, `dispose()`
+//                                    `ready(styles)`, `setTarget(target)`, `warm(target)`, `size`, `dispose()`
 //
-// The cache is least recently used; an entry still compiling, or drawn in the last frame, is never
-// evicted (a full cache then draws the full composite for a set it cannot hold).
+// The cache is least recently used, one for each target the composites draw into; an entry still compiling, or drawn in
+// the last frame, is never evicted (a full cache then draws the full composite for a set it cannot hold).
 
 import { lensPlanKey } from '../layers/lens.js';
 
@@ -57,20 +57,24 @@ export function lensPlanDraw({
 
 /**
  * The cache. `parts`: `slots` (the lenses at once), `amt(i)` and `style(i)` (slot i's strength and style number as
- * the draw reads them), `build(styles, hook)` (a made pipeline `{ pipe, dispose() }` for a plan, carrying the world's
- * post hook when there is one), `compile(entry, done)` (starts compiling it as the draw renders it, calls `done` when
- * it can draw; `entry.disposed` turns true if the entry is freed meanwhile), `on()` (whether lens composites are built
- * at all), `max` (entries kept).
+ * the draw reads them), `build(styles)` (a made pipeline `{ pipe, dispose() }` for a plan), `compile(entry, done)`
+ * (starts compiling it as the draw renders it into `entry.target`, calls `done` when it can draw; `entry.disposed`
+ * turns true if the entry is freed meanwhile), `on()` (whether lens composites are built at all), `target` (what the
+ * composites draw into at first), `max` (entries kept for a target).
  *
- * The entries belong to the world hook in force (`setHook`); `warm(hook)` builds the drawn plan for the hook a world
- * change is about to bring, and `setHook` takes that set when its hook arrives, else starts empty.
+ * A pipeline is made for one kind of target. The composites draw into another one while the world has a post hook
+ * (`setTarget`): each target keeps its entries while they draw into the other, and `warm(target)` builds the drawn plan
+ * for the one a world change is about to bring.
  */
 export function createLensPlans({
-  slots, amt, style, build, compile, on, max = 12,
+  slots, amt, style, build, compile, on, target = null, max = 12,
 }) {
-  const newSet = (hook) => ({ hook, entries: new Map(), last: null }); // `last`: the key used most recently
-  let cur = newSet(null);
-  let ahead = null;
+  const sets = new Map(); // `target -> { target, entries, last }` (`last`: the key used most recently)
+  const setOf = (to) => {
+    if (!sets.has(to)) sets.set(to, { target: to, entries: new Map(), last: null });
+    return sets.get(to);
+  };
+  let cur = setOf(target);
   const plan = new Int8Array(slots);
   let frame = 0;
   let saw = false; // a lens was drawn in the last choice
@@ -86,10 +90,6 @@ export function createLensPlans({
     entry.disposed = true;
     if (entry.ready) entry.made.dispose();
     else entry.onSettle = () => entry.made.dispose();
-  };
-  const freeSet = (set) => {
-    for (const entry of set.entries.values()) free(entry);
-    set.entries.clear();
   };
 
   /** Drop the least recently used entry that is ready and was not drawn last frame; false if none. */
@@ -118,8 +118,10 @@ export function createLensPlans({
       return entry;
     }
     if (set.entries.size >= max && !evict(set)) return null;
-    const made = build(Array.from(styles), set.hook);
-    entry = { made, pipe: made.pipe, ready: false, drawn: -Infinity, disposed: false, onSettle: null };
+    const made = build(Array.from(styles));
+    entry = {
+      made, pipe: made.pipe, target: set.target, ready: false, drawn: -Infinity, disposed: false, onSettle: null,
+    };
     set.entries.set(key, entry);
     set.last = key;
     compile(entry, () => {
@@ -129,12 +131,6 @@ export function createLensPlans({
       later?.();
     });
     return entry;
-  };
-
-  const release = () => {
-    if (!ahead) return;
-    freeSet(ahead);
-    ahead = null;
   };
 
   return {
@@ -167,31 +163,20 @@ export function createLensPlans({
     ready(styles) {
       return cur.entries.get(lensPlanKey(styles))?.ready === true;
     },
-    /** The world's hook changed to `hook` (null: none): the set made ahead for it, else an empty one. */
-    setHook(hook) {
-      if (hook === cur.hook) return;
-      freeSet(cur);
-      if (ahead && ahead.hook === hook) {
-        cur = ahead;
-        ahead = null;
-      } else {
-        release();
-        cur = newSet(hook);
-      }
+    /** The composites draw into `to` from now on. */
+    setTarget(to) {
+      cur = setOf(to);
     },
-    /** Free the set made ahead and not taken. */
-    release,
-    /** Build, for the hook a world change will bring, the plan drawn now (what a lens in the next world needs). */
-    warm(hook) {
-      release();
-      if (hook === cur.hook || !on() || keyNow() === 0) return;
-      ahead = newSet(hook);
-      entryFor(plan, ahead);
+    /** Build, for the target a world change will bring, the plan drawn now (what a lens in the next world needs). */
+    warm(to) {
+      if (to !== cur.target && on() && keyNow() !== 0) entryFor(plan, setOf(to));
     },
     get size() { return cur.entries.size; },
     dispose() {
-      freeSet(cur);
-      release();
+      for (const { entries } of sets.values()) {
+        for (const entry of entries.values()) free(entry);
+        entries.clear();
+      }
     },
   };
 }

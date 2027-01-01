@@ -12,7 +12,7 @@ const VG = '../../../bins/svolderd/web/themes/voidgarden/';
 globalThis.document = stubDocument();
 const word = (text) => { globalThis.location = { search: text ? `?vg-debug=${text}` : '' }; };
 word('');
-const { createGpu } = await import(`${VG}gpu.js`);
+const { createGpu, isCompiling } = await import(`${VG}gpu.js`);
 const { createLayers } = await import(`${VG}layers.js`);
 const { createV } = await import(`${VG}vj/state.js`);
 const { WORLD_KINDS } = await import(`${VG}worlds/index.js`);
@@ -22,14 +22,16 @@ const { okLater: ok } = cases();
 const rest = (ms = 0) => new Promise((resolve) => { setTimeout(resolve, ms); });
 const [W, H] = [640, 400];
 
-/** The renderer, and what is written for a frame while `counting` (a compile ahead goes on beside it and doesn't count). */
+/** The renderer, and what is written for a frame while `counting` (a compile ahead goes on beside it, uncounted);
+ * `saw` is told of the material of each program that is written, whoever asked for it. */
 async function stage() {
   const gpu = await createGpu({ canvas: stubCanvas(W, H), forceWebGL: true });
   gpu.size(W, H);
-  const at = { gpu, written: [], counting: false };
+  const at = { gpu, written: [], counting: false, saw: null };
   const nodes = gpu.renderer._nodes;
   const write = nodes._createNodeBuilderState.bind(nodes);
   nodes._createNodeBuilderState = (b) => {
+    at.saw?.(b.material);
     if (at.counting) at.written.push(b.material ? `${b.object?.name || b.object?.type} in ${b.object?.parent?.name || b.object?.parent?.type}, ${b.material.name || b.material.type}, count ${b.object?.count}` : `compute ${b.compute?.name}`);
     return write(b);
   };
@@ -109,6 +111,32 @@ layers.ctx.drawn = true;
 gpu.compile(layers.ctx.scene, layers.ctx.camera, layers.showAll);
 layers.ctx.chain.warmLate();
 await fly(30);
+
+await ok('a_change_of_the_worlds_post_hook_writes_its_own_output_and_neither_composite_again', async () => {
+  const chain = layers.list.find((l) => l.name === 'post').post;
+  chain.setWorld(null);
+  while (isCompiling(gpu.renderer)) { await fly(1); await rest(5); } // (what the page makes behind its first picture)
+  const big = [chain.pipelines.full, chain.pipelines.lean].map((pipe) => pipe.outputNode);
+  const all = [];
+  at.saw = (material) => all.push(big.includes(material?.fragmentNode) ? 'composite' : material?.name);
+  const darker = (by) => (picture) => picture.mul(by);
+  const hooks = [['a hook', darker(0.9)], ['another', darker(0.8)], ['none', null], ['a third', darker(0.7)]];
+  for (const [name, hook] of hooks) {
+    all.length = 0;
+    let ready = false;
+    chain.warmWorld(hook).then(() => { ready = true; });
+    while (!ready) { await fly(1); await rest(5); }
+    assert.equal(all.filter((x) => x === 'composite').length, 0, `${name}, made ahead: ${all}`);
+    assert.equal(all.filter((x) => x === 'RenderPipeline').length, hook ? 1 : 0, `${name}: its output (${all})`);
+    const change = at.during(() => { chain.setWorld(hook); go(); });
+    for (const variant of ['full', 'lean']) { chain.forceVariant(variant); change.push(...at.during(go)); }
+    chain.forceVariant(null);
+    assert.deepEqual(change, [], `${name}, taken: drawn with what is there, whichever composite draws it`);
+  }
+  at.saw = null;
+  layers.ctx.chain.applyWorld();
+  await fly(2);
+});
 
 /** Go to `kind`: what the frame of the change has to write, and the seconds after it. */
 async function take(kind, next, { ahead = true } = {}) {

@@ -670,9 +670,9 @@ function wayside({ room = false, joined = false, name = 'stack-stone', seed = 5 
   const colours = [{ r: 1, g: 0, b: 0 }, { r: 0, g: 1, b: 0 }, { r: 0, g: 0, b: 1 }];
   const how = { sides: 6, lie, come: 1, t: 3, colours, both: 0, joined, calm: 1, crystals: false, wild: null };
   const look = ({ x = 0, y = 9, z, fov = 60 }) => ({ x, y, z, lookX: x, lookY: y, lookZ: z - 20, fov });
-  const columns = (cam, { n: no = 0, since = 9, k = 1, gone = 0 } = {}) => {
+  const columns = (cam, { n: no = 0, since = 9, k = 1, gone = 0, pic, dt } = {}) => {
     got.length = bows.length = 0;
-    build.rows({ ...how, build: name, cam: look(cam), gone, hit: { n: no, since, k } });
+    build.rows({ ...how, build: name, cam: look(cam), gone, hit: { n: no, since, k }, pic, dt });
     const list = [];
     for (const p of got) {
       // (a column begins with its foot, the darkest piece of it; what lies round it is not of it)
@@ -822,12 +822,16 @@ const BESIDE = [
   [-15, 3], [-13, 6], [-11, 2.5], [-8, 7], [-4, 11], [0, 9], [3, 14], [7, 4], [10, 9], [12, 3], [14, 7], [16, 5],
 ];
 const INDOORS = [[-5, 7], [-2, 9], [0, 11], [3, 6], [5, 10]];
-/** The nearest that a flight brings the eye to a piece of what `shown(cam)` draws, now or within three metres. */
-function passed(shown, [x, y], length, speed) {
+/** And those that weave from side to side: what made way for them comes back as they slide off, and they come again. */
+const WEAVES = [[0, 4, 13], [2, 8, 15]];
+const INDOOR_WEAVES = [[0, 7, 6]];
+/** The nearest that a flight, `wide` from side to side, brings the eye to a piece of what `shown(cam, more)` draws, now
+ * or within three metres. */
+function passed(shown, [x, y, wide = 1.5], length, speed) {
   let least = Infinity;
-  for (let z = 0; z > -length; z -= speed) {
-    const cam = { x: x + Math.sin(z * 0.03) * 1.5, y, z };
-    for (const p of shown(cam)) {
+  for (let [z, pic] = [0, 0]; z > -length; z -= speed, pic++) {
+    const cam = { x: x + Math.sin(z * 0.03) * wide, y, z };
+    for (const p of shown(cam, { pic, dt: 1 / 60 })) {
       if (Math.abs(p.z - z) > 14) continue;
       for (const on of [0, 1.5, 3]) least = Math.min(least, gapTo(p, cam.x, y, z - on));
     }
@@ -841,13 +845,14 @@ ok('the eye never comes near a column, and none stands right before it', () => {
     const where = `${name}${joined ? ', pairs' : ''}, ${room ? 'a room' : 'open'}`;
     const { gap, build, how, look, got } = wayside({ room, joined, name });
     let f = 0;
-    const shown = (cam) => {
+    const shown = (cam, more) => {
       got.length = 0;
       f++;
-      build.rows({ ...how, build: name, cam: look(cam), hit: { n: Math.floor(f / 20), since: (f % 20) / 10, k: 1.3 } });
+      const hit = { n: Math.floor(f / 20), since: (f % 20) / 10, k: 1.3 };
+      build.rows({ ...how, build: name, cam: look(cam), hit, ...more });
       return got;
     };
-    for (const flight of room ? INDOORS : BESIDE) {
+    for (const flight of room ? [...INDOORS, ...INDOOR_WEAVES] : [...BESIDE, ...WEAVES]) {
       const least = passed(shown, flight, 40 * gap, 0.8);
       assert.ok(least > 1.2, `${where}: ${flight} passes at ${least.toFixed(2)} m`);
     }
@@ -890,9 +895,9 @@ ok('the stones of an arch beside the eye make way, a few of them and little by l
   const builds = [...new Set(Object.values(BUILDS).flatMap((b) => b.arches))];
   for (const room of [false, true]) for (const name of builds) for (const shape of [0, 1, 2]) {
     const { build, how, look, got, bows } = wayside({ room });
-    const shown = (cam) => {
+    const shown = (cam, more) => {
       got.length = bows.length = 0;
-      build.arches({ ...how, build: name, shape, cam: look(cam), bass: () => 0.6, swing: 0 });
+      build.arches({ ...how, build: name, shape, cam: look(cam), bass: () => 0.6, swing: 0, ...more });
       // (a thread is as thick as it says, and nothing where it says so)
       const bead = ([x, y, z, r]) => ({ x, y, z, qx: 0, qy: 0, qz: 0, qw: 1, hx: r, hy: r, hz: r });
       const beads = bows.filter((w) => w[3] > 0.02).map(bead);
@@ -900,6 +905,10 @@ ok('the stones of an arch beside the eye make way, a few of them and little by l
     };
     const where = `${name}-${shape}, ${room ? 'a room' : 'open'}`;
     const full = shown({ x: 0, y: room ? 9 : 12, z: 0 }).length;
+    for (const weave of room ? INDOOR_WEAVES : WEAVES) {
+      const least = passed(shown, weave, 200, 0.8);
+      assert.ok(least > 1.2, `${where}: ${weave} passes at ${least.toFixed(2)} m`);
+    }
     for (const [x, y] of room ? INDOORS : BESIDE) {
       const least = passed(shown, [x, y], 200, 0.8);
       assert.ok(least > 1.2, `${where}: ${x} ${y} passes at ${least.toFixed(2)} m`);
@@ -918,6 +927,226 @@ ok('the stones of an arch beside the eye make way, a few of them and little by l
       }
     }
   }
+});
+
+// ------------------------------------------------------------------ the way back of what made room
+/** An eye that comes along the way at a thing, as far beside it as the thing is, and slides off to the middle of the
+ * way `SLIDE.at` metres before it, within `SLIDE.in` seconds; there it waits. `at(t)` is where it is, `t` seconds after
+ * it set off. */
+const SLIDE = { at: 7, in: 0.2, speed: 20, from: 36 };
+const slideBy = (x, z, y) => {
+  const comes = (SLIDE.from - SLIDE.at) / SLIDE.speed;
+  const at = (t) => ({
+    x: x * (1 - Math.min(Math.max((t - comes) / SLIDE.in, 0), 1)), y,
+    z: z + Math.max(SLIDE.from - t * SLIDE.speed, SLIDE.at),
+  });
+  return { comes, at };
+};
+const near = (a, b, most, what) => assert.ok(Math.abs(a - b) < most, `${what}: ${a.toFixed(3)} and ${b.toFixed(3)}`);
+/** What `share(cam, more)` tells of a thing, 0 to 1, from picture to picture: `{ t, v }` from when the eye slides off.
+ * (A twentieth of it is as good as nothing: what is smaller than that is not drawn.) */
+function slid({ comes, at }, share, fps) {
+  const list = [];
+  for (let pic = 0; pic / fps < comes + 2; pic++) {
+    const v = Math.max(share(at(pic / fps), { pic, dt: 1 / fps }), 0.05);
+    if (pic / fps >= comes - 0.5 / fps) list.push({ t: pic / fps - comes, v });
+  }
+  return list;
+}
+/** That a thing had made way and comes back as slowly as it should: the same at 30, 60 and 144 pictures a second. */
+function comesBack(where, flight, shareOf) {
+  const rates = [30, 60, 144].map((fps) => slid(flight, shareOf(), fps));
+  for (const list of rates) {
+    const step = list[1].t - list[0].t;
+    assert.ok(list[0].v < 0.4, `${where}: ${list[0].v.toFixed(2)} of it stands right before the eye`);
+    const grows = list.slice(1).map((o, i) => (o.v - list[i].v) / step);
+    const most = Math.max(...grows);
+    assert.ok(most < 4.5, `${where}: it grows by ${(most / 60).toFixed(3)} of itself in a sixtieth of a second`);
+    const within = (from, to) => Math.max(...grows.filter((_, i) => list[i].t >= from && list[i].t < to));
+    assert.ok(within(0, 0.06) < most * 0.72, `${where}: it sets off at once`);
+    assert.ok(within(1.4, 2) < most * 0.1, `${where}: it does not come to rest`);
+    const back = Math.min(...grows.filter((_, i) => list[i].t > 0.05)); // (it still makes way as the eye sets off)
+    assert.ok(back > -0.05, `${where}: it goes back again, by ${(-back).toFixed(3)} of itself a second`);
+    assert.ok(list.at(-1).v > 0.985, `${where}: ${list.at(-1).v.toFixed(3)} of it is there after two seconds`);
+  }
+  /** When `v` of it is there. */
+  const when = (list, v) => {
+    const i = list.findIndex((o) => o.v >= v);
+    const [a, b] = [list[i - 1], list[i]];
+    return a.t + ((v - a.v) / (b.v - a.v)) * (b.t - a.t);
+  };
+  const half = rates.map((list) => when(list, 0.5 + list[0].v / 2));
+  const most = rates.map((list) => when(list, 0.95 + list[0].v * 0.05));
+  for (const i of [0, 2]) {
+    near(half[i], half[1], 0.03, `${where}: half of it is back`);
+    near(most[i], most[1], 0.05, `${where}: nearly all of it is back`);
+  }
+  const told = `${where}: half of it is back after ${half[1].toFixed(2)} s, nearly all after ${most[1].toFixed(2)}`;
+  assert.ok(half[1] > 0.2 && half[1] < 0.6 && most[1] > 0.7 && most[1] < 1.4, told);
+}
+/** A column of `st`, one that is there whole for an eye high over it. */
+const columnOf = (st) => st.columns({ z: 0, y: 30 }).find((c) => c.all[0].z < -20);
+/** How high it reaches. */
+const topOf = ({ qx, qy, qz, qw, hx, hy, hz, y }) => {
+  const up = [2 * (qx * qy + qw * qz), 1 - 2 * (qx * qx + qz * qz), 2 * (qy * qz - qw * qx)].map(Math.abs);
+  return y + up[0] * hx + up[1] * hy + up[2] * hz;
+};
+const heightOf = ({ all }) => Math.max(...all.map(topOf));
+
+ok('a column that made way comes back in about a second, soft at both ends, as the eye slides off to the side', () => {
+  for (const room of [false, true]) for (const name of ['rib-stone', 'stack-stone', 'stack-metal']) {
+    const one = columnOf(wayside({ room, name }));
+    const [{ x, z }] = one.all;
+    const full = heightOf(one) - (room ? 4 : 0);
+    const shareOf = () => {
+      const { columns } = wayside({ room, name });
+      return (cam, more) => {
+        const c = columns(cam, more).find((o) => o.no === one.no && o.side === one.side);
+        return c ? Math.max(heightOf(c) - (room ? 4 : 0), 0) / full : 0;
+      };
+    };
+    comesBack(`${name}, ${room ? 'a room' : 'open'}`, slideBy(x, z, room ? 7 : 4), shareOf);
+  }
+});
+
+/** The arches of `st` of the build `name` for an eye at `cam`: their stones by their own numbers. */
+function stonesOf({ build, how, look, got }, name, cam, more = {}) {
+  got.length = 0;
+  build.arches({ ...how, build: name, shape: 0, cam: look(cam), bass: () => 0.6, swing: 0, ...more });
+  return new Map(got.map((p) => [`${p.own} ${Math.round(p.z / 8)}`, { ...p }]));
+}
+/** One of them at the side of the second arch, about as high as a flight is. */
+const stoneBeside = (st, name) => (
+  [...stonesOf(st, name, { x: 0, y: 40, z: 0 })].find(([, p]) => p.z < -30 && p.y > 4 && p.y < 11));
+
+ok('a stone of an arch that made way comes back in the same manner', () => {
+  for (const room of [false, true]) for (const name of ['stone', 'metal', 'crystal']) {
+    const [key, { x, y, z, hx, hy }] = stoneBeside(wayside({ room }), name);
+    const size = (p) => (name === 'crystal' ? p.hy / hy : p.hx / hx);
+    const shareOf = () => {
+      const st = wayside({ room });
+      return (cam, more) => { const p = stonesOf(st, name, cam, more).get(key); return p ? size(p) : 0; };
+    };
+    comesBack(`${name}, ${room ? 'a room' : 'open'}`, slideBy(x, z, y), shareOf);
+  }
+});
+
+ok('where the time runs back nothing that made way stands there again, however far the eye goes back with it', () => {
+  // (a rewind takes the camera back along its way while no time passes: 1 metre a picture or, on a slow page, 4 and more)
+  for (const step of [1, 4, 14]) for (const room of [false, true]) for (const name of ['rib-stone', 'stack-metal', 'arch-stone', 'arch-crystal']) {
+    const where = `${name}, ${room ? 'a room' : 'open'}, ${step} m a picture`;
+    const arch = name.startsWith('arch-') ? name.slice(5) : null;
+    const made = () => wayside(arch ? { room } : { room, name });
+    const [key, stone] = arch ? stoneBeside(made(), arch) : [];
+    const one = arch ? null : columnOf(made());
+    const { x, z } = arch ? stone : one.all[0];
+    const y = arch ? stone.y : room ? 7 : 4;
+    const low = room ? 4 : 0;
+    /** How much of it `st` shows: of a stone its size, of a column its height. */
+    const share = (st, cam, more) => {
+      if (arch) return (stonesOf(st, arch, cam, more).get(key)?.hy ?? 0) / stone.hy;
+      const c = st.columns(cam, more).find((o) => o.no === one.no && o.side === one.side);
+      return c ? Math.max(heightOf(c) - low, 0) / (heightOf(one) - low) : 0;
+    };
+    const { comes, at } = slideBy(x, z, y);
+    const st = made();
+    let pic = 0;
+    for (; pic / 60 <= comes; pic++) share(st, at(pic / 60), { pic, dt: 1 / 60 });
+    const beside = (off) => ({ x, y, z: z + off });
+    const had = share(st, beside(SLIDE.at), { pic: pic++, dt: 0 });
+    assert.ok(had < 0.4, `${where}: ${had.toFixed(2)} of it stands right before the eye`);
+    let off = SLIDE.at;
+    for (; off < 48; off += step) {
+      const v = share(st, beside(off), { pic: pic++, dt: 0 });
+      assert.ok(v < had + 0.02, `${where}: ${v.toFixed(2)} of it stands there ${off} m off, ${had.toFixed(2)} did`);
+    }
+    // and when the time goes on it comes back, as always
+    for (let i = 0; i < 150; i++) share(st, beside(off), { pic: pic++, dt: 1 / 60 });
+    const [now, whole] = [share(st, beside(off), { pic, dt: 1 / 60 }), share(made(), beside(off))];
+    assert.ok(now > whole * 0.98, `${where}: ${now.toFixed(2)} of ${whole.toFixed(2)} is there after that`);
+  }
+});
+
+ok('a new visit, a cut to another place and a picture left out show what makes way as the eye has it then', () => {
+  for (const name of ['rib-stone', 'stack-metal', 'arch-stone', 'arch-crystal']) {
+    const arch = name.startsWith('arch-') ? name.slice(5) : null;
+    const { x, y = 4, z } = arch ? stoneBeside(wayside(), arch)[1] : { ...columnOf(wayside({ name })).all[0], y: 4 };
+    const shown = (st, cam, more) => (
+      arch ? [...stonesOf(st, arch, cam, more).values()] : st.columns(cam, more).flatMap((c) => c.all));
+    const made = () => wayside(arch ? {} : { name });
+    const fresh = (cam) => shown(made(), cam);
+    const { comes, at } = slideBy(x, z, y);
+    const dt = 1 / 60;
+    const end = Math.round((comes + SLIDE.in) / dt);
+    const cam = at(end * dt);
+    /** One that has just slid off: what made way is hardly back yet. */
+    const begun = () => {
+      const st = made();
+      for (let pic = 0; pic <= end; pic++) st.had = shown(st, at(pic * dt), { pic, dt });
+      return st;
+    };
+    const next = { pic: end + 1, dt };
+    assert.notDeepEqual(shown(begun(), cam, next), fresh(cam), `${name}: nothing had made way`);
+    // (where no time passes nothing comes back, and then it goes on)
+    const st = begun();
+    assert.deepEqual(shown(st, cam, { pic: end + 1, dt: 0 }), st.had, `${name}: it comes back while the time stands`);
+    const on = shown(st, cam, { pic: end + 2, dt });
+    assert.deepEqual(on, shown(begun(), cam, next), `${name}: it does not go on after that`);
+    const again = begun();
+    again.build.reset(5);
+    assert.deepEqual(shown(again, cam, next), fresh(cam), `${name}: a new visit begins with what the last one left`);
+    const there = { ...cam, z: cam.z + 9 };
+    assert.deepEqual(shown(begun(), there, next), fresh(there), `${name}: the eye is cut to another place`);
+    const anew = shown(begun(), cam, { ...next, pic: end + 2 });
+    assert.deepEqual(anew, fresh(cam), `${name}: it was not in the picture before`);
+  }
+});
+
+ok('the layer counts the pictures for what makes way, also those with nothing on top', () => {
+  const st = drawn('ground', [['rows', 0]]);
+  st.draw();
+  const { ctx, score, layer } = st;
+  const at = (x, y, z, dt = 1 / 60) => {
+    score.pos += dt * score.bps;
+    ctx.score = score;
+    ctx.camera.position.set(x, y, z);
+    ctx.camera.updateMatrixWorld();
+    const u = { time: 4 + score.pos / score.bps };
+    layer.update({ dt, u, cam: { x, y, z }, live: null, events: [], track: null, place: null });
+    return lying(layer);
+  };
+  const up = (p) => p.top - floorAt(ctx, p);
+  /** How much of the highest thing near `(x, z)` is over the ground. */
+  const over = (list, x, z) => Math.max(0, ...list.filter((p) => Math.hypot(p.x - x, p.z - z) < 4).map(up));
+  const line = (z) => ctx.terrain.flightX(z);
+  const z0 = -120;
+  const tall = (p) => z0 - p.z > 30 && z0 - p.z < 60 && up(p) > 4 && Math.abs(p.x - line(p.z)) < 16;
+  const column = at(line(z0), 60, z0).filter(tall).sort((a, b) => b.top - a.top)[0];
+  assert.ok(column, 'no column stands there');
+  const { x, z } = column;
+  const beside = x - line(z);
+  const eye = (share, off) => [line(z + off) + beside * share, floorAt(ctx, { x, z }) + 4, z + off];
+  const full = over(at(line(z0), 60, z0), x, z);
+  /** It makes way, then the eye slides off: how much of it is there a tenth of a second later. */
+  const slides = () => {
+    for (let off = 36; off > 7; off -= 1 / 3) at(...eye(1, off));
+    assert.ok(over(at(...eye(1, 7)), x, z) < full * 0.5, 'it does not make way');
+    let now = 0;
+    for (let i = 1; i <= 12; i++) now = over(at(...eye(1 - i / 12, 7)), x, z);
+    return now;
+  };
+  const soon = slides();
+  assert.ok(soon < full * 0.6, `${soon.toFixed(1)} of ${full.toFixed(1)} m are back at once`);
+  for (let i = 0; i < 120; i++) at(...eye(0, 7));
+  const later = over(at(...eye(0, 7)), x, z);
+  assert.ok(later > full * 0.95, `${later.toFixed(1)} of ${full.toFixed(1)} m are back after two seconds`);
+  // (after a picture without it, as at Motion Still, nothing is kept)
+  slides();
+  score.level = 0;
+  assert.equal(at(...eye(0, 7)).length, 0);
+  score.level = 1;
+  const clean = over(at(...eye(0, 7)), x, z);
+  assert.ok(clean > full * 0.95, `${clean.toFixed(1)} of ${full.toFixed(1)} m are there after a picture without it`);
 });
 
 // ------------------------------------------------------------------ which form comes: the music's choice, as with the builds

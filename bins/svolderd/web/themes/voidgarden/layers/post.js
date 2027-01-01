@@ -220,7 +220,8 @@ export const postLayer = (ctx) => {
     applyWorld: () => post.setWorld(ctx.world?.post ?? null),
     /** Compile what `draw` would draw, in line with the renderer's other compiles (unless `wanted()` says no by then): a promise. */
     compile: (draw, wanted = null) => post.air.compile(draw, wanted),
-    warmLate: () => post.warmLate(),
+    // (a budget without the worlds' own effects, a phone's, leaves next to no world with a post hook)
+    warmLate: () => post.warmLate(ctx.budgetWfx !== false),
     warmWorld: (hook) => post.warmWorld(hook),
     releaseWorld: () => post.releaseWorld(),
     dissolve: (state) => post.setDissolve(state),
