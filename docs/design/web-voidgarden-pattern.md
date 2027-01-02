@@ -54,6 +54,27 @@ light's own round of 16 beats and the cables that would move the ground, the wor
 same number `on` goes by, so nothing jumps. The camera's cable goes on. The blacklight turns the picture into its inks by less than
 half while the pattern runs, so that the loop's three colours are seen.
 
+## The wheel of drops
+
+Rings of glass and wax drops round the centre piece (`layers/drops-plan.js`, pure; `layers/drops.js` stands them in the scene and
+`tsl/drops.js` draws them, one program, one draw). It is a player of the loop with a time of its own: `vj/ball-or-wheel.js` says when it is there,
+before a drop and in the groove after it, and never together with the ball of mirrors. It plays the loop whether or not the pattern has the picture.
+
+- **What it plays.** From the middle outwards the hats', the snare's, the bass's (wax) and the kick's ring, each place a step of the loop, and
+  between them rings of small dots. A struck drop lights, leaps and throws a spray (nine for a kick, six for a snare), the bass sends a swell,
+  and a struck step glows for two bars. The dots take their light from the steps of the ring next inside them. Each ring turns one place a
+  beat, its neighbour the other way; six colours of the scene's set move one ring on every four bars.
+- **A build and its drop.** One that comes in a build comes drawn in (at most `WHEEL.drawn` open) and draws in further, closes in the breath and
+  bursts open on the drop's beat. One that the drop brings, on that beat, is there at once and bursts out of nothing. It stays wide through the drop.
+  When it is called away it shrinks and goes in three beats.
+- **Where it is.** Round the centre piece, its innermost ring at the piece and each one further out nearer to the eye, kept off ground and
+  walls. A centre piece without a middle (the ground bars) has none: `ctx.wheelFits`. Its radii are shares of half the picture's height, or
+  of half its width where that is narrower (`fitOf`), so on a phone held upright it fits.
+- **What makes way.** While the pattern runs, the loop's other cells are turned down (`BACK` in `tsl/pattern.js`) and the place under them is
+  darker; it touches nothing while the pattern does not run.
+- **Calm** has no flash, leap, spray or burst: it keeps the steps. **Still** has none of it.
+- **Light and cost.** It lights the place with four lamps of its own where what the song puts on top (`layers/arc.js`) leaves them free.
+
 ## Words
 
 `?vg-debug=pattern:on` runs it whenever a loop is known, `pattern:sky+place` with these players alone, `pattern:off` builds none of it.
@@ -61,4 +82,4 @@ half while the pattern runs, so that the loop's three colours are seen.
 ## Checked by
 
 `node/voidgarden-pattern.mjs` (the loop), `node/voidgarden-pattern-when.mjs` (when it runs) and `node/voidgarden-pattern-live.mjs` (the switch, what makes
-way, the branch in the shaders of both renderers) and `node/voidgarden-pattern-things.mjs` (which programs of each world play, on both renderers).
+way, the branch in the shaders of both renderers) and `node/voidgarden-pattern-things.mjs` (which programs of each world play, on both renderers). The wheel: `node/voidgarden-wheel.mjs`.

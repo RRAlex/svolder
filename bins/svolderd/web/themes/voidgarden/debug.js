@@ -35,6 +35,7 @@ import { isMoodWord } from './proto/mood.js';
 import { isGuestWord } from './proto/guests.js';
 import { isProtoWord } from './proto/index.js';
 import { patternWord } from './tsl/pattern.js';
+import { callWord } from './vj/ball-or-wheel.js';
 import { mixWord } from './proto/mix.js';
 import { isMeltWord } from './layers/melt-plan.js';
 import { isLightsWord } from './layers/cover-lights-plan.js';
@@ -405,6 +406,7 @@ export function debugOf(search) {
       && !turnAsked(w)
       && !rollAsked(w)
       && !(w.startsWith('pattern:') && patternWord(w.slice(8))) // (`pattern:on`: everything that can plays the song's own loop, `pattern:sky+place` those alone)
+      && !(w.startsWith('call:') && callWord(w.slice(5))) // (`call:ball`: the ball of mirrors is there for good, `call:wheel` the wheel of drops, `call:off` neither)
       && !(w.startsWith('mix:') && mixWord(w.slice(4))) // (`mix:on`: what of the rest of the show has something to do in a drawn place comes there, `mix:city+beacons` those alone)
       && !lightWord(w)
       && !vjWord(w)

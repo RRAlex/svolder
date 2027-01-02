@@ -479,6 +479,7 @@ await ok('the_swarm_starts_on_a_shell_and_is_the_same_for_a_seed', () => {
 const T = await import(`${WEB}vendor/three.webgpu.js`);
 const S = await import(`${WEB}vendor/three.tsl.js`);
 const { createLayers } = await import(`${WEB}layers.js`);
+const { createCalls } = await import(`${WEB}vj/ball-or-wheel.js`);
 const { fixtureView } = await import(`${WEB}scope-fixture.js`);
 
 /** A fake gpu of `tier` that records the compute passes it is handed. */
@@ -540,7 +541,7 @@ function stack(tier, { seed = 5, drawingHeight = 800 } = {}) {
         director: director.state,
         events: [], aspect: 1.6, terrain: layers.ctx.terrain ?? undefined });
       layers.update({ t: api.t, dt, cam: rig.cam, u: { ...rig.u, ...(over.u ?? {}) },
-        budget: { q: over.q ?? 1 }, palette: null, seed, director: director.state,
+        budget: { q: over.q ?? 1 }, palette: null, seed, director: over.director ?? director.state,
         events: over.events ?? [], viewH: over.viewH, flash: over.flash, looping: over.live, scope: over.scope });
     },
   };
@@ -976,8 +977,9 @@ const camAt = (yaw, pitch, x, y, z, fov, aspect) => {
 const dirOf = (section, sections, beat) => ({
   section, sections, beat, groove: { energy: 0.4, kick: 0, snare: 0, hat: 0, bar: (beat / 4) % 1 }, hits: [0, 0, 0],
 });
-/** The sphere over `count` sections of 40 s each at 30 steps a second: per-step samples from `look(out, state)`. */
-const sectionsRun = (seed, count, { light = 1, calm = 0, cam = CAM, look }) => {
+/** The sphere over `count` sections of 40 s each at 30 steps a second: per-step samples from `look(out, state)`;
+ * `wheel(s, i)` whether the wheel of drops is called in the step `i` of the section `s`. */
+const sectionsRun = (seed, count, { light = 1, calm = 0, cam = CAM, look, wheel = () => false }) => {
   const state = hero.createHeroState(seed);
   const u = { ...LOUD, light, calm };
   for (let s = 0; s < count; s++) {
@@ -985,6 +987,7 @@ const sectionsRun = (seed, count, { light = 1, calm = 0, cam = CAM, look }) => {
       const beat = (s * 1200 + i) / 15;
       const out = state.step({
         dt: 1 / 30, sdt: 1 / 30, u, cam: typeof cam === 'function' ? cam(s, i) : cam, director: dirOf(SECT[s % 4], s + 1, beat), events: [], snap: false,
+        drop: i === 0 && SECT[s % 4] === 'drop', wheel: wheel(s, i),
       });
       look(out, state, s, i);
     }
@@ -1034,6 +1037,49 @@ await ok('the_sphere_is_away_for_about_half_of_the_sections_fades_in_and_out_and
   };
   assert.ok(calmShare(1) > calmShare(0) + 0.15, `Calm: ${calmShare(1)} against ${calmShare(0)}`);
 });
+
+await ok('while_the_wheel_of_drops_is_called_the_sphere_is_there_and_then_it_leaves_in_its_usual_way', () => {
+  const S0 = 30; // steps a second
+  for (const calm of [0, 1]) {
+    let [gone, back, quick] = [0, 0, 0];
+    for (let seed = 1; seed <= 8; seed++) {
+      const alone = [];
+      sectionsRun(seed, 13, { calm, look: (out) => alone.push(out.pres) });
+      // called from the last seconds of a build to the 20th of its drop, and for as long by a drop nobody saw coming
+      const wheel = (s, i) => (s % 8 === 1 ? i >= 35 * S0 : s % 8 === 2 ? i < 20 * S0 : s % 8 === 6 && i < 20 * S0);
+      let [last, called, at] = [null, 0, 0];
+      sectionsRun(seed, 13, { calm, wheel, look: (out, st, s, i) => {
+        const on = wheel(s, i);
+        called = on ? called + 1 : 0;
+        if (on && called > 4 * S0) assert.ok(out.pres > 0.85, `${seed}: ${out.pres} of it in the section ${s}`);
+        if (on && called === 1 && alone[at] < 0.1) back++;
+        // (a drop brings it at once, like everything else)
+        if (on && s % 8 === 6 && !calm && called === S0) { assert.ok(out.pres > 0.9, `${seed}: ${out.pres} a second after the drop`); quick++; }
+        if (!on && last !== null) assert.ok(Math.abs(out.pres - last) < 0.03, `${seed}: it jumps from ${last} to ${out.pres}`);
+        if (!on && i === 1199) assert.ok(Math.abs(out.pres - alone[at]) < 0.01, `${seed}: the section ${s} ends with ${out.pres} and not ${alone[at]}`);
+        if (!on && i === 1199 && s % 8 === 2 && out.pres < 0.1) gone++;
+        last = out.pres;
+        at++;
+      } });
+    }
+    assert.ok(gone > 0 && back > 0 && (calm || quick > 0), `${gone} times it left after the wheel, ${back} times it came for it`);
+  }
+});
+
+for (const word of ['wheel', 'off']) {
+  await ok(`the_word_call_${word}_${word === 'wheel' ? 'keeps_the_sphere_there' : 'changes_nothing_of_the_sphere'}`, () => {
+    const s = stack('webgpu', { seed: 3 });
+    s.layers.ctx.calls = createCalls(word);
+    s.step({ dt: 0, live: true });
+    const least = [];
+    for (let sections = 1; sections <= 9; sections++) {
+      for (let i = 0; i < 300; i++) s.step({ live: true, director: dirOf(SECT[sections % 4], sections, i / 15) });
+      least.push(s.layers.ctx.hero.at.size);
+    }
+    const there = least.filter((size) => size > 0.3).length;
+    assert.ok(word === 'wheel' ? there === 9 : there > 0 && there < 9, least.map((size) => size.toFixed(2)).join(' '));
+  });
+}
 
 await ok('a_wide_lens_does_not_make_the_sphere_small_and_a_zoom_is_still_a_zoom', () => {
   const run = (from, fov) => {

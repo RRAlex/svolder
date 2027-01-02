@@ -42,10 +42,30 @@ CANDIDATES = {
     'tunnel-seven': ('world:tunnel,tunnel:rings', 7, 40),
     'grid-three': ('world:grid,grid:synthwave', 3, 20),
     'underwater-eleven': ('world:underwater,underwater:lagoon', 11, 20),
+    'cave-ball': ('world:cave,call:ball', 3, 40),
+    'cave-wheel': ('world:cave,call:wheel', 5, 25),
+    'space-wheel': ('world:space,atmo:none,arc:off,call:wheel', 5, 25),
 }
 SIZE = (1600, 900)
+# The ball of mirrors and the wheel of drops play the song, and a still has none: a bar of a loop is told to the page, in beats
+# (the kick, the snare, the hats, the bass), and what the song does meanwhile: its part, and how far a build is. The picture is
+# taken on the bar's last beat, once the loop has gone round for `STEPS` pictures of a quarter beat.
+TOLD = {'call:ball': ('build', 0.42), 'call:wheel': ('groove', 0)}
+STEPS = 44
+SONG = f"""((part, build) => {{ const c = {DRIVER}.layerCtx(); const {{ score, pattern }} = c;
+  const LOOP = [[0, 1, 2, 3], [1, 3], [0.5, 1, 1.5, 2.5, 3, 3.5], [0.25, 0.75, 1.75, 2.5, 3.25]];
+  const told = window.__told = {{ n: 0 }}; const [step, hear] = [score.step, pattern.step]; const from = Math.ceil(score.pos / 4) * 4 + 0.14;
+  score.step = (frame) => {{ step.call(score, frame); told.n = Math.min(told.n + 1, {STEPS}); const pos = from + told.n / 4;
+    Object.assign(score, {{ part, build, pos, now: pos / 2, bps: 2, slip: 0, songs: 0, held: false, quiet: false, breath: 0, rest: 0 }});
+    Object.assign(score.fell, {{ on: false, beat: 99 }}); Object.assign(score.drop, {{ on: false, age: 99 }}); }};
+  pattern.step = function (...a) {{ const heard = hear.apply(this, a); pattern.known = 99; const beat = (score.pos - from + 0.14) %% 4;
+    LOOP.forEach((list, v) => {{ const o = pattern.voices[v]; const all = [0, 4, 8].flatMap((back) => list.map((b) => [beat - b + back, b / 4]));
+      const past = all.filter(([ago]) => ago >= 0).sort((x, y) => x[0] - y[0]).slice(0, o.x.length); o.rests = false; o.n = past.length;
+      past.forEach(([ago, x], i) => {{ o.ago[i] = ago; o.x[i] = x; o.amp[i] = 1; }}); }});
+    return heard; }};
+  return true; }})(%s)"""
 LOOK = f"""(async () => {{ const d = {DRIVER}; d.freeze(); d.hold(0, 60);
-  document.getElementById('vg-debug')?.remove(); await d.still(%d, %s);
+  document.getElementById('vg-debug')?.remove(); for (let k = 0; k < %d; k++) await d.still(%d, %s);
   await new Promise((r) => setTimeout(r, 0)); d.post().render(); return true; }})()"""
 
 
@@ -64,7 +84,12 @@ def shoot(out, names):
                                    'fallback): the Void Garden stills need one')
             poll(lambda: b.page(f'{DRIVER}.tier()') == 'webgl2', vb.START_S, 0.3)
             poll(lambda: b.page(f'{DRIVER}.perf().draws') > 2, vb.START_S)
-            b.page(LOOK % (seed, t))
+            song = next((TOLD[w] for w in words.split(',') if w in TOLD), None)
+            if song:
+                b.page(SONG % f"'{song[0]}', {song[1]}")
+                if not poll(lambda: b.page('window.__told.n') >= STEPS, vb.START_S, 0.3):
+                    raise RuntimeError(f'{name}: the told song did not come to its end')
+            b.page(LOOK % (4 if song else 1, seed, t))  # (what turns to the camera needs a few pictures at its place)
             time.sleep(0.5)
             with open(f'{out}/{name}.png', 'wb') as f:
                 f.write(b.shot())

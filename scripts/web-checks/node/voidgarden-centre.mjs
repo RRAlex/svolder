@@ -187,6 +187,8 @@ const CONSUMERS = {
   'layers/river.js': ['at'],
   'layers/land.js': ['pos'],
   'layers/arc.js': ['at'],
+  // (the wheel of drops stands round the piece: where it is and how large)
+  'layers/drops.js': ['at'],
   'layers/flash.js': ['at'],
   'layers/post.js': ['at'],
   'layers/particles.js': ['t', 'sdt', 'swarm', 'kick', 'lift', 'pos', 'hs', 'px'],

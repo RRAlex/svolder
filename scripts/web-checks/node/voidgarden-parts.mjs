@@ -418,6 +418,20 @@ ok("a song's drop is remembered where the music leapt, not where it was told", (
   assert.deepEqual(drops, [at]);
 });
 
+ok('a jump just before a remembered drop leaves no drop that is near', () => {
+  const p = page(storage());
+  const at = SONG.starts[2];
+  const fall = ({ score, beat }) => { const f = score.fell; if (beat >= at + 5 && beat < at + 40) { if (!f.on) { f.no = 1; f.on = true; } f.beat = beat - at - 5; } else f.on = false; };
+  play(SONG, { page: p, each: fall });
+  // (the drop is remembered at the part's beginning; half a bar before it the player goes on far off. It jumped there a
+  // moment ago as well, so that too little was heard since to be written down again)
+  const [from, to] = [(at - 2) / SONG.bps, SONG.at(5) + 5.3];
+  let [near, left] = [null, null];
+  play(SONG, { page: p, moves: [[SONG.at(1) + 8, from - 9], [from, to]], to: to + 1, each: ({ x, known }) => { if (x < from - 0.1) near = known.drop ?? near; if (x >= to && x < to + 0.5 && known.drop !== null) left = known.drop; } });
+  assert.ok(near !== null, 'no drop was near before the jump');
+  assert.equal(left, null, `a drop in ${left} beats, far from where it was`);
+});
+
 ok('a page with no memory hears and builds as ever', () => {
   const ear = createParts();
   const heard = [];

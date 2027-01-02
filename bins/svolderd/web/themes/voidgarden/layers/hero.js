@@ -567,14 +567,15 @@ export function createHeroState(seed) {
       // the presence and the composition: a section draws whether the sphere is there (about
       // half of them it is not: it fades out and in, never pops), where it stands (centred,
       // off to a side or up and down) and how far; a still, a probe and Still show it whole
-      // and centred, Calm half as much
+      // and centred, Calm half as much. While the wheel of drops is called, which goes round it
+      // (./drops.js), it is there: it comes back as fast as a drop comes, and then leaves as ever
       const sections = director?.sections ?? 0;
       const still = (u.light ?? 1) <= 0.01;
       const live = !rest && !snap && !still && director !== null;
       if (section !== own.sec || sections !== own.cnt) {
         drawComposition(own, seed, section, sections);
       }
-      const away = live && own.pu < HERO.absent * (calm ? 0.5 : 1);
+      const away = live && !input.wheel && own.pu < HERO.absent * (calm ? 0.5 : 1);
       const cmp = live ? (calm ? 0.5 : 1) : 0;
       if (input.drop && live && !calm) {
         own.rush = 1;
@@ -582,7 +583,8 @@ export function createHeroState(seed) {
       }
       const haste = HERO.rushRate * own.rush;
       const fadeK = live ? ease(dt, HERO.fadeRate) : 1;
-      own.pres += ((away ? 0 : 1) - own.pres) * fadeK;
+      const back = input.wheel && live ? ease(dt, HERO.fadeRate + haste) : fadeK;
+      own.pres += ((away ? 0 : 1) - own.pres) * back;
       own.ox += (own.tx * cmp - own.ox) * fadeK;
       own.oy += (own.ty * cmp - own.oy) * fadeK;
       own.of += (1 + (own.tf - 1) * cmp - own.of) * (live ? ease(dt, HERO.fadeRate + haste) : 1);
@@ -1899,6 +1901,7 @@ export const sphereKind = (ctx) => {
       const live = state.step({
         dt: Math.min(dt, HERO.stepMax * 5), sdt, u: uu, drop, reach,
         beside: ctx.liquid?.shown === true,
+        wheel: ctx.calls?.wheel === true,
         close: ctx.liquid?.age >= 0 && ctx.liquid.close === true,
         cam: {
           x: cam.x, y: cam.y, z: cam.z, fov: cam.fov, aspect: cam.aspect ?? camera.aspect ?? 1.6,

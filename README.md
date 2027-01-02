@@ -81,16 +81,17 @@ the strip with − Mute +, the input, the track, the transport and Device">
 
 Void Garden is the web UI's visualizer theme (`?theme=voidgarden`, dark only, needs WebGL2 or
 WebGPU): a scene that moves with the music that is playing, in eight worlds and thirteen places, with the controls kept
-to two corners that fade away. These two stills are single frames with the controls hidden: the
-ground world and the space world.
+to two corners that fade away. These two stills are single frames with the controls hidden: the ball
+of mirrors in a cave as a song builds up, and the wheel of glass drops in space, each ring playing one
+voice of the song.
 
-<img src="docs/images/voidgarden-ground-three.webp" width="49%" alt="Void Garden, the ground world on a
-desktop with the controls hidden: a big turquoise sun on a dark green sky over a red-brown valley,
-pointed hills with glowing edges on both sides, small round trees, and a curved pane of light
-standing in the valley"> <img src="docs/images/voidgarden-space-rings.webp" width="49%"
-alt="Void Garden, the space world on a desktop with the controls hidden: the wide pale rings of a
-planet sweeping across a rose nebula and black space, small rocks drifting above them, and a glowing
-pink orb with thin circles around it trailing a bolt of light">
+<img src="docs/images/voidgarden-cave-ball.webp" width="49%" alt="Void Garden, a cave on a desktop with
+the controls hidden: a large ball of mirrors near the camera, two belts of its small mirrors lifted off
+and circling it, some of them lit turquoise and white, beside a curved pane of green and pink bars of
+light, over blue ground with branching veins of light"> <img src="docs/images/voidgarden-space-wheel.webp"
+width="49%" alt="Void Garden, the space world on a desktop with the controls hidden: rings of glass drops
+in red, blue, white and yellow round a small pink orb, a few of the drops glowing brightly, before a dark
+rose and green nebula with small rocks">
 
 ### Terminal
 

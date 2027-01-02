@@ -272,7 +272,8 @@ async function pathChecks(indicator, fixtureLine) {
     const menuWidth = indicator.menu.box.width;
     const rowWidth = indicator._pathItem.width;
     // The label is as tall as its own text: no floor above it that the font does not follow.
-    const [, textHeight] = line.clutter_text.get_layout().get_pixel_size();
+    // The layout counts device pixels, the actor logical ones: they differ on a scaled monitor.
+    const textHeight = line.clutter_text.get_layout().get_pixel_size()[1] / line.get_resource_scale();
     record(Math.abs(line.height - textHeight) <= 1, "the line is as tall as its text, whatever the text scale",
         `${line.height} vs ${textHeight}`);
     for (const [i, bin] of indicator._bins.entries()) {

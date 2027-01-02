@@ -324,6 +324,8 @@ export const postLayer = (ctx) => {
         );
         placed = sphere;
       }
+      // the ball of mirrors near the eye (./arc.js) has the focus
+      if (ctx.ballFocus) focus.goal += (ctx.ballFocus.far - focus.goal) * ctx.ballFocus.k;
       lensIn.section = groove.section;
       lensIn.bpm = groove.bpm;
       lensIn.energy = groove.energy;
@@ -396,6 +398,9 @@ export const postLayer = (ctx) => {
       if (frame.rhythm?.hush && held < 0) levels.strengths.barcode = beat && beat.amp > 0 && !calm && budget?.grit !== false && !off.has('barcode') ? 1 : 0;
       levels.bands = bands.fill(held >= 0 ? heldBarcode : accents.running('barcode'), levels.lens, levels.lenses, held >= 0 ? null : frame.rhythm,
         held < 0 && Boolean(frame.vj?.room?.clear || frame.vj?.room?.coming));
+      // the ball of mirrors near the eye (./arc.js) is what is sharp, as far as the card has depth of field at all
+      const sharp = budget?.bloom2 !== false && !off.has('dof') ? ctx.ballFocus : null;
+      if (sharp) levels.strengths.dof = Math.max(levels.strengths.dof, sharp.k);
       if (ASKED?.dof != null) levels.strengths.dof = ASKED.dof; // `?vg-debug=dof:1`
       // the shares first: the update sizes the bloom's texel steps by them
       post.setBack(budget?.back ?? 1);

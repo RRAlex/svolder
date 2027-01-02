@@ -75,6 +75,11 @@ export const LENS = Object.freeze({
  * has it now. */
 export const MOONS = Object.freeze({ wide: 0.64, tall: 0.66, deep: 0.33, roomDeep: 0.1, share: 0.225, most: 4.8, roomMost: 3.1, roomShare: 0.28, seen: 0.19, wake: 7 });
 
+/** The one ball of mirrors, in the same ring: how large it is and how wide its ring, by the same measures; it stays on one side of the picture, `high` of a radian over its middle and swaying by
+ * `sways`, `behind` of its own size behind the centre piece, and a bar moves it on by `step`, the next one back. `close`: how large, how far beside the middle and how far over it it is where the eye has come near it, in half
+ * pictures. */
+export const MIRRORED = Object.freeze({ wide: 0.52, tall: 0.26, share: 0.37, most: 15, deep: 0.1, behind: 0.5, roomMost: 3.4, roomShare: 0.32, roomDeep: 0.1, seen: 0.29, high: 0.5, sways: 0.3, step: 0.05, close: Object.freeze([0.47, 0.22, 0.06]) });
+
 const TAU = Math.PI * 2;
 const { abs, cos, exp, floor, hypot, max, min, sin, sqrt } = Math;
 const own = (a, b = 0, c = 0) => { const v = sin(a * 12.9898 + b * 78.233 + c * 37.719) * 43758.5453; return v - floor(v); };
@@ -90,29 +95,30 @@ export const blow = (t) => {
 };
 
 const of = (arches, rows, moons) => Object.freeze({ arches, rows, moons });
-/** What each place builds. Arches: stone, metal, book, crystal, gas, water, swarm. Columns: a build and what it is made of. Stones: rock, crystal, metal, mirror, glass, gyro. */
+/** What each place builds. Arches: stone, metal, book, crystal, gas, water, swarm. Columns: a build and what it is made of. Stones: rock, crystal, metal, glass, gyro;
+ * the ball of mirrors is no body of theirs, it comes when it is called (./arc-plan.js). */
 export const BUILDS = Object.freeze({
-  ground: of(['stone', 'gas', 'swarm'], ['cluster-stone', 'rib-stone', 'stack-stone'], ['rock', 'mirror', 'crystal', 'metal', 'glass']),
+  ground: of(['stone', 'gas', 'swarm'], ['cluster-stone', 'rib-stone', 'stack-stone'], ['rock', 'crystal', 'metal', 'glass']),
   garden: of(['water', 'stone', 'swarm'], ['rib-crystal', 'stack-stone', 'fork-stone'], ['crystal', 'rock', 'metal', 'glass']),
-  waves: of(['water', 'gas', 'crystal'], ['rib-stone', 'cluster-crystal', 'fork-metal'], ['crystal', 'mirror', 'rock', 'metal', 'glass']),
-  arches: of(['gas', 'stone', 'water'], ['fork-stone', 'stack-stone', 'cluster-crystal'], ['rock', 'mirror', 'metal', 'crystal', 'glass']),
-  stairs: of(['stone', 'gas', 'water'], ['stack-stone', 'fork-metal', 'rib-stone'], ['metal', 'mirror', 'gyro', 'rock', 'crystal']),
-  pipes: of(['stone', 'swarm', 'gas'], ['cluster-stone', 'fork-metal', 'stack-stone'], ['rock', 'mirror', 'gyro', 'metal', 'crystal']),
-  grooves: of(['metal', 'gas', 'swarm'], ['stack-metal', 'fork-metal', 'rib-metal'], ['metal', 'mirror', 'gyro', 'crystal', 'rock']),
-  mirror: of(['gas', 'crystal', 'metal'], ['fork-metal', 'stack-metal', 'cluster-crystal'], ['metal', 'mirror', 'gyro', 'crystal', 'rock', 'glass']),
-  grid: of(['gas', 'metal', 'swarm'], ['stack-metal', 'fork-metal', 'rib-metal'], ['metal', 'mirror', 'gyro', 'crystal', 'rock']),
-  data: of(['swarm', 'metal', 'gas'], ['fork-metal', 'stack-metal', 'cluster-crystal'], ['metal', 'mirror', 'gyro', 'rock', 'crystal']),
+  waves: of(['water', 'gas', 'crystal'], ['rib-stone', 'cluster-crystal', 'fork-metal'], ['crystal', 'rock', 'metal', 'glass']),
+  arches: of(['gas', 'stone', 'water'], ['fork-stone', 'stack-stone', 'cluster-crystal'], ['rock', 'metal', 'crystal', 'glass']),
+  stairs: of(['stone', 'gas', 'water'], ['stack-stone', 'fork-metal', 'rib-stone'], ['metal', 'gyro', 'rock', 'crystal']),
+  pipes: of(['stone', 'swarm', 'gas'], ['cluster-stone', 'fork-metal', 'stack-stone'], ['rock', 'gyro', 'metal', 'crystal']),
+  grooves: of(['metal', 'gas', 'swarm'], ['stack-metal', 'fork-metal', 'rib-metal'], ['metal', 'gyro', 'crystal', 'rock']),
+  mirror: of(['gas', 'crystal', 'metal'], ['fork-metal', 'stack-metal', 'cluster-crystal'], ['metal', 'gyro', 'crystal', 'rock', 'glass']),
+  grid: of(['gas', 'metal', 'swarm'], ['stack-metal', 'fork-metal', 'rib-metal'], ['metal', 'gyro', 'crystal', 'rock']),
+  data: of(['swarm', 'metal', 'gas'], ['fork-metal', 'stack-metal', 'cluster-crystal'], ['metal', 'gyro', 'rock', 'crystal']),
   underwater: of(['crystal', 'water', 'gas'], ['cluster-crystal', 'rib-stone', 'stack-stone'], ['crystal', 'rock', 'metal', 'glass']),
   sea2: of(['stone', 'crystal', 'swarm'], ['cluster-crystal', 'rib-stone', 'stack-stone'], ['rock', 'crystal', 'metal', 'glass']),
   cave: of(['crystal', 'stone', 'gas'], ['cluster-crystal', 'rib-crystal', 'cluster-stone'], ['crystal', 'rock', 'metal', 'glass']),
-  library: of(['book', 'gas', 'swarm'], ['stack-book', 'fork-metal', 'cluster-crystal'], ['crystal', 'mirror', 'gyro', 'metal', 'rock', 'glass']),
-  machine: of(['metal', 'gas', 'swarm'], ['stack-metal', 'rib-metal', 'fork-metal'], ['metal', 'mirror', 'gyro', 'rock', 'crystal']),
-  instrument: of(['metal', 'swarm', 'gas'], ['rib-metal', 'fork-metal', 'stack-metal'], ['metal', 'mirror', 'gyro', 'crystal', 'rock']),
-  tunnel: of(['metal', 'gas', 'crystal'], ['rib-metal', 'cluster-crystal', 'stack-metal'], ['metal', 'mirror', 'gyro', 'crystal', 'rock']),
-  space: of(['swarm', 'stone', 'gas'], ['cluster-stone', 'fork-metal', 'cluster-crystal'], ['rock', 'mirror', 'gyro', 'crystal', 'metal', 'glass']),
-  sky: of(['crystal', 'swarm', 'gas'], ['cluster-crystal', 'fork-metal', 'rib-crystal'], ['crystal', 'mirror', 'metal', 'rock', 'glass']),
-  clouds: of(['stone', 'gas', 'crystal'], ['fork-stone', 'cluster-crystal', 'stack-stone'], ['crystal', 'mirror', 'rock', 'metal', 'glass']),
-  whirl: of(['water', 'stone', 'swarm'], ['cluster-stone', 'rib-stone', 'fork-metal'], ['rock', 'mirror', 'crystal', 'metal', 'glass']),
+  library: of(['book', 'gas', 'swarm'], ['stack-book', 'fork-metal', 'cluster-crystal'], ['crystal', 'gyro', 'metal', 'rock', 'glass']),
+  machine: of(['metal', 'gas', 'swarm'], ['stack-metal', 'rib-metal', 'fork-metal'], ['metal', 'gyro', 'rock', 'crystal']),
+  instrument: of(['metal', 'swarm', 'gas'], ['rib-metal', 'fork-metal', 'stack-metal'], ['metal', 'gyro', 'crystal', 'rock']),
+  tunnel: of(['metal', 'gas', 'crystal'], ['rib-metal', 'cluster-crystal', 'stack-metal'], ['metal', 'gyro', 'crystal', 'rock']),
+  space: of(['swarm', 'stone', 'gas'], ['cluster-stone', 'fork-metal', 'cluster-crystal'], ['rock', 'gyro', 'crystal', 'metal', 'glass']),
+  sky: of(['crystal', 'swarm', 'gas'], ['cluster-crystal', 'fork-metal', 'rib-crystal'], ['crystal', 'metal', 'rock', 'glass']),
+  clouds: of(['stone', 'gas', 'crystal'], ['fork-stone', 'cluster-crystal', 'stack-stone'], ['crystal', 'rock', 'metal', 'glass']),
+  whirl: of(['water', 'stone', 'swarm'], ['cluster-stone', 'rib-stone', 'fork-metal'], ['rock', 'crystal', 'metal', 'glass']),
 });
 export const buildsOf = (place, room) => BUILDS[place] ?? (room ? BUILDS.tunnel : BUILDS.ground);
 
@@ -1241,18 +1247,21 @@ export function createBuild({ put, thread, lamp, foot: stood, PIECE, KIND }) {
       big(piece);
     }
   }
-  /** A ball of mirrors with the cap it would hang by: it hangs upright, turns slowly and goes on a little with every beat, and with each of them others of its mirrors flash. */
-  function mirrored(sz, q, t, beat, heart, come, big) {
+  /** The ball of mirrors (./arc-ball-draw.js draws it: `skin`) and the cap it would hang by: it hangs upright, turns slowly and goes on a little with every beat. `faces` how far it leans so that
+   * the eye has its middle rows before it, from wherever that looks at it: 0 not at all, 1 all the way. */
+  function mirrored(sz, q, t, beat, { skin, faces = 0, g = null }) {
     const whole = floor(beat);
     const { x, y, z } = piece;
-    stand(sin(q * 20) * 0.06, 1, cos(q * 20) * 0.06, 0);
+    const [dx, dy, dz] = faces ? [x - g.x, y - g.y, z - g.z] : [0, 0, 0];
+    const k = faces * (dy / (dx * dx + dy * dy + dz * dz || 1));
+    stand(sin(q * 20) * 0.06 - dx * k, 1 - dy * k, cos(q * 20) * 0.06 - dz * k, 0);
     turn(0, 1, 0, t * 0.16 + q * TAU + (whole + spring((beat - whole) * 1.5)) * 0.3);
-    piece.kind = KIND.mirror; piece.hx = piece.hy = piece.hz = sz;
-    piece.heart = heart; piece.up = mod(whole * 0.618 + q, 1); piece.seam = exp(-(beat - whole) * 3.2) * come;
-    big(piece);
+    const narrow = skin(x, y, z, sz, piece);
     const { qx, qy, qz, qw } = piece;
     piece.kind = KIND.metal; piece.sides = 24; piece.hx = piece.hz = sz * 0.13; piece.hy = sz * 0.07; piece.bevel = sz * 0.02; piece.up = piece.seam = piece.heart = 0;
-    piece.x = x + 2 * (qx * qy - qw * qz) * sz * 1.03; piece.y = y + (1 - 2 * (qx * qx + qz * qz)) * sz * 1.03; piece.z = z + 2 * (qy * qz + qw * qx) * sz * 1.03;
+    const [cx, cy, cz] = [2 * (qx * qy - qw * qz) * sz * 1.03, (1 - 2 * (qx * qx + qz * qz)) * sz * 1.03, 2 * (qy * qz + qw * qx) * sz * 1.03];
+    const less = narrow ? cx * narrow[0] + cy * narrow[1] + cz * narrow[2] : 0;
+    piece.x = x + cx - less * (narrow?.[0] ?? 0); piece.y = y + cy - less * (narrow?.[1] ?? 0); piece.z = z + cz - less * (narrow?.[2] ?? 0);
     put(piece);
   }
   /** Three rings inside each other round a small burning ball, each hung in the one before it; with every beat another one steps on, and the light runs round them. */
@@ -1289,17 +1298,22 @@ export function createBuild({ put, thread, lamp, foot: stood, PIECE, KIND }) {
     }
   }
   function moons(o, big) {
-    const { build, lie, come, t, colours, hit, kick, beat, bass, ring: g, many, first } = o;
+    const { build, lie, come, t, colours, hit, kick, beat, bass, ring: g, first, skin = null } = o;
     const [c, d, e] = colours;
     const kind = KIND[build] ?? KIND.ring; // (a gyroscope is three rings)
+    const one = kind === KIND.mirror; // (there is one ball of mirrors, and it is large: `o.skin` draws it)
+    const many = one ? 1 : o.many;
+    const by = one ? MIRRORED : MOONS;
     const flash = max(exp(-hit.since * 1.5) * min(hit.k, 1.35), first);
     // a ring round the middle of the picture that starts behind the centre piece and leans away from the eye: under it at its nearest, over it far behind
-    const size = min(g.near * g.lens * MOONS.share, lie.room ? min(lie.high * MOONS.roomShare, MOONS.roomMost) : MOONS.most);
-    const from = g.near + size * (lie.room ? 1 : 1.3);
-    const deep = from * (lie.room ? MOONS.roomDeep : MOONS.deep);
+    const size = min(g.near * g.lens * by.share, lie.room ? min(lie.high * by.roomShare, by.roomMost) : by.most);
+    const from = g.near + size * (lie.room ? 1 : one ? by.behind : 1.3);
+    const deep = from * (lie.room ? by.roomDeep : by.deep);
     // (it comes in from outside, and goes back there; in a room it has the walls for that)
     const out = 1 + (lie.room ? 0.1 : 0.5) * (1 - spring(come * 1.4));
-    const r = MOONS.wide * g.aspect * g.lens * (from + deep);
+    const wide = one ? by.wide : MOONS.wide;
+    const tall = one ? by.tall : MOONS.tall;
+    const r = wide * g.aspect * g.lens * (from + deep);
     const crowd = many > 3; // (more of them are smaller, with fewer chips)
     const small = crowd ? 0.82 : 1;
     const wall = lie.room ? max(lie.wide * 0.95 * lie.free - size * 1.25, 0.5) : 1e4;
@@ -1307,8 +1321,8 @@ export function createBuild({ put, thread, lamp, foot: stood, PIECE, KIND }) {
     const spotOf = (a, w) => {
       const y = sin(a);
       const far = from + (1 - y) * deep;
-      const across = cos(a) * MOONS.wide * g.aspect * g.lens * far * out;
-      const high = (-y * MOONS.tall * out + sin(a * 2 + 0.7) * 0.03) * g.lens * far;
+      const across = cos(a) * wide * g.aspect * g.lens * far * out;
+      const high = (-y * tall * out + sin(a * 2 + 0.7) * 0.03) * g.lens * far;
       w.x = g.x + g.dx * far + g.rx * across + g.ux * high; w.y = g.y + g.dy * far + g.uy * high + g.lift; w.z = g.z + g.dz * far + g.rz * across + g.uz * high;
       w.tight = 1;
       if (lie.room) {
@@ -1325,13 +1339,15 @@ export function createBuild({ put, thread, lamp, foot: stood, PIECE, KIND }) {
     const share = TAU / many;
     for (let i = 0; i < many; i++) {
       const q = own(i, 3, 12);
-      const base = i * share + t * 0.055;
+      let base = i * share + t * 0.055;
+      if (one) { const high = by.high + sin(t * 0.13 + q * TAU) * by.sways; base = o.left ? Math.PI + high : -high; }
       const c1 = [c, d, e][i % 3];
       const c2 = [d, e, c][i % 3];
       const grow = spring(come * 1.6 - i * 0.1) * (1 + 0.3 * first);
       if (grow <= 0.01) continue;
       let sz = size * small * (i % 2 ? 0.72 : 1) * (0.9 + q * 0.2) * grow;
-      const a = base + (turned(i * 0.07) * share) / 2;
+      // (the one ball goes on with a bar and back with the next)
+      const a = base + (one ? (abs(mod(turned(0), 2) - 1) - 0.5) * by.step * 2 : (turned(i * 0.07) * share) / 2);
       spotOf(a, piece0);
       // Where the ground or the walls leave it no way round the middle of the picture it goes as a moon does: it grows small on one side, is gone, and comes up on the other.
       let lifted = 0;
@@ -1342,20 +1358,22 @@ export function createBuild({ put, thread, lamp, foot: stood, PIECE, KIND }) {
       const y = piece0.y - g.y;
       const z = piece0.z - g.z;
       const deep1 = max(x * g.dx + y * g.dy + z * g.dz, 1);
-      if (lie.room || !lie.airy) {
+      if (!one && (lie.room || !lie.airy)) {
         const half = deep1 * g.lens;
         const off = hypot((x * g.rx + z * g.rz) / (half * g.aspect), (x * g.ux + y * g.uy + z * g.uz) / half) / min(wall / (half * g.aspect * 0.62), 1); // (how far from the middle, or of what a narrow room has)
         up = lerp(1, smooth((off - 0.3) / 0.32), lie.room ? smooth((piece0.tight - 1) / 0.4) : smooth(lifted / sz));
       }
-      sz = min(sz, deep1 * g.now * MOONS.seen); // (where the eye dives at one it does not fill the picture)
+      sz = min(sz, deep1 * g.now * by.seen); // (where the eye dives at one it does not fill the picture)
       if (up < 0.03) continue;
       sz *= up;
       fresh(q, kind);
       const k = (0.22 + flash * 1.5) * come;
       piece.x = piece0.x; piece.y = piece0.y; piece.z = piece0.z;
+      if (one && g.close > 0) nearer(lie, g, sz, x * g.rx + z * g.rz);
+      if (one && o.inside) sz = o.inside(piece, sz);
       paint(c1, c2, 0.15);
       if (kind === KIND.ring) gyro(sz, q, t, beat, c1, c2, (0.35 + flash * 0.9) * come, exp(-hit.since * 2.2) * min(hit.k, 1.35) * come, bass, big);
-      else if (kind === KIND.mirror) mirrored(sz, q, t, beat - i * 0.04, k * 0.8, come, big);
+      else if (one) mirrored(sz, q, t, beat, { skin, faces: o.faces, g });
       else {
         stand(sin(q * 20) * 0.5, 1, cos(q * 20) * 0.5, 0);
         turn(0, 1, 0, t * (0.22 + q * 0.2) + turned(i * 0.07) * 1.3);
@@ -1367,7 +1385,8 @@ export function createBuild({ put, thread, lamp, foot: stood, PIECE, KIND }) {
         piece.seam = piece.kind === KIND.rock ? 0.28 + k * 1.2 : 0.04 + k * 0.7;
         if (kind === KIND.metal) shells(sz, k, blow(hit.since - i * 0.07) * min(hit.k, 1.35), big); else big(piece);
       }
-      if (kind !== KIND.mirror) lamp(piece0.x, piece0.y, piece0.z, 4.5, c1, (kind === KIND.glass ? 0.25 + bass * 0.85 : flash * 0.95) * come);
+      if (!one) lamp(piece0.x, piece0.y, piece0.z, 4.5, c1, (kind === KIND.glass ? 0.25 + bass * 0.85 : flash * 0.95) * come);
+      if (one) continue;
       // what follows it: chips that are left behind by the step and catch up
       const n = crowd ? MOONS.wake - 2 : MOONS.wake;
       for (let j = 0; j < n; j++) {
@@ -1377,16 +1396,16 @@ export function createBuild({ put, thread, lamp, foot: stood, PIECE, KIND }) {
         spotOf(base + (turned(late) * share) / 2 - back, piece0);
         piece0.y += lifted;
         fresh(q1, kind === KIND.rock ? KIND.stone : kind === KIND.ring ? KIND.metal : kind);
-        const wide = sz * (0.34 - (j / n) * 0.2) * (0.7 + q1 * 0.6) * (kind === KIND.mirror || kind === KIND.glass ? 0.75 : kind === KIND.ring ? 0.5 : 1);
+        const wide = sz * (0.34 - (j / n) * 0.2) * (0.7 + q1 * 0.6) * (kind === KIND.glass ? 0.75 : kind === KIND.ring ? 0.5 : 1);
         const swing = sz * (0.35 + q1 * 0.55);
         const b = q1 * TAU + t * (0.4 + q1 * 0.5);
         piece.x = piece0.x + cos(b) * swing * g.rx; piece.y = piece0.y + sin(b) * swing; piece.z = piece0.z + cos(b) * swing * g.rz;
         stand(cos(q1 * 30), sin(q1 * 17), sin(q1 * 30), t * (0.6 + q1) + turned(late) * 2.2);
-        piece.hx = wide; piece.hz = wide * (kind === KIND.mirror || kind === KIND.glass ? 1 : 0.8); piece.hy = wide * (kind === KIND.crystal ? 1.7 : 1);
+        piece.hx = wide; piece.hz = wide * (kind === KIND.glass ? 1 : 0.8); piece.hy = wide * (kind === KIND.crystal ? 1.7 : 1);
         piece.sides = kind === KIND.crystal ? 6 : 4; piece.bevel = wide * 0.22; piece.chip = wide * 0.3;
         if (kind === KIND.crystal) { piece.tip = 0.35; piece.foot = 0.35; }
         paint(c1, c2, q1);
-        piece.heart = kind === KIND.glass ? (0.1 + bass * 0.5) * come : k * 0.8; piece.seam = kind === KIND.mirror ? 0 : k;
+        piece.heart = kind === KIND.glass ? (0.1 + bass * 0.5) * come : k * 0.8; piece.seam = k;
         put(piece);
       }
       // and sparks along the way it came
@@ -1418,6 +1437,19 @@ export function createBuild({ put, thread, lamp, foot: stood, PIECE, KIND }) {
         lamp(x, lie.floor(x, z) + 0.2, z, 1.05, colours[j], k, true);
       }
     }
+  }
+  /** The ball as the eye sees it from near: `g.close` of the way to a place right before it, `side` of the middle as it is now. */
+  function nearer(lie, g, sz, side) {
+    const [large, beside, over] = MIRRORED.close;
+    const k = smooth(g.close);
+    const far = sz / (large * g.now);
+    const across = (side < 0 ? -1 : 1) * beside * g.aspect * g.now * far;
+    const high = over * g.now * far;
+    const [x, z] = [g.x + g.dx * far + g.rx * across + g.ux * high, g.z + g.dz * far + g.rz * across + g.uz * high];
+    const y = g.y + g.dy * far + g.uy * high;
+    piece.x = lerp(piece.x, x, k);
+    piece.y = lerp(piece.y, lie.room || lie.airy ? y : max(y, lie.floor(x, z) + sz * 1.12), k);
+    piece.z = lerp(piece.z, z, k);
   }
   const piece0 = { x: 0, y: 0, z: 0, tight: 1 };
   /** How far behind its stone the `j`th chip of `n` follows, round the ring. */

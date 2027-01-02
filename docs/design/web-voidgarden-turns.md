@@ -237,6 +237,26 @@ idea each, so a scene has one at most. The conductor keeps the record: a zoom or
 ink takes its turn as it begins and counts for the scene it opens too; a layer's own show is told by the feed (`input.show`, from
 `showOn(ctx)`). `frame.turns` says to every layer which may begin now; one that has been stays away for `TURNS.apart` (4) scenes.
 
+## Who is called: the ball of mirrors or the wheel of drops
+
+Two things play the song in front of everything else, the ball of mirrors ([web-voidgarden-arc.md](web-voidgarden-arc.md)) and the
+wheel of drops ([web-voidgarden-pattern.md](web-voidgarden-pattern.md)). `vj/ball-or-wheel.js` says which of them is there, never both (`CALLS` has the numbers).
+
+- **The ball** comes to a build that climbs from nothing, before its second belt lifts, and stays for eight bars after the drop, or two after a build that none follows.
+- **The wheel** comes to a build that is high at once (it was under way before it was heard, so its drop is near) and, in any part, in the last bar before
+  a drop that is known because the song was heard before. It stays for 16 bars after the drop. Where it has been away for longer it also comes on the beat
+  of a drop that nobody saw coming (five minutes) and for a run of the song's loop (eight).
+- **A build has one of them.** Where one cannot come the other takes it: the ball was there in the last four minutes, the wheel in the last two, the centre piece has no middle for the wheel, or no loop is known for four bars. One that is there already keeps the build.
+- **They go** at once for a big show, in a pause, with another song and in a place without room, and with a break after the drop. Nobody whose time is over leaves in the bar before a known drop, and nobody stays longer than 75 s. The next one waits until the last is out of the picture.
+- The other stones make room for the ball, and the song's memory does not say of that time whether they were there. The sphere, which half of the sections leave away, is there while the wheel is called.
+
+| Real songs, 10 hours, heard for the first time / heard before | Ball | Wheel |
+|---|---|---|
+| times an hour, share of the time | 5.6, 3.6 % / 6.4, 3.7 % | 8.1, 6.2 % / 10.1, 7.5 % |
+| with a drop in its stay | 60 % / 57 % | 60 % / 70 % |
+
+Of all drops 68 % / 58 % have neither. `?vg-debug=call:ball` and `call:wheel` hold one of them there, `call:off` has neither. The harness is `node/voidgarden-ball-or-wheel.mjs`.
+
 ## What a page's first scenes hide
 
 A page that opens in a cave or in space has made nothing of the land, the river or the plants. `layers/unseen.js` makes them ready

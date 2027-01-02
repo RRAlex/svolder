@@ -236,7 +236,6 @@ pub(crate) static THEMES: &[Theme] = &[
             js "layers/melt-plan.js",
             js "layers/melt.js",
             js "vj/zoom.js", js "layers/zoom.js", js "tsl/zoom.js",
-            js "vj/one-colour.js",
             js "layers/cover-land-plan.js", js "layers/cover-land-flight.js", js "layers/cover-land.js",
             js "tsl/cover-land.js", js "tsl/cover-land-life.js",
             js "tsl/melt.js",
@@ -270,7 +269,7 @@ pub(crate) static THEMES: &[Theme] = &[
             js "tsl/lib.js", js "tsl/quads.js", js "tsl/held.js", js "tsl/sprite.js", js "tsl/post.js",
             js "tsl/drift.js", js "tsl/hits.js", js "tsl/moments.js",
             js "vj/state.js", js "vj/categories.js", js "vj/grammar.js", js "vj/surprise.js", js "vj/memory.js", js "vj/songs.js",
-            js "vj/conductor.js", js "vj/timewarp.js", js "vj/journey.js",
+            js "vj/conductor.js", js "vj/one-colour.js", js "vj/timewarp.js", js "vj/journey.js",
             js "vj/cadence.js",
             js "vj/drop-room.js",
             js "vj/way-out.js", js "tsl/way-out.js", js "tsl/cloud-sheet.js",
@@ -281,7 +280,8 @@ pub(crate) static THEMES: &[Theme] = &[
             js "layers/bands.js", js "tsl/bands.js",
             js "vj/scenes.js",
             js "vj/patch.js", js "vj/patch-view.js", js "vj/harmony.js", js "vj/song.js",
-            js "vj/pattern.js", js "vj/pattern-when.js", js "tsl/pattern.js", js "tsl/pattern-things.js", // (one short loop of the song that everything in the picture plays)
+            js "vj/pattern.js", js "vj/pattern-when.js", js "vj/ball-or-wheel.js", js "tsl/pattern.js", js "tsl/pattern-things.js", // (one short loop of the song that everything in the picture plays)
+            js "layers/drops.js", js "layers/drops-plan.js", js "layers/drops-colours.js", js "tsl/drops.js", // (its wheel of drops round the centre piece)
             js "tsl/tunnel.js",
             js "worlds/index.js", js "worlds/field.js", js "worlds/sky.js", js "worlds/space.js", js "worlds/underwater.js", js "worlds/tunnel.js", js "worlds/tunnel-sponge.js", js "tsl/sponge.js",
             js "worlds/grid.js", js "worlds/mirror.js", js "worlds/data.js",
@@ -327,7 +327,7 @@ pub(crate) static THEMES: &[Theme] = &[
             js "proto/clouds.js", js "proto/whirl.js", js "proto/stairs.js", js "proto/arches.js",
             js "proto/whirl-forms.js", js "proto/whirl-bodies.js", js "proto/waves-forms.js", js "proto/waves-bodies.js", // the builds of the whirlpool and the waves
             js "proto/arches-plan.js", js "proto/arches-play.js", js "proto/clouds-plan.js", js "proto/clouds-play.js", js "proto/clouds-heaps.js", js "proto/shades.js", // the builds of two lands
-            js "proto/arc-parts.js", js "proto/arc-known.js", js "proto/arc-plan.js", js "proto/arc-tune.js", js "proto/arc-ground.js", js "proto/arc-build.js", js "proto/arc-pieces.js", js "proto/arc-threads.js", // what a song puts on top of the scene
+            js "proto/arc-parts.js", js "proto/arc-known.js", js "proto/arc-plan.js", js "proto/arc-tune.js", js "proto/arc-ground.js", js "proto/arc-build.js", js "proto/arc-pieces.js", js "proto/arc-ball.js", js "proto/arc-ball-draw.js", js "proto/arc-threads.js", // what a song puts on top of the scene
             js "proto/lights.js", js "proto/lights-forms.js", js "proto/lights-pick.js", js "proto/lights-live.js", js "proto/lights-places.js", js "proto/lights-host.js", js "proto/lights-beat.js", js "proto/lights-open.js", js "proto/lights-answer.js", // the light that stands in the drawn places
             js "proto/kinds.js", js "proto/kind-world.js", js "proto/kind-kit.js", js "proto/kind-sea2.js", js "proto/kind-instrument.js",
             js "proto/sea-forms.js", js "proto/sea-kelp.js", js "proto/sea-canyon.js", js "proto/sea-deep.js", js "proto/sea-play.js", // the forms of the sea and what it plays

@@ -457,9 +457,14 @@ const whole = (p) => Object.values(p).every(Number.isFinite) && p.hx > 0 && p.hy
 ok('every thing in every form is drawn whole in every place', () => {
   for (const world of PLACES) {
     for (const step of [0, 1, 2]) {
-      const got = drawn(world, NAMES.map((v) => [v, step])).draw();
+      const all = drawn(world, NAMES.map((v) => [v, step]));
+      const got = all.draw();
+      const ball = all.ctx.arc.ring === 'mirror'; // (alone, and drawn apart from the pieces)
+      const { count, uniforms: { r, come, at } } = all.layer.solid().ball;
+      assert.equal(count, ball ? 1 : 0, `${world}-${step}: ${count} balls of mirrors`);
+      if (ball) assert.ok(come.value === 1 && r.value > 0 && [at.value.x, at.value.y, at.value.z, r.value].every(Number.isFinite), `${world}-${step}: the ball is not drawn whole`);
       assert.ok(got.threads > 6 && got.threads < THREADS, `${world}-${step}: ${got.threads} threads`);
-      assert.ok(got.pieces > 40 && got.pieces < PIECES && got.great >= 2 && got.great < GREAT, `${world}-${step}: ${got.pieces} pieces, ${got.great} great ones`);
+      assert.ok(got.pieces > 40 && got.pieces < PIECES && (ball ? got.great === 0 : got.great >= 2 && got.great < GREAT), `${world}-${step}: ${got.pieces} pieces, ${got.great} great ones`);
       assert.ok(got.points.flat().every(Number.isFinite) && [...got.at, ...got.big].every(whole), `${world}-${step}: a place or a size that is no number`);
     }
   }
@@ -607,14 +612,17 @@ ok('the stones are seen wherever the centre piece is, and none lies over it', ()
   for (const world of ['ground', 'grid', 'space', 'library']) {
     for (const [name, x, y, z, size] of [['ahead', 0, 10, -150, 4], ['far off to the side', 90, 10, -140, 4], ['behind', 0, 10, -90, 4], ['far away', 0, 12, -260, 4], ['none', 0, 0, 0, 0]]) {
       for (const step of [0, 1, 2]) {
-        const { ctx, draw } = drawn(world, [['moons', step]]);
+        const { ctx, draw, layer } = drawn(world, [['moons', step]]);
         ctx.hero = { ...ctx.hero, at: { x: x + (ctx.terrain.flightX?.(z) ?? 0), y, z, size: ctx.terrain.tube ? size / 2 : size } }; // (it is smaller in a room)
         const got = draw();
-        const stones = got.big.filter((p, i) => p.kind !== KIND.shell && !(p.kind === KIND.ring && i % 3)); // (a gyroscope is three rings)
+        const ball = ctx.arc.ring === 'mirror' ? layer.solid().ball.uniforms : null; // (one, drawn apart from the pieces)
+        const stones = ball ? [{ x: ball.at.value.x, y: ball.at.value.y, z: ball.at.value.z, hx: ball.r.value, kind: KIND.mirror }]
+          : got.big.filter((p, i) => p.kind !== KIND.shell && !(p.kind === KIND.ring && i % 3)); // (a gyroscope is three rings)
         const most = step === 1 ? 5 : 3;
         // (where there is ground or a wall in the way, those that would cross the middle are gone)
-        assert.ok(stones.length <= most && stones.length >= (world === 'space' ? most : Math.floor(most / 2)), `${world}-${step}, ${name}: ${stones.length} stones`);
-        assert.equal(got.big.length - stones.length, stones[0].kind === KIND.drop || stones[0].kind === KIND.ring ? stones.length * 2 : 0, `${world}-${step}, ${name}: the halves`);
+        if (ball) assert.deepEqual([layer.solid().ball.count, got.great], [1, 0], `${world}-${step}, ${name}: the ball of mirrors and other great ones`);
+        else assert.ok(stones.length <= most && stones.length >= (world === 'space' ? most : Math.floor(most / 2)), `${world}-${step}, ${name}: ${stones.length} stones`);
+        assert.equal(Math.max(got.big.length - stones.length, 0), stones[0].kind === KIND.drop || stones[0].kind === KIND.ring ? stones.length * 2 : 0, `${world}-${step}, ${name}: the halves`);
         const v = new T.Vector3();
         const tan = Math.tan((ctx.camera.fov * Math.PI) / 360);
         const centre = v.set(ctx.hero.at.x, y, z).distanceTo(ctx.camera.position);

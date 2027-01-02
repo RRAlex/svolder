@@ -18,6 +18,8 @@ const { createKnown } = await import(`${VG}proto/arc-known.js`);
 const { createSongs } = await import(`${VG}vj/songs.js`);
 const { createTune } = await import(`${VG}proto/arc-tune.js`);
 const { KIND } = await import(`${VG}proto/arc-pieces.js`);
+const { BUILDS } = await import(`${VG}proto/arc-build.js`);
+const { BALL } = await import(`${VG}proto/arc-ball.js`);
 const { MEASURES, moodFor } = await import(`${VG}proto/mood.js`);
 const { createLayers } = await import(`${VG}layers.js`);
 const { createHeroState } = await import(`${VG}layers/hero.js`);
@@ -149,6 +151,8 @@ function stage(world, { tube = null, place = null } = {}) {
       const all = Array.from({ length: great.count }, (_, i) => ({ ...great.at(i), own: array[i * 32 + 3] }));
       // (of a ball of two halves its middle, of a gyroscope its outermost ring)
       const stones = all.filter((p, i) => p.kind !== KIND.shell && !(p.kind === KIND.ring && i % 3)).map((p) => ({ own: p.own, x: p.x, y: p.y, z: p.z, r: p.kind === KIND.drop ? p.hx * 2 : Math.max(p.hx, p.hy, p.hz) }));
+      const ball = layer.solid().ball;
+      if (ball.count) { const { at, r } = ball.uniforms; stones.push({ own: 'ball', x: at.value.x, y: at.value.y, z: at.value.z, r: r.value }); }
       return { stones, laid: [...pieces, great].map((some) => [...some.mesh.geometry.attributes.pA.data.array.subarray(0, some.count * 32)]), counts: [pieces[0].count + pieces[1].count, great.count, layer.probe().threads] };
     },
   };
@@ -271,17 +275,17 @@ ok('they follow a quick turn of the view without a jump, and are in their place 
 
 const Y = new T.Vector3(0, 1, 0);
 /** The page's own flights through a place with the stones there: the numbers of every picture. `falls`: the second in which the build becomes a drop, and the camera dives. */
-function flights(world, falls = null) {
-  const got = { world, pictures: 0, stones: 0, over: 0, covers: 0, middle: 0, most: 0, mean: 0, near: Infinity, out: 0, wall: 0 };
+function flights(world, falls = null, body = null, aspect = 16 / 9, some = [0, 1]) {
+  const got = { world, pictures: 0, stones: 0, cut: 0, over: 0, covers: 0, middle: 0, most: 0, mean: 0, near: Infinity, out: 0, wall: 0 };
   const { shots, tube = null, wall = tube } = PLACES[world];
   const sizes = [];
-  for (const shot of shots) for (const step of [0, 1]) {
+  for (const shot of some.length > 1 ? shots : shots.slice(0, 2)) for (const step of some) {
     const st = stage(world, PLACES[world]);
     const { ctx } = st;
     const { camera } = ctx;
     const rig = createRig({ seed: 5, force: { shot, cut: false, fly: 'now' } });
     const hero = createHeroState(5 + step);
-    camera.aspect = 16 / 9;
+    camera.aspect = aspect;
     const [right, up, fwd] = [new T.Vector3(), new T.Vector3(), new T.Vector3()];
     for (let f = 0; f < 360; f++) {
       const [dt, t] = [1 / 30, f / 30];
@@ -300,7 +304,9 @@ function flights(world, falls = null) {
       const live = hero.step({ dt, sdt: dt, u: { ...u, light: 1, calm: 0 }, terrain: ctx.terrain, director, events: m.events, cam: { ...cam, aspect: camera.aspect, right: right.toArray(), up: up.toArray(), forward: fwd.toArray() } });
       ctx.hero = { ...ctx.hero, at: { x: live.pos[0], y: live.pos[1], z: live.pos[2], size: live.hs } };
       st.score.pos = 100 + t * 2;
-      const { stones } = st.draw([thing(GUEST.voice, step, { came: 0 })], { t, dt, cam });
+      // (the stones here, the one ball in a run of its own)
+      const drawn = st.draw([thing(GUEST.voice, step, { came: 0, ...(body && { body }) })], { t, dt, cam }).stones;
+      const stones = drawn.filter((p) => (p.own === 'ball') === (body === 'mirror'));
       if (f < 45) continue;
       const centre = seen(camera, { ...ctx.hero.at, r: live.hs });
       const there = live.hs > 0.3 && centre.deep > 1 && Math.abs(centre.x) < 1 && Math.abs(centre.y) < 1;
@@ -308,6 +314,7 @@ function flights(world, falls = null) {
       for (const p of stones) {
         const s = seen(camera, p);
         got.stones++;
+        got.cut += Math.abs(s.x) + s.r / camera.aspect > 1.001;
         const inside = s.deep > 0 && Math.abs(s.x) - s.r / camera.aspect < 1 / 3 && Math.abs(s.y) - s.r < 1 / 3;
         got.middle += inside;
         got.over += inside && (there ? s.deep < centre.deep : s.far < 15);
@@ -349,47 +356,92 @@ ok('on the page\'s own flights none passes before the centre piece in the middle
   }
 });
 
+ok('on the page\'s own flights the one ball stands beside the centre piece in the open, never in front of it in the middle, and in the picture', () => {
+  for (const world of ['ground', 'space', 'sky', 'mirror']) {
+    const got = flights(world, null, 'mirror');
+    assert.equal(got.over, 0, `${world}: ${got.over} of ${got.stones} are before the centre piece in the middle of the picture`);
+    assert.ok(got.covers / got.stones < 0.02, `${world}: ${got.covers} of ${got.stones} cover the centre piece`);
+    assert.ok(got.most < 0.33 && got.mean > 0.2, `${world}: ${(got.mean * 100).toFixed(0)} to ${(got.most * 100).toFixed(0)} % of the picture's height`);
+    assert.ok(got.out / got.stones < 0.08, `${world}: ${(got.out / got.stones * 100).toFixed(0)} % are out of the picture`);
+  }
+});
+
+ok('on a picture narrower than it is high the one ball is whole, in the open and in a room', () => {
+  for (const world of ['space', 'library']) for (const [wide, high] of [[390, 844], [768, 1024]]) {
+    const got = flights(world, null, 'mirror', wide / high, [0]);
+    assert.equal(got.cut, 0, `${world} at ${wide}x${high}: cut at a side in ${got.cut} of ${got.stones} pictures`);
+  }
+});
+
 // ------------------------------------------------------------------ what they are made of
-const { BUILDS } = await import(`${VG}proto/arc-build.js`);
-const { MIRRORS } = await import(`${VG}proto/arc-pieces.js`);
 const { arcAsked } = await import(`${VG}proto/index.js`);
 const DANCE = { dense: 0.85, tempo: 0.9, loud: 0.85, bass: 0.6, bright: 0.5, hum: 0.3, tune: 0.3, minor: 0.5 };
 const CALM = { dense: 0.15, tempo: 0.2, loud: 0.3, bass: 0.6, bright: 0.4, hum: 0.8, tune: 0.7, minor: 0.5 };
-const kindsOf = (st, cam, more = {}) => { const { great } = st.layer.solid(); st.draw([thing(GUEST.voice, 0, { came: 0, ...more })], { cam }); return [...new Set(Array.from({ length: great.count }, (_, i) => great.at(i).kind))]; };
+const kindsOf = (st, cam, more = {}) => { const { great, ball } = st.layer.solid(); st.draw([thing(GUEST.voice, 0, { came: 0, ...more })], { cam }); return [...new Set([...Array.from({ length: great.count }, (_, i) => great.at(i).kind), ...(ball.count ? [KIND.mirror] : [])])]; };
+/** Where the ball is in the picture (../layers/arc.js `ballNow`). */
+const ctxBall = (st) => { st.ctx.camera.updateMatrixWorld(); return st.ctx.arc.ball(); };
 const eye = (st, world) => { const cam = { x: PLACES[world]?.tube ? way(-120) : 0, y: 9, z: -120 }; st.ctx.camera.position.set(cam.x, cam.y, cam.z); st.ctx.camera.aspect = 16 / 9; st.ctx.camera.updateMatrixWorld(); return cam; };
 
 ok('every place has at least three bodies for them, no two alike, and the address can ask for one', () => {
-  for (const [place, { moons }] of Object.entries(BUILDS)) assert.ok(moons.length >= 3 && new Set(moons).size === moons.length, `${place}: ${moons}`);
-  for (const body of new Set(Object.values(BUILDS).flatMap((b) => b.moons))) assert.deepEqual([arcAsked(`?vg-debug=arc:moons-${body}`)?.voice, arcAsked(`?vg-debug=arc:moons-${body}`)?.body], ['moons', body]);
+  for (const [place, { moons }] of Object.entries(BUILDS)) {
+    assert.ok(moons.length >= 3 && new Set(moons).size === moons.length, `${place}: ${moons}`);
+    // (the ball of mirrors is none of them, and three are left where the crystals are not the song's)
+    assert.ok(!moons.includes('mirror') && moons.filter((name) => name !== 'crystal').length >= 3, `${place}: ${moons}`);
+  }
+  for (const body of ['mirror', ...new Set(Object.values(BUILDS).flatMap((b) => b.moons))]) assert.deepEqual([arcAsked(`?vg-debug=arc:moons-${body}`)?.voice, arcAsked(`?vg-debug=arc:moons-${body}`)?.body], ['moons', body]);
   assert.equal(arcAsked('?vg-debug=arc:rows-mirror'), null);
   assert.equal(arcAsked('?vg-debug=arc:moons-1').step, 1);
 });
 
-ok('balls of mirrors come to loud, fast, busy music, never first to calm music', () => {
-  for (const world of ['ground', 'space', 'grid']) {
-    const st = stage(world);
+ok('no music, no place and no form of theirs brings a ball of mirrors: it is there only where the plan has one', () => {
+  for (const world of ['ground', 'space', 'grid', 'sky', 'mirror', 'library']) {
+    const st = stage(world, PLACES[world] ?? {});
     const cam = eye(st, world);
-    const comes = (song) => Array.from({ length: 24 }, (_, i) => { st.layer.build(i * 3.7 + 1); st.score.heard = mood(song); return kindsOf(st, cam).includes(KIND.mirror); }).filter(Boolean).length;
-    const [dance, calm] = [comes(DANCE), comes(CALM)];
-    assert.ok(dance >= 12 && calm === 0, `${world}: ${dance} of 24 visits of a dance song, ${calm} of a calm one`);
+    for (const song of [DANCE, CALM, {}]) for (let i = 0; i < 8; i++) {
+      st.layer.build(i * 3.7 + 1);
+      st.score.heard = mood(song);
+      for (let step = 0; step < 7; step++) assert.ok(!kindsOf(st, cam, { step }).includes(KIND.mirror), `${world}, visit ${i}, form ${step}`);
+    }
+    kindsOf(st, cam, { body: 'mirror' });
+    assert.equal(st.ctx.arc.ring, 'mirror', world);
   }
 });
 
-ok('a ball of mirrors turns slowly and goes on with every beat, others of its mirrors flash each time, and none of them is too small for the picture', () => {
+ok('the one ball of mirrors turns slowly and goes on with every beat, and none of its mirrors is too small for the picture', () => {
   const st = stage('space');
   const cam = eye(st, 'space');
-  const { great } = st.layer.solid();
-  const ball = (pos) => { st.score.pos = pos; st.draw([thing(GUEST.voice, 0, { came: 0, body: 'mirror' })], { cam, t: pos / 2, dt: 1 / 60 }); const { array } = great.mesh.geometry.attributes.pA.data; return { turn: 2 * Math.atan2(array[5], array[7]), up: array[24], seam: array[25], r: array[8] }; };
-  const at = Array.from({ length: 240 }, (_, f) => ball(112 + f / 30));
+  const { ball, great } = st.layer.solid();
+  const at = Array.from({ length: 240 }, (_, f) => {
+    st.score.pos = 112 + f / 30;
+    st.draw([thing(GUEST.voice, 0, { came: 0, body: 'mirror' })], { cam, t: st.score.pos / 2, dt: 1 / 60 });
+    const { y, w } = ball.uniforms.q.value;
+    assert.ok(ball.count === 1 && great.count === 0, `${ball.count} balls and ${great.count} other bodies`);
+    return 2 * Math.atan2(y, w);
+  });
   const by = (a, b) => ((b - a) % (Math.PI * 2) + Math.PI * 3) % (Math.PI * 2) - Math.PI;
-  const steps = Array.from({ length: 8 }, (_, k) => [by(at[k * 30].turn, at[Math.min(k * 30 + 12, 239)].turn), by(at[k * 30 + 14].turn, at[Math.min(k * 30 + 29, 239)].turn)]);
+  const steps = Array.from({ length: 8 }, (_, k) => [by(at[k * 30], at[Math.min(k * 30 + 12, 239)]), by(at[k * 30 + 14], at[Math.min(k * 30 + 29, 239)])]);
   for (const [first, rest] of steps) assert.ok(first > 0.2 && first < 0.5 && rest > 0 && rest < 0.12, `it turns ${first.toFixed(2)} with the beat and ${rest.toFixed(2)} after it`);
-  assert.equal(new Set(at.map((x) => x.up.toFixed(3))).size, 8, 'the same mirrors flash again');
-  for (let k = 0; k < 8; k++) assert.ok(at[k * 30].seam > 0.9 && at[k * 30 + 28].seam < 0.1);
-  // at 1725 by 970, what the middle of a ball shows
-  const px = (r) => (r * 485 * Math.PI) / MIRRORS;
-  const sizes = st.draw([thing(GUEST.voice, 0, { came: 0, body: 'mirror' })], { cam }).stones.map((p) => px(seen(st.ctx.camera, p).r));
-  assert.ok(sizes.every((v1) => v1 > 3), `a mirror is ${sizes.map((v1) => v1.toFixed(1))} pixels`);
+  // at 1725 by 970, what the middle of it shows of one mirror
+  const size = ctxBall(st).size;
+  assert.ok(size > 0.2 && (size * 485 * 2 * Math.PI) / BALL.round > 4, `${size} of half the height`);
+});
+
+ok('in a room the ball comes to the eye, stands beside the centre piece and has the focus; in the open it does neither', () => {
+  for (const [world, near] of [['library', true], ['space', false], ['ground', false]]) {
+    const st = stage(world, PLACES[world] ?? {});
+    const cam = eye(st, world);
+    st.ctx.hero = { at: { x: 0, y: 0, z: 0, size: 1.5 } };
+    const ahead = new T.Vector3(0, 0, -20).applyQuaternion(st.ctx.camera.quaternion).add(st.ctx.camera.position);
+    Object.assign(st.ctx.hero.at, { x: ahead.x, y: ahead.y, z: ahead.z });
+    st.score.pos = 112;
+    for (let f = 0; f < 90; f++) st.draw([thing(GUEST.voice, 0, { came: 0, body: 'mirror' })], { cam, t: f / 30, dt: 1 / 30 });
+    const b = ctxBall(st);
+    const hero = 1.5 / (20 * Math.tan((st.ctx.camera.fov * Math.PI) / 360));
+    if (near) {
+      assert.ok(b.size > 0.4 && st.ctx.ballFocus?.k > 0.9 && Math.abs(st.ctx.ballFocus.far - b.far) < 2, `${world}: ${b.size} of half the height, focus ${JSON.stringify(st.ctx.ballFocus)}`);
+      assert.ok(Math.abs(b.x) * st.ctx.camera.aspect - b.size > hero - 0.02, `${world}: it covers part of the centre piece (${b.x} across, ${b.size} large, the piece ${hero})`);
+    } else assert.ok(b.size < 0.33 && st.ctx.ballFocus === null, `${world}: ${b.size}, focus ${JSON.stringify(st.ctx.ballFocus)}`);
+  }
 });
 
 ok('they throw spots of light on the ground and on a room\'s walls, which jump with the kick, and nothing in the open air', () => {
@@ -458,6 +510,35 @@ ok('two visits running never bring the same body, also in a scene whose crystals
     }
   }
   assert.ok(bare > 20, `only ${bare} scenes without the song's crystals`);
+});
+
+ok('the ball stands on the side away from the sun from its first picture, and does not cross over the centre piece', () => {
+  for (const sun of [1, -1]) for (const world of ['space', 'ground']) {
+    const st = stage(world);
+    const cam = eye(st, world);
+    st.ctx.shading.env.sunDir.value.set(sun, 0.3, 0).normalize();
+    const across = Array.from({ length: 30 }, (_, f) => {
+      st.score.pos = 112 + f / 30;
+      st.draw([thing(GUEST.voice, 0, { came: 0, body: 'mirror' })], { cam, t: f / 60, dt: 1 / 60 });
+      return ctxBall(st).x;
+    });
+    assert.ok(across.every((x) => x * sun < -0.1), `${world}, sun on the ${sun > 0 ? 'right' : 'left'}: ${across.filter((_, f) => f % 5 === 0).map((x) => x.toFixed(2))}`);
+  }
+});
+
+ok('a picture with no width for a moment does not leave the ball nowhere for good', () => {
+  const st = stage('library', PLACES.library);
+  const cam = eye(st, 'library');
+  const ahead = new T.Vector3(0, 0, -20).add(st.ctx.camera.position);
+  st.ctx.hero = { at: { x: ahead.x, y: ahead.y, z: ahead.z, size: 1.5 } };
+  const frame = (f) => { st.score.pos = 112 + f / 30; st.draw([thing(GUEST.voice, 0, { came: 0, body: 'mirror' })], { cam, t: f / 60, dt: 1 / 60 }); };
+  for (let f = 0; f < 30; f++) frame(f);
+  st.ctx.camera.aspect = 0;
+  frame(30);
+  st.ctx.camera.aspect = 16 / 9;
+  for (let f = 31; f < 60; f++) frame(f);
+  const { x, y, size } = ctxBall(st);
+  assert.ok([x, y, size].every(Number.isFinite), `at ${x}, ${y}, ${size} large`);
 });
 
 ok('balls of glass come to calm music and not to a dance song, and their fire is as bright as the bass', () => {

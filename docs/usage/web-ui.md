@@ -1451,6 +1451,11 @@ dark only, and it needs WebGPU or WebGL2). Its controls stay out of the scene's 
   Still there are none.
 - **One rhythm.** Now and then, for 16 to 32 bars, everything in the picture plays one short loop of the song's
   drums. A song without a steady loop never has it.
+- **The ball of mirrors and the wheel of drops.** A build may bring one large ball of mirrors: they play the bar row by
+  row, fly off as the song climbs, and the drop snaps them home with a flash. Other drops get a wheel of glass drops
+  round the centre piece: it waits drawn in, bursts open on the beat and stays for the groove after. Now and then it takes a groove without a drop. Each of its rings
+  plays one voice of the song, so it needs a song with a steady loop. The two are never there together. On Calm they
+  are quieter and on Still there are none.
 - **The big shows.** A scene has one at most of these: a city's ground that folds up through a build, a fall into
   the picture itself, ink that carries one scene into the next, the city's lights that become the album cover, and
   the cover as a land of glass. The city at night is in some visits of the ground, the mirror world and the sky
@@ -1475,7 +1480,7 @@ dark only, and it needs WebGPU or WebGL2). Its controls stay out of the scene's 
   the song does; in a rush it may turn over, and where it flies through something the view may roll slowly once
   round. Cuts (a whip, a top-down view, a punch-in) and the shake are for Full only; a drag
   swings the camera over a shot. Inside a tunnel the camera roams the tube and looks down it. The
-  sphere is away for about half of the sections, off centre in some and small and far in others, and
+  sphere is away for about half of the sections (except while the wheel of drops goes round it), off centre in some and small and far in others, and
   always whole in the frame or out of it.
 - **The river's light.** One of four patterns for each section (chase, strobe, spread, ripples), the
   colour following the kick, the snare or the hats. No strobe on Calm and half strength.
@@ -1590,8 +1595,9 @@ dark only, and it needs WebGPU or WebGL2). Its controls stay out of the scene's 
   `mix:city+beacons` what else comes in, and `lights:live` or `lights:<bars|frames|panels>` the light in it.
   `arc:on`, `arc:off` or `arc:all` what a song builds, `pattern:on` or `pattern:off` the one rhythm, `fold:on` or
   `fold:off` the folding ground, `city:on` or `city:off` the city, `turn:<figure>`, `turn:off` and `roll:on`,
-  `roll:back`, `roll:off` the camera's turns, `fly:<now|fast|faster>` its speed. `contrast:off` leaves the picture's
-  light as it is drawn, `contrast:all` keeps every colour and `contrast:one` keeps one, whatever the song does.
+  `roll:back`, `roll:off` the camera's turns, `fly:<now|fast|faster>` its speed. `call:ball` and `call:wheel` hold the
+  ball of mirrors or the wheel of drops there, `call:off` has neither. `contrast:off` leaves the picture's light as
+  it is drawn, `contrast:all` keeps every colour and `contrast:one` keeps one, whatever the song does.
   `beacon:<kind>`, `cut:<kind>` (`whip`, `topdown`, `punch`, `barrel`, `zoom`, `reverse`) and `arch:<name>` (a land
   shape: `valley`, `canyon`, `delta`, `archipelago`, `mesas`, `coast`, `gorge`, `spires`, `highlands`, `fjord`,
   `twins`, `tablelands`, `lakes`, `badlands`, `cliffs`, `needles`).

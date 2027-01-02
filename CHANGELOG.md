@@ -8,6 +8,14 @@ SPDX-License-Identifier: GPL-3.0-or-later
 Each version below becomes the top of its release notes. 0.25.4 is the first version with
 downloads; the versions before it were source only.
 
+## 0.54.0
+
+- **Void Garden: a ball of mirrors that plays the song.** One large ball comes when a song builds up. Its rows of mirrors
+  show the bar as it is played, the bass, the kick, the snare and the hats each in their own. They fly off one by one as
+  the song climbs, and the drop snaps them home with a flash. In a cave, a tunnel or a library it comes close.
+- **Void Garden: a wheel of glass drops.** It stands round the centre piece, each ring of it one voice of the song. It
+  waits for a drop drawn in, bursts open on the beat and stays for the groove after. The two are never there together.
+
 ## 0.53.0
 
 - **Void Garden stands out against black.** The lights stay as they are and what lies below them goes dark, so the

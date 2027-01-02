@@ -49,7 +49,7 @@ turns off both, and where `vg-memory-v1` is gone from the storage the songs go t
 | `sparks` | the hats | small lights on every surface, all of them for the first bar, then others with each hat; in a room and where there is no ground splinters hang in the air (crystal in the visits whose crystals are the song's, else chips of stone or metal) | bright, dense |
 | `bows` | the bass | arches over the way, one behind the other, that the flight goes through: the bass runs up them from the feet and on to the next one, lifts the stones off each other and lets the light out between them | hum, bass |
 | `tune` | the melody | a tube of burning gas in the sky with a cloth of light under it that draws the melody of the last two bars; more lines in its later forms | melody |
-| `moons` | the bar | great stones with a train of chips that step round the centre piece on every one, more of them in the second form; they come for a part of the song and go again ([below](#the-guest)) | a drop, a part that is louder than the one before |
+| `moons` | the bar | great stones with a train of chips that step round the centre piece on every one, more of them in the second form, or one great ball of mirrors in their place ([below](#the-ball-of-mirrors)); they come for a part of the song and go again ([below](#the-guest)) | a drop, a part that is louder than the one before |
 
 - **Which comes** is what rose with the part, then how much of the voice there is, then the song's mood; the seed only breaks ties (`ARC.weigh`).
 - **Five stay at most** (`ARC.full`), the bar's is none of them. A new part then gives one of them its next form.
@@ -77,15 +77,32 @@ The stones take a place in the middle of the picture, so they are not there for 
   piece stands and begins behind it: its lowest point is the nearest, its highest the farthest, so nothing passes between the eye and the centre piece. The greatest is about an eighth of the
   picture high. Where the ground leaves no room below, a stone goes over the slopes and grows small and is gone before it would cross the middle, as a moon sets, and comes up on the other
   side. In a room they go round the centre piece close by the walls and set the same way; the size goes by the room's height.
-- **What they are**: rock, crystal, metal shells round a burning core, balls of mirrors or of glass, or gyroscopes. The music chooses among what the place has (`BUILDS`, four to six each), the next visit has the next one.
-  `arc:moons-mirror` and so on asks for one. **A ball of mirrors** has 24 rows of small flat ones, each a little askew (`mirrors` in `proto/arc-pieces.js`): each shows one piece of the sky over
-  it or of the dark ground, and flashes where it meets one of four lamps that go round the place in the scene's colours; with every beat a few others flash. It turns slowly and goes on a little
-  with each beat. A mirror under one and a half to three pixels gives way to a smooth ball. Its three spots of light on the ground or the walls keep three of the place's four lamps; they wander and jump
-  with the kick. It comes to loud, fast, busy music, not under water nor in the cave and the garden.
+- **What they are**: rock, crystal, metal shells round a burning core, balls of glass, gyroscopes, or the one ball of mirrors
+  ([below](#the-ball-of-mirrors)). The music chooses among what the place has (`BUILDS`), the next visit has the next one. `arc:moons-mirror` and so on
+  asks for one.
   **A ball of glass** (`glass`) shows the sky behind it upside down, has veils of the scene's colours in it and a small fire in its middle that is as large and bright as the bass; the way through the
   ball is followed in and out, so the fire is drawn wide and its colours part toward the rim. It comes to calm music, in all places but those of metal.
   **A gyroscope** is three rings of bright metal inside each other round a small burning ball, each hung in the one before it (`gyro` in the build). With every beat another one steps on; light runs
   round in their grooves and all of it lights up on the bar's one. It stands in the places of metal, in space, in the library and among the pipes.
+
+## The ball of mirrors
+
+One large ball in place of the stones, `proto/arc-ball.js` (what its mirrors do; pure) and `proto/arc-ball-draw.js` (how it is drawn): 32 rows of flat
+mirrors, worked out where they are seen so that none flickers, lit by one hard light from the side the sun is on and a thin one from behind, and three spots of
+light on the ground or the walls that jump with the kick. `vj/ball-or-wheel.js` says when it is called.
+
+- **What it plays.** Its mirrors are a step sequencer: the side one sees shows a bar in sixteen steps. From below, one belt each for the bass (a long low line,
+  as it is heard where the loop has none), the kick (blocks), the snare (tall bars) and the hats (ticks). What is struck lights white, turns its voice's colour
+  and glows until the bar has gone by; a thin line of light walks round with the beat.
+- **A build** lifts the belts off one by one (hats, bass, snare, kick), more of them the higher it builds; they circle as open rings, neighbours in opposite
+  directions, and a strike throws its own a little outwards. In a quiet break they drift and come apart. A build that ends without a drop lets them sink home.
+- **The drop** calls them all home within one beat, and as the last lands the whole ball flashes in the scene's colours. It arrives the same way, in pieces
+  that snap together, and leaves in pieces.
+- **Where it is** (`inside` in the layer): beside the centre piece, up to 29 % of the picture's height and 36 % of its width, on the ground or in the air, never on the middle.
+- **In a room** (every place with walls: the two tunnels, the cave, the library, the machine, the instrument and the sea of `sea2`) it would be a speck so far
+  off, so it comes to the eye (`st.close`, eased, there at once as it arrives): 47 % of the picture's height (36 % of its width at the most), to one side of the centre piece and clear of it,
+  and the depth of field lies on it, in a build and a drop too (`ctx.ballFocus`, `layers/post.js`). Its flying belts may pass before the centre piece; the ball itself does not.
+- **Motion Calm** halves its flashes; at Still there is no ball.
 
 ## The columns
 
@@ -101,7 +118,7 @@ is there for a quarter of the time over 130 real songs, four or five times a son
 
 Everything is made with the page's first build and never again. **Threads** are bands through up to 48 points, 80 at most, placed by a data texture and turned to the eye;
 each is a line, a cloth, a glass tube with burning gas in it, a jet of water or a stream of sparks. **Pieces** are one body of 24 corners and 11 rings, 460 at most, in one
-interleaved buffer: its numbers cut it to a block, a drum, a prism, a book, a rock, a ball or half a one, and say what it is made of (`KIND`: stone, crystal, metal, book, drop, rock, mirror, glass, ring).
+interleaved buffer: its numbers cut it to a block, a drum, a prism, a book, a rock, a ball or half a one, and say what it is made of (`KIND`: stone, crystal, metal, book, drop, rock, glass, ring; the ball of mirrors is drawn apart).
 The scene's sun, sky and fog light it; the music's light comes out of its joints, cracks and seams and falls on the faces beside them. **Great pieces**, 16 at most, are the same
 with a finer body, for the stones that are looked at closely; what is small or far off has a coarser one. An edge is worn at least two and a half pixels wide and mirrors evenly, so it never crawls. They are drawn before the place, which then costs nothing where they stand in front of it.
 
@@ -149,4 +166,4 @@ lights, four lamps and the shade round eight feet. The waves lie in one vector a
 `Vector4`s, since the ground's own material has no uniform buffer left on WebGPU. The colours are the scene's three voices (`voicesOf`).
 
 At Motion Calm everything is at 55 %, at Still nothing is on top. `?vg-debug=arc:off` leaves it out, `arc:on` is the page as it is, `arc:all` and `arc:<thing>`
-stand there from the start, `-<n>` in its form `n`: `arc:rows-1`; `arc:moons-<body>` the stones of that body. `node/voidgarden-arc.mjs` holds the rules, `node/voidgarden-stones.mjs` those of the guest, `node/voidgarden-crystals-wild.mjs` those of the crystals, `node/voidgarden-parts.mjs` those of a song heard before.
+stand there from the start, `-<n>` in its form `n`: `arc:rows-1`; `arc:moons-<body>` the stones of that body. `node/voidgarden-arc.mjs` holds the rules, `node/voidgarden-stones.mjs` those of the guest, `node/voidgarden-ball.mjs` what the ball's mirrors do, `node/voidgarden-crystals-wild.mjs` those of the crystals, `node/voidgarden-parts.mjs` those of a song heard before.

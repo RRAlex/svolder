@@ -60,6 +60,7 @@ import { cityLayer } from './layers/city.js';
 import { coverLightsLayer } from './layers/cover-lights.js';
 import { standLightsLayer } from './layers/stand-lights.js';
 import { arcLayer } from './layers/arc.js';
+import { dropsLayer } from './layers/drops.js';
 import { BACK_LAYER } from './backdrop.js';
 import { patternOn } from './tsl/pattern.js';
 import { turnedOf } from './tsl/upright.js';
@@ -88,6 +89,7 @@ const FACTORIES = [
   ['coverlights', coverLightsLayer], // the lights become the cover; after the city, whose windows it reads
   ['standlights', standLightsLayer], // (the light of the open worlds, on the beat)
   ['arc', arcLayer], // (what the song puts on top, part by part)
+  ['drops', dropsLayer], // the wheel of drops round the centre piece: a player of the song's loop
   ['whipblur', blurLayer], // the camera moves' blur pass
   ['coverlens', coverLensLayer],
   ['atmosphere', atmosphereLayer],
@@ -220,6 +222,7 @@ export function createLayers(gpu, {
   let lastFrame = null;
   const centreOf = () => list.find((layer) => layer.name === 'hero')?.centre;
   const cityOf = () => list.find((layer) => layer.name === 'city');
+  ctx.centreKind = () => centreOf()?.shown ?? 'sphere'; // (what goes round it has to know whether it has a middle)
   const unseen = createUnseen(ctx, list);
   /** The layers hidden: the bisect switches' and the world's. */
   const hide = () => {

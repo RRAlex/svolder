@@ -12,8 +12,9 @@
 //   off    one miss: what is heard counts for the rest of the song, and is what is remembered from then on
 // Where the record does not reach (a song half heard) what is heard counts, and is added to it.
 //
-//   createKnown({ songs })   `step({ bands, loud, events, score, song, place, track, had })`, once a frame: as createParts().step, which it calls, and returns the same kind of object;
-//                            `place` the player's `{ at, length, on, even, now }`, `track` its `{ headline, artist }`, `had` how many things are on top to stay, `guest` whether the guest is
+//   createKnown({ songs })   `step({ bands, loud, events, score, song, place, track, had, guest })`, once a frame: as createParts().step, which it calls, and returns the same kind of object;
+//                            `place` the player's `{ at, length, on, even, now }`, `track` its `{ headline, artist }`, `had` how many things are on top to stay, `guest` whether the guest is,
+//                            or null while the ball of mirrors has its place: then it is not written down
 //     `drop`    in how many beats a remembered drop falls, while it is less than a bar away, or null (./score.js `tellDrop`)
 //     `count`   how many things were on top at this place the last time, or null; `guest` whether the guest of ./arc-plan.js was there as the part that plays began, or null where that was not written down
 //     `save()`  writes down what was heard so far; `tell()` what is believed, for the checks
@@ -170,6 +171,7 @@ export function createKnown({ songs = null } = {}) {
     if (!anew) came = place.now;
     const { state } = s;
     const led = state === 'led' || state === 'again';
+    api.drop = null; // (none is near until the place is found again)
     if (s.seg && save(true)) {
       // (what was heard until now is remembered too, wherever it goes on)
       const { lag } = s;
@@ -276,7 +278,7 @@ export function createKnown({ songs = null } = {}) {
     if (s.parts.some((p) => p.seg === seg && Math.abs(p.at - at) < 6 * seg.beat)) return;
     const now = ear.voicesOver(best, best + 8, {});
     const was = ear.voicesOver(Math.max(seg.first, best - 8), best, {});
-    s.parts.push(Object.assign(mark, { key: w.key, back: w.back, count: w.count ?? 0, guest: w.guest ?? false, voices: now, rise: Object.fromEntries(VOICE_NAMES.map((v) => [v, clamp(now[v] - was[v], -1, 1)])) }));
+    s.parts.push(Object.assign(mark, { key: w.key, back: w.back, count: w.count ?? 0, guest: w.guest, voices: now, rise: Object.fromEntries(VOICE_NAMES.map((v) => [v, clamp(now[v] - was[v], -1, 1)])) }));
   }
 
   /** What waits for its next beats is judged by those there are. */
@@ -342,7 +344,7 @@ export function createKnown({ songs = null } = {}) {
   function note(p, score, had, guest) {
     const n = ear.beats();
     const beat = Math.floor(score.pos);
-    for (const w of s.wait) if (!w.drop) { w.count ??= had; w.guest ??= guest; }
+    for (const w of s.wait) if (!w.drop && w.count === null) { w.count = had; w.guest = guest; }
     if (p.began) {
       if (p.no > 1) s.wait.push({ k: n - (beat - p.at), key: p.key, back: p.back, count: null, guest: null });
       else if (s.seg.from < KNOWN.starts) s.parts.push({ at: Math.max(0, s.at - (score.pos - p.at) / score.bps), sizes: [0, 0, 0], beat: 1 / score.bps, seg: s.seg, key: p.key, back: false, count: 0, guest: false, voices: { ...p.voices }, rise: { ...p.rise } });

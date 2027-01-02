@@ -72,6 +72,7 @@ import { hostOfWorld, infoOf, isPlace, makePlace } from '../proto/places.js'; //
 import { createPick } from '../proto/lights-pick.js';
 import { createScore } from '../proto/score.js';
 import { stepPattern } from '../tsl/pattern.js';
+import { stepCalls } from '../vj/ball-or-wheel.js';
 import { stageOver } from '../layers/ahead.js';
 import { clamp } from '../num.js';
 
@@ -442,6 +443,7 @@ export function createWorldRuntime(ctx, modules = createModules()) {
         const own = frame.base ?? frame;
         ctx.score.step(own);
         stepPattern(ctx, own);
+        stepCalls(ctx, own); // (who plays in front: the ball of mirrors or the wheel of drops)
         own.vj?.room?.hear(ctx.score); // (what is drawn over this very frame knows of a drop that falls in it)
       }
       if (lingering && ++lingered > LINGER_FRAMES) letGo();

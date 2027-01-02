@@ -286,4 +286,19 @@ for (const tier of ['webgpu', 'webgl2']) {
   });
 }
 
+ok('while the wheel of drops is there the cells and the place step back', () => {
+  const heard = (wheel) => {
+    const ctx = page();
+    ctx.wheel = wheel;
+    const view = viewOf(ctx, 'a thing', { voices: ['kick', 'snare'], n: 8 });
+    let cells = 0;
+    play(ctx, 40, () => house, () => { cells += view.hits().reduce((sum, v) => sum + v, 0); });
+    return { cells, place: patternShare(ctx).back.value };
+  };
+  const [alone, under] = [heard(0), heard(1)];
+  assert.ok(alone.cells > 1 && alone.place === 1, `${alone.cells}, ${alone.place}`);
+  assert.ok(under.cells > 0 && under.cells < alone.cells * 0.25, `the cells flash ${(under.cells / alone.cells).toFixed(2)} as bright`);
+  assert.ok(under.place < 0.6, `the place is ${under.place} as bright`);
+});
+
 console.log(`voidgarden-pattern-live: ${n} cases passed`);

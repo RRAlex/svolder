@@ -27,7 +27,7 @@ import { showOn } from '../vj/turns.js';
 import { askedWords } from '../address.js';
 import { mod, near as nearTo } from '../num.js';
 
-export const PLAYERS = Object.freeze(['sky', 'place', 'lights', 'centre', 'space', 'ground', 'sea', 'mirror', 'water', 'arches', 'rows']);
+export const PLAYERS = Object.freeze(['sky', 'place', 'lights', 'centre', 'space', 'ground', 'sea', 'mirror', 'water', 'arches', 'rows', 'drops']);
 export function patternWord(text) {
   if (text === 'on') return [...PLAYERS];
   if (text === 'off') return [];
@@ -39,6 +39,8 @@ const can = asked ?? PLAYERS;
 export const plays = (name) => can.includes(name);
 
 const KEPT = 4; // strikes a shader is told of
+/** What the wheel of drops leaves the other players of their light, those round the centre piece's foot, and how much darker the place is under it. */
+const BACK = Object.freeze({ low: 0.16, foot: 0.42, place: 0.5 });
 /** How much darker a cell's far edge is than its near one, how far the newest strike sinks as it stands (and how fast, per beat), and the flash of a strike that is not on the one. */
 const SHADE = 0.78;
 const SINKS = Object.freeze({ to: 0.62, fall: 0.9 });
@@ -94,7 +96,9 @@ export function stepPattern(ctx, frame) {
   dye(ctx, p, frame.u?.time ?? 0);
   const at = ctx.hero?.at;
   if (at && ctx.patternFoot) ctx.patternFoot.value.set(at.x, at.z);
-  if (coloursOf(ctx).share > 0) for (const view of views(ctx)) view.write(p, !p.runs ? 0 : motion < 1 ? 0.25 : 1);
+  const wheel = ctx.wheel ?? 0; // (../layers/drops.js: while it stands there it is the one thing to look at)
+  coloursOf(ctx).back.value = 1 - wheel * BACK.place;
+  if (coloursOf(ctx).share > 0) for (const view of views(ctx)) view.write(p, !p.runs ? 0 : motion < 1 ? 0.25 : 1, 1 - wheel * (1 - view.low));
 }
 
 /** The pattern's own three colours, the kick's, the snare's and what both cover: the scene's, deep and full. Every four bars, on the line, each goes one place on: the third comes in,
@@ -102,7 +106,7 @@ export function stepPattern(ctx, frame) {
  * `through`: 1 where one row of the kick runs through all there is, out over the ground and then up the sky, 0 where ground and sky each have the whole of it: in a drop. `share` is `on` as a plain number. */
 const coloursOf = (ctx) => (ctx.patternColours ??= {
   of: [0, 1, 2].map(() => ctx.S.uniform(new ctx.T.Color(0, 0, 0))), to: [0, 1, 2].map(() => new ctx.T.Color()), hues: [0, 0, 0], from: [9, 9, 9],
-  on: ctx.S.uniform(0), one: ctx.S.uniform(0), through: ctx.S.uniform(1), share: 0, round: -1, fours: -1, plan: -1, at: 0,
+  on: ctx.S.uniform(0), one: ctx.S.uniform(0), through: ctx.S.uniform(1), back: ctx.S.uniform(1), share: 0, round: -1, fours: -1, plan: -1, at: 0,
 });
 const ONE = Object.freeze([1, 0.45, 0.28, 0.14]);
 /** How fast it comes and goes (a second), and the share under which it is gone; how far a colour of the scene has turned to be another. */
@@ -154,12 +158,12 @@ export function viewOf(ctx, name, how) {
   return all.get(name);
 }
 
-export function patternView(ctx, { voices = ['kick', 'snare'], n = 8, lag = 0 } = {}) {
+export function patternView(ctx, { voices = ['kick', 'snare'], n = 8, lag = 0, low = BACK.low } = {}) {
   const { S, T } = ctx;
   const rows = voices.map((name) => ({ vs: name.split('|').map((v) => VOICES.indexOf(v)), at: S.uniform(new T.Vector4(NONE, NONE, NONE, NONE)), lit: S.uniform(new T.Vector4()), hit: S.uniform(0) }));
   const flow = S.uniform(new T.Vector2());
   const view = {
-    n, flow, hits: () => rows.map((r) => r.hit.value),
+    n, flow, low, hits: () => rows.map((r) => r.hit.value),
     cell(k, x, soft = 0.004) {
       const { at, lit, hit } = rows[k];
       // (two looks a little apart: an edge between two cells is as soft as that, and two that are lit alike have none)
@@ -180,7 +184,7 @@ export function patternView(ctx, { voices = ['kick', 'snare'], n = 8, lag = 0 } 
       const here = S.step(S.abs(S.vec4(S.floor(x.mul(n))).sub(at)), S.vec4(0.5)).toVar();
       return S.min(S.dot(here, lit).add(here.x.mul(hit)), 1);
     },
-    write(p, most = 1) {
+    write(p, most = 1, share = 1) {
       for (const { vs, at, lit, hit } of rows) {
         // (the song has none of its first voice: the second stands in, half a beat late)
         const first = vs.length === 1 || p.voices[vs[0]].n > 0;
@@ -198,9 +202,9 @@ export function patternView(ctx, { voices = ['kick', 'snare'], n = 8, lag = 0 } 
           for (let q = 0; q < k; q++) if (to.getComponent(q) === place) twice = true;
           // (the strike on the bar's first step is the hard one: it says where the one is)
           const beat = mod(p.bar * 4 - since, 4);
-          if (k === 0) hit.value = flash(since) * o.amp[j] * most * (beat < 0.1 || beat > 3.9 ? 1 : OFF);
+          if (k === 0) hit.value = flash(since) * o.amp[j] * most * share * (beat < 0.1 || beat > 3.9 ? 1 : OFF);
           to.setComponent(k, place);
-          by.setComponent(k, twice || place < 0 ? 0 : PATTERN.steps[k] * o.amp[j] * (k ? 1 : SINKS.to + (1 - SINKS.to) * Math.exp(-since * SINKS.fall)));
+          by.setComponent(k, twice || place < 0 ? 0 : share * PATTERN.steps[k] * o.amp[j] * (k ? 1 : SINKS.to + (1 - SINKS.to) * Math.exp(-since * SINKS.fall)));
           k++;
         }
         for (; k < KEPT; k++) { to.setComponent(k, NONE); by.setComponent(k, 0); }
@@ -227,7 +231,7 @@ export function skyRings(ctx) {
   const view = patternView(ctx, { voices: ['kick', 'snare'], n: 8 });
   const mids = [S.uniform(new T.Vector3(0, 0, -1)), S.uniform(new T.Vector3(0, 0, -1))];
   const at = [0, 0, 0];
-  const { of, on, one, through } = coloursOf(ctx);
+  const { of, on, one, through, back } = coloursOf(ctx);
   /** `rgb` with `paint` on it, which is not reached while the pattern does not run. */
   const over = (rgb, paint) => S.Fn(() => {
     const out = rgb.toVar();
@@ -238,7 +242,7 @@ export function skyRings(ctx) {
     const [ra, rb] = mids.map((m) => S.length(d.sub(m)).div(SKY.reach));
     const [a, b] = [view.cell(0, S.mix(ra, ra.mul(0.5).add(0.5), through), 0.0018), view.cell(1, rb, 0.0018)];
     // (they stand behind the haze: low down less of them comes through)
-    return S.mix(rgb, flat(S, rgb, a, b, of, SKY.light, SKY.rest, on), S.smoothstep(-0.02, 0.3, d.y).mul(0.5).add(0.5));
+    return S.mix(rgb, flat(S, rgb, a, b, of, SKY.light, back.mul(SKY.rest), on), S.smoothstep(-0.02, 0.3, d.y).mul(0.5).add(0.5));
   });
   /** The sun in `rgb`, a body of the pattern: it jumps up on a bar's first beat and goes down a step on each after it, in what both voices' cells make. */
   rings.sun = (bare, d, sun) => over(bare, (rgb) => {
@@ -262,14 +266,14 @@ const PLACE = Object.freeze({ reach: 46, near: 9, end: 120, wind: 1 / 110, light
 export const placeRings = (ctx) => (ctx.patternPlace ??= makePlace(ctx));
 function makePlace(ctx) {
   const { S, T } = ctx;
-  const view = patternView(ctx, { voices: ['kick', 'snare'], n: 8 });
+  const view = patternView(ctx, { voices: ['kick', 'snare'], n: 8, low: BACK.foot });
   const foot = S.uniform(new T.Vector3());
   // (the tube's middle at three depths, `x, y, z`; none on open ground)
   const tube = S.uniform(0);
   const mids = [0, 40, 80].map((d) => ({ d, at: S.uniform(new T.Vector3()) }));
   const tell = view.write;
-  view.write = (p, most) => {
-    tell(p, most);
+  view.write = (p, most, share) => {
+    tell(p, most, share);
     const at = ctx.hero?.at;
     if (at) foot.value.set(at.x, 0, at.z);
     const { axis, flightX } = ctx.terrain ?? {};
@@ -277,7 +281,7 @@ function makePlace(ctx) {
     if (axis && ctx.camera) for (const m of mids) { const z = ctx.camera.position.z - m.d; m.at.value.set(flightX(z) + axis.axisX, axis.axisY, z); }
   };
   const turn = (x, y) => S.atan(x, y).div(Math.PI * 2);
-  const { of, on, through } = coloursOf(ctx);
+  const { of, on, through, back } = coloursOf(ctx);
   const deep = (z) => S.log(S.max(S.cameraPosition.z.sub(z), 0.1).div(PLACE.near)).div(Math.log(PLACE.end / PLACE.near));
   const wound = (z, by) => S.fract(by.add(z.mul(PLACE.wind)).add(view.flow.y));
   const paint = (rgb, p, lift) => {
@@ -305,7 +309,7 @@ function makePlace(ctx) {
     });
     // (it is light on what is there: a cell shows the form and a part of the grain of what it falls on, not its hue)
     const own = S.dot(rgb, S.vec3(0.3, 0.55, 0.15)).min(0.5).add(0.18).mul(lift).toVar();
-    return S.mix(rgb, flat(S, rgb, view.cell(0, r, soft), view.cell(1, round, softR), of.map((c) => c.mul(own)), light, rest, on), far);
+    return S.mix(rgb, flat(S, rgb, view.cell(0, r, soft), view.cell(1, round, softR), of.map((c) => c.mul(own)), light, rest.mul(back), on), far);
   };
   const rings = (rgb, p, lift = 1) => S.Fn(() => {
     const out = rgb.toVar();
