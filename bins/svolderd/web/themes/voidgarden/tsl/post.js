@@ -28,7 +28,8 @@
 //   createPost(parts)           `{ pipeline, strengths, update(), render(), setBloom2(on),
 //                               setHistory(on), setBack(share), setPost(share), setDof(on, focus), setAa(level),
 //                               setWorld(hook), variant,
-//                               forceVariant(name), prepareLens(styles), lensReady(styles), dispose() }`
+//                               forceVariant(name), prepareLens(styles), lensReady(styles), contrast,
+//                               setContrast(how), dispose() }`
 //   createRestLatch(renders)    `step(resting)` -> whether the lean composite is drawn (see below)
 //   REST_EPS, REST_RENDERS      a strength that is no effect; the renders at rest before the lean one
 //   PRIME_LAYER                 the camera layer of the quad that lays the backdrop under the rest
@@ -86,6 +87,7 @@ import { createWayOut } from './way-out.js';
 import { createZoom } from './zoom.js';
 import { holeRemap } from './blackhole.js';
 import { createAir } from './shafts.js';
+import { createContrast } from './contrast.js';
 
 /** The `V` of a frame that carries none: neutral. */
 const NEUTRAL_V = createV();
@@ -863,6 +865,11 @@ export function createPost({
   // read again, moved across the edge by how far it sits from the nearer end (or by the sub-pixel share, if larger)
   const aaTarget = new T.RenderTarget(1, 1, { depthBuffer: false });
   const aaTex = S.texture(aaTarget.texture);
+  // the contrast: its maps of the finished picture, and the last step of both last passes (tsl/contrast.js)
+  const contrast = createContrast({
+    T, S, renderer, picture: aaTex, depth: depthTex, camera, colours: [u.colAccent, u.colA, u.colB],
+    full: hits.uniforms.full,
+  });
   const edgeNode = S.Fn(() => {
     const p = screenUV;
     const tx = vec2(1, 1).div(res);
@@ -929,12 +936,13 @@ export function createPost({
       const along1 = select(centreLow.notEqual(endLow), float(0.5).sub(toEnd), float(0));
       out.assign(at(aaTex, p.add(perp.mul(max(along1, subShare)))).rgb);
     });
+    out.assign(contrast.finish(out, screenUV));
     return vec4(sclamp(out.add(grainOf(out, screenCoordinate.xy)), 0, 1), 1);
   });
 
-  // the SMAA pass's output: its blend, with the grain on it, as the edge pass writes the canvas
+  // the SMAA pass's output: its blend, with the contrast and the grain on it, as the edge pass writes the canvas
   const smaaOut = (tex) => S.Fn(() => {
-    const out = at(tex, screenUV).rgb;
+    const out = contrast.finish(at(tex, screenUV).rgb, screenUV).toVar();
     return vec4(sclamp(out.add(grainOf(out, screenCoordinate.xy)), 0, 1), 1);
   });
 
@@ -1147,6 +1155,10 @@ export function createPost({
 
   return {
     get pipeline() { return pipeline; },
+    /** The contrast of the finished picture (tsl/contrast.js). */
+    contrast,
+    /** What the next draw's contrast follows: `{ on, one, dt, fresh }` (tsl/contrast.js `follow`). */
+    setContrast: (how) => contrast.follow(how),
     /** How many world hooks were taken with no output made ahead for them. */
     get coldTakes() { return coldTakes; },
     /** For the checks: the material ids of the nine shared bloom quads (a pipeline of one is labelled `renderPipeline_RTT_<id>`). */
@@ -1486,6 +1498,7 @@ export function createPost({
       if (way?.ready) way.draw(renderer, aaTarget);
       nest?.draw(renderer, aaTarget);
       ink?.draw(renderer, aaTarget);
+      contrast.draw(aaTarget.width, aaTarget.height);
       const useSmaa = (aaLevel === AA.smaa || edge === 'making') && smaaReady();
       if (useSmaa) {
         smaa.pipeline.render();
@@ -1608,6 +1621,7 @@ export function createPost({
         smaa.pipeline?.dispose?.();
         smaa.node?.dispose?.();
         aaTarget.dispose();
+        contrast.dispose();
         worldTarget.dispose();
         air.target.dispose();
         scenePass.dispose?.();

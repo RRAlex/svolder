@@ -107,7 +107,7 @@ director's `jump(index, cover)` is its one hand on the world (see "The seams" fo
 
 - **Parts** (`vj/grammar.js`): `newtrack` for the first 4 bars after a track's reseed; `drop` for the first 4
   bars of a `drop` section, then `groove`; `build` while the section is `build` (tension = bars into it over a
-  seeded 8 to 16, eased, plus the flux's trend; `V.drain` is 0.25 x tension); `break` for `break` and `intro`.
+  seeded 8 to 16, eased, plus the flux's trend; `V.drain` is 0.25 x tension); `break` for `break` and `intro` (the picture keeps one colour there: [the contrast](web-voidgarden-contrast.md#when-one-colour-is-kept)).
   A 16-bar build with no drop turns `groove`. A *lift* (a peak and an energy rise of 0.15 over 4 bars, in a
   groove 16 or more bars after the last drop) starts a small `drop`, so a track with flat loudness still moves.
   Bars are the director's beats / 4: the parts follow the tempo, never a clock.

@@ -1346,6 +1346,8 @@ dark only, and it needs WebGPU or WebGL2). Its controls stay out of the scene's 
   flashes at the music's rate, with no limit on how often (the other themes keep their gentler rule).
   *Calm* has no flashes and gentle motion, *Still* is still. The page starts on Full, also when the system asks
   for reduced motion: a visualizer moves, and this setting is where you say how much.
+- **It stands out against black.** The lights stay as they are and what lies below them goes dark, with every
+  colour and detail kept. In an intro and a break the picture keeps one colour; the drop brings the others back.
 - **Two corners.** On a desktop the bottom left holds the device's chip and `This computer`, the
   volume `−` figure `+`, mute and the input as one chip that opens a list; the bottom right holds the
   cover and track, previous, play or pause, next and, in amber, the three explore keys. *Device
@@ -1588,7 +1590,8 @@ dark only, and it needs WebGPU or WebGL2). Its controls stay out of the scene's 
   `mix:city+beacons` what else comes in, and `lights:live` or `lights:<bars|frames|panels>` the light in it.
   `arc:on`, `arc:off` or `arc:all` what a song builds, `pattern:on` or `pattern:off` the one rhythm, `fold:on` or
   `fold:off` the folding ground, `city:on` or `city:off` the city, `turn:<figure>`, `turn:off` and `roll:on`,
-  `roll:back`, `roll:off` the camera's turns, `fly:<now|fast|faster>` its speed.
+  `roll:back`, `roll:off` the camera's turns, `fly:<now|fast|faster>` its speed. `contrast:off` leaves the picture's
+  light as it is drawn, `contrast:all` keeps every colour and `contrast:one` keeps one, whatever the song does.
   `beacon:<kind>`, `cut:<kind>` (`whip`, `topdown`, `punch`, `barrel`, `zoom`, `reverse`) and `arch:<name>` (a land
   shape: `valley`, `canyon`, `delta`, `archipelago`, `mesas`, `coast`, `gorge`, `spires`, `highlands`, `fjord`,
   `twins`, `tablelands`, `lakes`, `badlands`, `cliffs`, `needles`).

@@ -59,7 +59,8 @@ CASES = vb.page_js("""(async () => {
   // the first draw of the chain runs every pass, and compiles the second composite (the full and the lean one are both
   // drawn once at the first render) and runs the depth of field's pass (compiled with the rest, though it is off): two
   // renders more than a settled draw, which must run every other pass again; the fog of war's two quarter-size blur
-  // passes (their render targets follow the fog, compiled with the first render) run once more in it: four in all
+  // passes (their render targets follow the fog, compiled with the first render) run once more in it: four in all; the
+  // contrast's two passes of the kept hue are drawn on its first draw to be made ready, then only in one colour: six in all
   layers.update(frame()); const f0 = renders(); layers.draw(); out.firstRenders = renders() - f0; await rest();
   // the draw after it runs the depth of field's pass once more (three refreshes a render-target pass once after it is
   // first reached, whether it is on or off); the chain is settled from the third draw on
@@ -120,8 +121,8 @@ def cases(b, cell):
     check(f'[{cell}] every frame of a live loop draws each object once, and runs every pass of the chain',
           len(live) == 5 and all(f['peak'] == 1 and f['renders'] == got['chainRenders'] for f in live),
           {'live': live, 'chainRenders': got['chainRenders']})
-    check(f'[{cell}] a settled draw runs as many passes as the first less the second composite it compiled, the depth of field and the fog\'s two blur passes it warmed (no pass is skipped for good)',
-          got['chainRenders'] == got['firstRenders'] - 4 and got['chainRenders'] > 8, [got['firstRenders'], got['settleRenders'], got['chainRenders']])
+    check(f'[{cell}] a settled draw runs as many passes as the first less the second composite it compiled, the depth of field, the fog\'s two blur passes and the contrast\'s two of the kept hue it warmed (no pass is skipped for good)',
+          got['chainRenders'] == got['firstRenders'] - 6 and got['chainRenders'] > 8, [got['firstRenders'], got['settleRenders'], got['chainRenders']])
     check(f'[{cell}] the depth of field\'s pass runs while it is on (one render more) and not once it is off again',
           got['dofRenders'] == got['chainRenders'] + 1 and got['dofOffRenders'] == got['chainRenders'],
           [got['chainRenders'], got['dofRenders'], got['dofOffRenders']])

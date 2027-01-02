@@ -704,6 +704,7 @@ function vjView(V, memory) {
     drift: V.drift.on,
     hold: V.hold,
     drain: V.drain,
+    one: V.one,
     tokens: V.tokens,
     level: V.level,
     memory: memory.size(),

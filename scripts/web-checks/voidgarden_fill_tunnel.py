@@ -320,7 +320,7 @@ def one_cell(cell):
         ms = {'cold': [], 'prepared': [], 'bare': []}
         made = {'cold': [], 'prepared': [], 'bare': []}
         for mode in ('cold', 'prepared', 'bare', 'cold', 'prepared', 'bare'):
-            b.goto(f'{d.url}?theme=paper', settle=1.0)
+            b.goto(d.url + vb.PAPER, settle=1.0)
             b.page(BOOT)
             r = poll_cases(b, AHEAD + f"('{mode}')", 'ahead' + mode, 1500.0)
             ms[mode].append(r['ms'])
@@ -339,14 +339,14 @@ def one_cell(cell):
         # a fill left out of the warm still costs its programs at the take: the prepared take builds no more than the no-fill floor
         check(f'[{cell}] the_next_world_is_built_ahead: the prepared take builds no more than the no-fill floor (prepared {made["prepared"]}, bare {made["bare"]}), and the cold take builds more than it (cold {made["cold"]})',
               max(made['prepared']) <= min(made['bare']) and min(made['cold']) > max(made['bare']), [ms, made])
-        b.goto(f'{d.url}?theme=paper', settle=1.0)
+        b.goto(d.url + vb.PAPER, settle=1.0)
         b.page(BOOT)
         jr = poll_cases(b, JUMP + '()', 'jump', 1500.0)
         for i, rd in enumerate(jr['rounds']):
             check(f'[{cell}] a_world_jump_in_and_out: round {i}: the grid shows no tunnel fill, the tunnel builds its five pieces in the scene, leaving frees it, every frame draws ({rd})',
                   rd['grid'] and rd['intoOk'] and rd['outOk'] and rd['lit'], rd)
         found += vb.page_logs(b)
-        b.goto(f'{d.url}?theme=paper', settle=1.0)
+        b.goto(d.url + vb.PAPER, settle=1.0)
         b.page(BOOT)
         cases(b, cell)
         vb.clean_log(b, cell, found)

@@ -242,7 +242,7 @@ def one_cell(cell):
     b = make(cell)
     try:
         found = []
-        b.goto(f'{d.url}?theme=paper', settle=1.0)
+        b.goto(d.url + vb.PAPER, settle=1.0)
         b.page(BOOT)
         found += cases(b, cell)
         leaves = {}
@@ -253,7 +253,7 @@ def one_cell(cell):
             leave = {'cold': [], 'prepared': []}
             leaveIn = []
             for mode in ('cold', 'prepared') * RUNS:
-                b.goto(f'{d.url}?theme=paper', settle=1.0)
+                b.goto(d.url + vb.PAPER, settle=1.0)
                 b.page(BOOT)
                 r = poll_cases(b, TAKE + f"('{kind}', '{mode}')", 'take' + mode)
                 ms[mode].append(r['ms'])
@@ -278,7 +278,7 @@ def one_cell(cell):
         # the frame that leaves landbars inside update draws the land's own materials: no graph is built and it is no slower than leaving the ribbon
         check(f'[{cell}] leave_frame_draws_no_freed_spares: landbars leaves inside update with no node build ({leaveBuilds["landbars"]}) and its draw ({leaves["landbars"]:.0f} ms) is not slower than the ribbon\'s ({leaves["ribbon"]:.0f} ms, 40 ms of noise)',
               max(leaveBuilds['landbars']) == 0 and leaves['landbars'] <= leaves['ribbon'] * 1.5 + 40, [leaves, leaveBuilds])
-        b.goto(f'{d.url}?theme=paper', settle=1.0)
+        b.goto(d.url + vb.PAPER, settle=1.0)
         b.page(BOOT)
         errs = b.errors if engine == 'chromium' else b.collect_errors()
         found += [e for e in errs if 'favicon' not in e]

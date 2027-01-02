@@ -172,6 +172,9 @@ const visitAsked = (words) => {
 /** The number of the scene on show, as the word takes it. */
 const visitWords = ({ at, set }) => (set > 0 ? `${at}.${set}` : String(at));
 
+/** The contrast word: `contrast:off` leaves the picture as it came to the last step, `contrast:all` keeps every colour
+ * and `contrast:one` one, whatever the song does (tsl/contrast.js); `?vg-debug=contrast:off`. */
+const contrastWord = (w) => w === 'contrast:off' || w === 'contrast:all' || w === 'contrast:one';
 /** The shafts word: `shafts:on` or `shafts:off` keeps the air pass's light shafts shown or away in every world (`?vg-debug=shafts:on`). */
 const shaftsWord = (w) => w === 'shafts:on' || w === 'shafts:off';
 /** The liquid blobs' word: `blobs:on` or a finish keeps them in every ground and mirror world with a river, `blobs:near` holds one risen near the camera (the cost's worst case), `blobs:off` keeps them away. */
@@ -316,7 +319,7 @@ function vjOf(words) {
  * switches in force], camera: `{ shot, cut }` (and `part`, `fly`, `rush` and `turn` when asked) or null, obj: a kept object's name or null, force:
  * `{ style, shape, pure }` of a lens kept on or null, river: a kept river pattern or null,
  * bands: the form (0 to 3, plus 4 when a turning one is asked) the barcode is held in or null, light: a kept light cue or `off` or null, surface: `{ world, surface }` of a fill surface kept or null, piece: a fill piece kept or null, fillOff: whether `fill:off` is asked, lenses: the lenses kept at once (1 to 3) or null, dof: the depth of field's held strength or null, aa: the edge smoothing held (`none`, `fxaa`, `smaa`) or null, vj: the VJ's words (`vjOf`) or null, world: the world
- * kind shown for every seed or null, visit: the scene each track opens on (`{ at, set }` or `new`) or null, atmo: the atmosphere shown over every world (`none` for none) or null, ash: the ash look kept (`light` or `dim`) or null, veil: the veil shown in every section (`none` for none) or null, flora, water: the forced plant and water words or null, patch: `{ off, recable, cables }` of the patch bay's words or null, rhythm: the strength of the rhythm's passages, `off` or null, unknown: [words] }`. */
+ * kind shown for every seed or null, visit: the scene each track opens on (`{ at, set }` or `new`) or null, atmo: the atmosphere shown over every world (`none` for none) or null, ash: the ash look kept (`light` or `dim`) or null, veil: the veil shown in every section (`none` for none) or null, contrast: the contrast held (`off`, `all`, `one`) or null, flora, water: the forced plant and water words or null, patch: `{ off, recable, cables }` of the patch bay's words or null, rhythm: the strength of the rhythm's passages, `off` or null, unknown: [words] }`. */
 export function debugOf(search) {
   if (!new URLSearchParams(search ?? '').has('vg-debug')) return null;
   const words = askedWords(search);
@@ -358,6 +361,7 @@ export function debugOf(search) {
     visit: visitAsked(words),
     atmo: words.find(atmoWord)?.slice(5) ?? null,
     veil: words.find(veilWord)?.slice(5) ?? null,
+    contrast: words.find(contrastWord)?.slice(9) ?? null,
     shafts: words.find(shaftsWord)?.slice(7) ?? null,
     blobs: words.find(blobsWord)?.slice(6) ?? null,
     haze: words.find(hazeWord)?.slice(5) ?? null,
@@ -409,7 +413,7 @@ export function debugOf(search) {
       && !VISIT.test(w)
       && !atmoWord(w)
       && !veilWord(w)
-      && !shaftsWord(w) && !hazeWord(w)
+      && !shaftsWord(w) && !hazeWord(w) && !contrastWord(w)
       && !cityWord(w)
       && !isFoldWord(w) // `fold:on|off` folds the ground at every build or never, `fold:<0..1>` holds that share of it
       && !coverLandWord(w)

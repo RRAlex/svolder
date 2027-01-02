@@ -237,7 +237,7 @@ def cases(b, cell):
     # the moves' pixel pairs are measured on the webgl2 tier only (their numbers match across tiers to 0.01); the blur pass's
     # first-shown-draw build count and the whip and race pairs run on both
     for name in (MOVES if cell == 'webgl2' else []):
-        b.goto(f'{DURL}?theme=paper', settle=1.0)
+        b.goto(DURL + vb.PAPER, settle=1.0)
         b.page(BOOT)
         t1 = time.time()
         got1 = poll_cases(b, CASES + "(" + ('true' if SHOTS else 'false') + ", 'move:" + name + "')", 'mv')
@@ -263,7 +263,7 @@ def one_cell(cell):
         ms = {'cold': [], 'warmed': []}
         builds = {'cold': [], 'warmed': []}
         for mode in ('cold', 'warmed', 'cold', 'warmed'):
-            b.goto(f'{d.url}?theme=paper', settle=1.0)
+            b.goto(d.url + vb.PAPER, settle=1.0)
             b.page(BOOT)
             r = poll_cases(b, CASES + f"(false, '{mode}')", 'ahead' + mode)
             ms[mode].append(r['ms'])
@@ -275,7 +275,7 @@ def one_cell(cell):
         check(f'[{cell}] the_blur_builds_nothing_on_a_frame: neither the first shown draw of a pass armed ahead nor the draw that arms it builds a node (warmed {builds["warmed"]}, cold {builds["cold"]})',
               max(builds['warmed'] + builds['cold']) == 0, builds)
         print(f'info [{cell}] the first draw armed ahead against cold, best ms: {min(ms["warmed"]):.0f} against {min(ms["cold"]):.0f} (numbers, not a check: the node builds are the proof)')
-        b.goto(f'{d.url}?theme=paper', settle=1.0)
+        b.goto(d.url + vb.PAPER, settle=1.0)
         b.page(BOOT)
         cases(b, cell)
         vb.clean_log(b, cell, found)

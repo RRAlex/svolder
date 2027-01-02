@@ -96,6 +96,7 @@ import { clamp, lerp } from '../num.js';
 import { hashStr, mulberry, shuffle } from '../rng.js';
 import { hostOfWorld } from '../proto/places.js';
 import { createTurns } from './turns.js';
+import { createOneColour } from './one-colour.js';
 import { MODULES, journeyBetween, kindWeights } from '../worlds/index.js';
 import { COVERS, JOURNEYS, createJourney } from './journey.js';
 import { OUT, goneAt, lengthOf, mannerOf, startOut, stepOut } from './way-out.js';
@@ -282,6 +283,10 @@ export function createVj({
     moment: 0, hit: 0, warp: 0, journey: 0, title: false,
   };
   const lean = createLean();
+  const one = createOneColour();
+  const oneIn = {
+    part: null, bpm: 0, playing: false, calm: false,
+  };
   let score = null; // the song as it is heard (`input.score`)
   const bind = () => {
     V.fresh = (cat, ranked, fit = null) => own.memory.pick(cat, ranked, wall, fit);
@@ -1732,6 +1737,12 @@ export function createVj({
       V.partAge = g.partAge;
       const drainTo = part === 'build' ? 0.25 * g.tension : 0;
       V.drain += (drainTo - V.drain) * (1 - Math.exp(-sdt * (room.clear ? 12 : 1.5))); // (the colour is back on the drop's hit)
+      if (level === 0) one.value = 0; // (Motion Still knows no song)
+      oneIn.part = room.on && !own.force?.part ? 'drop' : part; // (the colours are back on the drop's hit)
+      oneIn.bpm = d.bpm;
+      oneIn.playing = motion;
+      oneIn.calm = level < 1;
+      V.one = one.step(gapped ? Math.max(sdt, input.gapS ?? 0) : sdt, oneIn); // (the time away counts: every colour on return)
       if (part !== partPrev) {
         partPrev = part;
         events.push({ type: 'vj-part', part });
@@ -1792,6 +1803,7 @@ export function createVj({
     },
     reset() {
       neutral(V);
+      one.reset();
       room.reset();
       looking = null;
       clearedFor = 0;

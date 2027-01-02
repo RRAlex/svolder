@@ -161,7 +161,7 @@ def one_cell(cell):
     d = common.Daemon('gungnir2-v2', host='fake')
     b = make(cell)
     try:
-        b.goto(f'{d.url}?theme=paper', settle=1.0)
+        b.goto(d.url + vb.PAPER, settle=1.0)
         b.page(BOOT)
         cases(b, cell)
         vb.clean_log(b, cell)

@@ -336,7 +336,7 @@ def one_cell(cell):
         links = {'cold': [], 'prepared': []}
         outside = {'cold': [], 'prepared': []}
         for mode in ('cold', 'prepared', 'prepared', 'cold'):
-            b.goto(f'{d.url}?theme=paper', settle=1.0)
+            b.goto(d.url + vb.PAPER, settle=1.0)
             b.page(BOOT)
             r = poll_cases(b, AHEAD + f"('{mode}')", 'ahead' + mode)
             ms[mode].append(r['ms'])
@@ -360,11 +360,11 @@ def one_cell(cell):
               True, [ms, made])
         if os.environ.get('VG_UW_AHEADONLY'):
             return
-        b.goto(f'{d.url}?theme=paper', settle=1.0)
+        b.goto(d.url + vb.PAPER, settle=1.0)
         b.page(BOOT)
         owners(b, cell)
         found += vb.page_logs(b)
-        b.goto(f'{d.url}?theme=paper', settle=1.0)
+        b.goto(d.url + vb.PAPER, settle=1.0)
         b.page(BOOT)
         cases(b, cell)
         vb.clean_log(b, cell, found)

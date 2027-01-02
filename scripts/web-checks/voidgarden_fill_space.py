@@ -314,7 +314,7 @@ def one_cell(cell):
         made = {'cold': [], 'prepared': [], 'bare': []}
         fill_made = {'cold': [], 'prepared': [], 'bare': []}
         for mode in ('bare', 'cold', 'prepared', 'prepared', 'cold', 'bare'):
-            b.goto(f'{d.url}?theme=paper', settle=1.0)
+            b.goto(d.url + vb.PAPER, settle=1.0)
             b.page(BOOT)
             r = poll_cases(b, AHEAD + f"('{mode}')", 'ahead' + mode)
             ms[mode].append(r['ms'])
@@ -335,10 +335,10 @@ def one_cell(cell):
               max(made['prepared']) <= min(made['bare']), made)
         check(f'[{cell}] the_fill_is_made_ahead: a first draw no slower than cold within 30 % and 40 ms of noise (best {min(ms["prepared"]):.0f} against {min(ms["cold"]):.0f} ms)',
               min(ms['prepared']) <= min(ms['cold']) * 1.3 + 40, ms)
-        b.goto(f'{d.url}?theme=paper', settle=1.0)
+        b.goto(d.url + vb.PAPER, settle=1.0)
         b.page(BOOT)
         cases(b, cell)
-        b.goto(f'{d.url}?theme=paper', settle=1.0)
+        b.goto(d.url + vb.PAPER, settle=1.0)
         b.page(BOOT)
         jr = poll_cases(b, JUMP + '()', 'jump')
         for st in jr['steps']:

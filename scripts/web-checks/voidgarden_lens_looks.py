@@ -93,7 +93,7 @@ def one_cell(cell):
             # a browser of its own for each read: a composite built in line leaves the GPU process busy for a long while
             bm = make(cell)
             try:
-                bm.goto(f'{d.url}?theme=paper', settle=1.0)
+                bm.goto(d.url + vb.PAPER, settle=1.0)
                 bm.page(BOOT)
                 r = poll(bm, CASES + f"('{mode}')", 'ahead' + mode)
                 found += vb.page_logs(bm)

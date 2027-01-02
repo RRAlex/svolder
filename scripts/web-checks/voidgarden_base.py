@@ -21,6 +21,11 @@ from tally import BOOT, check, poller
 
 engine = sys.argv[1] if len(sys.argv) > 1 else 'chromium'
 
+# The page the layers' checks draw on themselves: another theme's, the picture's contrast away. A live picture's contrast
+# follows the pictures before it, so a scene drawn twice would differ by what was drawn between, and it bends the light a
+# layer adds. More words follow after a comma.
+PAPER = '?theme=paper&vg-debug=contrast:off'
+
 CHROMIUM_FLAGS = {
     'none': ['--disable-3d-apis'],
     'webgl2': [],

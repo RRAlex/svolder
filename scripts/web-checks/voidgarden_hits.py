@@ -179,7 +179,7 @@ def one_cell(cell):
     d = common.Daemon('gungnir2-v2', host='fake')
     b = vb.make(cell)
     try:
-        b.goto(f'{d.url}?theme=paper', settle=1.0)
+        b.goto(d.url + vb.PAPER, settle=1.0)
         b.page(vb.BOOT)
         cases(b, cell)
         found = vb.logs(b)

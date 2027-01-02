@@ -293,7 +293,7 @@ def one_cell(cell):
         found = []
         floor = {'cold': [], 'prepared': [], 'bare': []}
         for mode in ('cold', 'prepared', 'bare', 'cold', 'prepared', 'bare'):
-            b.goto(f'{d.url}?theme=paper', settle=1.0)
+            b.goto(d.url + vb.PAPER, settle=1.0)
             b.page(BOOT)
             r = poll_cases(b, BUILDS + f"('{mode}')", 'builds' + mode, 1500.0)
             floor[mode].append(r)
@@ -306,7 +306,7 @@ def one_cell(cell):
             found += vb.page_logs(b)
         # the opening for the sponge corridor: the tunnel made ahead decides it, the take ends inside the corridor and builds no more than the floor
         for i in range(2):
-            b.goto(f'{d.url}?theme=paper', settle=1.0)
+            b.goto(d.url + vb.PAPER, settle=1.0)
             b.page(BOOT)
             r = poll_cases(b, BUILDS + "('sponge')", f'buildssponge{i}', 1500.0)
             floor.setdefault('sponge', []).append(r)
@@ -317,10 +317,10 @@ def one_cell(cell):
         spipes = [x['takePipes'] for x in floor['sponge']]
         check(f'[{cell}] a_sponge_opening_ends_inside_the_corridor: the take builds no node and no pipeline beyond the no-fill floor (sponge {smade}, bare {[x["takeMade"] for x in floor["bare"]]}; pipelines {spipes}, bare {[x["takePipes"] for x in floor["bare"]]})',
               max(smade) <= min(x['takeMade'] for x in floor['bare']) and max(spipes) <= min(x['takePipes'] for x in floor['bare']), [floor['sponge'], floor['bare']])
-        b.goto(f'{d.url}?theme=paper', settle=1.0)
+        b.goto(d.url + vb.PAPER, settle=1.0)
         b.page(BOOT)
         r = poll_cases(b, BUILDS_FRESH + "('prepared')", 'buildsfresh', 1500.0)
-        b.goto(f'{d.url}?theme=paper', settle=1.0)
+        b.goto(d.url + vb.PAPER, settle=1.0)
         b.page(BOOT)
         b.page('window.__ctl = true')
         c = poll_cases(b, BUILDS_FRESH + "('prepared')", 'buildsctl', 1500.0)
@@ -334,7 +334,7 @@ def one_cell(cell):
               max(made['prepared']) <= min(made['bare']) and min(made['cold']) > max(made['bare']), [made, pipes])
         check(f'[{cell}] the_hillside_and_the_take_build_nothing: the prepared take makes no more pipelines than the floor (prepared {pipes["prepared"]}, bare {pipes["bare"]}; cold {pipes["cold"]})',
               max(pipes['prepared']) <= min(pipes['bare']) and min(pipes['cold']) > max(pipes['bare']), [made, pipes])
-        b.goto(f'{d.url}?theme=paper', settle=1.0)
+        b.goto(d.url + vb.PAPER, settle=1.0)
         b.page(BOOT)
         cases(b, cell)
         vb.clean_log(b, cell, found)

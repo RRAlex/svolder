@@ -188,7 +188,7 @@ def one_cell(cell):
         ms = {'cold': [], 'prepared': [], 'bare': []}
         made = {'cold': [], 'prepared': [], 'bare': []}
         for mode in (() if os.environ.get('VG_FILL_BASEONLY') else ('cold', 'prepared', 'bare', 'cold', 'prepared', 'bare')):
-            b.goto(f'{d.url}?theme=paper', settle=1.0)
+            b.goto(d.url + vb.PAPER, settle=1.0)
             b.page(BOOT)
             r = poll_cases(b, AHEAD + f"('{mode}')", 'aheadgrid' + mode)
             ms[mode].append(r['ms'])
@@ -211,7 +211,7 @@ def one_cell(cell):
                   max(made['prepared']) <= min(w), made)
             check(f'[{cell}] the_next_world_is_built_ahead: a take with no fill made ahead builds the fill and nothing else (cold {made["cold"]} is the bare {w} plus the canyon fill, 2 node builds)',
                   set(made['cold']) == {max(w) + 2} and len(set(w)) == 1, made)
-        b.goto(f'{d.url}?theme=paper', settle=1.0)
+        b.goto(d.url + vb.PAPER, settle=1.0)
         b.page(BOOT)
         cases(b, cell)
         vb.clean_log(b, cell, found)

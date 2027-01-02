@@ -246,7 +246,7 @@ def one_cell(cell):
         ms = {'cold': [], 'prepared': []}
         made = {'cold': [], 'prepared': []}
         for mode in ('cold', 'prepared', 'cold', 'prepared'):
-            b.goto(f'{d.url}?theme=paper', settle=1.0)
+            b.goto(d.url + vb.PAPER, settle=1.0)
             b.page(BOOT)
             r = poll_cases(b, AHEAD + f"('{mode}')", 'ahead' + mode)
             ms[mode].append(r['ms'])
@@ -260,12 +260,12 @@ def one_cell(cell):
         print(f'info [{cell}] first draw of the mirror after the take, ms: cold {[round(x) for x in ms["cold"]]}, prepared {[round(x) for x in ms["prepared"]]}; node builds at the take: cold {made["cold"]}, prepared {made["prepared"]}')
         check(f'[{cell}] the_next_world_is_built_ahead: a mirror made ahead is taken with fewer node builds at the take (prepared {made["prepared"]}, cold {made["cold"]}) and a first draw no slower than cold within 2 ms of noise (best {min(ms["prepared"]):.0f} against {min(ms["cold"]):.0f} ms)',
               max(made['prepared']) < min(made['cold']) and min(ms['prepared']) <= min(ms['cold']) + 2, [ms, made])
-        b.goto(f'{d.url}?theme=paper', settle=1.0)
+        b.goto(d.url + vb.PAPER, settle=1.0)
         b.page(BOOT)
         j = poll_cases(b, JUMP, 'jump')
         check(f'[{cell}] a_world_jump_in_and_out_holds: mirror {j["kinds"]}, the grid is not under the mirror\'s hook, the return keeps the mirror\'s hook and its picture (differs from the first visit by {j["back"]:.2f}, a form against another is 20 or more, from the grid by {j["gridDiffers"]:.1f})',
               j['kinds'] == ['mirror', 'grid', 'mirror'] and not j['gridPost'] and j['backPost'] and j['back'] < 5 and j['gridDiffers'] > 3 * j['back'] and j['module'] == 'mirror', j)
-        b.goto(f'{d.url}?theme=paper', settle=1.0)
+        b.goto(d.url + vb.PAPER, settle=1.0)
         b.page(BOOT)
         cases(b, cell)
         vb.clean_log(b, cell, found)

@@ -404,7 +404,7 @@ def one_cell(cell):
             made = {'cold': [], 'prepared': []}
             atmo_builds = {'cold': [], 'prepared': []}
             for mode in ('cold', 'prepared', 'cold', 'prepared'):
-                b.goto(f'{d.url}?theme=paper', settle=1.0)
+                b.goto(d.url + vb.PAPER, settle=1.0)
                 b.page(BOOT)
                 r = poll_cases(b, CASES + f"(false, '{mode}', '{kind}')", 'ahead' + mode)
                 ms[mode].append(r['ms'])
@@ -419,7 +419,7 @@ def one_cell(cell):
             check(f'[{cell}] the_next_visit_is_built_ahead: a prepared {kind} take builds none of its own objects (atmo:* builds: prepared {[len(x) for x in own["prepared"]]}, cold {[len(x) for x in own["cold"]]})',
                   all(len(x) == 0 for x in own['prepared']) and all(len(x) > 0 for x in own['cold']), atmo_builds)
             print(f'info [{cell}] builds left at a prepared {kind} take (not its own): {sorted(set(n for n in atmo_builds["prepared"][0] if "atmo:" not in n))}')
-        b.goto(f'{d.url}?theme=paper', settle=1.0)
+        b.goto(d.url + vb.PAPER, settle=1.0)
         b.page(BOOT)
         cases(b, cell)
         vb.clean_log(b, cell, found)

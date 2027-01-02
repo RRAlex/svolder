@@ -38,27 +38,27 @@ CELLS = ([a for a in sys.argv[2:] if not a.startswith('--')] or ['webgl2,webgpu'
 RECORD = '--record' in sys.argv
 
 # the mean colour (0-255 per channel) of the three stills of GRAB, per engine and tier (recorded with `--record`: the software renderers, 1280x800, the
-# top step): the same three scenes as in voidgarden_worlds.py, with the depth haze in the composite (a still draws it whole)
+# top step): the same three scenes as in voidgarden_worlds.py, with the depth haze in the composite (a still draws it whole) and the picture's contrast
 BASE = {
     ('chromium', 'webgl2'): [
-        [50.291, 46.676, 42.012],
-        [101.067, 44.971, 50.608],
-        [43.514, 28.393, 35.361],
+        [43.380, 39.949, 35.926],
+        [89.077, 38.444, 41.875],
+        [38.817, 25.951, 32.182],
     ],
     ('chromium', 'webgpu'): [
-        [50.697, 47.080, 42.384],
-        [101.422, 45.365, 50.925],
-        [43.878, 28.795, 35.736],
+        [43.768, 40.341, 36.281],
+        [89.401, 38.831, 42.170],
+        [39.176, 26.349, 32.541],
     ],
     ('firefox', 'webgl2'): [
-        [50.282, 46.663, 42.008],
-        [101.048, 44.946, 50.585],
-        [43.487, 28.378, 35.343],
+        [43.471, 40.043, 36.020],
+        [89.186, 38.484, 41.928],
+        [38.975, 26.090, 32.331],
     ],
     ('firefox', 'webgpu'): [
-        [50.281, 46.661, 41.968],
-        [100.997, 44.943, 50.493],
-        [43.460, 28.383, 35.324],
+        [43.464, 40.030, 35.966],
+        [89.103, 38.473, 41.825],
+        [38.952, 26.102, 32.322],
     ],
 }
 TOLERANCE = 0.5

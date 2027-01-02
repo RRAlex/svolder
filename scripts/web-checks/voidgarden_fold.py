@@ -168,7 +168,7 @@ def main():
         for cell in CELLS:
             b = vb.make_cell(cell, size=(1000, 700), hook=HOOK)
             try:
-                b.goto(f'{daemon.url}?theme=paper&vg-debug=fold:on', settle=1.0)
+                b.goto(f'{daemon.url}{vb.PAPER},fold:on', settle=1.0)
                 b.page(BOOT)
                 got = vb.poll_cases(b, CASES + '()', 'cases', 1100.0, retry='silent')
                 check(f'[{cell}] the tier is {cell}', got['tier'] == cell, got['tier'])

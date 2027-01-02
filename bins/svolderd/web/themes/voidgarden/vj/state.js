@@ -21,7 +21,8 @@
 //   createV()  the state; `neutral(V)` puts every field back at rest, in place
 //
 // `V`: `level` (the Motion level, 1 Full / 0.5 Calm / 0 Still), `part` (`partHeld`: the debug word holds it), `tension` (0 to 1) and
-// `partAge` (s), `drain` (colour drained toward grey, 0 to 1), `moment` / `hit` (`{ kind, age, dur, k,
+// `partAge` (s), `drain` (colour drained toward grey, 0 to 1), `one` (how far the picture keeps one colour, 0 to 1:
+// vj/one-colour.js), `moment` / `hit` (`{ kind, age, dur, k,
 // seed }`: the kind in force or null, its age and length in seconds, its strength `k` and a seed; `k` is
 // the conductor's: 1, or 0.5 at Calm, the one halving every consumer leaves to it),
 // `warp` (the same with a `seed`, `switchAt`, the age the world changes at, and `switched`), `journey` (`{ kind, from,
@@ -100,6 +101,7 @@ export function neutral(V) {
   V.tension = 0;
   V.partAge = 0;
   V.drain = 0;
+  V.one = 0;
   V.moment.kind = null;
   V.moment.age = 0;
   V.moment.dur = 0;

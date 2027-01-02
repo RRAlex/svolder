@@ -228,7 +228,7 @@ def load(b, url):
     """Open the page and boot the core; ask again when the page is busy and the CDP call times out (software renderer under load)."""
     for tries in range(5):
         try:
-            b.goto(f'{url}?theme=paper', settle=1.0)
+            b.goto(url + vb.PAPER, settle=1.0)
             b.page(BOOT)
             return
         except TimeoutError:

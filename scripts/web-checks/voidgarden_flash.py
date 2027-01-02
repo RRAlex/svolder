@@ -162,7 +162,7 @@ def one_cell(cell):
         found = []
         cold, shown, cb, sb, other = [], [], [], [], []
         for _ in range(2):
-            b.goto(f'{d.url}?theme=paper', settle=1.0)
+            b.goto(d.url + vb.PAPER, settle=1.0)
             b.page(BOOT)
             r = poll_cases(b, CASES + "(false, 'ahead')", 'ahead', retry='silent')['ahead']
             cold.append(r['coldMs'])
@@ -176,7 +176,7 @@ def one_cell(cell):
         print(f'info [{cell}] the first draw of the hit, ms {[round(x) for x in cold]}, node builds {cb}; the first shown draw ms {[round(x) for x in shown]}, node builds {sb}; the other four patterns: builds {other}')
         check(f'[{cell}] flash_hit_is_made_ahead: the first draw of the hit builds no node ({cb}) and the first shown draw none ({sb})', max(cb) == 0 and max(sb) == 0, [cb, sb])
         check(f'[{cell}] flash_hit_is_made_ahead: no other pattern builds a node ({other})', max(other) == 0, other)
-        b.goto(f'{d.url}?theme=paper', settle=1.0)
+        b.goto(d.url + vb.PAPER, settle=1.0)
         b.page(BOOT)
         cases(b, cell)
         vb.clean_log(b, cell, found)

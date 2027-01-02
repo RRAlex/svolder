@@ -204,6 +204,8 @@ export const postLayer = (ctx) => {
     writePanes(to.mosaic, lens.state, lens.slots, tileFrame);
   }
   const glyphFeed = createGlyphFeed();
+  // the contrast's input, one object for every frame; `fresh` until a scene's first picture has had it
+  const contrastIn = { on: true, one: 0, dt: null, fresh: true };
   const glyphIn = { live: false, level: 1, events: null, title: null, artist: null, sd: -1 };
   const seen = { peak: 0 };
   const focus = { now: null, goal: FOCUS_DEFAULT };
@@ -230,6 +232,8 @@ export const postLayer = (ctx) => {
     wayOut: (state) => post.setWayOut(state),
     get wayOutReady() { return post.wayOut?.ready === true; },
     zoom: (state) => post.setZoom(state),
+    /** For the checks: the contrast's numbers of the last draw (a promise). */
+    contrast: () => post.contrast.read(),
     get zoomReady() { return post.zoomReady; },
     get zoomProbe() { return post.zoomProbe; },
     ink: (state, quality) => post.setInk(state, quality),
@@ -253,6 +257,7 @@ export const postLayer = (ctx) => {
     },
     /** A seed's start: nothing carried over from the frames before it. */
     build(seed = 0) {
+      contrastIn.fresh = true;
       accents.reset(seed);
       bands.reset();
       lens.reset(seed);
@@ -402,6 +407,14 @@ export const postLayer = (ctx) => {
       // the live VJ's state (a still, or a frame of a seed, carries none: neutral) and the drift level
       post.setDrift(budget?.drift ?? 1);
       post.setVj(frame.vj ?? null, frame);
+      // `?vg-debug=contrast:off|all|one` holds it; else one colour as far as the VJ's `V.one` says. A still takes its
+      // own numbers at once
+      const asked = ASKED?.contrast ?? null;
+      contrastIn.on = asked !== 'off';
+      contrastIn.one = asked === 'one' ? 1 : asked ? 0 : frame.vj?.one ?? 0;
+      contrastIn.dt = frame.looping === true ? dt : null;
+      post.setContrast(contrastIn);
+      contrastIn.fresh = false;
       post.update(levels, beat ? codeOf(frame.rhythm) : accents.seed); // one code for a whole passage
       layTiles();
       // the lens composite of the lenses drawn now is built and compiled from their pick on

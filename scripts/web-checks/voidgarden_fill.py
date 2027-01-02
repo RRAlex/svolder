@@ -212,7 +212,7 @@ def one_cell(cell):
         ms = {'cold': [], 'prepared': [], 'bare': []}
         made = {'cold': [], 'prepared': [], 'bare': []}
         for mode in (() if os.environ.get('VG_FILL_BASEONLY') else ('cold', 'prepared', 'bare', 'cold', 'prepared', 'bare')):
-            b.goto(f'{d.url}?theme=paper', settle=1.0)
+            b.goto(d.url + vb.PAPER, settle=1.0)
             b.page(BOOT)
             r = poll_cases(b, AHEAD + f"('{mode}')", 'ahead' + mode)
             ms[mode].append(r['ms'])
@@ -234,7 +234,7 @@ def one_cell(cell):
               max(made['prepared']) < min(made['cold']) and min(ms['prepared']) <= min(ms['cold']) + 2, [ms, made])
             check(f'[{cell}] the_next_world_is_built_ahead: the prepared take adds no node build to the bare floor (prepared {made["prepared"]}, bare {made["bare"]}), the cold take more (cold {made["cold"]})',
                   max(made['prepared']) <= min(made['bare']) and min(made['cold']) > max(made['bare']), [ms, made])
-        b.goto(f'{d.url}?theme=paper', settle=1.0)
+        b.goto(d.url + vb.PAPER, settle=1.0)
         b.page(BOOT)
         cases(b, cell)
         vb.clean_log(b, cell, found)

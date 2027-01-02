@@ -447,7 +447,7 @@ def one_cell(cell):
     d = common.Daemon('gungnir2-v2', host='fake')
     b = make(cell)
     try:
-        b.goto(f'{d.url}?theme=paper&vg-debug=atmo:none', settle=1.0)
+        b.goto(f'{d.url}{vb.PAPER},atmo:none', settle=1.0)
         b.page(BOOT)
         cases(b, cell)
         vb.clean_log(b, cell)
@@ -465,7 +465,7 @@ def ahead_cell(cell):
         for mode in ('cold', 'ahead'):
             bm = make(cell)
             try:
-                bm.goto(f'{d.url}?theme=paper&vg-debug=atmo:none', settle=1.0)
+                bm.goto(f'{d.url}{vb.PAPER},atmo:none', settle=1.0)
                 bm.page(BOOT)
                 reads[mode] = poll(bm, AHEAD + f"('{mode}', {AHEAD_SEED})", 'ahead' + mode)
                 found += vb.page_logs(bm)

@@ -346,7 +346,7 @@ def one_cell(cell):
         ms = {'cold': [], 'prepared': [], 'bare': []}
         made = {'cold': [], 'prepared': [], 'bare': []}
         for mode in ('cold', 'prepared', 'bare', 'cold', 'prepared', 'bare'):
-            b.goto(f'{d.url}?theme=paper', settle=1.0)
+            b.goto(d.url + vb.PAPER, settle=1.0)
             b.page(BOOT)
             r = poll_cases(b, AHEAD + f"('{mode}')", 'ahead' + mode)
             ms[mode].append(r['ms'])
@@ -362,14 +362,14 @@ def one_cell(cell):
         print(f'info [{cell}] first draw of the sky after the take (one update, then the draw), ms: cold {[round(x) for x in ms["cold"]]}, prepared {[round(x) for x in ms["prepared"]]}, bare {[round(x) for x in ms["bare"]]}; node builds at the take: cold {made["cold"]}, prepared {made["prepared"]}, bare {made["bare"]}')
         check(f'[{cell}] the_next_world_is_built_ahead: the take of a fill made ahead builds what a take with no fill builds (prepared {made["prepared"]}, bare {made["bare"]}) and a cold take builds the kinds on top (cold {made["cold"]})',
               max(made['prepared']) <= min(made['bare']) and min(made['cold']) >= max(made['bare']) + 6, made)
-        b.goto(f'{d.url}?theme=paper', settle=1.0)
+        b.goto(d.url + vb.PAPER, settle=1.0)
         b.page(BOOT)
         jr = poll_cases(b, JUMP + '()', 'jump')
         kinds = [(x['kind'], x['world'], x['meshes']) for x in jr[:-1]]
         check(f'[{cell}] a_jump_into_and_out_of_the_sky: the fill is on show only in the sky ({kinds})',
               all((w == 'sky' and m == 6) if k == 'sky' else (w != 'sky') for k, w, m in kinds), jr)
         found += vb.page_logs(b)
-        b.goto(f'{d.url}?theme=paper', settle=1.0)
+        b.goto(d.url + vb.PAPER, settle=1.0)
         b.page(BOOT)
         cases(b, cell)
         vb.clean_log(b, cell, found)

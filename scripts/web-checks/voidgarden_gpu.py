@@ -395,7 +395,7 @@ def the_composite(b, d, cell, resize=False):
     backdrop, fails here). The river is off (`vg-debug=noriver`): its light pulses (the ripples' thin rings
     reflected beside the hero) are drawn finer at a full share than at half, by design, so
     they would count as the hero's own change."""
-    load(b, d, '?theme=voidgarden&vg-debug=noriver,atmo:none,centre:sphere')
+    load(b, d, '?theme=voidgarden&vg-debug=noriver,atmo:none,centre:sphere,contrast:off')
     scene_tier(b)
     if resize:
         b.page(SHRINK)
@@ -633,7 +633,7 @@ GPU_CASES = """(async () => {
 
 def gpu_cases(b, d, cell):
     harvest(b)
-    b.goto(f'{d.url}?theme=paper', settle=1.0)
+    b.goto(d.url + vb.PAPER, settle=1.0)
     b.page(BOOT)
     got = b.page(GPU_CASES)
     want_tier = 'webgpu' if cell == 'webgpu' else 'webgl2'

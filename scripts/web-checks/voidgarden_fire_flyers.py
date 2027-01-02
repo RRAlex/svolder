@@ -103,7 +103,7 @@ def one_cell(cell):
     b = make(cell)
     try:
         # no mood over the scene: the seed's own (blacklight) dims the small lights the cases measure
-        b.goto(f'{d.url}?theme=paper&vg-debug=atmo:none', settle=1.0)
+        b.goto(f'{d.url}{vb.PAPER},atmo:none', settle=1.0)
         b.page(BOOT)
         cases(b, cell)
         vb.clean_log(b, cell)

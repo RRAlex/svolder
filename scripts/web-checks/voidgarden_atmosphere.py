@@ -447,7 +447,7 @@ FALL_AHEAD = FALL_PRELUDE + """
 
 def fall_cases(b, cell, d):
     found = []
-    b.goto(f'{d.url}?theme=paper', settle=1.0)
+    b.goto(d.url + vb.PAPER, settle=1.0)
     b.page(BOOT)
     got = poll_cases(b, FALL_CASES + "(" + ('true' if SHOTS else 'false') + ")", 'fall', retry='silent')
     want = 'webgpu' if cell == 'webgpu' else 'webgl2'
@@ -514,7 +514,7 @@ def fall_cases(b, cell, d):
     for name in (() if FALL_ONLY else FALL):
         res = {'cold': [], 'prepared': []}
         for mode in ('cold', 'prepared', 'cold', 'prepared'):
-            b.goto(f'{d.url}?theme=paper', settle=1.0)
+            b.goto(d.url + vb.PAPER, settle=1.0)
             b.page(BOOT)
             r = poll_cases(b, FALL_AHEAD.replace('NAME', repr(name)) + f"(false, '{mode}')", 'fa' + mode, retry='silent')
             res[mode].append(r)
@@ -559,14 +559,14 @@ def one_cell(cell):
         else:
             res = {'cold': [], 'prepared': []}
             for mode in ('cold', 'prepared', 'cold', 'prepared'):
-                b.goto(f'{d.url}?theme=paper', settle=1.0)
+                b.goto(d.url + vb.PAPER, settle=1.0)
                 b.page(BOOT)
                 r = poll_cases(b, CASES + f"(false, '{mode}')", 'ahead' + mode, retry='silent')
                 res[mode].append(r)
                 check(f'[{cell}] the_next_visit_is_built_ahead: the {mode} take shows the storm', r['name'] == 'storm', r)
                 found += vb.page_logs(b)
             made_ahead_checks(cell, 'storm', res)
-            b.goto(f'{d.url}?theme=paper', settle=1.0)
+            b.goto(d.url + vb.PAPER, settle=1.0)
             b.page(BOOT)
             cases(b, cell)
             found += vb.page_logs(b)
@@ -662,7 +662,7 @@ SHIM_AHEAD = FALL_PRELUDE + """
 
 def shimmer_cases(b, cell, d):
     found = []
-    b.goto(f'{d.url}?theme=paper', settle=1.0)
+    b.goto(d.url + vb.PAPER, settle=1.0)
     b.page(BOOT)
     got = poll_cases(b, SHIM_CASES + "(" + ('true' if SHOTS else 'false') + ")", 'shim', retry='silent')
     want = 'webgpu' if cell == 'webgpu' else 'webgl2'
@@ -688,7 +688,7 @@ def shimmer_cases(b, cell, d):
     modes = ('cold', 'prepared', 'hooked', 'bare')
     res = {m: [] for m in modes}
     for mode in modes + modes:
-        b.goto(f'{d.url}?theme=paper', settle=1.0)
+        b.goto(d.url + vb.PAPER, settle=1.0)
         b.page(BOOT)
         r = poll_cases(b, SHIM_AHEAD + f"(false, '{mode}')", 'sa' + mode, retry='silent')
         res[mode].append(r)
@@ -908,7 +908,7 @@ AIR_CASES = FALL_PRELUDE + """
 
 def air_cases(b, cell, d):
     found = []
-    b.goto(f'{d.url}?theme=paper', settle=1.0)
+    b.goto(d.url + vb.PAPER, settle=1.0)
     b.page(BOOT)
     got = poll_cases(b, AIR_CASES + "(" + ('true' if SHOTS else 'false') + ")", 'air', retry='silent')
     want = 'webgpu' if cell == 'webgpu' else 'webgl2'

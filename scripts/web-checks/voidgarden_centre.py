@@ -513,7 +513,7 @@ def one_cell(cell, folder):
     d = common.Daemon('gungnir2-v2', host='fake')
     b = make(cell)
     try:
-        b.goto(f'{d.url}?theme=paper', settle=1.0)
+        b.goto(d.url + vb.PAPER, settle=1.0)
         b.page(BOOT)
         info = b.page(SETUP.replace('FORCE', 'false'))
         want = 'webgpu' if cell == 'webgpu' else 'webgl2'
@@ -529,9 +529,9 @@ def one_cell(cell, folder):
         kinds_without_a_module(b, cell, folder)
         the_sections_pick_shows_at_once(b, cell)
         every_kind_builds_at_the_phone_budget(b, cell)
-        found = a_returning_sphere_is_made_ahead(b, cell, f'{d.url}?theme=paper')
-        found += a_vj_return_to_the_sphere_is_made_ahead(b, cell, f'{d.url}?theme=paper')
-        found += a_made_ahead_take_builds_no_centre_or_land_node(b, cell, f'{d.url}?theme=paper')
+        found = a_returning_sphere_is_made_ahead(b, cell, d.url + vb.PAPER)
+        found += a_vj_return_to_the_sphere_is_made_ahead(b, cell, d.url + vb.PAPER)
+        found += a_made_ahead_take_builds_no_centre_or_land_node(b, cell, d.url + vb.PAPER)
         found += page_logs(b)
         check(f'[{cell}] no console error or warning, no CSP violation, no page error', found == [], found[:4])
     finally:

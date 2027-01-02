@@ -181,7 +181,7 @@ def one_cell(cell):
             if n:
                 b = fresh(b)
             print(f'info [{cell}] first lens draw, {mode} page at {time.time() - t0:.0f} s', flush=True)
-            b.goto(f'{d.url}?theme=paper', settle=1.0)
+            b.goto(d.url + vb.PAPER, settle=1.0)
             poll_cases(b, BOOT, 'boot', 400.0)
             r = poll_cases(b, CASES + f"(false, '{mode}')", 'ahead' + mode)
             ms[mode].append(r['ms'])
@@ -203,7 +203,7 @@ def one_cell(cell):
             check(f'[{cell}] the_lens_composite_is_compiled_before_its_draw: the full composite draws it on WebGL2 and builds no node on the first draw (warmed {first["warmed"]})',
                   max(first['warmed']) == 0 and set(variant['warmed']) == {'full'}, [first, variant])
         b = fresh(b)
-        b.goto(f'{d.url}?theme=paper', settle=1.0)
+        b.goto(d.url + vb.PAPER, settle=1.0)
         poll_cases(b, BOOT, 'boot', 400.0)
         cases(b, cell)
         vb.clean_log(b, cell, found)

@@ -250,7 +250,7 @@ def one_cell(cell):
         ms = {'bare': [], 'cold': [], 'prepared': []}
         made = {'bare': [], 'cold': [], 'prepared': []}
         for mode in (() if os.environ.get('VG_FILL_BASEONLY') else ('bare', 'cold', 'prepared', 'bare', 'cold', 'prepared')):
-            b.goto(f'{d.url}?theme=paper', settle=1.0)
+            b.goto(d.url + vb.PAPER, settle=1.0)
             b.page(BOOT)
             r = poll_cases(b, AHEAD + f"('{mode}')", 'ahead' + mode)
             ms[mode].append(r['ms'])
@@ -270,7 +270,7 @@ def one_cell(cell):
         if not os.environ.get('VG_FILL_BASEONLY'):
             check(f'[{cell}] the_next_world_is_built_ahead: the fill made ahead adds no node build at the take over bare and a cold fill adds some (prepared {made["prepared"]}, bare {made["bare"]}, cold {made["cold"]}; the first draws in ms are info above, not a bound: under load two runs of equal cost differ by seconds)',
               max(made['prepared']) <= min(made['bare']) and max(made['prepared']) < min(made['cold']), [ms, made])
-        b.goto(f'{d.url}?theme=paper', settle=1.0)
+        b.goto(d.url + vb.PAPER, settle=1.0)
         b.page(BOOT)
         if not os.environ.get('VG_FILL_ONLYAHEAD'):
             cases(b, cell)

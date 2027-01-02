@@ -8,6 +8,14 @@ SPDX-License-Identifier: GPL-3.0-or-later
 Each version below becomes the top of its release notes. 0.25.4 is the first version with
 downloads; the versions before it were source only.
 
+## 0.53.0
+
+- **Void Garden stands out against black.** The lights stay as they are and what lies below them goes dark, so the
+  scene has the contrast of a stage show, in every world and every weather. Only the light changes: every colour, shade
+  and detail is kept. It costs the graphics card about 0.3 ms a picture.
+- **One colour in intros and breaks.** There the picture goes darker still and keeps a single colour, for 16 bars at
+  the most, and the drop brings all the others back at once. Where nothing plays, and on Still, every colour is there.
+
 ## 0.52.1
 
 - **Scrolling the page no longer turns the volume.** When you scrolled up with the mouse wheel and Ember's dial came

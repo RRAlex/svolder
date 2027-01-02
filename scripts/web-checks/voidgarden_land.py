@@ -914,10 +914,10 @@ MORPH_CASES = PRELUDE + """
 
 
 def morph_cases(b, d, cell):
-    b.goto(f'{d.url}?theme=paper&vg-debug=morph:1,land:plain,ground:follow,sky:golden-hour', settle=1.0)
+    b.goto(f'{d.url}{vb.PAPER},morph:1,land:plain,ground:follow,sky:golden-hour', settle=1.0)
     b.page(BOOT)
     m = page_long(b, MORPH_CASES.replace('__FRAMES__', '100'))['morph']
-    b.goto(f'{d.url}?theme=paper&vg-debug=land:plain,ground:follow,sky:golden-hour', settle=1.0)
+    b.goto(f'{d.url}{vb.PAPER},land:plain,ground:follow,sky:golden-hour', settle=1.0)
     b.page(BOOT)
     held = page_long(b, MORPH_CASES.replace('__FRAMES__', '20'))['morph']
     print(f'     [{cell}] frame cost (update + draw + readback): {m["forcedMs"]:.1f} ms with morph:1, '
@@ -928,7 +928,7 @@ def morph_cases(b, d, cell):
 
 def land_cases(b, d, cell):
     harvest(b)
-    b.goto(f'{d.url}?theme=paper&vg-debug=ground:follow,sky:golden-hour', settle=1.0)
+    b.goto(f'{d.url}{vb.PAPER},ground:follow,sky:golden-hour', settle=1.0)
     b.page(BOOT)
     got = page_long(b, LAND_CASES)
     for name, c in got['compile'].items():
@@ -954,7 +954,7 @@ def land_cases(b, d, cell):
 def types_cases(b, d, cell):
     """The eighteen land types and the drift, on a page evaluation of their own, then the real theme with
     `?vg-debug=land:<type>,morph:1`."""
-    b.goto(f'{d.url}?theme=paper&vg-debug=ground:follow,sky:golden-hour', settle=1.0)
+    b.goto(f'{d.url}{vb.PAPER},ground:follow,sky:golden-hour', settle=1.0)
     b.page(BOOT)
     got = page_long(b, TYPES_CASES)
     for g in got['gpu']:
@@ -965,7 +965,7 @@ def types_cases(b, d, cell):
     # three evaluations: a call has its time, and a form's vertex function is a shader of its own
     for sets, looks, cellrow in (('[[7, [0, 1, 2]]]', 'false', 'false'), ('[[7, [3, 4, 5]]]', 'false', 'true'),
                                  ("[[dryValley, [land.formOfWord('open')]]]", 'true', 'false')):
-        b.goto(f'{d.url}?theme=paper&vg-debug=ground:follow,sky:golden-hour', settle=1.0)
+        b.goto(f'{d.url}{vb.PAPER},ground:follow,sky:golden-hour', settle=1.0)
         b.page(BOOT)
         part = page_long(b, FORMS_CASES.replace('__GPUFORMS__', sets).replace('__LOOKS__', looks)
                       .replace('__CELLROW__', cellrow))
@@ -1051,7 +1051,7 @@ def types_cases(b, d, cell):
 
 def cache_cases(b, d, cell):
     """The terrain cache and its packed encoding, each on a page evaluation of its own."""
-    b.goto(f'{d.url}?theme=paper&vg-debug=ground:follow,sky:golden-hour', settle=1.0)
+    b.goto(f'{d.url}{vb.PAPER},ground:follow,sky:golden-hour', settle=1.0)
     b.page(BOOT)
     got = page_long(b, CACHE_CASES)
     check(f'[{cell}] the cache\'s drawings are two programs for the five levels (with and without the cell '
@@ -1089,7 +1089,7 @@ def cache_cases(b, d, cell):
           and c['bytes'] == c['stated'], (c['bytes'], c['stated']))
     check(f'[{cell}] a reset cache drops its tiles and draws the place again, the cold one',
           c['reset']['moved'] == 0, c['reset'])
-    b.goto(f'{d.url}?theme=paper&vg-debug=ground:follow,sky:golden-hour', settle=1.0)
+    b.goto(f'{d.url}{vb.PAPER},ground:follow,sky:golden-hour', settle=1.0)
     b.page(BOOT)
     p = page_long(b, PACKED_CASES)['packed']
     check(f'[{cell}] the packed RGBA8 cache gives the float one\'s land and the mirror\'s texels',
@@ -1151,7 +1151,7 @@ SKY_CASES = PRELUDE + """  const MOODS = (await import(base + 'layers/sky-kinds.
 
 def sky_cases(b, d, cell):
     """The twelve sky moods and the sky words on the real theme."""
-    b.goto(f'{d.url}?theme=paper', settle=1.0)
+    b.goto(d.url + vb.PAPER, settle=1.0)
     b.page(BOOT)
     got = page_long(b, SKY_CASES)
     for m in got['moods']:

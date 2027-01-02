@@ -296,7 +296,8 @@ Both composites carry the finish; the numbers are in `GRADE`, `FINISH` and `AA`.
   is 1 otherwise: the sky and the lights play it, the exposure does not; a still or a clip of stills under the word shows the cue starting over every `STILL_BLACKOUT_S`, 2.5 s, since a still has no music to cue it). The sky moods carry no exposure of their own.
 - **Grade** (strength `grade`, on the encoded picture, before the lens): the shadows lean toward the palette's second
   colour and the highlights toward a warm white, then the colour is pushed a touch past grey. It keeps each pixel's luma, so it never lights or
-  darkens a scene (the light scenes stay under `voidgarden_grade`'s ceiling). The grain weighs most in the mid-tones; the last pass adds it (the edge pass, or SMAA's output), so the grain is
+  darkens a scene (the light scenes stay under `voidgarden_grade`'s ceiling). The grain weighs most in the mid-tones; the last pass (the edge pass, or SMAA's output) bends the light of the
+  finished picture ([the contrast](web-voidgarden-contrast.md)) and then adds it, so the grain is
   neither smoothed nor read as edges.
 - **Depth of field** (strength `dof`): the mix's `dof` share (a break 1, an intro 0.7, a build and a drop 0, eased)
   times how far the groove's energy is under `FINISH.dofEnergy`, and only while the budget keeps the bloom's second
