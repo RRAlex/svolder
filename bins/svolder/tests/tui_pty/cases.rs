@@ -377,6 +377,33 @@ fn ctrl_c_quits_a_terminal_too_small_to_draw_on() {
     tui.finish();
 }
 
+/// A line of `=` pasted into the screen, as a ruler in copied text is. `=` turns the volume up when
+/// it is typed, and a paste is not typing. A terminal marks a paste only for a program that asks
+/// for the marks (bracketed paste), so the case sends it the way this program would get it.
+#[test]
+#[ignore = "runs the real binary in a pty: make tui-harness"]
+fn a_pasted_line_turns_no_control() {
+    let tui = Tui::start(WIDE.0, WIDE.1, Responder::Plain);
+    wait_values_read(&tui);
+    let line = "=".repeat(40);
+    let marked = tui
+        .try_wait_for(std::time::Duration::ZERO, |s| s.bracketed_paste())
+        .is_ok();
+    match marked {
+        true => tui.send_keys(&format!("\x1b[200~{line}\x1b[201~")),
+        false => tui.send_keys(&line),
+    }
+    // A key typed after the paste is read after it, so its effect says the paste has been read.
+    tui.send_keys("m");
+    tui.wait_for_text("Mute         [x] on");
+    let text = tui.screen_text();
+    assert!(
+        text.contains("63/127"),
+        "the paste turned the volume:\n{text}"
+    );
+    tui.quit();
+}
+
 #[test]
 #[ignore = "runs the real binary in a pty: make tui-harness"]
 fn the_three_key_rules_hold_on_the_real_terminal() {

@@ -70,7 +70,7 @@ mod synthetic;
 #[cfg(test)]
 pub(crate) use computer::quiets;
 pub(crate) use computer::quiets_stage;
-pub(crate) use computer::{Computer, EqRefusal, SceneRefusal, is_unavailable};
+pub(crate) use computer::{Computer, EqRefusal, SceneRefusal, VolumeAsk, is_unavailable};
 
 /// The longest a one-shot request waits for its own route read: under the CLI's wait for an
 /// answer, so a stalled PipeWire costs the request its route and nothing else.
@@ -812,12 +812,17 @@ impl HostService {
         }
     }
 
-    /// Set the computer's volume to `pct` percent, 0 to 100, and read it back.
-    pub(crate) async fn host_volume(&self, pct: u8) -> Result<HostVolume, String> {
+    /// Set the computer's volume to a level or by a step, and read it back.
+    pub(crate) async fn host_volume(
+        &self,
+        ask: impl Into<VolumeAsk>,
+    ) -> Result<HostVolume, String> {
         let computer = self.computer()?;
-        // The write runs on a task of its own: a requester that goes away does not take the
-        // newest value with it.
-        let volume = tokio::spawn(async move { computer.set_volume(pct).await })
+        // Taken here, so requests are kept in the order they came.
+        let number = computer.ask_volume(ask.into())?;
+        // The write runs on a task of its own: a requester that goes away does not take what
+        // it asked with it.
+        let volume = tokio::spawn(async move { computer.write_volume(number).await })
             .await
             .map_err(|_| "the computer's volume write was cut short".to_string())??;
         self.keep_volume(&volume);

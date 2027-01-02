@@ -11,13 +11,36 @@
 
 use std::collections::VecDeque;
 
+use std::path::Path;
+
 use svolder_ipc::ConfigError;
+use svolder_ipc::socket::daemon_version::is_config_missing_refusal;
 
 /// One write: what it did to the file (`true` when the file changed) or why it could not.
 pub(in crate::tui) type Job = Box<dyn FnOnce() -> Result<bool, ConfigError> + Send + 'static>;
 
 /// What a write came to: whether the file changed, or the words of its failure.
 pub(in crate::tui) type Done = Result<bool, String>;
+
+/// The door every write of the configuration file by the loop goes through, on the thread the
+/// write runs on. A daemon on `socket` that reads `path` and says it is missing has it refused in
+/// the daemon's words: the writer would start the file from the template, and the reload after it
+/// would drop every device. A file that goes missing under the write is refused the same way.
+pub(in crate::tui) fn through_door<T>(
+    socket: Option<&Path>,
+    path: &Path,
+    write: impl FnOnce() -> Result<T, ConfigError>,
+) -> Result<T, ConfigError> {
+    let missing = socket.filter(|_| !path.exists()).is_some_and(|socket| {
+        tokio::runtime::Handle::current()
+            .block_on(crate::backend::refusal_if_missing(socket, path))
+            .is_some()
+    });
+    if missing {
+        return Err(ConfigError::Gone(path.to_path_buf()));
+    }
+    crate::reach::guarded(path, write)
+}
 
 /// The writes of a session: one in flight, the rest in the order asked.
 #[derive(Default)]
@@ -80,13 +103,16 @@ impl Writes {
         let mut done = Vec::new();
         while self.owes() {
             let outcome = self.recv().await;
-            let failed = outcome.is_err();
+            let failed = outcome.as_ref().err().cloned();
             done.push(outcome);
             // A write that failed (a lock held past its wait, most likely) has the rest fail the
             // same way, each after its own wait: they are given up on, so a quit waits once.
-            if failed {
-                let busy = "not saved: the file is busy";
-                done.extend(self.queued.drain(..).map(|_| Err(busy.to_string())));
+            if let Some(why) = failed {
+                let rest = match is_config_missing_refusal(&why) {
+                    true => why,
+                    false => "not saved: the file is busy".to_string(),
+                };
+                done.extend(self.queued.drain(..).map(|_| Err(rest.clone())));
             }
             self.landed();
         }

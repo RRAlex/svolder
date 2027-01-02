@@ -555,3 +555,28 @@ fn the_watch_reaps_without_being_asked() {
     assert!(how.contains("exit status: 0"), "{how}");
     assert!(!Path::new(&format!("/proc/{pid}")).exists());
 }
+
+/// A temporary directory too deep for a socket's path gives way to the user's runtime directory,
+/// else `/tmp`, and a socket binds in the directory made there.
+#[test]
+fn a_temporary_directory_too_long_for_a_socket_gives_way() {
+    let runtime = base("runtime");
+    let short = PathBuf::from("/somewhere/short");
+    assert_eq!(private_base(short.clone(), None), short);
+    let deep = runtime.join("d".repeat(100));
+    let chosen = private_base(deep.clone(), Some(runtime.clone().into()));
+    assert_eq!(chosen, runtime);
+    let dir = private_dir(&chosen).expect("the directory is made");
+    std::os::unix::net::UnixListener::bind(dir.join(SOCKET_FILE)).expect("the socket binds");
+    let tmp = PathBuf::from("/tmp");
+    assert_eq!(private_base(deep.clone(), None), tmp);
+    assert_eq!(private_base(deep.clone(), Some("relative".into())), tmp);
+    assert_eq!(private_base(deep.clone(), Some(deep.clone().into())), tmp);
+    // 107 bytes is the longest path that fits.
+    let tail = "/sd-000000/sv.sock".len();
+    let longest = PathBuf::from(format!("/{}", "a".repeat(107 - tail - 1)));
+    assert_eq!(private_base(longest.clone(), None), longest);
+    let over = PathBuf::from(format!("/{}", "a".repeat(107 - tail)));
+    assert_eq!(private_base(over, None), tmp);
+    std::fs::remove_dir_all(&runtime).expect("clean up");
+}

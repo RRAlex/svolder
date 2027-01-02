@@ -357,6 +357,14 @@ impl Host {
         }
     }
 
+    /// The daemon took the step that asked for `pct`: with no other asked after it, the next one
+    /// is taken from what the daemon reads, which another hand may have moved far from the ask.
+    pub fn landed(&mut self, pct: u8) {
+        if self.asked == Some(pct) {
+            self.asked = None;
+        }
+    }
+
     /// The volume the next step is taken from, in percent: the one asked for last while the
     /// sink has not answered it, else the one it read; `None` before it has read.
     pub fn planned(&self) -> Option<u16> {
@@ -379,8 +387,9 @@ impl Host {
     }
 
     /// The volume one step of `dir` (up for positive) asks for, in percent: [`VOLUME_STEP`]
-    /// from [`Host::planned`], never past [`VOLUME_MAX`] nor below 0 %. `None` at either end,
-    /// and before the sink has read. A sink something else boosted past 100 % comes down to
+    /// from [`Host::planned`], never past [`VOLUME_MAX`] nor below 0 %. `None` at the top and
+    /// before the sink has read; a step down at 0 % is still asked, as another hand may have
+    /// turned the sink up since it was read. A sink something else boosted past 100 % comes down to
     /// 100 % on a step down, and a step up takes it nowhere.
     pub fn stepped(&self, dir: i64) -> Option<u8> {
         let now = self.planned()?;
@@ -389,10 +398,22 @@ impl Host {
         let next = match dir > 0 {
             true if now >= max => return None,
             true => (now + step).min(max),
-            false if now == 0 => return None,
             false => now.saturating_sub(step).min(max),
         };
         u8::try_from(next).ok()
+    }
+
+    /// The step that `pct`, as [`Host::stepped`] gave it, is from the volume it was counted from:
+    /// that reading, for the request to name, and the step. A step down from a boosted sink is
+    /// one [`VOLUME_STEP`], and names the reading that says so. `None` before the sink has read.
+    pub fn step_to(&self, pct: u8) -> Option<(u8, i16)> {
+        let from = match self.planned()? {
+            boosted if boosted > u16::from(VOLUME_MAX) => pct.saturating_add(VOLUME_STEP),
+            // A step down at 0 %.
+            0 if pct == 0 => VOLUME_STEP,
+            planned => u8::try_from(planned).ok()?,
+        };
+        Some((from, i16::from(pct) - i16::from(from)))
     }
 
     /// Take what the followed player plays now, `None` with no player left to follow, as of
@@ -638,7 +659,7 @@ mod tests {
             (0.99, Some(100), Some(98)),
             (1.0, None, Some(99)),
             (0.01, Some(2), Some(0)),
-            (0.0, Some(1), None),
+            (0.0, Some(1), Some(0)),
             (1.2, None, Some(100)),
         ] {
             let host = reading(volume);
@@ -716,6 +737,31 @@ mod tests {
         );
         assert_eq!(host.asked, None);
         assert_eq!(host.stepped(1), Some(42));
+    }
+
+    /// Another hand had turned the computer from 80 to 30 % as `+` was pressed up to 100 %: the
+    /// daemon ends at 50, never at the ask. Once it took the last step the next is counted from
+    /// there, and the top is not where the ask was.
+    #[test]
+    fn an_ask_the_daemon_never_reads_is_let_go_with_the_last_steps_answer() {
+        let said = |pct| HostView {
+            available: true,
+            volume: Some(HostVolume {
+                pct,
+                muted: false,
+                sink: "Schiit".into(),
+            }),
+            ..HostView::default()
+        };
+        let mut host = reading(0.2);
+        host.fold_daemon(said(80), Instant::now());
+        host.asked = Some(100);
+        host.fold_daemon(said(50), Instant::now());
+        assert_eq!(host.stepped(1), None, "the last step is still on its way");
+        host.landed(99);
+        assert_eq!(host.asked, Some(100), "a newer step is still asked");
+        host.landed(100);
+        assert_eq!(host.stepped(1), Some(51));
     }
 
     /// The Transport row's cursor moves a button at a time and stops at either end.

@@ -10,7 +10,7 @@ mod common;
 use std::time::{Duration, Instant};
 
 use common::{TempDir, install_script, lines};
-use svolder_host::sink::{Sink, SinkState, Wpctl};
+use svolder_host::sink::{Sink, SinkState, Wpctl, turn_volume};
 
 /// A `wpctl` that answers `get-volume`, `inspect`, `set-volume` and `set-mute toggle|1|0` on
 /// `@DEFAULT_AUDIO_SINK@` from the files beside it, logs each call's arguments to `calls`,
@@ -18,6 +18,10 @@ use svolder_host::sink::{Sink, SinkState, Wpctl};
 const FAKE_WPCTL: &str = r#"#!/bin/sh
 here=$(dirname "$0")
 echo "$*" >> "$here/calls"
+if [ "$1 $2 $3 $4" = "set-volume -l 1.0 @DEFAULT_AUDIO_SINK@" ]; then
+    echo "$5" > "$here/step"
+    exit 0
+fi
 [ "$2" = "@DEFAULT_AUDIO_SINK@" ] || exit 2
 case "$1" in
 get-volume)
@@ -196,6 +200,25 @@ async fn a_volume_is_capped_to_0_to_100_percent_and_never_a_boost() {
             "set-volume @DEFAULT_AUDIO_SINK@ 0.00"
         ]
     );
+}
+
+/// A step is one run of `wpctl`, which reads and writes one sink itself; a step down asks nothing
+/// before it, a step up whether there is a sink below 100 %.
+#[tokio::test]
+async fn a_step_is_one_run_that_ends_at_100_percent() {
+    let (dir, wpctl) = fake("sink-step", "0.54");
+    assert!(turn_volume(&wpctl, -3).await);
+    assert_eq!(
+        lines(&dir.join("calls")),
+        ["set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ 3%-"]
+    );
+    assert!(turn_volume(&wpctl, 2).await);
+    assert_eq!(lines(&dir.join("step")), ["2%+"]);
+
+    std::fs::remove_file(dir.join("step")).unwrap();
+    std::fs::write(dir.join("volume"), "1.20\n").unwrap();
+    assert!(turn_volume(&wpctl, 2).await);
+    assert!(!dir.join("step").exists(), "a boosted sink was turned");
 }
 
 #[tokio::test]

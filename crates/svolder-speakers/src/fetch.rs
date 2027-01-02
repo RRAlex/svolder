@@ -14,6 +14,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::time::Duration;
 
 use svolder_autoeq::http;
@@ -32,6 +33,12 @@ pub const OFF_WORDS: &str = "fetching sets is off: the sets' base address is the
 const FAKE_BASE: &str = "http://127.0.0.1:9/";
 
 const MAX_REDIRECTS: u32 = 5;
+
+/// How often a fetch that waits for its server looks at the cancel flag.
+const CANCEL_LOOK: Duration = Duration::from_millis(100);
+
+/// What the thread that asks the server hands to the fetch: the body in chunks, then `Ok(None)`.
+type Got = Result<Option<Vec<u8>>, FetchError>;
 
 /// The time and byte limits of one fetch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -236,6 +243,10 @@ impl Client {
     }
 
     /// Stream the entry's URL to `path`, checking its size and SHA-256.
+    ///
+    /// The server is asked on a thread of its own, so that `cancel` is heard while it says
+    /// nothing. A thread left waiting writes nowhere, and ends when the server speaks or the
+    /// client's time limit runs out.
     fn download(
         &self,
         entry: &Entry,
@@ -244,6 +255,44 @@ impl Client {
         progress: &mut dyn FnMut(u64, u64),
     ) -> Result<(), FetchError> {
         use std::io::Write;
+        let (told, heard) = mpsc::sync_channel(4);
+        let (client, asked) = (self.clone(), *entry);
+        std::thread::Builder::new()
+            .name("speakers-fetch".into())
+            .spawn(move || {
+                if let Err(error) = client.receive(&asked, &told) {
+                    let _ = told.send(Err(error));
+                }
+            })
+            .map_err(|e| archive(format!("starting the download: {e}")))?;
+        let mut file = std::fs::File::create(path)
+            .map_err(|e| archive(format!("creating the download file: {e}")))?;
+        let (mut sha, mut received) = (Sha::new(), 0u64);
+        while let Some(chunk) = next(&heard, cancel)? {
+            received += chunk.len() as u64;
+            if received > entry.bytes {
+                return Err(FetchError::TooLarge(received));
+            }
+            sha.update(&chunk);
+            file.write_all(&chunk)
+                .map_err(|e| archive(format!("writing the download: {e}")))?;
+            progress(received, entry.bytes);
+        }
+        if cancel.is_cancelled() {
+            return Err(FetchError::Cancelled);
+        }
+        let got = sha.finish();
+        if received != entry.bytes || got != entry.sha256 {
+            return Err(FetchError::Checksum(format!(
+                "{received} bytes, sha256 {got}"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Ask for the entry's URL, following redirects, and send the body to `told` until it ends or
+    /// nobody listens.
+    fn receive(&self, entry: &Entry, told: &SyncSender<Got>) -> Result<(), FetchError> {
         static ROOTS: http::Roots = http::Roots::new();
         let url = self.url_for(entry);
         let unreachable = |reason: String| FetchError::Unreachable {
@@ -290,38 +339,17 @@ impl Client {
             .with_config()
             .limit(entry.bytes.saturating_add(1))
             .reader();
-        let mut file = std::fs::File::create(path)
-            .map_err(|e| archive(format!("creating the download file: {e}")))?;
-        let (mut sha, mut received) = (Sha::new(), 0u64);
         let mut chunk = vec![0u8; 64 * 1024];
         loop {
-            if cancel.is_cancelled() {
-                return Err(FetchError::Cancelled);
+            let read = body
+                .read(&mut chunk)
+                .map_err(|error| unreachable(error.to_string()))?;
+            let more = (read > 0).then(|| chunk[..read].to_vec());
+            let over = more.is_none();
+            if told.send(Ok(more)).is_err() || over {
+                return Ok(());
             }
-            let read = match body.read(&mut chunk) {
-                Ok(0) => break,
-                Ok(read) => read,
-                Err(error) => return Err(unreachable(error.to_string())),
-            };
-            received += read as u64;
-            if received > entry.bytes {
-                return Err(FetchError::TooLarge(received));
-            }
-            sha.update(&chunk[..read]);
-            file.write_all(&chunk[..read])
-                .map_err(|e| archive(format!("writing the download: {e}")))?;
-            progress(received, entry.bytes);
         }
-        if cancel.is_cancelled() {
-            return Err(FetchError::Cancelled);
-        }
-        let got = sha.finish();
-        if received != entry.bytes || got != entry.sha256 {
-            return Err(FetchError::Checksum(format!(
-                "{received} bytes, sha256 {got}"
-            )));
-        }
-        Ok(())
     }
 
     /// Whether `url` is on a host a redirect may go to: the host the entry is fetched from, or
@@ -356,6 +384,22 @@ impl Client {
             return Err(FetchError::TooLarge(bytes.len() as u64));
         }
         Ok(bytes)
+    }
+}
+
+/// The next chunk of the body (`None` at its end), or `Cancelled` as soon as `cancel` is set.
+fn next(heard: &Receiver<Got>, cancel: &Cancel) -> Result<Option<Vec<u8>>, FetchError> {
+    loop {
+        if cancel.is_cancelled() {
+            return Err(FetchError::Cancelled);
+        }
+        match heard.recv_timeout(CANCEL_LOOK) {
+            Ok(got) => return got,
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err(archive("the download stopped without a word".into()));
+            }
+        }
     }
 }
 

@@ -6,7 +6,7 @@
 // writes the band's frequency and gain number entities once each (only the one that moved); a typed
 // field writes its own entity once, on Enter, a stepper or leaving the field.
 import {
-  SvolderCard, esc, fmt, snap, numberOf, selectOf, firstId, register,
+  SvolderCard, esc, fmt, snap, numberOf, selectOf, firstId, register, noValue, wordOf,
 } from './shared.js';
 
 const H = 96; // the plot is H tall in its own units and as wide as the card (`this.W`)
@@ -103,7 +103,7 @@ export class SvolderEqCard extends SvolderCard {
     const pre = numberOf(h, E.preamp, { min: -24, max: 0, step: 0.1 });
     return {
       name: this._cfg.name || 'EQ', bands, preset: selectOf(h, E.preset),
-      mode, modeWord: mode && mode.state !== 'eq' && mode.state !== 'unavailable' ? mode.state : '',
+      mode, modeWord: mode && mode.state !== 'eq' && !noValue(mode.state) ? mode.state : '',
       loud: strength && Number.isFinite(strength.value)
         ? (strength.value > 0 ? `${Math.round((strength.value / (strength.max || 127)) * 100)}%` : 'off') : null,
       pre: pre && Number.isFinite(pre.value) ? `${fmt(pre.value)} dB` : null,
@@ -139,15 +139,15 @@ export class SvolderEqCard extends SvolderCard {
     const writable = m.bands.some((b) => b.f.writable && b.g.writable);
     const opts = m.preset ? m.preset.options : [];
     const flat = opts.find((o) => /^flat$/i.test(o));
-    const key = (label, attr) => `<button type="button" class="key sm" ${attr}${m.preset && m.preset.writable ? '' : ' disabled'}>${label}</button>`;
+    const key = (label, attr) => `<button type="button" class="key sm" ${attr}${m.preset && m.preset.writable && !m.preset.away ? '' : ' disabled'}>${label}</button>`;
     const cols = Math.min(5, Math.max(1, m.bands.length));
     const root = this.draw(`
-      <div class="eqh"><span class="nm">${esc(m.name)}</span>${m.preset ? `<span class="sub">${esc(m.preset.state)}</span>` : ''}<span class="sp"></span>${
+      <div class="eqh"><span class="nm">${esc(m.name)}</span>${m.preset ? `<span class="sub">${esc(wordOf(m.preset.state))}</span>` : ''}<span class="sp"></span>${
         flat ? key('Flat', `data-flat="${esc(flat)}"`) : ''}${opts.length ? key('Preset…', `data-open aria-expanded="${m.open}"`) : ''}</div>
-      ${m.mode ? `<div class="modes"><div class="leg">Mode</div><div class="chips" data-group="mode">${(m.mode.options.length ? m.mode.options : [m.mode.state]).map((o) => `<button type="button" class="chip" data-mode="${esc(o)}" aria-pressed="${
-        o === m.mode.state}"${m.mode.writable ? '' : ' disabled'}>${esc(o)}</button>`).join('')}</div></div>` : ''}
+      ${m.mode ? `<div class="modes"><div class="leg">Mode</div><div class="chips" data-group="mode">${(m.mode.options.length ? m.mode.options : [wordOf(m.mode.state)]).map((o) => `<button type="button" class="chip" data-mode="${esc(o)}" aria-pressed="${
+        o === m.mode.state}"${m.mode.writable && !m.mode.away ? '' : ' disabled'}>${esc(o)}</button>`).join('')}</div></div>` : ''}
       ${m.open && opts.length ? `<div class="chips presets">${opts.map((o) => `<button type="button" class="chip" data-preset="${esc(o)}" aria-pressed="${
-        o === m.preset.state}"${m.preset.writable ? '' : ' disabled'}>${esc(o)}</button>`).join('')}</div>` : ''}
+        o === m.preset.state}"${m.preset.writable && !m.preset.away ? '' : ' disabled'}>${esc(o)}</button>`).join('')}</div>` : ''}
       <svg class="plot${m.modeWord ? ' off' : ''}${writable ? '' : ' ro'}" viewBox="0 0 ${this.W} ${H}" role="img" aria-label="EQ curve"></svg>
       <div class="read" aria-live="polite"></div>
       <div class="bands" style="grid-template-columns:repeat(${cols},minmax(0,1fr))"></div>
@@ -162,7 +162,7 @@ export class SvolderEqCard extends SvolderCard {
     for (const b of root.querySelectorAll('[data-mode]')) {
       b.addEventListener('click', () => {
         const md = this._m.mode;
-        if (md && md.writable && b.dataset.mode !== md.state) this.call('select', 'select_option', { entity_id: md.id, option: b.dataset.mode });
+        if (md && md.writable && !md.away && b.dataset.mode !== md.state) this.call('select', 'select_option', { entity_id: md.id, option: b.dataset.mode });
       });
     }
     const open = root.querySelector('[data-open]');
@@ -171,7 +171,7 @@ export class SvolderEqCard extends SvolderCard {
 
   pick(option) {
     const p = this._m.preset;
-    if (p && p.writable && option !== p.state) this.call('select', 'select_option', { entity_id: p.id, option });
+    if (p && p.writable && !p.away && option !== p.state) this.call('select', 'select_option', { entity_id: p.id, option });
   }
 
   /** Draws the curve, the points, the band boxes and the readout from `this.live` (previews included). */
@@ -200,7 +200,8 @@ export class SvolderEqCard extends SvolderCard {
     const dots = m.bands.map((b, i) => (Number.isFinite(this.live[i].f) && Number.isFinite(this.live[i].g) ? `<circle class="pt${i === m.sel ? ' sel' : ''}" data-i="${i}" cx="${xOf(this.live[i].f, W).toFixed(1)}" cy="${
       yOf(this.live[i].g).toFixed(1)}" r="4.5"/><circle class="hit" data-i="${i}" cx="${xOf(this.live[i].f, W).toFixed(1)}" cy="${
       yOf(this.live[i].g).toFixed(1)}" r="13"/>` : '')).join('');
-    root.querySelector('.plot').innerHTML = `${grid}<line class="zero" x1="0" x2="${W}" y1="${H / 2}" y2="${H / 2}"/><polyline class="curve" points="${pts.trim()}"/>${dots}`;
+    root.querySelector('.plot').innerHTML = `${grid}<line class="zero" x1="0" x2="${W}" y1="${H / 2}" y2="${H / 2}"/>${
+      bands.length ? `<polyline class="curve" points="${pts.trim()}"/>` : ''}${dots}`;
     root.querySelector('.bands').innerHTML = m.bands.map((b, i) => `<button type="button" class="band" data-i="${i}" aria-pressed="${i === m.sel}" aria-label="Band ${esc(b.n)}, ${
       esc(or(hz, this.live[i].f))}, ${esc(or(db, this.live[i].g))}"><b>${esc(or(hz, this.live[i].f))}</b>${esc(or(db, this.live[i].g))}</button>`).join('');
     const b = m.bands[m.sel];
@@ -341,7 +342,7 @@ export class SvolderEqCard extends SvolderCard {
   commit(i, start) {
     const b = this._m.bands[i];
     const now = this.live[i];
-    this.stale();
+    this.unsure();
     if (now.f !== start.f && b.f.writable) this.call('number', 'set_value', { entity_id: b.f.id, value: now.f });
     if (now.g !== start.g && b.g.writable) this.call('number', 'set_value', { entity_id: b.g.id, value: now.g });
     this.release();

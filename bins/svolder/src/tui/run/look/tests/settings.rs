@@ -693,3 +693,32 @@ async fn a_failed_write_gives_up_the_queued_ones_at_the_end() {
     );
     drop(backend);
 }
+
+/// Two changes asked, the file missing for the first and back for the second: the first goes back
+/// to what the file held, and the second is on the screen, as it is in the file.
+#[tokio::test(start_paused = true)]
+async fn a_write_taken_after_the_settings_went_back_is_on_the_screen() {
+    let (backend, _gate, app) = fake(SHORT_DEADLINE).await;
+    let mut look = look();
+    let mut watching = watching(backend, app, None);
+    let (intro, spinner) = (look.tui.intro, look.tui.palette.clone());
+    let asked = [
+        TuiChange::Set(&svolder_ipc::config::INTRO, TuiValue::Bool(!intro)),
+        TuiChange::Palette("neon".into()),
+    ];
+    for change in asked {
+        change.apply(&mut look.tui);
+        look.asked.push_back(Saved::Tui(change));
+    }
+
+    let gone = svolder_ipc::config::ConfigError::Gone(look.path.clone()).to_string();
+    look.write_ended(&mut watching, Err(gone));
+    assert_eq!(look.tui.palette, spinner, "both went back");
+    look.write_ended(&mut watching, Ok(false));
+    assert_eq!(look.tui.palette, "neon");
+    assert_eq!(watching.app.tui.palette, "neon");
+    assert_eq!(
+        look.tui.intro, intro,
+        "the refused one stays as the file has it"
+    );
+}

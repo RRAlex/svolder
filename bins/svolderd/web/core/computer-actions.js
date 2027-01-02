@@ -38,7 +38,29 @@ export function createComputerActions({
     return { ok: false, ...answer, error: why };
   }
 
-  const volumeLane = lane('volume', 'api/v1/host/volume', (pct) => ({ pct }));
+  // What waits to be sent: a step of so many percent, a level (`null`) or nothing (`undefined`).
+  // Steps that wait add up, and so does a step on a level that waits.
+  let waiting;
+  const volumeLane = lane('volume', 'api/v1/host/volume', (pct) => {
+    const step = waiting;
+    waiting = undefined;
+    // A step goes as one: `from` beside `pct` names where it was counted from, and svolderd takes
+    // the difference from what the sink reads as it writes, whatever this page had read.
+    return typeof step === 'number' ? { pct, from: Math.max(0, pct - step) } : { pct };
+  }, (why) => {
+    waiting = undefined;
+    toast(why);
+  });
+
+  /** Ask for `pct`, a level, or, with `step`, the level so many percent from the volume drawn. */
+  function askVolume(pct, step = null) {
+    const away = turnedAway();
+    if (away) return Promise.resolve(away);
+    if (step === null) waiting = null;
+    // A hundred down ends at 0 from anywhere: a held key beside a slow write adds no more.
+    else if (waiting !== null) waiting = Math.max(-100, (waiting ?? 0) + step);
+    return volumeLane(pct);
+  }
   const muteLane = lane('mute', 'api/v1/host/mute', (muted) => ({ muted }));
   const modeLane = lane('mode', 'api/v1/host/eq', (on) => ({ on }));
   const bypassLane = lane('bypass', 'api/v1/host/bypass', (on) => ({ on }));
@@ -62,11 +84,12 @@ export function createComputerActions({
     }),
 
     /** Ask for the volume `pct`: rounded, held to 0 to 100 (never a boost), one request at a time
-     * with the newest waiting. */
-    setVolume(pct) {
-      const step = Math.round(Number(pct));
-      if (!Number.isFinite(step)) return Promise.resolve({ ok: false, status: 0, error: REFUSED });
-      return volumeLane(Math.min(100, Math.max(0, step)));
+     * with the newest waiting. With `from` it is a step, `pct - from`, and not a level. */
+    setVolume(pct, { from = null } = {}) {
+      const level = Math.round(Number(pct));
+      if (!Number.isFinite(level)) return Promise.resolve({ ok: false, status: 0, error: REFUSED });
+      const step = from === null ? null : level - from;
+      return askVolume(Math.min(100, Math.max(0, level)), step);
     },
 
     /** One step (`+1` or `-1`) from the volume as drawn. A sink another program boosted above 100
@@ -75,13 +98,15 @@ export function createComputerActions({
     async step(delta) {
       const now = held.get('volume')?.value ?? store.page().host?.computer?.volume?.pct ?? null;
       if (now === null) return { ok: false, status: 0, inert: true };
+      const by = delta > 0 ? 1 : -1;
       if (now > 100) {
         if (delta > 0) return { ok: true, status: 0, noop: true };
-        return computerActions.setVolume(100);
+        return askVolume(100, by);
       }
-      const next = Math.min(100, Math.max(0, now + (delta > 0 ? 1 : -1)));
-      if (next === now) return { ok: true, status: 0, noop: true };
-      return computerActions.setVolume(next);
+      const next = Math.min(100, Math.max(0, now + by));
+      // Down at 0 still goes: another hand may have turned the computer up since it was read.
+      if (next === now && by > 0) return { ok: true, status: 0, noop: true };
+      return askVolume(next, by);
     },
 
     /** A step of `delta` from the volume as drawn: one step (`+1`, `-1`) is `step`'s; a larger one
@@ -94,7 +119,9 @@ export function createComputerActions({
       const at = held.get('volume')?.value ?? store.page().host?.computer?.volume?.pct ?? null;
       if (!Number.isFinite(delta)) return { ok: false, status: 0, error: REFUSED };
       if (at === null) return { ok: false, status: 0, inert: true };
-      return computerActions.setVolume(at + delta);
+      const next = Math.round(Math.min(100, Math.max(0, at + delta)));
+      // A step down is asked whole; one up that the top cut short, as far as it got.
+      return askVolume(next, delta < 0 ? Math.round(delta) : next - at);
     },
 
     setMute: (muted) => muteLane(Boolean(muted)),

@@ -325,6 +325,10 @@
 .p-bands td { text-align: center; white-space: nowrap; padding: 1px 0; }
 .p-bands .p-val { display: inline-block; min-width: 4.4em; }
 .p-bands .p-w, .p-strength .p-w { padding: 3px 5px; min-width: 20px; }
+/* a finger's 24 px of width for a band's `−` and `+`, unseen: each grows toward its own value, and gives the room
+   back, so the words stand where they stood and no button covers another */
+.p-bands .p-w[data-step="-1"] { min-width: 24px; padding-right: 9px; margin-right: -4px; }
+.p-bands .p-w[data-step="1"] { min-width: 24px; padding-left: 9px; margin-left: -4px; }
 .p-bands.faint .p-val { color: var(--paper-print-dim); }
 
 /* the paper list a written word opens: the current value pencil-underlined, the others dotted */

@@ -55,7 +55,7 @@ pub use route::{
     KernelOffer, Layout, PlayerMatch, PwDump, Rates, RouteFacts, SetupFacts, SinkFacts, SinkOffer,
     StreamFacts, fill_alsa, route,
 };
-pub use sink::{Sink, SinkState, Wpctl};
+pub use sink::{Sink, SinkState, Wpctl, turn_volume};
 
 /// The environment variable that turns every host part off for the process when it reads
 /// `off`, whatever the config says.

@@ -420,7 +420,7 @@ command exits with the usage code, saving nothing. A download that fails (no net
 the index lists but the server lacks, a file over 64 KiB; `--measured-by` is suggested only when
 another source measured the headphone) says what happened, in the daemon's words, and names
 `svolder eq import FILE` as the way out. The preset is saved for the library, which no side owns:
-the daemon is told the computer as the side, so a correction of more than 16 filters is refused.
+a correction of more than 16 filters is saved as well, and refused only where it is put on the computer.
 Exactly one of `FILE` and `--autoeq` is given, and `--measured-by` goes with `--autoeq` only.
 Ctrl-C or a closed terminal during `--autoeq` cancels the daemon's job and leaves with 130.
 

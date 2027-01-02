@@ -485,6 +485,10 @@ impl Sink for SlowSink {
         true
     }
 
+    async fn step_volume(&self, _percent: i16) -> bool {
+        true
+    }
+
     async fn toggle_mute(&self) -> bool {
         true
     }
@@ -574,7 +578,7 @@ async fn the_keys_on_host_volume_reach_the_sink_in_order() {
         [
             SinkWrite::Volume(0.55),
             SinkWrite::Volume(0.56),
-            SinkWrite::ToggleMute
+            SinkWrite::Mute(true)
         ]
     );
     let host = &end.watching.app.host;
@@ -585,6 +589,78 @@ async fn the_keys_on_host_volume_reach_the_sink_in_order() {
     );
     assert_eq!(host.asked, None, "the ask outlived its answer");
     end.watching.close().await;
+}
+
+/// The computer's sink once the loop has ended, where another hand (a media key, the desktop's
+/// slider) set it to `hand` between two reads of it, and `key` was pressed once before the next
+/// read, with 80 % and no mute still on the screen.
+async fn pressed_after_another_hand(hand: SinkState, key: char) -> SinkState {
+    pressed_after_another_hand_showing(0.80, hand, key).await
+}
+
+/// [`pressed_after_another_hand`] with `shown` still on the screen.
+async fn pressed_after_another_hand_showing(shown: f32, hand: SinkState, key: char) -> SinkState {
+    let (backend, _gate, app) = fake(SHORT_DEADLINE).await;
+    let sink = FakeSink::new(Some(sink_state(shown, false)));
+    let mut watching = watching(backend, app, None);
+    host_on(&mut watching, &sink, no_bus());
+    on_the_computer_side(&mut watching);
+    let turned = sink.clone();
+    let keys = stream::once(async move {
+        tokio::time::sleep(Duration::from_millis(1_200)).await;
+        turned.set(Some(hand));
+        press(crossterm::event::KeyCode::Char(key))
+    })
+    .chain(quit_after(Duration::from_secs(1)));
+
+    let end = run(watching, Box::pin(keys)).await;
+    end.watching.close().await;
+    sink.state().expect("a sink")
+}
+
+#[tokio::test(start_paused = true)]
+async fn minus_after_another_hand_turned_the_computer_down_does_not_turn_it_up() {
+    let volume = pressed_after_another_hand(sink_state(0.20, false), '-')
+        .await
+        .volume;
+    assert!(
+        volume <= 0.20,
+        "one press of - took the computer from 0.20 up to {volume:.2}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn plus_after_another_hand_turned_the_computer_down_is_one_step_from_where_it_is() {
+    let volume = pressed_after_another_hand(sink_state(0.20, false), '+')
+        .await
+        .volume;
+    assert!(
+        volume <= 0.215,
+        "one press of + took the computer from 0.20 up to {volume:.2}"
+    );
+}
+
+/// The screen says 0 % and another hand has turned the computer up: `-` still lowers it.
+#[tokio::test(start_paused = true)]
+async fn minus_at_a_shown_zero_lowers_a_computer_turned_up_meanwhile() {
+    let volume = pressed_after_another_hand_showing(0.0, sink_state(0.50, false), '-')
+        .await
+        .volume;
+    assert!(
+        volume < 0.50,
+        "one press of - left the computer at {volume:.2}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn m_after_another_hand_muted_the_computer_does_not_unmute_it() {
+    let muted = pressed_after_another_hand(sink_state(0.80, true), 'm')
+        .await
+        .muted;
+    assert!(
+        muted,
+        "m was pressed on a screen that said no mute, and the sound came back"
+    );
 }
 
 /// `→` on the computer's volume reaches the sink and `Enter` on `▶▶` reaches the followed player,
@@ -1420,7 +1496,7 @@ async fn a_volume_write_hands_its_reading_to_the_loops_loudness() {
     ops.send(SinkOp::Read).unwrap();
     states.recv().await.unwrap();
     assert_eq!(write_hint().unwrap().peek(), None, "a read hands nothing");
-    ops.send(SinkOp::Volume(25)).unwrap();
+    ops.send(SinkOp::Step(-25)).unwrap();
     states.recv().await.unwrap();
     let level = write_hint().unwrap().peek().expect("the write's reading");
     assert!((level.linear - 0.25f64.powi(3)).abs() < 1e-9, "{level:?}");

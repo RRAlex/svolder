@@ -346,6 +346,42 @@ async fn a_joined_tui_sends_the_volume_and_the_mute_to_the_daemon() {
         Some(42),
         "the ask stands until read back"
     );
+    for asked in [41, 42] {
+        let answer = tokio::time::timeout(WITHIN, answered(&mut watching.computer.answers)).await;
+        let Answer::Stepped(pct) = *answer.expect("an answer to each step") else {
+            panic!("the daemon took the step");
+        };
+        assert_eq!(pct, asked);
+    }
+    watching.close().await;
+}
+
+/// Joined, a step of the computer's volume names the reading it was counted from. That is up to 2 s
+/// old, and another hand may have turned the computer since: the daemon has to tell a step from a
+/// level to play one step down no louder.
+#[tokio::test]
+async fn a_joined_tuis_step_of_the_volume_names_the_reading_it_was_counted_from() {
+    let (daemon, _path, mut watching) = on_a_daemon().await;
+    watching.app.tui.host_audio = true;
+    watching.app.host.linked = true;
+    watching.app.host.daemon = Some(crate::tui::host::FromDaemon { route: None });
+    watching.app.host.computer.volume = Some(svolder_ipc::host::HostVolume {
+        pct: 80,
+        muted: false,
+        sink: "Schiit".into(),
+    });
+    let down = watching.app.host.stepped(-1).expect("a step");
+    volume(&mut watching, down);
+    tokio::time::timeout(WITHIN, async {
+        while daemon.host_volume_sent().is_empty() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the daemon got the step");
+    let sent = daemon.host_volume_sent().remove(0);
+    assert_eq!(sent["pct"], 79);
+    assert_eq!(sent["from"], 80, "the request was {sent}");
     watching.close().await;
 }
 

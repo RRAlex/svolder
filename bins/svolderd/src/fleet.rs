@@ -14,7 +14,7 @@ use svolder_host::cover::Cover;
 use svolder_ipc::host::HostView;
 use svolder_ipc::socket::protocol::ScenesView;
 use svolder_ipc::{
-    Config, DeviceInfo, Event, Request, Response, VolumeGestures, VolumeGoal, VolumeTaken,
+    Config, DeviceInfo, Event, Request, Response, VolumeGestures, VolumeGoal, VolumeTaken, WalkOp,
 };
 use svolder_profiles::tone::preset::{self, Preset};
 use svolder_profiles::{Family, Profile};
@@ -89,6 +89,20 @@ pub trait Fleet: Send + Sync + 'static {
             Some(now) if !still(&now) => Err(Box::new(now)),
             _ => Ok(self.request(request).await),
         }
+    }
+
+    /// `walk start` from the web page in the tab `tab`, whose own follow of the walk is what
+    /// says the walk has somebody.
+    async fn walk_start(&self, _tab: Option<u64>) -> Response {
+        self.request(Request::Walk { op: WalkOp::Start }).await
+    }
+
+    /// `walk follow` for the web page in the tab `tab`.
+    async fn walk_follow(
+        &self,
+        _tab: Option<u64>,
+    ) -> Result<BoxStream<'static, Event>, Box<Response>> {
+        self.stream(Request::Walk { op: WalkOp::Follow }).await
     }
 
     /// The events a request for which [`Request::is_stream`] holds turns into, as the socket's
@@ -451,6 +465,23 @@ impl Fleet for DaemonFleet {
     async fn stream(&self, request: Request) -> Result<BoxStream<'static, Event>, Box<Response>> {
         match self.daemon() {
             Ok(daemon) => svolder_ipc::Handler::stream(&*daemon, request).await,
+            Err(message) => Err(Box::new(Response::error(CODE_LINK, message))),
+        }
+    }
+
+    async fn walk_start(&self, tab: Option<u64>) -> Response {
+        match self.daemon() {
+            Ok(daemon) => daemon.walk_start_for_tab(tab).await,
+            Err(message) => Response::error(CODE_LINK, message),
+        }
+    }
+
+    async fn walk_follow(
+        &self,
+        tab: Option<u64>,
+    ) -> Result<BoxStream<'static, Event>, Box<Response>> {
+        match self.daemon() {
+            Ok(daemon) => Ok(daemon.walk_follow_for_tab(tab)),
             Err(message) => Err(Box::new(Response::error(CODE_LINK, message))),
         }
     }

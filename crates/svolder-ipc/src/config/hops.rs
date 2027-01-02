@@ -7,7 +7,7 @@
 use std::path::Path;
 
 use svolder_profiles::tone::preset::{NAME_MAX, NameError, checked_name, same_name};
-use toml_edit::{DocumentMut, Table};
+use toml_edit::{DocumentMut, Item, Key, Table, TableLike, Value};
 
 use super::edit::{Blocks, edit_file, own_from, prefix_of, set_block_key, set_or_remove};
 use super::tui_config::words;
@@ -207,6 +207,97 @@ fn put_hop(doc: &mut DocumentMut, id: &str, hop: &Hop) -> Result<(), ConfigError
     HOPS.refuse_taken(doc, hop.id(), Some(at))?;
     write_hop(HOPS.at_mut(doc, at, id)?, hop);
     Ok(())
+}
+
+/// Whether `hop` names the device `name` under `key`.
+fn holds(hop: &dyn TableLike, key: &str, name: &str) -> bool {
+    hop.get(key)
+        .and_then(Item::as_str)
+        .is_some_and(|held| same_name(held, name))
+}
+
+/// Whether a hop of `doc` links the device `name` or follows it.
+fn names_in_hops(doc: &DocumentMut, name: &str) -> bool {
+    HOPS.all(doc)
+        .into_iter()
+        .any(|hop| holds(hop, "device", name) || holds(hop, "after", name))
+}
+
+/// Give every `device` and `after` of the hops of `doc` that names the device `old` its new name,
+/// `new`. Refused where a hop links the device and another hop has the new name already, since the
+/// two would then have one name.
+pub(super) fn rename_in_hops(
+    doc: &mut DocumentMut,
+    old: &str,
+    new: &str,
+) -> Result<(), ConfigError> {
+    if !names_in_hops(doc, old) {
+        return Ok(());
+    }
+    let hops = HOPS.all(doc);
+    if hops.iter().any(|hop| holds(*hop, "device", old)) {
+        let clash = hops
+            .iter()
+            .filter(|hop| !holds(**hop, "device", old))
+            .filter_map(|hop| (HOPS.name_of)(*hop))
+            .find(|id| same_name(id, new));
+        if let Some(clash) = clash {
+            return Err(HOPS.taken(clash));
+        }
+    }
+    for table in HOPS.array_mut(doc)?.iter_mut() {
+        for key in ["device", "after"] {
+            if holds(table, key, old) {
+                set_block_key(table, key, new.trim());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Let the hops of `doc` go of the removed device `name`: a hop that links it becomes a declared
+/// one of `kind` under the same name, in the same place, and an `after` that names it is taken out.
+pub(super) fn unlink_in_hops(doc: &mut DocumentMut, name: &str, kind: HopKind) {
+    if !names_in_hops(doc, name) {
+        return;
+    }
+    let Ok(hops) = HOPS.array_mut(doc) else {
+        return;
+    };
+    for table in hops.iter_mut() {
+        let after = table.get("after").and_then(Item::as_str);
+        if after.is_some_and(|after| same_name(after, name)) {
+            table.remove("after");
+        }
+        let device = table.get("device").and_then(Item::as_str);
+        if device.is_some_and(|device| same_name(device, name)) {
+            declare(table, kind);
+        }
+    }
+}
+
+/// Turn the `device` key of `table` into `name` and `kind`, where it stands and with the comments
+/// round it.
+fn declare(table: &mut Table, kind: HopKind) {
+    let keys: Vec<String> = table.iter().map(|(key, _)| key.to_string()).collect();
+    let entries: Vec<(Key, Item)> = keys
+        .iter()
+        .filter_map(|key| table.remove_entry(key))
+        .collect();
+    for (key, mut item) in entries {
+        if key.get() != "device" {
+            table.insert_formatted(&key, item);
+            continue;
+        }
+        if let Some(value) = item.as_value_mut() {
+            let decor = value.decor().clone();
+            *value = Value::from(value.as_str().unwrap_or_default().trim());
+            *value.decor_mut() = decor;
+        }
+        let name = Key::new("name").with_leaf_decor(key.leaf_decor().clone());
+        table.insert_formatted(&name, item);
+        table.insert("kind", Item::Value(Value::from(kind.name())));
+    }
 }
 
 /// Why `why` makes no name for a hop, in words.

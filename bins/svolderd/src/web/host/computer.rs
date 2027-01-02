@@ -116,10 +116,12 @@ async fn eq(web: &Web, op: HostEqOp) -> Answered {
     answer(web.fleet.request(Request::HostEq { op }).await)
 }
 
-/// What `volume` takes.
+/// What `volume` takes: a level, or, with the reading `from` it was counted from, a step.
 #[derive(Deserialize)]
 struct Volume {
     pct: i64,
+    #[serde(default)]
+    from: Option<i64>,
 }
 
 /// Set the computer's volume.
@@ -130,7 +132,12 @@ async fn volume(State(web): State<Web>, headers: HeaderMap, body: axum::body::By
         return Err(out_of_range("the computer's volume goes from 0 to 100 %"));
     }
     let pct = u8::try_from(asked.pct).unwrap_or(100);
-    answer(web.fleet.request(Request::HostVolume { pct }).await)
+    // A lowering is never refused: a step down may name more than any volume read.
+    if asked.from.is_some_and(|from| from < 0) {
+        return Err(out_of_range("a step counts from a volume that was read"));
+    }
+    let from = asked.from.map(|from| u8::try_from(from).unwrap_or(u8::MAX));
+    answer(web.fleet.request(Request::HostVolume { pct, from }).await)
 }
 
 /// What `mute` takes.

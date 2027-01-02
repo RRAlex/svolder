@@ -152,19 +152,74 @@ pub(crate) struct Computer {
     eq: Result<Eq, String>,
     /// The volume writes made.
     writes: Mutex<VolumeWrites>,
-    /// The newest volume asked for, with its number.
-    asked: std::sync::Mutex<(u64, u8)>,
+    /// What was asked of the volume and not yet written.
+    asked: std::sync::Mutex<VolumeAsked>,
     /// See [`EqNow::quieted`]. It moves only under the controller's lock.
     quieted: AtomicU64,
 }
 
-/// The volume writes made: the number of the last request one covered, when, and what it read
-/// back.
+/// One change of the computer's volume asked for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum VolumeAsk {
+    /// A level in percent.
+    Level(u8),
+    /// So many percent up or down from where the sink stands as it is written.
+    Step(i16),
+}
+
+impl VolumeAsk {
+    /// What a `host_volume` request asks: the level `pct`, or, with the reading `from` it was
+    /// counted from, the step between the two.
+    pub(crate) fn new(pct: u8, from: Option<u8>) -> Self {
+        match from {
+            Some(from) => VolumeAsk::Step(i16::from(pct) - i16::from(from)),
+            None => VolumeAsk::Level(pct),
+        }
+    }
+}
+
+impl From<u8> for VolumeAsk {
+    fn from(pct: u8) -> Self {
+        VolumeAsk::Level(pct)
+    }
+}
+
+/// The number of the newest request, and what was asked since the last write, in the order it
+/// came. A level starts the list afresh.
+#[derive(Default)]
+struct VolumeAsked {
+    number: u64,
+    waiting: Vec<VolumeAsk>,
+}
+
+/// What `asked` come to, in order: a level with the steps after it counted in, or the steps one
+/// way as one. A step down after one up is not set off against it: a sink that stands at 100 %
+/// takes the step down alone.
+fn in_turn(asked: &[VolumeAsk]) -> Vec<VolumeAsk> {
+    let mut turns: Vec<VolumeAsk> = Vec::new();
+    for ask in asked {
+        match (turns.last_mut(), *ask) {
+            (_, VolumeAsk::Step(0)) => {}
+            (Some(VolumeAsk::Level(at)), VolumeAsk::Step(step)) => {
+                let to = i16::from(*at).saturating_add(step);
+                *at = u8::try_from(to.clamp(0, i16::from(VOLUME_MAX))).unwrap_or(0);
+            }
+            (Some(VolumeAsk::Step(sum)), VolumeAsk::Step(step)) if (*sum < 0) == (step < 0) => {
+                *sum = sum.saturating_add(step);
+            }
+            (_, ask) => turns.push(ask),
+        }
+    }
+    turns
+}
+
+/// The volume writes made: the number of the last request one covered, when, and what it
+/// answered (`None` once the sink was changed in another way since).
 #[derive(Default)]
 struct VolumeWrites {
     covered: u64,
     at: Option<Instant>,
-    read: Option<HostVolume>,
+    answer: Option<Result<HostVolume, String>>,
 }
 
 /// A running EQ controller.
@@ -267,40 +322,76 @@ impl Computer {
         sink.read().await.map(volume_of)
     }
 
-    /// Set the volume to `pct` percent and read it back. Writes are coalesced: a request that a
-    /// newer one has overtaken by the time its turn comes is answered with what that write read
-    /// back, and no two writes are closer than [`VOLUME_WRITE_EVERY`], so the newest value is
-    /// always the one written last.
-    pub(super) async fn set_volume(&self, pct: u8) -> Result<HostVolume, String> {
-        if pct > VOLUME_MAX {
+    /// Set the volume to a level or by a step, and read it back.
+    #[cfg(test)]
+    pub(super) async fn set_volume(&self, ask: impl Into<VolumeAsk>) -> Result<HostVolume, String> {
+        let number = self.ask_volume(ask.into())?;
+        self.write_volume(number).await
+    }
+
+    /// Take `ask` to be written, and say its number for [`Computer::write_volume`].
+    pub(super) fn ask_volume(&self, ask: VolumeAsk) -> Result<u64, String> {
+        if matches!(ask, VolumeAsk::Level(pct) if pct > VOLUME_MAX) {
             return Err(format!("the computer's volume goes up to {VOLUME_MAX} %"));
         }
+        self.sink()?;
+        let mut asked = crate::locks::locked(&self.asked);
+        if matches!(ask, VolumeAsk::Level(_)) {
+            asked.waiting.clear();
+        }
+        asked.waiting.push(ask);
+        asked.number += 1;
+        Ok(asked.number)
+    }
+
+    /// Write what was asked up to request `number` and read it back. Writes are coalesced: a
+    /// request that a write has covered by the time its turn comes is answered with what that
+    /// write answered, and no two writes are closer than [`VOLUME_WRITE_EVERY`]. Steps that wait
+    /// one way add up, a level replaces what waited before it, and a step is counted from where the
+    /// sink stands as it is written, whatever the front end had read.
+    pub(super) async fn write_volume(&self, number: u64) -> Result<HostVolume, String> {
         let sink = self.sink()?;
-        let number = {
-            let mut asked = crate::locks::locked(&self.asked);
-            *asked = (asked.0 + 1, pct);
-            asked.0
-        };
         let mut writes = self.writes.lock().await;
-        if writes.covered >= number
-            && let Some(read) = writes.read.clone()
-        {
-            return Ok(read);
+        if writes.covered >= number {
+            return match &writes.answer {
+                Some(answer) => answer.clone(),
+                None => self.read_back(sink).await,
+            };
         }
         if let Some(at) = writes.at {
             tokio::time::sleep_until(at + VOLUME_WRITE_EVERY).await;
         }
-        let (newest, pct) = *crate::locks::locked(&self.asked);
-        if !sink.set_volume(f32::from(pct) / 100.0).await {
-            return Err("the computer's sound did not take the volume".to_string());
-        }
-        let read = self.read_back(sink).await?;
+        let (newest, waiting) = {
+            let mut asked = crate::locks::locked(&self.asked);
+            (asked.number, std::mem::take(&mut asked.waiting))
+        };
+        let answer = self.write_asked(sink, &waiting).await;
         *writes = VolumeWrites {
             covered: newest,
             at: Some(Instant::now()),
-            read: Some(read.clone()),
+            answer: Some(answer.clone()),
         };
-        Ok(read)
+        answer
+    }
+
+    /// Write what `asked` come to, one after the other, and read the sink back. One that is not
+    /// taken keeps none after it from going out.
+    async fn write_asked(
+        &self,
+        sink: &Arc<dyn Sink>,
+        asked: &[VolumeAsk],
+    ) -> Result<HostVolume, String> {
+        let mut taken = true;
+        for ask in in_turn(asked) {
+            taken &= match ask {
+                VolumeAsk::Level(pct) => sink.set_volume(f32::from(pct) / 100.0).await,
+                VolumeAsk::Step(step) => svolder_host::turn_volume(&**sink, step).await,
+            };
+        }
+        if !taken {
+            return Err("the computer's sound did not take the volume".to_string());
+        }
+        self.read_back(sink).await
     }
 
     /// Mute or unmute the sink and read it back.
@@ -311,7 +402,7 @@ impl Computer {
         }
         // What a coalesced volume request would be answered with is no longer what the sink
         // reads.
-        self.writes.lock().await.read = None;
+        self.writes.lock().await.answer = None;
         self.read_back(sink).await
     }
 

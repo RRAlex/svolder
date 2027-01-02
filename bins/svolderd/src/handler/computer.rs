@@ -51,8 +51,9 @@ fn answer(result: Result<(), impl Into<EqRefusal>>) -> Response {
 
 impl Daemon {
     /// `host_volume`: an acknowledgement once the sink took the level and read it back.
-    pub(super) async fn host_volume(&self, pct: u8) -> Response {
-        answer(self.host.host_volume(pct).await.map(drop))
+    pub(super) async fn host_volume(&self, pct: u8, from: Option<u8>) -> Response {
+        let ask = crate::host::VolumeAsk::new(pct, from);
+        answer(self.host.host_volume(ask).await.map(drop))
     }
 
     /// `host_mute`: an acknowledgement once the sink took it.

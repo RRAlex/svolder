@@ -609,6 +609,50 @@ await ok('save_takes_the_typed_name_and_clears_the_field_and_the_view_comes_by_t
   r.window.close();
 });
 
+await ok('a_second_enter_while_a_save_is_on_its_way_sends_nothing_more_and_asks_nothing', async () => {
+  const r = rig();
+  let release;
+  r.daemon.hold = new Promise((resolve) => { release = resolve; });
+  await r.open();
+  type(r, draw.IDS.field, 'Evening');
+  await submit(r);
+  await submit(r);
+  release();
+  await r.calm();
+  assert.equal(r.$(draw.IDS.over).textContent, '', 'no question whether to save over the scene just saved');
+  assert.equal(r.posts().length, 1);
+  r.window.close();
+});
+
+await ok('a_save_that_is_never_answered_keeps_no_name_from_the_popup_opened_again', async () => {
+  const r = rig();
+  r.daemon.hold = new Promise(() => {});
+  for (const sent of [1, 2]) {
+    await r.open();
+    type(r, draw.IDS.field, 'Evening');
+    await submit(r);
+    assert.equal(r.posts().length, sent);
+    r.core.router.close();
+    await r.calm();
+  }
+  r.window.close();
+});
+
+await ok('a_name_typed_while_a_save_is_on_its_way_stays_when_the_answer_comes', async () => {
+  const r = rig();
+  let release;
+  r.daemon.hold = new Promise((resolve) => { release = resolve; });
+  await r.open();
+  type(r, draw.IDS.field, 'Evening');
+  await submit(r);
+  type(r, draw.IDS.field, 'Party');
+  release();
+  await r.calm();
+  assert.match(r.say(), /^Saved Evening\./);
+  assert.equal(r.$(draw.IDS.field).value, 'Party', 'the next name is still there');
+  r.window.close();
+});
+
 await ok('an_empty_name_is_not_sent_and_a_bad_name_shows_the_daemons_words_and_keeps_the_text', async () => {
   const r = rig();
   await r.open();

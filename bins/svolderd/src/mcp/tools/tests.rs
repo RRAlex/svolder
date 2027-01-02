@@ -367,7 +367,7 @@ impl Fleet for Scripted {
                 }
                 let volume = view.volume.get_or_insert_with(Default::default);
                 match request {
-                    Request::HostVolume { pct } => volume.pct = u16::from(pct),
+                    Request::HostVolume { pct, .. } => volume.pct = u16::from(pct),
                     Request::HostMute { muted } => volume.muted = muted,
                     Request::HostEq {
                         op: HostEqOp::Mode { on },

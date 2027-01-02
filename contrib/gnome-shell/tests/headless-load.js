@@ -4,7 +4,8 @@
 // An automation script for `gnome-shell-test-tool --headless --extension <zip>`: the real shell
 // loads the indicator and this script looks at what it drew. Settings come from the environment
 // (scripts/gnome-extension.sh sets them):
-//   SVOLDER_HEADLESS_MODE     `ok` (a stream that stays up) or `exit3` (a stream that fails)
+//   SVOLDER_HEADLESS_MODE     `ok` (a stream that stays up), `exit3` (a stream that fails) or
+//                             `clickfail` (a stream that stays up, and every click fails)
 //   SVOLDER_HEADLESS_RESULT   file that gets one line per check
 //   SVOLDER_FAKE_FIXTURE, SVOLDER_FAKE_LOG, SVOLDER_FAKE_PIDFILE   the fake svolder's files
 //   SVOLDER_HEADLESS_SHOTS    when set, a path prefix: <prefix>-bar.png and <prefix>-menu.png
@@ -376,6 +377,8 @@ async function runOk(indicator, fixtureLine) {
         await eqChecks(indicator, fixtureLine);
     if (device?.present && device.volume?.muted === false)
         await muteChecks(indicator, fixtureLine);
+    if (device?.present && device.volume?.db != null)
+        await sliderChecks(indicator, fixtureLine);
     indicator.menu.close();
     await shots(indicator);
 }
@@ -395,6 +398,107 @@ async function muteChecks(indicator, fixtureLine) {
     const made = calls().slice(before);
     record(made.every(l => l.includes('mute\ton')), 'after an unmute made elsewhere the next click mutes', made.join(' | '));
     indicator._onLine(line(false));
+}
+
+// The slider against a level that changes elsewhere: nothing it writes goes above the level the
+// device is at, unless the device is still where the hand found it or above.
+async function sliderChecks(indicator, fixtureLine) {
+    const {device} = fixtureLine;
+    const slider = indicator._slider;
+    const fraction = db => (db + 96) / 96;
+    const line = (db, more = {}) => JSON.stringify({
+        ...fixtureLine,
+        device: {...device, ...more, volume: {...device.volume, db, min_db: -96, max_db: 0, text: db.toFixed(1)}},
+    });
+    const say = (db, more) => indicator._onLine(line(db, more));
+    const sent = () => readText(env('SVOLDER_FAKE_LOG')).split('\n').map(l => l.split('\t'))
+        .filter(w => w.includes('set') && w.includes('volume')).map(w => w[w.indexOf('volume') + 1]);
+    let before = sent().length;
+    const made = async (want, what) => {
+        await Scripting.sleep(900);
+        const got = sent().slice(before);
+        before += got.length;
+        record(JSON.stringify(got) === JSON.stringify(want), what, JSON.stringify(got));
+    };
+    const shows = (db, what) => record(Math.abs(slider.value - fraction(db)) < 0.001, what,
+        `${(slider.value * 96 - 96).toFixed(1)}`);
+    const drag = (to, meanwhile = () => {}) => {
+        slider.emit('drag-begin');
+        slider.value = fraction(to);
+        meanwhile();
+        slider.emit('drag-end');
+    };
+
+    say(-40);
+    drag(-30);
+    await made(['-30.0dB'], 'a drag up on a device that stays is written');
+    say(-45);
+    drag(-35, () => say(-50));
+    await made([], 'a drag ending above a device turned down meanwhile writes nothing');
+    shows(-50, 'the slider goes to the present level');
+    record(indicator._volumeText.clutter_text.text === '-50.0dB', 'the figure goes to the present level',
+        indicator._volumeText.clutter_text.text);
+    say(-40);
+    drag(-70, () => say(-50));
+    await made(['-70.0dB'], 'a drag ending below it is written');
+    say(-45);
+    drag(-35, () => {
+        say(-45, {present: false});
+        say(-55);
+    });
+    await made([], 'a link back on a quieter level gets no raise');
+
+    say(-20);
+    drag(-42);
+    await Scripting.sleep(100);
+    drag(-32, () => say(-42));
+    await made(['-42.0dB', '-32.0dB'], 'two drags right after each other, the second up, are both written');
+
+    say(-44);
+    drag(-60, () => say(-44, {name: 'Another DAC'}));
+    await made([], 'a device switched under the held slider is written nothing');
+
+    say(-46);
+    slider.step(1);
+    say(-52);
+    await made([], 'a key or wheel run on a device turned down meanwhile writes no raise');
+    shows(-52, 'after the run the slider goes to the present level');
+
+    say(-66);
+    slider.step(-1);
+    await made(['-67.9dB'], 'a notch after a change made elsewhere starts at that level');
+    indicator._onLine(JSON.stringify(fixtureLine));
+}
+
+// Every click fails with the same words: after each one the switch, the slider and its figure show
+// what the line says again, the second time as the first.
+async function clickFailChecks(indicator, fixtureLine) {
+    const calls = () => readText(env('SVOLDER_FAKE_LOG')).split('\n')
+        .filter(l => l !== '' && !l.split('\t').includes('panel')).length;
+    const eq = indicator._eqRow.switch;
+    const slider = indicator._slider;
+    indicator.menu.open();
+    await Scripting.sleep(500);
+    const level = slider.value;
+    const figure = () => indicator._volumeText.clutter_text.text;
+    const told = figure();
+    for (const n of [1, 2]) {
+        const before = calls();
+        eq.toggle();
+        await until(() => calls() === before + 1, `failing EQ click ${n} reaches the CLI`);
+        await Scripting.sleep(500);
+        record(eq.state === fixtureLine.computer_eq.on,
+            `after failing EQ click ${n} the switch shows what the line says`, `it shows ${eq.state}`);
+    }
+    for (const n of [1, 2]) {
+        const before = calls();
+        slider.value = level > 0.5 ? level - 0.2 * n : level + 0.2 * n;
+        await until(() => calls() === before + 1, `failing volume move ${n} reaches the CLI`);
+        await Scripting.sleep(500);
+        record(Math.abs(slider.value - level) < 0.001 && figure() === told,
+            `after failing volume move ${n} the slider shows the DAC's level`, `${figure()}, the DAC is at ${told}`);
+    }
+    indicator.menu.close();
 }
 
 // Puts the one monitor at `scale` (a temporary configuration, in this headless shell only).
@@ -453,6 +557,14 @@ export async function run() {
         if (!await until(() => JSON.stringify(indicator._view) === JSON.stringify(fixture), 'the last panel line is drawn'))
             throw new Error('no first line');
         await runOk(indicator, fixture);
+    } else if (mode === 'clickfail') {
+        if (!await until(() => JSON.stringify(indicator._view) === JSON.stringify(fixture),
+            'the last panel line is drawn'))
+            throw new Error('no first line');
+        await clickFailChecks(indicator, fixture);
+        if (failures.length > 0)
+            throw new Error(`failed: ${failures.join('; ')}`);
+        return;
     } else if (mode === 'exit0') {
         // A stream that began with no device ends with exit 0: started again at once, quietly.
         if (!await until(() => logCount('panel') >= 2, 'a clean exit starts the stream again', 3000))

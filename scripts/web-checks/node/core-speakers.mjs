@@ -704,6 +704,22 @@ await ok('an_import_the_daemon_refuses_is_worded_where_it_was_asked', async () =
   r.window.close();
 });
 
+await ok('a_name_typed_while_an_import_runs_stays_when_it_ends', async () => {
+  const r = rig();
+  const g = gate();
+  r.daemon.answer = (call) => (call.path === 'api/v1/speakers/import'
+    ? g.promise.then(() => ({ status: 200, body: { set: { ...ROWS()[0], id: 'own-x', label: 'Studio A', own: true, fetched: true }, evicted: [] } })) : null);
+  await r.open();
+  r.$(draw.IDS.label).value = 'Studio A';
+  await choose(r, fileOf(r, new Uint8Array([1, 2]), 'a.wav'));
+  assert.equal(r.calls('api/v1/speakers/import')[0].body.label, 'Studio A');
+  r.$(draw.IDS.label).value = 'Studio B';
+  g.resolve();
+  await r.calm();
+  assert.equal(r.$(draw.IDS.label).value, 'Studio B', 'the name for the next file is still there');
+  r.window.close();
+});
+
 await ok('a_typed_name_survives_a_redraw_from_the_stream', async () => {
   const r = rig();
   await r.open();

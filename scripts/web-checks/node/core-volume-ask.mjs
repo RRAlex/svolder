@@ -62,6 +62,40 @@ await ok('a_change_starts_from_the_ask_while_it_is_shown_a_lowering_from_the_low
   assert.equal(base(50, asked(60), 1, ASK_MS), 50);
 });
 
+// The reading may be up to 2 s old, and another hand may have turned the computer since: a step says
+// what it was counted from, so that svolderd can tell it from a level (a drag to a place on the dial).
+await ok('a_step_hands_the_write_the_reading_it_was_counted_from_and_a_level_hands_none', () => {
+  const wrote = [];
+  const { nudge, ask } = createVolumeAsker({
+    view: { asked: null },
+    signal: new AbortController().signal,
+    volume: () => ({ raw: 50, lo: 0, hi: 100 }),
+    write: async (...args) => { wrote.push(args); return { ok: true }; },
+    show: () => {},
+    now: () => 1000,
+  });
+  nudge(-1);
+  assert.deepEqual(wrote.at(-1), [49, { from: 50 }]);
+  ask(30);
+  assert.deepEqual(wrote.at(-1), [30]);
+});
+
+await ok('a_step_down_at_the_low_end_is_still_asked', () => {
+  const wrote = [];
+  const { nudge } = createVolumeAsker({
+    view: { asked: null },
+    signal: new AbortController().signal,
+    volume: () => ({ raw: 0, lo: 0, hi: 100 }),
+    write: async (...args) => { wrote.push(args); return { ok: true }; },
+    show: () => {},
+    now: () => 1000,
+  });
+  nudge(1);
+  nudge(-1);
+  nudge(-1);
+  assert.deepEqual(wrote.slice(1), [[0, { from: 1 }], [0, { from: 1 }]]);
+});
+
 await ok('a_reading_and_the_answer_settle_the_ask_in_either_order', () => {
   const view = { asked: asked(41) };
   noteReading(view, 30);

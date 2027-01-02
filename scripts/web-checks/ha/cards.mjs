@@ -1248,6 +1248,8 @@ test('scenes: a tap recalls with one select_option; Save writes the text entity'
     ['select', 'select_option', { entity_id: 'select.pc_scene', option: 'Movie' }],
     ['text', 'set_value', { entity_id: 'text.pc_scene_save', value: 'Quiet' }],
   ]);
+  input.value = '';
+  input.dispatchEvent(new window.Event('input', { bubbles: true }));
   click($(el, '[data-save]'));
   assert.equal(hass.calls.length, 2, 'an empty name writes nothing');
 });
@@ -1628,6 +1630,177 @@ test('generated: commands off, the same cards draw from sensors and move nothing
   const face = mount('svolder-faceplate-card', g.cfg('custom:svolder-faceplate-card'), hass);
   assert.equal($(face, '.bal input'), null);
   assert.deepEqual(hass.calls, []);
+});
+
+// ---- what a card shows while its entities are away, or when a write is not taken ----
+// Home Assistant keeps an unavailable entity's options, range and unit, and drops its other
+// attributes; a service call on it is skipped without a word.
+const gone = (states) => Object.fromEntries(Object.entries(states).map(([id, [, attrs = {}]]) => {
+  const { options, min, max, step, unit_of_measurement: unit } = attrs;
+  const kept = Object.entries({ options, min, max, step, unit_of_measurement: unit })
+    .filter(([, v]) => v !== undefined);
+  return [id, ['unavailable', Object.fromEntries(kept)]];
+}));
+const again = (el, hass) => { el.hass = { ...hass, states: { ...hass.states } }; };
+
+test('chain: a choice stays on show until svolder answers, and one it did not take goes back', async () => {
+  const hass = mock({ ...CHAIN });
+  const el = mount('svolder-chain-card', CHAIN_CFG, hass);
+  const list = () => $(el, '[data-sel=xf]');
+  const before = list().value;
+  const other = [...list().options].map((o) => o.value).find((v) => v && v !== before);
+  list().value = other;
+  list().dispatchEvent(new window.Event('change', { bubbles: true }));
+  assert.deepEqual(hass.calls.map((c) => c[2].option), [other], 'the choice was sent');
+  // refused: the crossfeed's own state never moves, while the rest of the house goes on
+  for (const t of ['12', '13']) { hass.put('sensor.outside', [t]); again(el, hass); }
+  assert.equal(list().value, other, 'no flicker back while the answer is on its way');
+  await new Promise((done) => setTimeout(done, 1600));
+  assert.equal(list().value, before, 'the list shows what is set');
+});
+
+test('scenes: a name typed while svolder is away is not thrown away as if it were saved', () => {
+  const hass = mock(gone({ 'select.pc_scene': ['Desk', { options: ['Late night', 'Desk', 'custom'], ...SCENES }],
+    'text.pc_scene_save': [''] }));
+  const el = mount('svolder-scenes-card', SCFG, hass);
+  const field = () => $(el, '.saver input');
+  const key = () => $(el, '[data-save]');
+  if (!key() || key().disabled) return; // a card that cannot save says so, and nothing is lost
+  field().value = 'Quiet evening';
+  field().dispatchEvent(new window.Event('input', { bubbles: true }));
+  click(key());
+  assert.equal(field().value, 'Quiet evening', 'nothing was saved: the name is still there');
+});
+
+test('every card: the chips and rows of a device that is away are disabled, as its keys are', () => {
+  const face = mount('svolder-faceplate-card', FACE_CFG, mock(gone(FACE)));
+  assert.ok($$(face, '.key').every((k) => k.disabled), 'Mute and Phase invert are disabled already');
+  const eq = eqMount(mock(gone(bandStates())));
+  const scenes = mount('svolder-scenes-card', SCFG, mock(gone({
+    'select.pc_scene': ['Desk', { options: ['Late night', 'Desk', 'custom'], ...SCENES }], 'text.pc_scene_save': [''] })));
+  const live = (el, sel) => $$(el, sel).filter((b) => !b.disabled).map((b) => b.textContent.trim());
+  assert.deepEqual({
+    faceplate: live(face, '.chip'), eq: live(eq, '.eqh .key, .modes .chip'), scenes: live(scenes, 'button.row'),
+  }, { faceplate: [], eq: [], scenes: [] }, 'these look live and do nothing');
+});
+
+test('faceplate: a device that is away has no unit after "unavailable" and no such firmware', () => {
+  const el = mount('svolder-faceplate-card', FACE_CFG, mock(gone(FACE)));
+  assert.doesNotMatch(text(el, '.strip'), /unavailable dBm/);
+  assert.doesNotMatch(text(el, '.sub'), /fw unavailable/);
+});
+
+test('scenes: a scene entity that is not there (renamed, or not loaded) is not "No scenes saved yet."', () => {
+  const el = mount('svolder-scenes-card', SCFG, mock({ 'text.pc_scene_save': [''] }));
+  assert.doesNotMatch($(el, '.card').textContent, /No scenes saved yet/);
+});
+
+test('chain and faceplate: a cancelled slider goes back to what is set, and writes nothing', async () => {
+  for (const [tag, cfg, states, sel] of [
+    ['svolder-chain-card', CHAIN_CFG, CHAIN, 'input[data-range=strength]'],
+    ['svolder-faceplate-card', { name: 'DAC', entities: { balance: 'number.dac_balance' } },
+      { 'number.dac_balance': ['0', { min: -127, max: 127, step: 1 }] }, 'input[data-balance]'],
+  ]) {
+    const hass = mock({ ...states });
+    const el = mount(tag, cfg, hass);
+    const slider = () => $(el, sel);
+    const before = slider().value;
+    ptr(slider(), 'pointerdown');
+    slider().value = String(Number(before) + 5);
+    slider().dispatchEvent(new window.Event('input', { bubbles: true }));
+    ptr(slider(), 'pointercancel');
+    await new Promise((done) => setTimeout(done, 5));
+    assert.equal(slider().value, before, `${tag}: the slider shows what is set`);
+    assert.deepEqual(hass.calls, []);
+  }
+});
+
+test('scenes: the typed name stays until the daemon says it is saved, and is sent once meanwhile', () => {
+  const hass = sceneHass();
+  const el = mount('svolder-scenes-card', SCFG, hass);
+  const field = () => $(el, '.saver input');
+  const saved = (record) => {
+    hass.put('select.pc_scene', ['Late night', { ...hass.states['select.pc_scene'].attributes, saved: record }]);
+    again(el, hass);
+  };
+  field().value = 'Quiet';
+  field().dispatchEvent(new window.Event('input', { bubbles: true }));
+  click($(el, '[data-save]'));
+  click($(el, '[data-save]'));
+  assert.equal(hass.calls.length, 1, 'a second press while the first is unanswered writes nothing');
+  click($$(el, '.row')[1]);
+  assert.equal(field().value, 'Quiet', 'no answer yet');
+  saved({ name: 'Quiet', error: 'no room', at: 1 });
+  assert.equal(field().value, 'Quiet', 'refused: the name is there to change');
+  click($(el, '[data-save]'));
+  assert.equal(hass.calls.length, 3, 'a refused name can be sent again');
+  click($$(el, '.row')[1]);
+  saved({ name: 'Quiet', at: 2 });
+  assert.equal(field().value, '', 'saved: the field is free again, a recall in between or not');
+  field().value = 'Quiet';
+  field().dispatchEvent(new window.Event('input', { bubbles: true }));
+  saved({ name: 'Quiet', at: 2 });
+  assert.equal(field().value, 'Quiet', 'the old answer does not empty what is typed next');
+});
+
+test('scenes: Save is disabled while the save entity is away, and Enter writes nothing', () => {
+  const hass = mock({ 'select.pc_scene': ['unavailable', { options: ['Desk', 'custom'] }],
+    'text.pc_scene_save': ['unavailable'] });
+  const el = mount('svolder-scenes-card', SCFG, hass);
+  assert.ok($(el, '[data-save]').disabled);
+  $(el, '.saver input').value = 'Quiet';
+  keyOn($(el, '.saver input'), 'Enter');
+  assert.deepEqual(hass.calls, []);
+});
+
+test('chain lists and the open preset list: disabled while away, live when the state is only unknown', () => {
+  const chain = (state) => mock({ ...CHAIN, 'select.pc_crossfeed_preset': [state, { options: ['mild', 'strong'] }] });
+  assert.ok($(mount('svolder-chain-card', CHAIN_CFG, chain('unavailable')), '[data-sel=xf]').disabled);
+  assert.ok(!$(mount('svolder-chain-card', CHAIN_CFG, chain('unknown')), '[data-sel=xf]').disabled);
+  const hass = mock(bandStates());
+  const eq = eqMount(hass);
+  click($(eq, '[data-open]'));
+  for (const [id, st] of Object.entries(gone(bandStates()))) hass.put(id, st);
+  again(eq, hass);
+  const presets = $$(eq, '[data-preset]');
+  assert.ok(presets.length && presets.every((b) => b.disabled), 'the open list too');
+  for (const b of $$(eq, '[data-preset], [data-flat], [data-mode]')) click(b);
+  assert.deepEqual(hass.calls, []);
+});
+
+test('every card: a state word is never printed as a value; a dash stands where the value would', () => {
+  const states = gone(FACE);
+  const face = mount('svolder-faceplate-card', FACE_CFG, mock(states));
+  assert.equal(text(face, '.strip'), 'Link —');
+  assert.equal(text(face, '.sub'), '');
+  assert.ok($$(face, '.rw').some((r) => r.textContent === 'Sample rate—'));
+  const sensors = (st) => Object.fromEntries(Object.entries(readOnly(st)).map(([id]) => [id, ['unknown']]));
+  const roFace = mount('svolder-faceplate-card', roCfg(FACE_CFG), mock(sensors(FACE)));
+  assert.deepEqual($$(roFace, '.chip').map((c) => c.textContent), ['—', '—']);
+  const eq = eqMount(mock({ ...sensors(bandStates()) }), roCfg(eqCfg()));
+  const chain = mount('svolder-chain-card', CHAIN_CFG, mock(gone(CHAIN)));
+  const roChain = mount('svolder-chain-card', roCfg(CHAIN_CFG), mock(sensors(CHAIN)));
+  for (const el of [face, roFace, eq, chain, roChain]) {
+    const card = $(el, '.card').cloneNode(true);
+    card.querySelector('.link')?.remove(); // the header's link word is the card's own
+    assert.doesNotMatch(card.textContent, /unavailable|unknown/);
+  }
+});
+
+test('scenes: nothing is said about saved scenes while the entity is away', () => {
+  for (const states of [{ 'select.pc_scene': ['unavailable', { options: [] }] }, { 'select.pc_scene': ['unavailable'] }]) {
+    assert.equal($(mount('svolder-scenes-card', SCFG, mock(states)), '.none'), null);
+  }
+});
+
+test('eq: band entities that are away or not there draw no curve, not a flat one', () => {
+  const away = eqMount(mock(gone(bandStates())));
+  const missing = eqMount(mock({}), eqCfg());
+  for (const el of [away, missing]) {
+    assert.equal($(el, '.plot .curve'), null);
+    assert.ok($(el, '.plot .zero'), 'the plot stays');
+  }
+  assert.ok($(eqMount(mock(bandStates())), '.plot .curve'));
 });
 
 let failed = 0;

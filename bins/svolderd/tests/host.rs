@@ -127,7 +127,10 @@ async fn the_fake_computer_answers_over_the_socket() {
             .expect("a subscription");
         assert_eq!(
             client
-                .request(Request::HostVolume { pct: 70 })
+                .request(Request::HostVolume {
+                    pct: 70,
+                    from: None
+                })
                 .await
                 .expect("an answer"),
             Response::Ack

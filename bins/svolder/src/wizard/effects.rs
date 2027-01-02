@@ -71,10 +71,10 @@ pub trait Files {
     async fn reload_daemon(&self);
 
     /// Write the adapter to open sessions on into the configuration file.
-    fn write_adapter(&self, adapter: &str) -> Result<(), String>;
+    async fn write_adapter(&self, adapter: &str) -> Result<(), String>;
 
     /// Write that svolder is used with this computer only.
-    fn set_computer_only(&self) -> Result<(), String>;
+    async fn set_computer_only(&self) -> Result<(), String>;
 
     /// Install the daemon's user units, answering with what happened.
     async fn install_daemon(&self) -> Result<String, String>;

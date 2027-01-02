@@ -130,6 +130,32 @@ fn the_arrows_only_highlight_on_plays_and_enter_applies() {
     assert_eq!(app.plays_highlight(), app.space_now());
 }
 
+/// A view arriving under a highlight leaves it where it points at what it did, and drops it
+/// where what plays, the set or the choice itself has changed.
+#[test]
+fn a_view_that_changes_what_the_highlight_points_at_resets_it() {
+    let arrive = |view: Box<svolder_host::eq::EqView>| {
+        let mut app = speakers_on_tone(false, Some("sadie-d2"));
+        app.focus_crossfeed(Xf::Space);
+        press(&mut app, KeyCode::Right);
+        press(&mut app, KeyCode::Right);
+        assert_eq!(app.plays_highlight(), Space::Speakers);
+        app.host.computer.eq = Some(view);
+        app.note_computer_view();
+        app
+    };
+    let same = arrive(computer_eq_with_speakers(false, Some("sadie-d2"), &SETS));
+    assert_eq!(same.plays_highlight(), Space::Speakers);
+    for view in [
+        computer_eq_with_speakers(true, Some("sadie-d2"), &SETS),
+        computer_eq_with_speakers(false, Some("sadie-d1"), &SETS),
+        computer_eq_with_crossfeed(false, "bauer", None),
+    ] {
+        let changed = arrive(view);
+        assert_eq!(changed.plays_highlight(), changed.space_now());
+    }
+}
+
 #[test]
 fn the_arrows_step_the_choice_and_send_only_the_one_asked_for() {
     let mut app = speakers_on_tone(false, Some("sadie-d2"));

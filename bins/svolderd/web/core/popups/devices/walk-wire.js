@@ -20,8 +20,9 @@
 //
 // Two events that answer one write come in either order (the call's answer, the stream's state):
 // both are applied whole, and the controls stay shut from the answer until the state that follows
-// it, so an answer is never made twice for one prompt. A job the daemon no longer knows answers
-// `no_such_job`: the page says so once and offers *Start again*; nothing is retried.
+// it, so an answer is never made twice for one prompt. A daemon that restarted knows none of the
+// walks held here: the stream says its run as it opens, and a job of an earlier run answers
+// `no_such_job`. Either way the page says so once and offers *Start again*; nothing is retried.
 //
 // What is typed (a name, a code) is kept through every put of the controls by this wire, as the
 // settings' fields are, and goes back only into the field of the same step; a code is also dropped
@@ -237,8 +238,9 @@ export function createWalk({ core, frame, deviceNamed, written, isOpen }) {
   }
 
   /** The daemon's run is `now`: when it is not the run the held walks belong to, the daemon has
-   * restarted and its job ids began again, so every walk held here is forgotten (the page that
-   * drove or watched one is left on its card). */
+   * restarted and its job ids began again, so every walk held here is forgotten. A page that
+   * drove, watched or waited on one is left on its card, which says so; a walk that had ended
+   * stays as it is shown. */
   function noteRun(now) {
     if (now === undefined || now === run) return;
     const first = run === null;
@@ -249,23 +251,23 @@ export function createWalk({ core, frame, deviceNamed, written, isOpen }) {
     abandoned.clear();
     waitingOn = null;
     remember(null);
-    if (onPage && job !== null) {
-      job = null;
-      end = null;
+    const held = (job !== null && !end) || mode === 'joining';
+    job = null;
+    if (onPage && held) {
       sending = false;
-      words = null;
+      words = refusalWords({ reason: 'no_such_job' });
       turns += 1;
       mode = 'idle';
       put();
     }
   }
 
-  /** A walk's state came. */
+  /** A walk's state came, or the run alone, which the stream says as it opens. */
   function heard(data) {
+    if (Number.isInteger(data?.run)) noteRun(data.run);
     const id = data?.job;
     const state = data?.state;
     if (!Number.isInteger(id) || !state || typeof state.kind !== 'string') return;
-    noteRun(data.run);
     // a state told again (the stream replays each walk's last when it opens) changes nothing, but
     // the controls a call shut open on any state that follows it, a repeated one too (a refused
     // Back sends none between)
@@ -393,10 +395,12 @@ export function createWalk({ core, frame, deviceNamed, written, isOpen }) {
     if (mode !== 'live' || job === null || sending) return;
     const turn = turns;
     const mine = visit;
+    const id = job;
     sending = true;
     words = null;
     put();
-    call(job).then((result) => { if (mine === visit) answered(result, turn); });
+    // an answer for a walk the page has let go of (a restart) says nothing more
+    call(id).then((result) => { if (mine === visit && job === id) answered(result, turn); });
   }
 
   /** Whether the walk can be answered now: the page drives it and it waits. */
@@ -452,7 +456,7 @@ export function createWalk({ core, frame, deviceNamed, written, isOpen }) {
     sending = true;
     put();
     core.actions.walk.cancel({ job: id, run }).then((result) => {
-      if (mine === visit) answered(result, turn);
+      if (mine === visit && job === id) answered(result, turn);
     });
   }
 

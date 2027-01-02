@@ -6,14 +6,16 @@
 
 use std::path::Path;
 
-use svolder_profiles::tone::preset::{NAME_MAX, NameError, checked_name};
+use svolder_profiles::tone::preset::{NAME_MAX, NameError, checked_name, same_name};
+use svolder_profiles::{Family, Registry};
 use toml_edit::{DocumentMut, Item, Table, Value};
 
 use super::edit::{
     Blocks, clear_key_at, edit_file, edit_file_private, set_block_key, set_key_at, set_or_remove,
 };
+use super::hops::{HopKind, rename_in_hops, unlink_in_hops};
 use super::template::UNSET;
-use super::{Config, ConfigError, DeviceConfig};
+use super::{Config, ConfigError, DeviceConfig, named};
 
 impl Config {
     /// The configured device whose unit id is `unit`, spelled however its block spells it.
@@ -68,8 +70,12 @@ impl Config {
     /// A `default_device` naming this very device is cleared in the same edit, back to the
     /// commented line the template shows it at — otherwise the file would name a default it no
     /// longer configures, which [`Config::parse`] refuses to load.
+    ///
+    /// The hops let go of the device in the same edit: a hop that linked it stays as a declared
+    /// hop of that name, an `amp` where the device's profile is an amplifier and `other` else, and
+    /// an `after` that named it is taken out.
     pub fn remove_device(path: &Path, name: &str) -> Result<(), ConfigError> {
-        edit_file(path, |doc| remove_in(doc, name))
+        edit_file(path, |doc| remove_in(doc, path, name))
     }
 
     /// [`Config::update_device`] on the device `selector` names, with what `patch` makes of the
@@ -97,7 +103,7 @@ impl Config {
     pub fn remove_selected_device(path: &Path, selector: &str) -> Result<(), ConfigError> {
         edit_file(path, |doc| {
             let current = selected(doc, selector)?;
-            remove_in(doc, &current.name)
+            remove_in(doc, path, &current.name)
         })
     }
 
@@ -137,6 +143,9 @@ impl Config {
     /// A `default_device` naming this very device is renamed with it, in the same edit —
     /// otherwise the file would name a default it no longer configures, which
     /// [`Config::parse`] refuses to load.
+    ///
+    /// Every hop's `device` and `after` that name the device are renamed with it as well. A rename
+    /// onto a name another hop has is refused while a hop links the device.
     ///
     /// Four digits the block did not hold before narrow a file that others can read, as in
     /// [`Config::add_device`], and the answer says whether they did; an edit of another key
@@ -193,13 +202,14 @@ const DEVICES: Blocks = Blocks {
     same: str::eq_ignore_ascii_case,
 };
 
-/// Whether the file's `default_device` names the device called `name`, whichever way the two are
-/// spelled: a selector matches a device by name without regard to case, and so does this.
+/// Whether the file's `default_device` names the device whose block is called `name`, found among
+/// the blocks as the configuration finds it when it loads ([`named`]).
 fn defaults_to(doc: &DocumentMut, name: &str) -> bool {
-    doc.as_table()
-        .get("default_device")
-        .and_then(Item::as_str)
-        .is_some_and(|default| default.eq_ignore_ascii_case(name))
+    let default = doc.as_table().get("default_device").and_then(Item::as_str);
+    default.is_some_and(|default| {
+        named(&DEVICES.names(doc), String::as_str, default)
+            .is_some_and(|own| own.eq_ignore_ascii_case(name))
+    })
 }
 
 /// The device `selector` names in `doc`: by configured name, else by whole unit id, neither
@@ -215,13 +225,37 @@ fn selected(doc: &DocumentMut, selector: &str) -> Result<DeviceConfig, ConfigErr
         .ok_or_else(|| DEVICES.missing(selector))
 }
 
-/// Take the block named `name` out of `doc`, a default naming it with it
-/// ([`Config::remove_device`]).
-fn remove_in(doc: &mut DocumentMut, name: &str) -> Result<(), ConfigError> {
+/// Take the block named `name` out of `doc`, the file at `path`, a default and the hops naming
+/// it with it ([`Config::remove_device`]).
+fn remove_in(doc: &mut DocumentMut, path: &Path, name: &str) -> Result<(), ConfigError> {
+    let (_, own) = DEVICES.named(doc, name)?;
+    let kind = hop_kind(doc, path, &own);
     if defaults_to(doc, name) {
         clear_key_at(doc, &[], "default_device", UNSET)?;
     }
-    DEVICES.remove(doc, name)
+    DEVICES.remove(doc, name)?;
+    // A block left under the same name, blanks aside, is still the one the hops name.
+    if !DEVICES.names(doc).iter().any(|left| same_name(left, &own)) {
+        unlink_in_hops(doc, &own, kind);
+        Config::parse_strict(&doc.to_string())?;
+    }
+    Ok(())
+}
+
+/// What a hop linking the device `name` is once the device is gone, as `svolder hops` lists it
+/// while it is there: an amplifier where the profile the file gives it is one of `path`'s
+/// built-in or user profiles and an amplifier's.
+fn hop_kind(doc: &DocumentMut, path: &Path, name: &str) -> HopKind {
+    let profile = selected(doc, name).ok().and_then(|device| device.profile);
+    let amp = profile.is_some_and(|profile| {
+        let dir = path.with_file_name("profiles");
+        Registry::with_user_dir(&dir)
+            .is_ok_and(|known| known.get(&profile).is_some_and(|p| p.family == Family::Amp))
+    });
+    match amp {
+        true => HopKind::Amp,
+        false => HopKind::Other,
+    }
 }
 
 /// Whether the `passphrase` value `text` is a code rather than a word (`auto`, `none`) or nothing.
@@ -245,7 +279,7 @@ fn update_in(
         }
     };
     let before = refuse_a_unit_twice(doc);
-    let (at, _) = DEVICES.named(doc, name)?;
+    let (at, own) = DEVICES.named(doc, name)?;
     DEVICES.refuse_taken(doc, &device.name, Some(at))?;
     let renamed = defaults_to(doc, name);
     let table = DEVICES.at_mut(doc, at, name)?;
@@ -263,6 +297,15 @@ fn update_in(
             "default_device",
             Value::from(device.name.as_str()),
         )?;
+    }
+    // A new spelling is carried too; an edit that leaves the name leaves the hops as written.
+    let shared = DEVICES
+        .names(doc)
+        .iter()
+        .filter(|other| same_name(other, &own))
+        .count();
+    if own != device.name && shared <= usize::from(same_name(&own, &device.name)) {
+        rename_in_hops(doc, &own, &device.name)?;
     }
     Config::parse_strict(&doc.to_string())?;
     Ok(new_code)

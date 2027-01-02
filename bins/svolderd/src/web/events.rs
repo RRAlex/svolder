@@ -84,6 +84,8 @@ struct Asked {
     needs: Needs,
     /// The followed devices' URL segments, decoded.
     follow: Vec<String>,
+    /// The number the page's tab gives itself, which its walk is known by.
+    tab: Option<u64>,
 }
 
 impl Asked {
@@ -107,6 +109,7 @@ impl Asked {
                         }
                     }
                 }
+                "tab" if asked.tab.is_none() => asked.tab = value.parse().ok(),
                 "follow" if asked.follow.is_empty() => {
                     asked.follow = value
                         .split(',')
@@ -140,6 +143,8 @@ pub(super) struct Context {
     pub(super) viewer: Viewer,
     pub(super) access: Access,
     pub(super) needs: Needs,
+    /// The number the page's tab gives itself.
+    pub(super) tab: Option<u64>,
     /// The shown device, whose tone control gives the computer its built-in presets.
     pub(super) shown: Option<DeviceInfo>,
     /// The followed devices' names.
@@ -178,6 +183,7 @@ async fn events(State(web): State<Web>, headers: HeaderMap, RawQuery(query): Raw
         access: access(&web, viewer),
         viewer,
         needs: asked.needs,
+        tab: asked.tab,
         shown: shown.as_ref().map(|t| t.info.clone()),
         followed: followed.iter().map(|t| t.info.name.clone()).collect(),
         web,

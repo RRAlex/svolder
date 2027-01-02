@@ -10,7 +10,7 @@ use svolder_profiles::tone::apo::SourceFilter;
 use svolder_profiles::tone::preset::{
     NameRefusal, Preset, PresetBand, checked_name, new_name, same_name,
 };
-use toml_edit::{DocumentMut, InlineTable, Table, Value};
+use toml_edit::{DocumentMut, InlineTable, Table, TableLike, Value};
 
 use super::edit::{Blocks, edit_file, rows, set_block_key, set_or_remove};
 use super::{Config, ConfigError};
@@ -24,7 +24,7 @@ pub(super) const PRESETS: Blocks = Blocks {
 };
 
 /// The `name` of a block, without the blanks round it.
-pub(super) fn trimmed_name(table: &Table) -> Option<&str> {
+pub(super) fn trimmed_name(table: &dyn TableLike) -> Option<&str> {
     Some(table.get("name")?.as_str()?.trim())
 }
 

@@ -65,6 +65,10 @@ pub(super) async fn run_on(
         palette::detect_depth(),
         config_path.clone(),
     );
+    look.socket =
+        Some(only_socket(&opts).unwrap_or_else(|| {
+            svolder_ipc::socket::path::resolve(g.socket, config.socket.as_deref())
+        }));
     let animated = look.effects.enabled();
     if g.verbose {
         let clock = svolder_ipc::clock::local_hhmm(SystemTime::now());

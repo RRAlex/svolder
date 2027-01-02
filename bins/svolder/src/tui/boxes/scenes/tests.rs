@@ -504,6 +504,22 @@ fn a_view_with_fewer_scenes_holds_the_cursor_inside_it() {
     assert_eq!(app.scenes.focused(), Some("Desk"));
 }
 
+/// Another front end deletes a scene while the box is open: the cursor stays on the scene it was
+/// on, so `Enter` recalls that one and never its neighbour.
+#[test]
+fn the_cursor_stays_on_its_scene_when_another_front_end_deletes_one_above_it() {
+    let mut app = open();
+    press(&mut app, KeyCode::Down);
+    assert_eq!(app.scenes.focused(), Some("Desk"));
+    let computer: &[(&str, bool)] = &[("computer", true)];
+    app.scenes_view(scenes_view(
+        &[("Desk", computer), ("Movie", computer)],
+        None,
+        true,
+    ));
+    assert_eq!(press(&mut app, KeyCode::Enter), recall("Desk", false));
+}
+
 #[test]
 fn a_daemon_that_stops_listing_scenes_takes_the_box_away() {
     let mut app = open();
@@ -762,4 +778,36 @@ fn nothing_to_save_and_internal_refusals_are_the_daemons_words() {
         });
         assert_eq!(toast(&app), (words.to_string(), ToastKind::Failure));
     }
+}
+
+/// A paste is typed into the name line, without its line ends and up to what a name takes, and
+/// runs no key anywhere else in the box: a `y`, an `x` or an `Enter` in it does nothing.
+#[test]
+fn a_paste_is_typed_into_the_name_line_and_nowhere_else() {
+    let mut app = open();
+    assert!(app.paste("x\ny\r\n").is_empty());
+    assert_eq!(step(&app), Step::Choosing, "a pasted key acted");
+    press(&mut app, KeyCode::Char('n'));
+    let Step::Naming(mut line) = step(&app) else {
+        panic!("no name line");
+    };
+    line.text.push_str(" oneytwo");
+    assert!(app.paste(" one\ny\ttwo\r\n").is_empty());
+    let Step::Naming(now) = step(&app) else {
+        panic!("a pasted line end closed the line");
+    };
+    assert_eq!(now.text, line.text);
+    app.paste(&"z".repeat(500));
+    let Step::Naming(now) = step(&app) else {
+        panic!("no name line");
+    };
+    assert_eq!(now.text.chars().count(), NAME_MAX);
+}
+
+/// With no box open a paste does nothing, whatever keys it spells.
+#[test]
+fn a_paste_with_no_text_field_open_is_ignored() {
+    let mut app = offering_scenes(app_showing(Screen::Device), mockup_scenes());
+    assert!(app.paste("==--mzq").is_empty());
+    assert!(app.scenes.list.is_none() && !app.overlays.quitting);
 }

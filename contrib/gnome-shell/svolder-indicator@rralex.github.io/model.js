@@ -166,6 +166,52 @@ export function dbFromFraction(fraction, volume) {
     return rounded === 0 ? 0 : rounded;
 }
 
+// How near a line's level is to a level this indicator wrote when the line shows that write (a
+// device takes the nearest of its own steps), and how long such a line is waited for.
+export const ECHO_DB = 0.5;
+export const ECHO_MS = 5000;
+
+// Whether the line `view` shows the write `own`, `{name, db}`.
+export function showsWrite(own, view) {
+    const dev = view?.device;
+    return dev?.name === own.name && dev.volume?.db != null && Math.abs(dev.volume.db - own.db) <= ECHO_DB;
+}
+
+// What stands when the hand takes the slider: the device, its level, and this indicator's own
+// write that no line has shown yet (`own`, `{name, db, at}`, or null). Null for a device that is
+// not there or has no level.
+export function sliderHold(view, own, nowMs) {
+    const dev = view?.device;
+    if (!dev?.present || dev.volume?.db == null)
+        return null;
+    const pending = own && own.name === dev.name && nowMs - own.at < ECHO_MS ? own : null;
+    return {name: dev.name, from: dev.volume.db, own: pending};
+}
+
+// The hold after a stream line. A line that shows the indicator's own write is no change made
+// elsewhere: the device stands there from then on. One that loses the device marks the hold
+// (`lost`): the first lines after it name the level from before.
+export function holdSeen(hold, view) {
+    if (hold && !view?.device?.present)
+        return {...hold, lost: true};
+    if (!hold?.own || !showsWrite(hold.own, view))
+        return hold;
+    return {...hold, from: view.device.volume.db, own: null};
+}
+
+// The level to write for a slider let go at `db`, or null for none. A level at or below the
+// device's present one is written; one above it only while the device is there, was there all
+// along and is not quieter than when the hand took the slider. Another device than the held one
+// is written nothing.
+export function sliderWrite(hold, view, db) {
+    const dev = view?.device;
+    if (dev?.volume?.db == null || (hold && dev.name !== hold.name))
+        return null;
+    if (db <= dev.volume.db)
+        return db;
+    return hold && !hold.lost && dev.present && dev.volume.db >= hold.from ? db : null;
+}
+
 // The header's signal part: bars, the dBm figure and, for an old reading, its age.
 function headerSignal(view, nowMs) {
     const glyph = signalGlyph(view);

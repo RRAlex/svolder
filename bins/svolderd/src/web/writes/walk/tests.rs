@@ -248,3 +248,74 @@ async fn an_op_naming_another_run_is_refused_and_the_walk_runs_on() {
     .await;
     assert_eq!(ok.status, Code::NO_CONTENT, "{}", ok.body);
 }
+
+/// A walk is its tab's: another tab's open stream does not hold it once the tab that started it
+/// has closed its own, and that tab's next start takes its place.
+#[tokio::test(start_paused = true)]
+async fn a_closed_tabs_walk_gives_way_to_another_tabs_start() {
+    let dac = fake_daemon("gungnir2-v2", "dac").await;
+    let page = web(open(), Arc::clone(&dac.fleet));
+    let first = stream(&page, "/api/v1/events?needs=walk&tab=1").await;
+    let _second = stream(&page, "/api/v1/events?needs=walk&tab=2").await;
+    let reply = call(&page, post("/api/v1/walk", r#"{"tab":1}"#)).await;
+    assert_eq!(reply.status, Code::OK, "{}", reply.body);
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    let held = call(&page, post("/api/v1/walk", r#"{"tab":2}"#)).await;
+    assert_eq!(held.status, Code::CONFLICT, "{}", held.body);
+    drop(first);
+    tokio::time::sleep(Duration::from_secs(11)).await;
+    let reply = call(&page, post("/api/v1/walk", r#"{"tab":2}"#)).await;
+    assert_eq!(reply.status, Code::OK, "{}", reply.body);
+}
+
+/// A page loaded again after its tab was away for long goes on with its walk: its start is
+/// refused as busy, however long nobody followed, and the walk waits where it stood.
+#[tokio::test(start_paused = true)]
+async fn a_page_loaded_again_keeps_its_own_walk() {
+    let dac = fake_daemon("gungnir2-v2", "dac").await;
+    let page = web(open(), Arc::clone(&dac.fleet));
+    let first = stream(&page, "/api/v1/events?needs=walk&tab=1").await;
+    let reply = call(&page, post("/api/v1/walk", r#"{"tab":1}"#)).await;
+    assert_eq!(reply.status, Code::OK, "{}", reply.body);
+    drop(first);
+    tokio::time::sleep(Duration::from_secs(40)).await;
+    let again = call(&page, post("/api/v1/walk", r#"{"tab":1}"#)).await;
+    assert_eq!(again.status, Code::CONFLICT, "{}", again.body);
+}
+
+/// A stream that follows the walk says the daemon's run, with no walk to carry it.
+#[tokio::test]
+async fn a_stream_says_the_run_with_no_walk() {
+    let dac = fake_daemon("gungnir2-v2", "dac").await;
+    let page = web(open(), Arc::clone(&dac.fleet));
+    let body = stream(&page, "/api/v1/events?needs=walk").await;
+    let events = events_until(body, |events| {
+        events.iter().any(|(name, _)| name == "walk_run")
+    })
+    .await;
+    let told = events
+        .iter()
+        .find(|(name, _)| name == "walk_run")
+        .map(|(_, data)| said(data))
+        .expect("the run");
+    assert_eq!(told["run"], crate::web::events::run_stamp());
+    assert!(told.get("job").is_none(), "{told}");
+}
+
+/// A page that names no tab keeps its walk while a stream of its kind is open, and loses it the
+/// same way once none is, whatever a page that names a tab has open.
+#[tokio::test(start_paused = true)]
+async fn a_walk_with_no_tab_gives_way_once_no_page_without_one_follows() {
+    let dac = fake_daemon("gungnir2-v2", "dac").await;
+    let page = web(open(), Arc::clone(&dac.fleet));
+    let first = stream(&page, "/api/v1/events?needs=walk").await;
+    let _other = stream(&page, "/api/v1/events?needs=walk&tab=2").await;
+    started(&page).await;
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    let held = call(&page, post("/api/v1/walk", r#"{"tab":2}"#)).await;
+    assert_eq!(held.status, Code::CONFLICT, "{}", held.body);
+    drop(first);
+    tokio::time::sleep(Duration::from_secs(11)).await;
+    let reply = call(&page, post("/api/v1/walk", r#"{"tab":2}"#)).await;
+    assert_eq!(reply.status, Code::OK, "{}", reply.body);
+}

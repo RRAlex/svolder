@@ -1193,7 +1193,10 @@ unix milliseconds on the daemon's clock, and a volume in thousandths on `wpctl`'
 or `next`) presses that button on the followed player and answers `{"result":"ack"}`, or an error
 when the word is no button, the host side is off, there is no player or the player refused. The
 computer's own volume is `{"cmd":"host_volume","pct":40}`, a whole percent from 0 to 100 on the wire
-(more is refused; a boosted sink is shown as read, above 100, and never written), and `host_mute`
+(more is refused; a boosted sink is shown as read, above 100, and never written). That sets a level.
+A step names the reading it was counted from beside it (`{"cmd":"host_volume","pct":39,"from":40}`
+is one percent down): the daemon reads the sink as it writes and turns it by `pct - from` from there,
+so a step never undoes what another hand did meanwhile; steps that wait add up. `host_mute`
 takes `muted`. A `subscribe` that carries `"host":true`
 (`{"cmd":"subscribe","device":null,"host":true}`; without it, as before, no host events and no route
 reads) also gets the view as a `{"event":"host",…}` event, whatever device it names (a selector that

@@ -1951,6 +1951,9 @@ impl Sink for SlowSink {
     async fn set_volume(&self, volume: f32) -> bool {
         self.0.set_volume(volume).await
     }
+    async fn step_volume(&self, percent: i16) -> bool {
+        self.0.step_volume(percent).await
+    }
     async fn toggle_mute(&self) -> bool {
         self.0.toggle_mute().await
     }

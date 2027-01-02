@@ -4,6 +4,9 @@
 // reads `hass.states` of the entities its config names, paints a shadow root, and writes only
 // through `hass.callService` on those same entities. Nothing here imports Home Assistant.
 
+/** How long a choice that svolder has not answered stays on show. */
+const UNSURE_MS = 1500;
+
 /** `text` safe inside markup and attribute values. */
 export const esc = (text) => String(text ?? '').replace(/[&<>"']/g, (c) => (
   { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -13,6 +16,12 @@ export const domainOf = (id) => String(id).split('.')[0];
 
 /** A number as text with a real minus sign and `digits` decimals. */
 export const fmt = (n, digits = 1) => `${n < 0 ? '−' : ''}${Math.abs(n).toFixed(digits)}`;
+
+/** Whether a state is one of Home Assistant's two words for "no value". */
+export const noValue = (state) => state === 'unavailable' || state === 'unknown';
+
+/** A state as a card prints it: a dash for a value it does not have. */
+export const wordOf = (state) => (noValue(state) ? '—' : state);
 
 /** `n` held to `lo..hi` and snapped to `step` counted from `lo`. */
 export function snap(n, lo, hi, step) {
@@ -42,12 +51,18 @@ export function numberOf(hass, id, fallback = {}) {
   };
 }
 
-/** A select (or the sensor it becomes) as `{ id, state, options, writable }`. */
+/**
+ * A select (or the sensor it becomes) as `{ id, state, options, writable, away }`. While it is `away`
+ * (unavailable) Home Assistant skips a call on it: its control is drawn disabled.
+ */
 export function selectOf(hass, id) {
   const st = id && hass.states[id];
   if (!st) return null;
   const options = Array.isArray(st.attributes && st.attributes.options) ? st.attributes.options : [];
-  return { id, state: st.state, options, writable: domainOf(id) === 'select' && options.length > 0 };
+  return {
+    id, state: st.state, options, writable: domainOf(id) === 'select' && options.length > 0,
+    away: st.state === 'unavailable',
+  };
 }
 
 /** A switch (or the binary sensor it becomes) as `{ id, on, known, writable }`. */
@@ -202,6 +217,17 @@ export class SvolderCard extends HTMLElement {
 
   /** Forces the next refresh to paint (what is shown may be a preview the daemon did not take). */
   stale() { this._sig = null; }
+
+  /** What is shown was just sent: it stays until this card's own states change, and goes back to them when they have not. */
+  unsure() {
+    const sig = this._sig;
+    clearTimeout(this._unsure);
+    this._unsure = setTimeout(() => {
+      if (this._sig !== sig) return;
+      this.stale();
+      this.refresh();
+    }, UNSURE_MS);
+  }
 
   /** One service call on one entity of this card. */
   call(domain, service, data) {

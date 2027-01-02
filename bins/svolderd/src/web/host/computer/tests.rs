@@ -86,6 +86,19 @@ async fn a_volume_above_100_is_422() {
     daemon.stop().await;
 }
 
+/// A step down that names more than any volume read is a lowering still, and is not refused.
+#[tokio::test]
+async fn a_step_down_counted_from_past_255_is_taken() {
+    let daemon = fake_daemon_playing("gungnir2-v2", "dac").await;
+    let web = web_over(&daemon);
+    let body = r#"{"pct":0,"from":300}"#;
+    let reply = call(&web, post("/api/v1/host/volume", body)).await;
+    assert_eq!(reply.status, Code::OK, "{}", reply.body);
+    let volume = view_of(&daemon).await.volume.expect("a volume");
+    assert_eq!(volume.pct, 0);
+    daemon.stop().await;
+}
+
 /// Mute, the switch, a point added, changed and removed reach the service, which counts from 1.
 #[tokio::test]
 async fn the_routes_reach_the_service_with_one_based_points() {

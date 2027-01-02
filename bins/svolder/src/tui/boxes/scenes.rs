@@ -259,10 +259,16 @@ pub fn focus(app: &mut App, row: usize) {
     }
 }
 
-/// Take the view the daemon sent: the scenes the box lists, with the cursor following a scene
-/// just saved or renamed once the view lists it.
+/// Take the view the daemon sent: the scenes the box lists, with the cursor staying on its
+/// scene wherever that is now, or on its row number once the scene is gone, and following a
+/// scene just saved or renamed once the view lists it.
 pub(crate) fn viewed(app: &mut App, view: ScenesView) {
+    let on = app.scenes.focused().map(str::to_string);
+    let at = on.and_then(|name| view.scenes.iter().position(|scene| scene.name == name));
     app.scenes.view = Some(view);
+    if let (Some(at), Some(list)) = (at, app.scenes.list.as_mut()) {
+        list.row = at;
+    }
     follow(app);
     let Some(view) = app.scenes.view.as_ref() else {
         return;

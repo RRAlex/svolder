@@ -735,6 +735,8 @@ button.np-label:hover { text-decoration: underline; }
 .viz-graph[aria-pressed=true]::after { content: " ✓"; }
 .viz-graph:hover { border-color: rgba(255, 255, 255, .34); }
 .viz-graph:focus-visible { outline: 2px solid var(--acc); outline-offset: 1px; }
+/* a finger's 24 px of height, unseen (`::after` is the tick) */
+.viz-graph::before { content: ""; position: absolute; inset: -2px -1px; }
 @media (pointer: coarse) { .viz-graph { padding: 9px 13px; } }
 .viz-note {
   position: absolute; inset: 0; display: grid; place-items: center; margin: 0; padding: 0 28px;
@@ -783,8 +785,10 @@ html[data-viz=off] .p-viz { display: none; }
     display: grid; width: 32px; height: var(--tap); border-color: transparent; border-radius: 0;
   }
   .p-playing:not([data-expanded]) .np-btn.next:hover { background: none; }
+  /* the chevron stands in the card's bottom right; its button is a finger's 24 px, grown down and aside where
+     nothing else is, since the next button ends right above it */
   .p-playing:not([data-expanded]) .np-fold {
-    position: absolute; right: 8px; bottom: 0; width: 22px; height: 14px;
+    position: absolute; right: 7px; bottom: -10px; width: 24px; height: 24px; place-items: start center;
   }
   .p-playing:not([data-expanded]) .np-fold svg { width: 14px; height: 14px; }
   /* the folded title is one line that fades over its last 14 px in place of "…" (from the first

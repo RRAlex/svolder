@@ -600,3 +600,95 @@ async fn a_walk_from_the_web_is_not_asked_which_adapter() {
     super::effects::LISTENED.with(|told| told.take());
     daemon.shutdown().await;
 }
+
+/// A daemon over the new device with no block, and its scratch folder.
+fn bare_daemon(tag: &str) -> (Folder, Arc<Daemon>) {
+    let (dir, config) = folder(tag, "");
+    let daemon = daemon_in(&dir.0, config, Arc::new(new_device()));
+    (dir, daemon)
+}
+
+/// A walk of the socket's that is followed and waits at its first prompt.
+async fn followed_walk(daemon: &Daemon) -> (Events, JobId) {
+    let mut events = follow(daemon).await;
+    let job = match walk(daemon, Origin::Socket, WalkOp::Start).await {
+        Response::Job { job } => job,
+        other => panic!("the walk did not start: {other:?}"),
+    };
+    waiting(&mut events, job).await;
+    (events, job)
+}
+
+/// The job a start gave, or the reason it was refused.
+async fn try_start(daemon: &Daemon) -> Result<JobId, Option<Reason>> {
+    match walk(daemon, Origin::Socket, WalkOp::Start).await {
+        Response::Job { job } => Ok(job),
+        Response::Error { reason, .. } => Err(reason),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A walk whose front end stopped following it refuses a start for ten seconds, then gives way to
+/// one: it ends as cancelled and the new walk runs.
+#[tokio::test(start_paused = true)]
+async fn a_walk_its_front_end_has_left_gives_way_to_a_new_one() {
+    let (_dir, daemon) = bare_daemon("left");
+    let (events, job) = followed_walk(&daemon).await;
+    drop(events);
+    tokio::time::sleep(Duration::from_secs(9)).await;
+    assert_eq!(try_start(&daemon).await, Err(Some(Reason::Busy)));
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let new = try_start(&daemon).await.expect("the new walk starts");
+    let mut events = follow(&daemon).await;
+    assert_eq!(next(&mut events, job).await, JobState::Cancelled);
+    assert_eq!(waiting(&mut events, new).await.prompt.step, Step::Scan);
+    daemon.shutdown().await;
+}
+
+/// A front end that follows again before a start keeps its walk, and one that comes back after
+/// finds it cancelled.
+#[tokio::test(start_paused = true)]
+async fn a_follow_and_a_start_in_either_order() {
+    let (_dir, daemon) = bare_daemon("order");
+    let (events, job) = followed_walk(&daemon).await;
+    drop(events);
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    let mut back = follow(&daemon).await;
+    assert_eq!(try_start(&daemon).await, Err(Some(Reason::Busy)));
+    // it counts the ten seconds anew from where it left again
+    drop(back);
+    tokio::time::sleep(Duration::from_secs(9)).await;
+    assert_eq!(try_start(&daemon).await, Err(Some(Reason::Busy)));
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    try_start(&daemon).await.expect("the new walk starts");
+    back = follow(&daemon).await;
+    assert_eq!(next(&mut back, job).await, JobState::Cancelled);
+    daemon.shutdown().await;
+}
+
+/// A walk nobody ever followed keeps the idle bound.
+#[tokio::test(start_paused = true)]
+async fn a_walk_never_followed_is_not_missed() {
+    let (_dir, daemon) = bare_daemon("unfollowed");
+    try_start(&daemon).await.expect("the walk starts");
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert_eq!(try_start(&daemon).await, Err(Some(Reason::Busy)));
+    daemon.shutdown().await;
+}
+
+/// A walk that works on an answer is left to finish, followed or not.
+#[tokio::test(start_paused = true)]
+async fn a_walk_that_works_does_not_give_way() {
+    let (dir, config) = folder("works", "");
+    let daemon = daemon_in(&dir.0, config, Arc::new(Stuck(new_device())));
+    let (mut events, job) = followed_walk(&daemon).await;
+    answer(&daemon, job, 0, None).await;
+    waiting(&mut events, job).await;
+    answer(&daemon, job, 0, None).await;
+    waiting(&mut events, job).await;
+    answer(&daemon, job, 0, Some("desk")).await;
+    drop(events);
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    assert_eq!(try_start(&daemon).await, Err(Some(Reason::Busy)));
+    daemon.shutdown().await;
+}

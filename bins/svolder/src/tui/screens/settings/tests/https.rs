@@ -842,3 +842,21 @@ fn what_cannot_be_done_or_known_is_said() {
         assert!(!shown.renewing && shown.editing.is_none(), "{key:?}");
     }
 }
+
+/// A key that arrives as one paste is not typed into the path line at all; a path that arrives as
+/// one is typed, without its line end, and waits for `Enter`.
+#[test]
+fn a_bracketed_paste_of_a_key_is_not_taken_and_one_of_a_path_is() {
+    let mut app = certificate_open();
+    press(&mut app, KeyCode::Enter);
+    assert!(app.paste(&pasted_key(true)).is_empty());
+    let shown = web_box(&mut app).certificate.clone().unwrap();
+    assert_eq!(shown.editing, Some((String::new(), 0)));
+    assert!(shown.paste.is_none() && shown.refused);
+    assert!(app.paste("/etc/c.pem\n").is_empty());
+    let shown = web_box(&mut app).certificate.clone().unwrap();
+    assert_eq!(
+        shown.editing.map(|(text, _)| text),
+        Some("/etc/c.pem".into())
+    );
+}

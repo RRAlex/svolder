@@ -998,6 +998,8 @@ await ok('the_counters_line_names_the_scene_and_what_is_in_it_now', async () => 
   // the big shows by their own names
   assert.deepEqual(seenOf({ world: { kind: 'ground' }, fold: { on: true } }, null), ['river valley', 'folding land']);
   assert.deepEqual(seenOf({ world: { kind: 'ground' }, coverLand: { staged: true } }, { warp: 'zoom' }), ['river valley', 'cover as a land', 'endless zoom']);
+  assert.deepEqual(seenOf({ world: { kind: 'space' }, wheel: 0.6 }, null), ['space', 'wheel of drops']);
+  assert.deepEqual(seenOf({ world: { kind: 'space' }, wheel: 0 }, null), ['space']);
   assert.deepEqual(seenOf(null, null), []);
   // what plays inside a scene: the tunnel's other kind, what stands in the sky, the stones' ring by its body, the liquid blobs, a molten ground
   const { SPONGE_TUBE } = await import('../../../bins/svolderd/web/themes/voidgarden/worlds/tunnel-sponge.js');

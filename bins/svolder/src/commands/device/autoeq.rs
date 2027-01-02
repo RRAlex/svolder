@@ -327,7 +327,7 @@ fn outcome(refresh_failed: bool) -> Result<ExitCode, Failure> {
 /// with the usage code.
 ///
 /// The preset goes to the library, which no side of the EQ owns; the daemon is told the computer
-/// as the side, which only bounds a correction to the filters the computer takes.
+/// as the side, which needs no device.
 pub async fn eq_import_autoeq(
     g: &Globals<'_>,
     headphone: &str,

@@ -1903,7 +1903,7 @@ below are all there is. The table is checked against the daemon's sources and th
 | POST | `api/v1/speakers/fetch` | `id` |
 | POST | `api/v1/speakers/forget` | `id` |
 | POST | `api/v1/speakers/import` | `data`, `label`, `room` |
-| POST | `api/v1/walk` | `none` |
+| POST | `api/v1/walk` | `tab` |
 | POST | `api/v1/walk/JOB/answer` | `choice`, `text`, `run` |
 | POST | `api/v1/walk/JOB/back` | `run` |
 | POST | `api/v1/walk/JOB/cancel` | `run` |
@@ -1969,7 +1969,9 @@ restart with each run, so a body that adds `"run":R` to any of the three is refu
 when `R` is not the daemon's run now (a body with no `run` is let through). Where the walk stands
 comes on `api/v1/events` with `needs=walk`, as `walk` events `{"run":R,"job":N,"state":{…}}`, each
 state whole (its prompt, the devices heard so far, why the last answer was refused), the walk's last
-state first. A refusal is
+state first; before them comes a `walk_run` event, `{"run":R}`. A start may carry `{"tab":N}`,
+the number the page also puts in the stream's address (`tab=N`). A walk waiting for an answer whose
+tab has had no such stream for 10 seconds gives way to the next start. A refusal is
 `{"error":"…","reason":"…"}`: `409` for `busy` (another walk runs, its origin named) and
 `not_waiting` (the walk is working on an answer, or has ended), `404` for `no_such_job`, `503` for
 `stopping`. A walk nobody answers for 10 minutes ends cancelled. The passphrase travels in the

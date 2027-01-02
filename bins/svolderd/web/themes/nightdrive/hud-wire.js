@@ -112,11 +112,22 @@ export function wireHud({
     else put(volume, 'volume', v.figures ? outrunVolume(v) : '');
   }
 
+  // the path's line says its whole text in its title while it is cut (style.css)
+  function whole() {
+    const words = right.textContent;
+    if (right.scrollWidth > right.clientWidth) right.title = words;
+    else right.removeAttribute?.('title');
+  }
+  const Observer = root.ownerDocument?.defaultView?.ResizeObserver;
+  const sized = Observer ? new Observer(whole) : null;
+  sized?.observe(right);
+
   function draw(model) {
     const top = topLine(model, view.state);
     left.textContent = top.left;
     right.textContent = top.right;
     right.className = `nd-right${top.tone ? ` ${top.tone}` : ''}`;
+    whole();
     // the verdict's line pushes the EQ line down where the keys stand by the menu button (style.css)
     if (top.right) page.classList.add('nd-verdict');
     else page.classList.remove('nd-verdict');
@@ -166,6 +177,7 @@ export function wireHud({
       off();
       offStep();
       offHost();
+      sized?.disconnect();
       fade.stop();
     },
   };

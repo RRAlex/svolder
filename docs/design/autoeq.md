@@ -65,8 +65,8 @@ found), and the TUI shades the gap per column at its own width, so an edge can d
 
 An import saves `Preset::imported` with `Entry::origin()` through the configuration writer
 (`Daemon::save_preset`), so a refusal carries the writer's own reasons (`taken`, `bad_name`,
-`read_only`, `file_busy`, `stopping`). A computer target refuses a correction of more than 16
-filters. A refusal that is not the writer's: `not_listed` (not in the index, or a 404),
+`read_only`, `file_busy`, `stopping`). It takes what a library entry may hold, whatever the
+target: the computer's 16-filter limit holds where the preset is put on the computer. A refusal that is not the writer's: `not_listed` (not in the index, or a 404),
 `unreachable` (no index, a failed or timed-out fetch, a file too large or not text), `invalid` (not
 a parametric EQ, a query too long, a computer over its limit), `missing` (no such device),
 `internal`.
@@ -103,8 +103,8 @@ restart`, and so do they under `--transport ble` and `fake`, which open none. Th
 `autoeq` feature as `device_crud` callers do (`reach::daemon_runs`). `eq import FILE` reads the file
 itself and saves the preset as `eq save` does: through the daemon's `preset_write` while one runs,
 so the daemon stays the one writer, and into the configuration file itself with none. The CLI's
-`import --autoeq` names the computer as the side: the preset goes to the library, which no side
-owns, and the side only bounds a correction to 16 filters.
+`import --autoeq` names the computer as the side, which needs no device: the preset goes to the
+library, which no side owns.
 
 The TUI's search box (`tui/boxes/presets/search.rs`) holds no index. Each change of its query is
 a numbered `Ask`; the loop waits 200 ms for the typing to pause (`Jobs::due`, one `select!` arm)

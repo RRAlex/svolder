@@ -1437,12 +1437,9 @@ pub(crate) fn choose_configured<'c>(
     }
 }
 
-/// The configured device with this name, case aside.
+/// The configured device with this name, case and the blanks round it aside.
 fn by_name<'c>(config: &'c Config, name: &str) -> Option<&'c DeviceConfig> {
-    config
-        .devices
-        .iter()
-        .find(|d| d.name.eq_ignore_ascii_case(name))
+    svolder_ipc::config::named(&config.devices, |device| &device.name, name)
 }
 
 /// The one configured device whose unit id `selector` names, read by the rule every device

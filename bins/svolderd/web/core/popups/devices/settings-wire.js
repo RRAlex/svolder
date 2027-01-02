@@ -130,11 +130,11 @@ export function createSettings({
   /** The profile: the opener lists what the device can be pinned to. */
   function chooseProfile(device, opener) {
     if (closeOf(opener)) return;
-    const options = profileOptions(device, profiles());
+    const options = () => profileOptions(pageDevice() ?? device, profiles());
     pick = openList({
       opener, label: SETTING_WORDS.labels.profile, options, signal: signal(),
       choose: (value) => {
-        const on = options.find((one) => one.on)?.value;
+        const on = options().find((one) => one.on)?.value;
         if (value === on) return;
         save(device, 'profile', () => core.actions.setProfile(value === '' ? null : value,
           { device: device.url }), { focus: () => settingId('profile', 'open') });

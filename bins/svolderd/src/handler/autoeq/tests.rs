@@ -517,3 +517,45 @@ async fn four_jobs_and_a_fifth(dir: &std::path::Path) {
     assert_eq!(ended[&first], JobState::Cancelled);
     daemon.shutdown().await;
 }
+
+/// An import is a library entry: it may hold more filters than the computer does, and is refused
+/// only where it is put on the computer.
+#[tokio::test]
+async fn an_import_for_the_computer_takes_what_a_library_entry_may_hold() {
+    let server = Server::start(|path| match path {
+        "/results/INDEX.md" => Reply::Ok(INDEX.as_bytes().to_vec()),
+        p if p.ends_with("ParametricEQ.txt") => Reply::Ok(
+            (1..=17)
+                .map(|n| format!("Filter {n}: ON PK Fc {n}00 Hz Gain -1.0 dB Q 1.00\n"))
+                .collect::<String>()
+                .into_bytes(),
+        ),
+        _ => Reply::Status(404),
+    });
+    let dir = dir("many-filters");
+    let daemon = daemon_for(&dir, &server).await;
+    let mut events = follow(&daemon).await;
+    let job = job_of(
+        daemon
+            .handle(Request::AutoEq {
+                op: AutoEqOp::Import {
+                    variant: Box::new(variant("oratory1990")),
+                    name: None,
+                    force: false,
+                    target: AutoEqTarget::Computer,
+                },
+            })
+            .await,
+    );
+    let state = finish(&mut events, job).await;
+    let JobState::Done { payload } = state else {
+        panic!("not done: {state:?}");
+    };
+    let saved: AutoEqSaved = serde_json::from_value(payload).unwrap();
+    assert_eq!(saved.filters, 17);
+    let config = daemon.config_snapshot();
+    assert_eq!(
+        preset::host_correction(&config.presets[0]).unwrap_err(),
+        preset::computer_refusal(&config.presets[0]).expect("more than the computer holds")
+    );
+}

@@ -149,7 +149,13 @@ async fn a_rise_of_more_than_six_db_on_the_cubic_scale_asks() {
     let fleet = computer_fleet(20);
     let reply = run(&fleet, None, say(25), false).await;
     assert!(went(&reply), "{}", error_words(&reply));
-    assert_eq!(host_sent(&fleet), [Request::HostVolume { pct: 25 }]);
+    assert_eq!(
+        host_sent(&fleet),
+        [Request::HostVolume {
+            pct: 25,
+            from: None
+        }]
+    );
 
     let fleet = computer_fleet(20);
     let reply = run(&fleet, None, say(26), false).await;
@@ -175,7 +181,13 @@ async fn a_rise_of_more_than_six_db_on_the_cubic_scale_asks() {
         .await
         .unwrap();
     assert!(went(&reply));
-    assert_eq!(host_sent(&fleet), [Request::HostVolume { pct: 40 }]);
+    assert_eq!(
+        host_sent(&fleet),
+        [Request::HostVolume {
+            pct: 40,
+            from: None
+        }]
+    );
     let reply = tools
         .call(say(42), Caller { can_ask: false })
         .await
@@ -205,7 +217,13 @@ async fn a_rise_of_more_than_six_db_on_the_cubic_scale_asks() {
         .await
         .unwrap();
     assert!(went(&reply), "{}", error_words(&reply));
-    assert_eq!(host_sent(&fleet), [Request::HostVolume { pct: 60 }]);
+    assert_eq!(
+        host_sent(&fleet),
+        [Request::HostVolume {
+            pct: 60,
+            from: None
+        }]
+    );
 }
 
 /// The computer's volume is raised by hand, or the preset leaves the device, while the form is
@@ -275,8 +293,11 @@ async fn a_lowering_never_asks() {
     assert_eq!(
         host_sent(&fleet),
         [
-            Request::HostVolume { pct: 40 },
-            Request::HostVolume { pct: 0 }
+            Request::HostVolume {
+                pct: 40,
+                from: None
+            },
+            Request::HostVolume { pct: 0, from: None }
         ]
     );
 }

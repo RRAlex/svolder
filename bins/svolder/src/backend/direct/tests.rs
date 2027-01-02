@@ -2044,3 +2044,21 @@ async fn a_reconnect_reads_the_device_it_reached() {
         backend.close().await;
     }
 }
+
+/// A default with blanks round its device's name picks that device, and never leaves the choice to
+/// whatever is in range; of two that differ in blanks alone, the one spelled so.
+#[test]
+fn a_default_with_blanks_round_it_picks_its_device() {
+    let chosen = |default: &str| {
+        let config = Config::parse(&format!(
+            "schema = 1\ndefault_device = {default:?}\n\
+             [[device]]\nname = \" DAC\"\nudid = \"0102030405060708\"\n\
+             [[device]]\nname = \"DAC\"\nudid = \"1112131415161718\"\n"
+        ))
+        .expect("a valid configuration");
+        choose_configured(&config, None).map(|device| device.udid.clone())
+    };
+    assert_eq!(chosen("DAC").as_deref(), Some("1112131415161718"));
+    assert_eq!(chosen("DAC ").as_deref(), Some("0102030405060708"));
+    assert_eq!(chosen("AMP"), None);
+}

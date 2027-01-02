@@ -84,9 +84,12 @@ export function createLive({ core, root, signal, view }) {
     if (QUICK[name]?.(box, store.page(), store.device(), view)) return true;
     // The notes tell the last change: the keeper looks at the model before they are drawn.
     if (name === 'notes') view.changes?.seen(store.device(), view.now, view.log?.() ?? []);
-    // The notes a phone moved after their sections go with the band's own.
+    // The notes a phone moved after their sections go with the band's own, and the focus one of
+    // them had goes to its twin.
+    const active = globalThis.document?.activeElement;
+    const moved = name === 'notes' && active?.id && active.matches?.('.pn.moved') ? `#${active.id}` : null;
     if (name === 'notes') clearMoved(root);
-    const focused = focusOf(box);
+    const focused = focusOf(box) ?? moved;
     // the computer's table keeps its place in the list when it is drawn again
     const scrolled = box.querySelector('#p-ptsbox')?.scrollTop ?? 0;
     const html = SECTIONS[name]?.(store.page(), store.device(), view) ?? '';

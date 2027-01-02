@@ -217,7 +217,7 @@ def volume(b, d):
     name = 'minus_plus_mute_set_the_computer_volume'
     tap(b, '#nd-vup')
     got = poll(lambda: posts(b, 'api/v1/host/volume'))
-    check(f'{name}: + posts one step of 1 %', [p[1] for p in got] == [{'pct': start_pct + 1}], got)
+    check(f'{name}: + posts one step of 1 %', [p[1] for p in got] == [{'pct': start_pct + 1, 'from': start_pct}], got)
     check(f'{name}: and the figure shows it', poll(lambda: b.page(VOLUME_ARIA) == f'Volume {start_pct + 1} %') is True, b.page(VOLUME_ARIA))
     tap(b, '#nd-vdown')
     tap(b, '#nd-vdown')

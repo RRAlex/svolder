@@ -168,3 +168,22 @@ async fn a_save_with_nothing_to_save_is_refused() {
     assert!(words.starts_with("nothing to save"), "{words}");
     assert_eq!(reason, Some(Reason::NothingToSave));
 }
+
+/// Two saves with `force` under one new name, at once: both are answered with the scene, whichever
+/// of them found no scene of that name when it looked.
+#[tokio::test]
+async fn two_forced_saves_of_a_new_name_at_once_both_save() {
+    let rig = Rig::new(vec![stand("bifrost3", "Desk DAC", BIFROST, &[])], true, "").await;
+    let save = || {
+        rig.ask(SceneOp::Save {
+            name: "Late night".into(),
+            force: true,
+        })
+    };
+    let (first, second) = tokio::join!(save(), save());
+    for answer in [first, second] {
+        assert!(matches!(answer, Response::Scene { .. }), "{answer:?}");
+    }
+    assert_eq!(rig.daemon.config_snapshot().scenes.len(), 1);
+    rig.daemon.shutdown().await;
+}

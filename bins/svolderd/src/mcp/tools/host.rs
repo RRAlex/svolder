@@ -301,8 +301,11 @@ impl Tools {
             permission(&ask, request, caller, confirmed)?;
             self.floors.reset(FLOOR_DEVICE, FLOOR_KEY, target);
         }
-        self.host_send(Request::HostVolume { pct: percent as u8 })
-            .await?;
+        self.host_send(Request::HostVolume {
+            pct: percent as u8,
+            from: None,
+        })
+        .await?;
         self.floors.record(FLOOR_DEVICE, FLOOR_KEY, target);
         let view = self.host_view().await?;
         Ok(json!({ "volume": volume_json(&view) }))

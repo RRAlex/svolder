@@ -34,7 +34,7 @@ pub(super) enum Wait {
 /// The lock file is created at mode 0600, opened with `O_NOFOLLOW` (a symbolic link there is
 /// refused, not followed) and `O_CLOEXEC`, and never removed: removing it would let a second
 /// writer lock a new file while the first still holds the old one. It sits beside `path` as
-/// given, not canonicalised, so every writer of one path meets on one lock; `flock` belongs to
+/// given, so a caller with a link gives the file it names; `flock` belongs to
 /// an open file, so two writers in one process take turns too. A lock file that cannot be opened
 /// or locked is the error; a lock still held when the wait runs out is a `WouldBlock` error,
 /// with [`BUSY`] as its words after [`Wait::Until`].

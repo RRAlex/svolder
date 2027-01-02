@@ -61,7 +61,7 @@ export function wire({ core, frame }) {
     tab.list({
       opener,
       label: model ? WORDS.modelLabel : WORDS.presetLabel,
-      options: model ? modelOptions(cf) : presetOptions(cf),
+      options: () => (model ? modelOptions : presetOptions)(tab.view() ?? cf),
       choose: (value) => send({ [kind]: value }),
     });
   }

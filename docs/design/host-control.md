@@ -159,7 +159,7 @@ Every route is a `POST` through the web's writer: a guest is refused 401 and a p
 
 | Route | Body | Does |
 | --- | --- | --- |
-| `api/v1/host/volume` | `{"pct"}` | the sink's volume, 0 to 100 |
+| `api/v1/host/volume` | `{"pct", "from"?}` | the sink's volume, 0 to 100; with `from`, the reading it was counted from, a step of `pct - from` from what the sink reads as it writes |
 | `api/v1/host/mute` | `{"muted"}` | mute or unmute |
 | `api/v1/host/eq` | `{"on"}` | the EQ on or off; off keeps the points |
 | `api/v1/host/bypass` | `{"on"}` | the bypass on or off (every stage off as one change, brought back as it was) |

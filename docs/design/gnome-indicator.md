@@ -69,7 +69,14 @@ an animation argument, a synchronous `disable()`).
    `svolder tui`, which follows the normal launcher chain.
    - Scrolling the bar is `set volume up|down`: the device's own step and the daemon's volume
      rule. Notches that arrive while a call runs are added to the next call's `--step N`.
-   - The slider writes once, on release (`set volume <dB>dB`), never while dragging.
+   - The slider writes once, on release (`set volume <dB>dB`), never while dragging; a run of
+     keys or notches on it writes once after it stops. A level at or below the device's present
+     one is written. One above it is written only when the device is the one the hand found, was
+     there all along (the first lines after an outage name the level from before it) and is no
+     quieter than then; a line that shows the indicator's own last write does not count as a
+     change made elsewhere (`holdSeen`, `sliderWrite` in `model.js`). Otherwise nothing is
+     written and the slider goes back to the device's level. Another device under the held slider
+     is written nothing.
    - The extension never passes `--yes`. A verb that needs an answer and has no terminal exits 1
      with a line naming `--yes`; that shows one line in the popup, `needs a confirmation: open
      svolder`. Exit 4, the device not confirming in time, shows the CLI's own line.

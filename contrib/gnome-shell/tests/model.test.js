@@ -3,8 +3,8 @@
 
 import {equal, fixture, ok, patched, run, test} from './harness.js';
 import {
-    ageText, B17_LEGEND, barView, COLORS, dbFromFraction, dbText, lineCandidates, nobreak, offMarkup, parseLine, popupView, sliderFraction,
-    stripLine, tintFor,
+    ageText, B17_LEGEND, barView, COLORS, dbFromFraction, dbText, ECHO_MS, holdSeen, lineCandidates, nobreak, offMarkup, parseLine,
+    popupView, sliderFraction, sliderHold, sliderWrite, stripLine, tintFor,
 } from '../svolder-indicator@rralex.github.io/model.js';
 
 const [untouched] = fixture('untouched');
@@ -188,6 +188,59 @@ test('slider mapping: fraction to dB at one decimal, clamped, never -0', () => {
     equal(Object.is(dbFromFraction(0.9999999, v), -0), false);
     equal(sliderFraction({db: null, min_db: -99, max_db: 0}), null);
     equal(sliderFraction({db: -1, min_db: null, max_db: 0}), null);
+});
+
+const level = (db, device = {}) => patched(untouched, {device: {...device, volume: {db}}});
+
+test('letting go of the slider: a lowering is written always, a raise only while the device is not quieter', () => {
+    const hold = sliderHold(level(-40), null, 0);
+    equal(sliderWrite(hold, level(-40), -30), -30, 'the device stayed');
+    equal(sliderWrite(hold, level(-35), -30), -30, 'turned up meanwhile');
+    equal(sliderWrite(hold, level(-50), -30), null, 'turned down meanwhile');
+    equal(sliderWrite(hold, level(-50), -50), -50, 'at the present level');
+    equal(sliderWrite(hold, level(-50), -70), -70, 'below it');
+    equal(sliderWrite(hold, level(-40, {present: false}), -30), null, 'the link is lost');
+    equal(sliderWrite(hold, level(-50, {present: false}), -70), -70);
+    equal(sliderWrite(null, level(-40), -30), null, 'no level when the hand took it');
+    equal(sliderWrite(null, level(-40), -50), -50);
+});
+
+test('letting go of the slider: nothing louder once the device was lost meanwhile', () => {
+    const hold = sliderHold(level(-40), null, 0);
+    for (const gone of [level(-40, {present: false}), null]) {
+        const back = holdSeen(holdSeen(hold, gone), level(-40));
+        equal(sliderWrite(back, level(-40), -30), null);
+        equal(sliderWrite(back, level(-40), -50), -50);
+    }
+    equal(holdSeen(null, level(-40, {present: false})), null, 'nothing is held');
+});
+
+test('letting go of the slider: nothing for another device or without a level', () => {
+    const hold = sliderHold(level(-40), null, 0);
+    equal(sliderWrite(hold, level(-40, {name: 'Another DAC'}), -30), null);
+    equal(sliderWrite(hold, level(-40, {name: 'Another DAC'}), -70), null);
+    equal(sliderWrite(hold, level(null), -30), null);
+    equal(sliderWrite(hold, null, -30), null);
+    equal(sliderHold(level(-40, {present: false}), null, 0), null);
+    equal(sliderHold(null, null, 0), null);
+});
+
+test('a line that shows the indicator\'s own write is not a change from elsewhere', () => {
+    const name = untouched.device.name;
+    const own = {name, db: -40, at: 1000};
+    const hold = sliderHold(level(-20), own, 1200);
+    // The second of two drags, upwards, before the first one shows.
+    const after = holdSeen(hold, level(-40.1));
+    equal(sliderWrite(after, level(-40.1), -30), -30);
+    equal(sliderWrite(after, level(-50), -30), null, 'turned down after that');
+    equal(sliderWrite(holdSeen(hold, level(-46)), level(-46), -30), null, 'another level is not the echo');
+    equal(sliderWrite(holdSeen(hold, level(-40, {name: 'Another DAC'})), level(-40), -30), null);
+    // A write that raises: from its echo on, the device stands there.
+    const raised = holdSeen(sliderHold(level(-40), {name, db: -30, at: 0}, 0), level(-30));
+    equal(sliderWrite(raised, level(-35), -20), null);
+    // A write no line showed in time, or one to another device, changes nothing.
+    equal(sliderHold(level(-20), own, 1000 + ECHO_MS).own, null);
+    equal(sliderHold(level(-20), {...own, name: 'Another DAC'}, 1200).own, null);
 });
 
 test('rows: input, computer EQ and scenes as the fixtures give them', () => {

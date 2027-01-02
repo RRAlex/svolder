@@ -11,7 +11,7 @@ use axum::response::sse::Event;
 use futures::StreamExt;
 use futures::stream::BoxStream;
 use svolder_ipc::socket::protocol::ScenesView;
-use svolder_ipc::{DeviceInfo, JobState, Request, WalkOp};
+use svolder_ipc::{DeviceInfo, JobState};
 use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 
@@ -95,15 +95,13 @@ impl Task {
             view.borrow_and_update();
         }
         let walk = match cx.needs.walk && may_write(&cx) {
-            true => {
-                let follow = Request::Walk { op: WalkOp::Follow };
-                cx.web
-                    .fleet
-                    .stream(follow)
-                    .await
-                    .ok()
-                    .map(std::sync::Mutex::new)
-            }
+            true => cx
+                .web
+                .fleet
+                .walk_follow(cx.tab)
+                .await
+                .ok()
+                .map(std::sync::Mutex::new),
             false => None,
         };
         Task {
@@ -144,6 +142,14 @@ impl Task {
         mut signed_out: watch::Receiver<u64>,
         tx: mpsc::Sender<Event>,
     ) {
+        // The daemon's run, said on every stream that follows the walk: a page that held a walk
+        // of an earlier run learns of it here, with no walk of this one to tell it.
+        if self.walk.is_some() {
+            let run = serde_json::json!({ "run": super::run_stamp() });
+            if send_json(&tx, "walk_run", &run).await.is_err() {
+                return;
+            }
+        }
         let second = Duration::from_secs(1);
         let mut second = tokio::time::interval_at(Instant::now() + second, second);
         second.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);

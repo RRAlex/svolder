@@ -278,13 +278,13 @@ export function wire({ core, frame }) {
 
   function chooseCompare(opener) {
     if (!selected) return;
-    const others = selected.group.variants
+    const others = () => (selected?.group.variants ?? [])
       .filter((m) => keyOf(m.variant) !== keyOf(selected.variant));
     pick = openList({
       opener, label: WORDS.compareLabel, signal: stopping.signal,
-      options: others.map((m, i) => ({ value: i, text: m.words, on: false })),
+      options: () => others().map((m, i) => ({ value: i, text: m.words, on: false })),
       choose: (value) => {
-        compare = others[Number(value)] ?? null;
+        compare = others()[Number(value)] ?? null;
         if (compare) {
           runPreview();
           focusOn(IDS.compareClear);

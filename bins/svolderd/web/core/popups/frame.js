@@ -23,7 +23,7 @@
 
 import { attr, esc } from '../html.js';
 import { FRAME_CLASSES, closeAsk } from '../inline-ask.js';
-import { closeList, openerIn } from '../list.js';
+import { closeList, redrawUnder } from '../list.js';
 import { claim, REACH } from '../modal.js';
 
 /** The words of the frame's own controls and states. */
@@ -408,11 +408,11 @@ export function createPopupFrame({
     put(id, html) {
       const place = document.getElementById(id);
       if (place && el.contains(place) && !holds(place, html)) {
-        // a list whose opener is in the place, and an ask drawn in it (or its place), go with it
+        // an ask drawn in the place (or its place) goes with it; a list whose opener is in it
+        // stays while the opener's twin offers the same choices (list.js)
         const held = el.contains(document.activeElement);
-        if (openerIn(place)) closeList(el);
         if (place.querySelector(`.${FRAME_CLASSES.box}`)) closeAsk(el);
-        redraw(place, html, places);
+        redrawUnder(place, () => redraw(place, html, places));
         // a focused option or answer went with its panel: the focus stays in the popup
         if (held && !el.contains(document.activeElement)) places().some((to) => give(document, to));
       }

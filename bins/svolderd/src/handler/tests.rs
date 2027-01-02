@@ -255,6 +255,23 @@ async fn a_dangling_default_is_refused_even_with_one_device() {
     assert!(daemon.resolve(Some("gungnir")).is_ok());
 }
 
+/// Of two devices whose names differ in the blanks round them alone, the default is the one it
+/// spells.
+#[tokio::test]
+async fn a_default_is_the_device_it_spells() {
+    let daemon = daemon();
+    {
+        let mut set = daemon.devices.write().unwrap_or_else(|e| e.into_inner());
+        set.devices = vec![
+            slow_device(" DAC", Duration::ZERO),
+            slow_device("DAC", Duration::ZERO),
+        ];
+        set.default_device = Some("DAC".to_string());
+    }
+    let picked = daemon.resolve(None).expect("the default");
+    assert_eq!(picked.name, "DAC");
+}
+
 /// A device handle whose actor takes `queue_delay` before it reads its first command, answers
 /// that one at once, and answers every later command after `reply_delay`.
 fn stalled_device(queue_delay: Duration, reply_delay: Duration) -> Arc<DeviceHandle> {
@@ -2164,4 +2181,68 @@ async fn an_edit_that_leaves_the_adapter_alone_looks_nothing_up() {
         daemon.shutdown().await;
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
+}
+
+/// A device's own name is enough to name it, beside another unit of the product it is called after.
+#[tokio::test]
+async fn a_device_called_after_its_product_is_found_by_its_name() {
+    let (dir, _, daemon) = daemon_on(
+        "called-after-product",
+        "[[device]]\nname = \"Gungnir 2\"\nudid = \"0102030405060708\"\n\n\
+         [[device]]\nname = \"Living room\"\nudid = \"1112131415161718\"\n",
+    );
+    daemon.reload_all().await.expect("the reload goes through");
+    for device in daemon.devices() {
+        crate::locks::locked(&device.info).product = Some("Gungnir 2".to_string());
+    }
+    for name in ["Living room", "Gungnir 2", "gungnir 2"] {
+        let found = daemon.resolve(Some(name)).map(|device| device.name.clone());
+        match found {
+            Ok(found) => assert!(found.eq_ignore_ascii_case(name), "{name:?} is {found:?}"),
+            Err(refused) => panic!("{name:?}: {}", refused.message),
+        }
+    }
+    daemon.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Every device the daemon holds after a reload has an actor that runs, also where the file gives
+/// two units one name, and a reload keeps each unit's actor through a change of their order.
+#[tokio::test]
+async fn two_units_of_one_name_outlive_a_reload() {
+    let (dir, path, daemon) = daemon_on(
+        "one-name-twice",
+        "[[device]]\nname = \"DAC\"\nudid = \"0102030405060708\"\n\n\
+         [[device]]\nname = \"DAC\"\nudid = \"1112131415161718\"\n",
+    );
+    let swapped = "[[device]]\nname = \"DAC\"\nudid = \"1112131415161718\"\n\n\
+                   [[device]]\nname = \"DAC\"\nudid = \"0102030405060708\"\n";
+    let mut first: Vec<(String, tokio::sync::mpsc::Sender<_>)> = Vec::new();
+    for round in ["the start", "a reload", "a swap of the two blocks"] {
+        if round == "a swap of the two blocks" {
+            std::fs::write(&path, swapped).unwrap();
+        }
+        daemon.reload_all().await.expect("the reload goes through");
+        assert_eq!(daemon.devices().len(), 2, "after {round}");
+        for device in daemon.devices() {
+            match first.iter().find(|(udid, _)| *udid == device.udid) {
+                Some((_, actor)) => assert!(
+                    actor.same_channel(&device.commands),
+                    "after {round}, {} has another actor",
+                    device.udid
+                ),
+                None => first.push((device.udid.clone(), device.commands.clone())),
+            }
+        }
+        for device in daemon.devices() {
+            assert!(
+                !device.commands.is_closed(),
+                "after {round}, {} ({}) is held and its actor is gone",
+                device.name,
+                device.udid
+            );
+        }
+    }
+    daemon.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
 }

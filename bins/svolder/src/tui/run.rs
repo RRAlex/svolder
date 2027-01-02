@@ -41,6 +41,7 @@ use ratatui::layout::Rect;
 
 use svolder_ble::BleError;
 use svolder_host::Block;
+use svolder_ipc::socket::daemon_version::is_config_missing_refusal;
 use svolder_ipc::{Config, DeviceConfigOp, PresetOp, TuiConfig};
 use svolder_profiles::Registry;
 
@@ -581,6 +582,7 @@ where
         paint_over(frame, &areas, &look.theme, &mut look.effects, last_tick);
     });
     let flush_took = cost.elapsed();
+    mouse::steady::drawn(&mut watching.app, &turns.hits, Instant::now());
     // The box the cover had in this frame sizes its picture after it, from the same layout.
     if let Ok(area) = area
         && let (Some(hash), Some(font)) = (
@@ -855,7 +857,10 @@ where
         // A Settings write ended: a changed file owes the daemon a reload, a refused one is said.
         done = look.writes.recv(), if look.writes.busy() => {
             look.writes.landed();
-            look::write_ended(watching, look.path(), done);
+            if let Some(on) = look.write_ended(watching, done) {
+                // The session's own setting stands where the terminal refuses.
+                let _ = seams.mouse.set_mouse(on);
+            }
         }
         // Settings wrote `[tui]` or `[autoeq]` and the writes paused: a daemon that reads this
         // file reloads once, so the file's change is not the daemon's to announce.
@@ -1008,6 +1013,7 @@ where
             if watching.app.mouse && event.kind == MouseEventKind::Moved =>
         {
             let before = watching.app.pointer.tooltip.map(|t| (t.hit, t.shown));
+            mouse::steady::note(&mut watching.app, &turns.hits, &event, Instant::now());
             tooltip::hover(&mut watching.app, &turns.hits, &event, Instant::now());
             let over = turns.hits.hit_at(event.column, event.row) == Some(&mouse::Hit::WebLink);
             let was_over = std::mem::replace(&mut watching.app.pointer.over_link, over);
@@ -1049,7 +1055,9 @@ where
             // The present moment, which a climb a press starts counts from.
             watching.app.now = Instant::now();
             watching.app.unfold_focus();
-            mouse::note_press(&mut watching.app, &event, Instant::now());
+            let now = Instant::now();
+            mouse::note_press(&mut watching.app, &event, now);
+            mouse::steady::note(&mut watching.app, &turns.hits, &event, now);
             let action = mouse::resolve(&turns.hits, event, &watching.app);
             // A press or a wheel step anywhere but on the Volume bar stops the climb.
             glide::mouse_event(&mut watching.app, event.kind, action.as_ref());
@@ -1059,6 +1067,13 @@ where
             look.effects.on_key(Instant::now());
             let (mut screen, opener, mouse) = seams.split(&mut turns.hits);
             let flow = apply_action(action, opener, watching, mouse, look, &mut screen).await;
+            carried(flow, &mut turns.adding)
+        }
+        Some(Ok(Event::Paste(text))) => {
+            watching.app.session.touched = true;
+            let asked = watching.app.paste(&text);
+            let (mut screen, opener, mouse) = seams.split(&mut turns.hits);
+            let flow = take_intents(asked, opener, watching, mouse, look, &mut screen).await;
             carried(flow, &mut turns.adding)
         }
         Some(Ok(_)) => Ok(()),
@@ -1237,6 +1252,10 @@ where
             }
             Vec::new()
         }
+        computer::Answer::Stepped(pct) => {
+            watching.app.host.landed(pct);
+            Vec::new()
+        }
         computer::Answer::Asked { name, .. } => {
             presets::computer::asked(&mut watching.app, &name);
             Vec::new()
@@ -1275,7 +1294,13 @@ fn folded<O: Open>(
     opener: &Opener<O>,
     watching: &mut Watching,
 ) -> Vec<Intent> {
-    let wrote = matches!(done, presets::Done::PresetWritten(_));
+    // A write refused because the file is missing changed nothing, and there is no file for the
+    // list to be read from again.
+    let wrote = match &done {
+        presets::Done::PresetWritten(Err(why)) => !is_config_missing_refusal(why),
+        presets::Done::PresetWritten(Ok(())) => true,
+        _ => false,
+    };
     let intents = presets::done(&mut watching.app, done);
     if wrote {
         preset_landed(opener, watching);

@@ -86,6 +86,9 @@ const SUFFIX_DIGITS: usize = 6;
 /// The socket's name inside the private directory.
 const SOCKET_FILE: &str = "sv.sock";
 
+/// The longest path a Unix socket takes, in bytes.
+const SOCKET_PATH_MAX: usize = 107;
+
 /// How long the daemon is given to answer on its socket.
 const START_WAIT: Duration = Duration::from_secs(10);
 
@@ -214,8 +217,12 @@ impl Demo {
             ),
             false => None,
         };
-        let base = std::env::temp_dir();
-        sweep(&base);
+        let temp = std::env::temp_dir();
+        sweep(&temp);
+        let base = private_base(temp.clone(), std::env::var_os("XDG_RUNTIME_DIR"));
+        if base != temp {
+            sweep(&base);
+        }
         let dir = private_dir(&base).map_err(|e| failed(format!("{}: {e}", base.display())))?;
         // From here the directory is the guard's, whatever ends the start.
         let mut demo = Demo {
@@ -450,6 +457,22 @@ fn daemon_beside_this_one() -> Result<PathBuf, Failure> {
             beside.display()
         )))
     }
+}
+
+/// Where the private directory is made: `temp`, unless the socket's path under it would be
+/// longer than a Unix socket takes; then `runtime`, the user's runtime directory, or else `/tmp`.
+fn private_base(temp: PathBuf, runtime: Option<OsString>) -> PathBuf {
+    let fits = |base: &Path| {
+        let dir = base.join(format!("{PREFIX}{:0>SUFFIX_DIGITS$}", 0));
+        dir.join(SOCKET_FILE).as_os_str().len() <= SOCKET_PATH_MAX
+    };
+    if fits(&temp) {
+        return temp;
+    }
+    runtime
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute() && fits(dir))
+        .unwrap_or_else(|| PathBuf::from("/tmp"))
 }
 
 /// A directory under `base` with a short random name and mode 0700, made new: an existing one is

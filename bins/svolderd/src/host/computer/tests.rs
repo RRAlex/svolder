@@ -1294,3 +1294,47 @@ async fn what_asks_for_less_is_counted() {
     assert!(!now.view.tube.on);
     assert_eq!(now.quieted, 6);
 }
+
+/// Headphones at 10 % that become the default output as soon as another one was read are never
+/// turned to where that one stood: a step down asked nothing before it and is over by then, and a
+/// step up turns them by itself alone.
+#[tokio::test(start_paused = true)]
+async fn a_step_never_carries_one_outputs_level_to_another() {
+    for (pct, from, left) in [(79, 80, 0.10), (81, 80, 0.11)] {
+        let rig = rig();
+        rig.sink.set(Some(sink_state(0.80)));
+        settle().await;
+        rig.sink.swap_after_read(sink_state(0.10));
+        let ask = VolumeAsk::new(pct, Some(from));
+        rig.service.host_volume(ask).await.expect("taken");
+        assert_eq!(rig.sink.state().map(|state| state.volume), Some(left));
+    }
+}
+
+/// A step down goes out while the sink gives no reading, and once more when a first write is not
+/// taken; a step up does neither.
+#[tokio::test(start_paused = true)]
+async fn a_step_down_is_written_without_a_reading_and_tried_twice() {
+    let rig = rig();
+    rig.sink.set(Some(sink_state(0.50)));
+    settle().await;
+    rig.sink.refuse_steps(1);
+    let down = VolumeAsk::new(45, Some(50));
+    assert_eq!(rig.service.host_volume(down).await.expect("taken").pct, 45);
+    rig.sink.refuse_steps(1);
+    let up = VolumeAsk::new(50, Some(45));
+    assert!(rig.service.host_volume(up).await.is_err());
+    assert_eq!(rig.sink.state().map(|state| state.volume), Some(0.45));
+}
+
+/// What waits for one write: steps one way in one, a step down after one up by itself, and a level
+/// with the steps after it counted in.
+#[test]
+fn what_waits_is_written_in_turn() {
+    use VolumeAsk::{Level, Step};
+    assert_eq!(in_turn(&[Step(2), Step(0), Step(3)]), [Step(5)]);
+    assert_eq!(in_turn(&[Step(5), Step(-3), Step(-1)]), [Step(5), Step(-4)]);
+    assert_eq!(in_turn(&[Level(98), Step(5), Step(-3)]), [Level(97)]);
+    assert_eq!(in_turn(&[Level(2), Step(-5), Step(1)]), [Level(1)]);
+    assert_eq!(in_turn(&[Step(0)]), []);
+}

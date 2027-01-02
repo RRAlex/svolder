@@ -207,8 +207,9 @@ export function wire({ core, frame }) {
     importing = null;
     if (answer.ok) {
       if (answer.set) patch(answer.set);
+      // a name typed while it ran is the next file's
       const field = doc.getElementById(IDS.label);
-      if (field) field.value = '';
+      if (field?.value.trim() === typed) field.value = '';
     } else if (!answer.aborted) {
       tab.refusal = answer.error;
     }

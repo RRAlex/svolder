@@ -26,6 +26,7 @@ use crate::tui::widgets::spinner;
 use crate::tui::wizard::{self, WizardEnd};
 
 use super::arrival::{keep_place, moved, spot_of};
+use super::writes::through_door;
 use super::{
     Adding, Kept, Landing, Look, OnScreen, Open, Opener, Shown, Watching, refresh_note, waiting,
 };
@@ -352,7 +353,8 @@ pub(super) async fn write_device<O: Open>(
             // No daemon answers: the file's own writer, which may wait for another writer's lock,
             // runs on a thread of its own while the loop draws the wait.
             let path = opener.path.clone();
-            let wrote = off_loop("saving…", move || local(&path), watching, look, screen).await;
+            let write = move || through_door(Some(&socket), &path, || local(&path));
+            let wrote = off_loop("saving…", write, watching, look, screen).await;
             written(opener, watching, wrote).await
         }
         Some(Ok(Some(Response::DeviceConfig { devices, .. }))) => {
@@ -451,15 +453,32 @@ pub(super) fn apply_view(app: &mut App, devices: &[ConfiguredDevice]) {
             },
         )
         .collect();
+    let on = cursor_device(app);
     app.devices.rows = rows;
     app.devices.default_device = devices
         .iter()
         .find(|device| device.default)
         .map(|device| device.name.clone());
     app.devices.configured = configured;
-    if app.screen == Screen::Devices {
-        app.set_selected(app.selected().min(app.devices.rows.len().saturating_sub(1)));
+    keep_cursor(app, on);
+}
+
+/// The device the device list's cursor is on, while that list is on show.
+fn cursor_device(app: &App) -> Option<String> {
+    let on = (app.screen == Screen::Devices).then(|| app.devices.rows.get(app.selected()))?;
+    on.map(|row| row.name.clone())
+}
+
+/// With the list's rows replaced, keep its cursor on the device `on`, wherever its row is now,
+/// so `Enter` never means a neighbour; one that is gone leaves the cursor on its row number.
+fn keep_cursor(app: &mut App, on: Option<String>) {
+    if app.screen != Screen::Devices {
+        return;
     }
+    let rows = &app.devices.rows;
+    let at = on.and_then(|name| rows.iter().position(|row| row.name == name));
+    let last = rows.len().saturating_sub(1);
+    app.set_selected(at.unwrap_or_else(|| app.selected().min(last)));
 }
 
 /// The socket of the daemon this session talks to, or the one this run resolves to when the
@@ -486,7 +505,7 @@ pub(super) async fn written<O: Open>(
     if let Err(e) = wrote {
         watching
             .app
-            .notify_failure(&Failure::of(Kind::ConfigUnreadable, e.to_string()));
+            .notify_failure(&crate::commands::device::config_failure(e));
         return false;
     }
     if let Some(backend) = watching.backend.as_mut() {
@@ -560,6 +579,7 @@ pub(super) fn relisted(path: &Path, app: &mut App) -> Result<(), svolder_ipc::Co
         .filter(|row| !named(&config.devices, row) && !let_go(&app.devices.in_file, row))
         .cloned()
         .collect();
+    let on = cursor_device(app);
     app.devices.rows = crate::backend::rows_from_config(&config)
         .into_iter()
         .map(
@@ -576,9 +596,7 @@ pub(super) fn relisted(path: &Path, app: &mut App) -> Result<(), svolder_ipc::Co
     app.devices.default_device = config.default_device;
     app.presets.saved = config.presets;
     app.tone.target_cache.clear();
-    if app.screen == Screen::Devices {
-        app.set_selected(app.selected().min(app.devices.rows.len().saturating_sub(1)));
-    }
+    keep_cursor(app, on);
     Ok(())
 }
 
@@ -1057,6 +1075,12 @@ pub(super) fn take_over(watching: &mut Watching, mut fresh: Watching, look: &Loo
         fresh.app.pointer.split_due = watching.app.pointer.split_due;
     }
     fresh.app.mascot.capable = look.mascot_capable();
+    let steady = watching
+        .app
+        .pointer
+        .steady
+        .handed_on(std::time::Instant::now());
+    fresh.app.pointer.steady = steady;
     fresh.host = std::mem::take(&mut watching.host);
     fresh.jobs = std::mem::take(&mut watching.jobs);
     fresh.computer = std::mem::take(&mut watching.computer);

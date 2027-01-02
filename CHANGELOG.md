@@ -8,6 +8,52 @@ SPDX-License-Identifier: GPL-3.0-or-later
 Each version below becomes the top of its release notes. 0.25.4 is the first version with
 downloads; the versions before it were source only.
 
+## 0.54.1
+
+- **One press of `−` no longer turns the computer up.** Where something else had just changed the computer's volume (a
+  media key, the desktop's slider, headphones plugged in), svolder counted the press from what it had read up to two
+  seconds before: with the computer turned down from 80 to 10 %, `−` made it 79. Now a step is counted from where the
+  computer stands as it is made, on the web page and in the TUI. And in a TUI without svolderd `m` no longer brings back
+  a sound that somebody else has just muted.
+- **Text pasted into the TUI presses no keys.** It was read as keys: a line of `=` turned the device far up, and two
+  lines of words on the Devices screen removed a device. Now it goes into the text field that is open, and does nothing
+  anywhere else.
+- **The GNOME slider does not turn a device up that was turned down, or was out of reach, while you held it.** Letting go
+  wrote the level the slider stood at. A notch of the wheel or an arrow key on it steps from where the device is, and
+  after every click that failed the switch and the slider show what the device does.
+- **A turn of the wheel in the TUI stays on the control it began on.** When the screen moved under the pointer, the same
+  turn went on with whatever came there, the Volume too. A Volume that has just come under the pointer is not turned up
+  for half a second. Down is heard at once.
+- **Changing a setting in the TUI no longer loses your devices.** While `config.toml` was missing the TUI made a new one,
+  and svolderd then forgot every device. Now it says that the file is missing, and writes nothing. So does
+  `svolder setup`.
+- **A device that is called like its model can be controlled beside a second one of that model.** Every command that named
+  it was refused. Of two devices with the same name a reload no longer stops one, and you are warned about the name.
+- **The password of your MQTT broker stays out of the log.** It was written there when the broker's address had the form
+  `mqtt://name:password@host`, which svolder cannot use. Such an address is now refused, with what to write instead, and
+  is shown nowhere.
+- **`config.toml` keeps what you wrote.** One that is a link to another file stays a link, and the change goes into that
+  file. Devices, presets, scenes and hops written on one line can be changed and removed like all others. A device you
+  rename is renamed in your hops, and one you remove leaves its hop as a plain piece of equipment. A setting that does
+  nothing because it stands below a `[[device]]` gets a warning. What a cut-off save left beside the file, passwords
+  included, is taken away by the next save.
+- **Adding a device does not have to wait for a page that is gone.** One that died in the middle of it held everybody
+  else up for ten minutes. Now it gives way to the next one after ten seconds, and a page left there while svolderd was
+  restarted says so.
+- **The web page keeps lists and names.** A list stays open when a setting changes elsewhere, and closes when you turn
+  the phone, where it used to push the page sideways. `Enter` pressed twice on a scene's name saves it once, and a name
+  you type while the last save or import still runs stays. Night drive's long line about the sound's path ends before
+  the volume, Paper keeps the focus where it was on a phone, and three small keys of Ember and Paper are easier to hit.
+- **The Home Assistant cards show what is there.** A choice that was not taken goes back, and the name you typed for a
+  scene stays until it is saved. What can do nothing while the device is away looks that way. "unavailable" is no longer
+  shown as a signal or a firmware version, nor a missing entity as "No scenes saved yet." or a flat EQ.
+- **The TUI's lists stay on their row.** When a device or a scene above the cursor was removed elsewhere, `Enter` opened
+  or recalled its neighbour. The highlighted choice under Plays goes when what plays changes, and `svolder demo` starts
+  also where the temporary folder has a very long name.
+- **Longer AutoEq corrections can be imported.** `svolder eq import --autoeq` saves one of up to 63 filters, and only the
+  computer's EQ, which holds 16, refuses to play it. Two `svolder scene save NAME --force` at the same moment both save,
+  and a download of virtual speakers ends as soon as you cancel it.
+
 ## 0.54.0
 
 - **Void Garden: a ball of mirrors that plays the song.** One large ball comes when a song builds up. Its rows of mirrors

@@ -6,7 +6,7 @@
 // picture and a word of why. A control is writable only when its entity is (commands on); with
 // commands off the module shows the same words without a way to change them.
 import {
-  SvolderCard, esc, numberOf, selectOf, switchOf, firstId, register,
+  SvolderCard, esc, numberOf, selectOf, switchOf, firstId, register, wordOf,
 } from './shared.js';
 
 const PIC = {
@@ -36,6 +36,7 @@ const CSS = `
 .mod .key { min-height: 30px; padding: 0 10px; font-size: 12px; justify-content: center; }
 .mod .set { width: 100%; min-width: 0; min-height: 30px; border: 1px solid var(--sv-line); border-radius: 4px;
   background: var(--sv-field); padding: 0 4px; font-size: 12px; text-overflow: ellipsis; }
+.mod .set:disabled { color: var(--sv-faint); }
 .mod input[type=range] { width: 100%; accent-color: var(--sv-on); }
 .mod .val { font-size: 12px; }
 .mod .val b { font-weight: 500; }
@@ -102,13 +103,13 @@ export class SvolderChainCard extends SvolderCard {
     const eqSetting = m.eq.pre
       ? (m.eq.pre.writable ? this.range('pre', m.eq.pre, have(m.eq.pre) ? `${m.eq.pre.value} dB` : '\u2014')
         : `<span class="val">Preamp <b>${have(m.eq.pre) ? `${esc(m.eq.pre.value)} dB` : '\u2014'}</b></span>`)
-      : (m.eq.preset ? `<span class="val">Preset <b>${esc(m.eq.preset.state)}</b></span>` : '');
+      : (m.eq.preset ? `<span class="val">Preset <b>${esc(wordOf(m.eq.preset.state))}</b></span>` : '');
     const loudSetting = m.loud.n ? (m.loud.n.writable ? this.range('strength', m.loud.n, pct(m.loud.n))
       : `<span class="val">Strength <b>${esc(pct(m.loud.n))}</b></span>`) : '';
     const SEL_LABEL = { xf: 'Crossfeed level', sp: 'Speakers', tube: 'Tube voicing' };
-    const sel = (key, s) => (s ? (s.writable ? `<select class="set" data-sel="${key}" aria-label="${SEL_LABEL[key]}" title="${esc(s.state)}">${
-      s.options.includes(s.state) ? '' : `<option value="" disabled selected>${esc(s.state)}</option>`}${s.options.map((o) => `<option value="${esc(o)}"${o === s.state ? ' selected' : ''}>${esc(o)}</option>`).join('')}</select>`
-      : `<span class="val"><b>${esc(s.state)}</b></span>`) : '');
+    const sel = (key, s) => (s ? (s.writable ? `<select class="set" data-sel="${key}" aria-label="${SEL_LABEL[key]}" title="${esc(wordOf(s.state))}"${s.away ? ' disabled' : ''}>${
+      s.options.includes(s.state) ? '' : `<option value="" disabled selected>${esc(wordOf(s.state))}</option>`}${s.options.map((o) => `<option value="${esc(o)}"${o === s.state ? ' selected' : ''}>${esc(o)}</option>`).join('')}</select>`
+      : `<span class="val"><b>${esc(wordOf(s.state))}</b></span>`) : '');
     const add = (no, name, pic, sw, setting, why, clash) => {
       if (!sw && !setting) return;
       mods.push(`<div class="mod${sw && sw.on ? ' on' : ''}${clash ? ' clash' : ''}" data-mod="${no}"><div class="top"><span class="no">${no}</span><span class="nm">${esc(name)}</span></div>${
@@ -127,7 +128,7 @@ export class SvolderChainCard extends SvolderCard {
       m.bypass.writable && m.bypass.known ? '' : ' disabled'}>${m.bypass.known ? (m.bypass.on ? 'Bypass on' : 'Bypass off') : 'Bypass \u2014'}</button>` : '';
     const head = total || byp ? `<div class="head">${total || '<span></span>'}${byp}</div>` : '';
     const root = this.draw(`${head}<div class="mods${mods.length === 5 ? ' five' : ''}">${mods.join('')}</div>${m.path !== null || m.config !== null
-      ? `<div class="foot"><span>${m.path !== null ? `Path <b>${esc(m.path)}</b>` : ''}</span><span>${m.config !== null ? `Config <b>${esc(m.config)}</b>` : ''}</span></div>` : ''}`, CSS);
+      ? `<div class="foot"><span>${m.path !== null ? `Path <b>${esc(wordOf(m.path))}</b>` : ''}</span><span>${m.config !== null ? `Config <b>${esc(wordOf(m.config))}</b>` : ''}</span></div>` : ''}`, CSS);
     const bypassKey = root.querySelector('[data-bypass]');
     if (bypassKey) {
       bypassKey.addEventListener('click', () => {
@@ -146,6 +147,8 @@ export class SvolderChainCard extends SvolderCard {
     for (const s of root.querySelectorAll('[data-sel]')) {
       s.addEventListener('change', () => {
         const sel = { xf: m.xf.sel, sp: m.sp.sel, tube: m.tube.sel }[s.dataset.sel];
+        // the daemon may not take it
+        this.unsure();
         this.call('select', 'select_option', { entity_id: sel.id, option: s.value });
       });
     }
@@ -168,11 +171,12 @@ export class SvolderChainCard extends SvolderCard {
       });
       // one write when the gesture ends (the range's change event)
       r.addEventListener('change', () => {
-        this.stale();
+        this.unsure();
         this.call('number', 'set_value', { entity_id: n.id, value: Number(r.value) });
         drop();
       });
-      r.addEventListener('pointercancel', drop);
+      // a cancelled drag was not let go: the slider goes back to what is set
+      r.addEventListener('pointercancel', () => { if (holding) { this.stale(); this._dirty = true; } drop(); });
     }
   }
 

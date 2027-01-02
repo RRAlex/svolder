@@ -77,16 +77,18 @@ pub(crate) async fn save(daemon: &Daemon, name: String, force: bool, turn: Turn)
     if computer.is_none() && devices.is_empty() {
         return refuse(words::NOTHING_TO_SAVE, Reason::NothingToSave);
     }
-    let written = own.clone().unwrap_or_else(|| name.trim().to_string());
+    let written = own.unwrap_or_else(|| name.trim().to_string());
     let scene_devices: Vec<String> = devices.iter().map(|part| part.udid.clone()).collect();
     let scene = Scene {
         name: written.clone(),
         computer,
         devices,
     };
-    let edit: ConfigEdit = match own {
-        Some(own) => Box::new(move |path| Config::update_scene(path, &own, &scene)),
-        None => Box::new(move |path| Config::add_scene(path, &scene)),
+    // With `force` the file as it is at the write decides between the two: a scene of this name may
+    // have come or gone since it was asked.
+    let edit: ConfigEdit = match force {
+        true => Box::new(move |path| Config::put_scene(path, &scene)),
+        false => Box::new(move |path| Config::add_scene(path, &scene)),
     };
     if let Err(why) = daemon.edit_then_reload(edit).await {
         return why.answer();

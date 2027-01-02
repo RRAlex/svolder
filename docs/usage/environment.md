@@ -93,13 +93,14 @@ fails naming that target when the two have drifted.
 | `SVOLDER_TUBE_SO_BUILT` | make, the tube plugin's build script | A file to embed as the tube stage's LADSPA plugin instead of running the nested build of the shim: for a build that must make the shared object in a step of its own. Unset, the build script builds it. The build reruns when the file changes. |
 | `SVOLDER_TUBE_DLOPEN_FILE` | the tube plugin's load test | Another build of the tube plugin (a release container's musl build, say) for `cargo test -p svolder-tube-so` to load and run every test against, in place of the embedded bytes. |
 | `SVOLDER_BLESS` | svolder-ipc test suite | `1` makes the panel model's golden-file test write the files under `contrib/gnome-shell/tests/fixtures/` instead of comparing with them. Unset, a drift from the files fails the test. |
+| `SVOLDER_FAKE_CLICK_EXIT` | the extension tests' fake svolder | The exit code the extension tests' fake `svolder` gives a click's command. Unset, 0: the command did what it was asked. |
 | `SVOLDER_FAKE_EXIT` | the extension tests' fake svolder | The exit code the GNOME extension tests' fake `svolder` ends its `panel --json` stream with, after printing the fixture. Unset, the fake stays alive like the real stream. |
 | `SVOLDER_FAKE_FIXTURE` | the extension tests' fake svolder | The fixture file whose lines the extension tests' fake `svolder` prints on `panel --json`. |
 | `SVOLDER_FAKE_LOG` | the extension tests' fake svolder | The file the extension tests' fake `svolder` appends each call's arguments to, one line a call. |
 | `SVOLDER_FAKE_PIDFILE` | the extension tests' fake svolder | The file the extension tests' fake `svolder` writes its process id to, so a test can check that `disable()` left no child. |
 | `SVOLDER_FAKE_STDERR` | the extension tests' fake svolder | The line the extension tests' fake `svolder` prints on stderr before it exits with `SVOLDER_FAKE_EXIT`. |
 | `SVOLDER_FIXTURES_DIR` | make gnome-extension-check, the extension tests | The folder of panel fixture files the extension's tests read; default `contrib/gnome-shell/tests/fixtures`. |
-| `SVOLDER_HEADLESS_MODE` | the extension's headless load | Which case the extension's headless load runs: `ok` (a stream that stays up, the default), `exit3` or `exit0` (a stream that ends). |
+| `SVOLDER_HEADLESS_MODE` | the extension's headless load | Which case the extension's headless load runs: `ok` (a stream that stays up, the default), `exit3` or `exit0` (a stream that ends), `clickfail` (every click's command fails). |
 | `SVOLDER_HEADLESS_RESULT` | the extension's headless load | The file the extension's headless load writes one line per check to. |
 | `SVOLDER_HEADLESS_SHOTS` | the extension's headless load | When set, a path prefix: the headless load saves `<prefix>-bar.png` and `<prefix>-menu.png` of the panel and the open menu. |
 | `SVOLDER_HEADLESS_SCALE` | make, scripts | `N` makes `make gnome-extension-check` load the GNOME Shell extension on a 3840x2160 virtual monitor at scale N, for the pictures of the indicator. Unset by default. |

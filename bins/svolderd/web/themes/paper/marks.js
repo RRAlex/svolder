@@ -188,8 +188,11 @@ export function placeNotes(root, { phone }) {
   if (!svg || !paper || !box) return;
   const notes = [...root.querySelectorAll('.pn[data-note]')]
     .sort((a, b) => Number(a.dataset.n) - Number(b.dataset.n));
+  // a note that is moved lets the focus go: it is given back
+  const held = notes.find((note) => note === root.ownerDocument?.activeElement);
   if (phone) flow(root, notes);
   else band(root, box, notes);
+  if (held && root.ownerDocument.activeElement !== held) held.focus({ preventScroll: true });
   const red = root.querySelector('.pn.red');
   if (red) ring(red, phone);
   svg.replaceChildren();

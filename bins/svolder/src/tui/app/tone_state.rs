@@ -56,7 +56,7 @@ pub struct ToneEdit {
     pub(super) stage: std::cell::Cell<super::Stage>,
     /// The choice the arrows have highlighted on the Plays row, which `Enter` applies; `None`
     /// while the highlight is on what plays.
-    pub(super) plays: Option<super::Space>,
+    pub(super) plays: Option<super::stages::Highlight>,
     /// The last non-Flat mode the tone control was seen in or asked for this device session (a
     /// reading, a Mode-select step, a preset recall's mode, `f` itself, or a band edit's switch
     /// to EQ — [`App::note_mode`]), for `f` to come back to when it toggles off Flat
@@ -84,7 +84,7 @@ impl ToneEdit {
         self.header_loudness = from.header_loudness;
         self.stage.set(from.stage.get());
         self.tube_folds = from.tube_folds;
-        self.plays = from.plays;
+        self.plays = from.plays.clone();
         self.xf_note.clone_from(&from.xf_note);
         self.tube_note.clone_from(&from.tube_note);
         self.sp_note.clone_from(&from.sp_note);

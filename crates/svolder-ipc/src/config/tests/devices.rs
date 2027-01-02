@@ -493,3 +493,291 @@ fn a_code_written_into_a_readable_file_narrows_it_to_0600() {
     assert!(Config::add_device(&path, &with("dac", "4815")).unwrap());
     assert_eq!(mode(), 0o600);
 }
+
+/// A `config.toml` that is a link into a folder of dotfiles stays that link, and what a command
+/// writes is in the file the link names.
+#[test]
+fn a_write_through_a_symlinked_config_reaches_the_file_it_names() {
+    let dir = temp_dir("config-writer");
+    let dotfiles = dir.join("dotfiles");
+    std::fs::create_dir(&dotfiles).unwrap();
+    let real = dotfiles.join("config.toml");
+    let link = dir.join("config.toml");
+    std::fs::write(
+        &real,
+        "schema = 1\n\n[[device]]\nname = \"amp\"\nudid = \"0102030405060708\"\n",
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+
+    Config::set_default_device(&link, Some("amp")).unwrap();
+
+    let kept = std::fs::read_to_string(&real).unwrap();
+    assert!(
+        std::fs::symlink_metadata(&link).unwrap().is_symlink(),
+        "the link is a regular file now"
+    );
+    assert_eq!(
+        Config::parse(&kept).unwrap().default_device.as_deref(),
+        Some("amp"),
+        "the file the link names is without the write: {kept}"
+    );
+}
+
+/// A link to a file that is not there yet gets that file, where its directory is; where the
+/// directory is not there either, the refusal says so and the link stays as it is.
+#[test]
+fn a_write_through_a_link_that_points_nowhere_makes_the_file_or_says_why_not() {
+    let dir = temp_dir("config-writer");
+    std::fs::create_dir(dir.join("dotfiles")).unwrap();
+    let link = dir.join("config.toml");
+    std::os::unix::fs::symlink("dotfiles/config.toml", &link).unwrap();
+
+    Config::set_default_device(&link, Some("amp")).unwrap();
+    assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+    let made = std::fs::read_to_string(dir.join("dotfiles/config.toml")).unwrap();
+    assert!(made.contains("default_device = \"amp\""), "{made}");
+
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink("nowhere/config.toml", &link).unwrap();
+    let refused = Config::set_default_device(&link, Some("amp")).unwrap_err();
+    assert!(
+        refused.to_string().contains("directory is not there"),
+        "{refused}"
+    );
+    assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+}
+
+/// A file that lists its devices inline configures them like one with `[[device]]` blocks, so the
+/// writers find them there, and one more device can be added.
+#[test]
+fn devices_listed_inline_are_found_and_added_to() {
+    let dir = temp_dir("config-writer");
+    let path = dir.join("config.toml");
+    let inline = "schema = 1\ndevice = [{ name = \"amp\", udid = \"0102030405060708\" }]\n";
+    let dac = DeviceConfig {
+        name: "dac".into(),
+        udid: "1112131415161718".into(),
+        profile: None,
+        passphrase: String::new(),
+        inputs: BTreeMap::new(),
+    };
+    assert_eq!(Config::parse(inline).unwrap().devices.len(), 1);
+
+    std::fs::write(&path, inline).unwrap();
+    let removed = Config::remove_device(&path, "amp");
+    assert!(
+        !matches!(removed, Err(ConfigError::Missing { .. })),
+        "a device the file configures is said not to be configured: {removed:?}"
+    );
+
+    std::fs::write(&path, inline).unwrap();
+    let added = Config::add_device(&path, &dac);
+    assert!(added.is_ok(), "{added:?}");
+    let names = Config::load_from(&path).unwrap().devices;
+    assert_eq!(names.len(), 2, "{names:?}");
+}
+
+/// An inline list becomes blocks with its comments and its entries as they were, and an edit that
+/// changes nothing leaves it inline.
+#[test]
+fn an_inline_list_keeps_its_comments_when_it_becomes_blocks() {
+    let dir = temp_dir("config-writer");
+    let path = dir.join("config.toml");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let inline = "schema = 1\n\
+                  # the shelf\n\
+                  hop = [\n\
+                    # for the evening\n\
+                    { name = \"Evening\", kind = \"headphones\" }, # mine\n\
+                    { name = \"Night\", kind = \"headphones\" },\n\
+                    # more to come\n\
+                  ]\n\
+                  default_device = \"amp\"\n\n\
+                  [[device]]\nname = \"amp\"\nudid = \"0102030405060708\"\n";
+    std::fs::write(&path, inline).unwrap();
+    let before = Config::load_from(&path).unwrap();
+
+    Config::set_default_device(&path, Some("amp")).unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), inline);
+
+    Config::remove_hop(&path, "Night").unwrap();
+    let written = std::fs::read_to_string(&path).unwrap();
+    for comment in [
+        "# the shelf",
+        "# for the evening",
+        "# mine",
+        "# more to come",
+    ] {
+        assert!(written.contains(comment), "{comment} is gone:\n{written}");
+    }
+    assert!(written.contains("[[hop]]\nname = \"Evening\""), "{written}");
+    let after = Config::load_from(&path).unwrap();
+    assert_eq!(after.hops, before.hops[..1]);
+    assert_eq!(after.devices, before.devices);
+    assert_eq!(after.default_device, before.default_device);
+}
+
+/// The default is read as its device's own block spells the name, the one spelled so before one
+/// that differs in the blanks round it, so every reader finds the same device.
+#[test]
+fn a_default_reads_as_its_device_is_spelled() {
+    let read = |default: &str| {
+        let text = format!(
+            "schema = 1\ndefault_device = {default:?}\n\n\
+             [[device]]\nname = \" DAC\"\nudid = \"0102030405060708\"\n\n\
+             [[device]]\nname = \"DAC\"\nudid = \"1112131415161718\"\n"
+        );
+        Config::parse(&text).unwrap().default_device.unwrap()
+    };
+    assert_eq!(read("dac"), "DAC");
+    assert_eq!(read(" dac"), " DAC");
+    assert_eq!(
+        read("DAC "),
+        " DAC",
+        "the first that differs in blanks alone"
+    );
+    assert_eq!(read("amp"), "amp", "one that names nothing stays as it is");
+}
+
+/// A default that differs from its device's name in the blanks round it goes with the device: a
+/// removal takes it out, and a new name is written into it.
+#[test]
+fn a_default_with_blanks_round_it_follows_its_device() {
+    let dir = temp_dir("config-writer");
+    let path = dir.join("config.toml");
+    let text = "schema = 1\ndefault_device = \"DAC \"\n\n\
+                [[device]]\nname = \"DAC\"\nudid = \"0102030405060708\"\n";
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, text).unwrap();
+    let mut device = Config::load_from(&path).unwrap().devices.remove(0);
+    device.name = "Desk".into();
+    Config::update_device(&path, "DAC", &device).unwrap();
+    let renamed = Config::load_from(&path).unwrap();
+    assert_eq!(renamed.default_device.as_deref(), Some("Desk"));
+
+    std::fs::write(&path, text).unwrap();
+    Config::remove_device(&path, "DAC").unwrap();
+    assert_eq!(Config::load_from(&path).unwrap().default_device, None);
+}
+
+/// A list written inline stays as it is through an edit of anything else. An edit of its own
+/// writes it as blocks with every comment: those inside an entry's braces too, and what stands
+/// above the whole list stays in the file when the first entry goes.
+#[test]
+fn an_inline_list_becomes_blocks_by_its_own_edit_alone_and_loses_no_comment() {
+    let dir = temp_dir("config-writer");
+    let path = dir.join("config.toml");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let list = "# this computer's file\n\
+                # adapter = \"hci1\"\n\
+                device = [\n\
+                \x20 # the big one\n\
+                \x20 {\n\
+                \x20   # on the shelf\n\
+                \x20   name = \"amp\", # since spring\n\
+                \x20   # profile = \"aegir\"\n\
+                \x20   udid = \"0102030405060708\",\n\
+                \x20   inputs.1 = \"USB\", # the computer\n\
+                \x20   # inputs.2 = \"AES\"\n\
+                \x20 },\n\
+                \x20 { name = \"dac\", udid = \"1112131415161718\", inputs.1 = \"BNC\" }, # new\n\
+                ]\n";
+    let text = format!("schema = 1\n{list}hop = [{{ name = \"Lamp\", kind = \"other\" }}]\n");
+    std::fs::write(&path, &text).unwrap();
+    let before = Config::load_from(&path).unwrap();
+    assert_eq!(before.devices.len(), 2);
+
+    Config::set_computer_only(&path, true).unwrap();
+    Config::remove_hop(&path, "Lamp").unwrap();
+    let written = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        written.contains(list),
+        "another edit changed the list:\n{written}"
+    );
+
+    Config::remove_device(&path, "dac").unwrap();
+    let written = std::fs::read_to_string(&path).unwrap();
+    let blocks = "# this computer's file\n\
+                  # adapter = \"hci1\"\n\
+                  \n\
+                  # the big one\n\
+                  [[device]]\n\
+                  # on the shelf\n\
+                  name = \"amp\" # since spring\n\
+                  # profile = \"aegir\"\n\
+                  udid = \"0102030405060708\"\n\
+                  inputs.1 = \"USB\" # the computer\n\
+                  \n\
+                  # inputs.2 = \"AES\"\n";
+    assert!(written.ends_with(blocks), "{written}");
+    assert_eq!(
+        Config::load_from(&path).unwrap().devices,
+        before.devices[..1]
+    );
+
+    std::fs::write(&path, &text).unwrap();
+    Config::remove_device(&path, "amp").unwrap();
+    let written = std::fs::read_to_string(&path).unwrap();
+    for comment in [
+        "# this computer's file",
+        "# adapter = \"hci1\"",
+        "\"BNC\" # new",
+    ] {
+        assert!(written.contains(comment), "{comment} is gone:\n{written}");
+    }
+    assert_eq!(
+        Config::load_from(&path).unwrap().devices,
+        before.devices[1..]
+    );
+}
+
+/// A writer that comes through a link and one given the file itself take turns on one lock.
+#[test]
+fn a_link_and_the_file_it_names_have_one_lock() {
+    use super::super::{edit, flock};
+
+    let dir = temp_dir("config-writer");
+    std::fs::create_dir_all(dir.join("dotfiles")).unwrap();
+    let (real, link) = (dir.join("dotfiles/config.toml"), dir.join("config.toml"));
+    std::fs::write(&real, "schema = 1\n").unwrap();
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let held = edit::lock(&link).unwrap().expect("the lock");
+    let other = flock::lock_beside(&real, flock::Wait::Not);
+    assert!(other.is_err(), "two writers of one file at once");
+    drop(held);
+}
+
+/// A link into a directory that is not there is said not to be writable, as a write to it is
+/// refused.
+#[test]
+fn a_link_into_a_missing_directory_is_not_writable() {
+    let dir = temp_dir("config-writer");
+    std::fs::create_dir_all(&dir).unwrap();
+    let link = dir.join("config.toml");
+    std::os::unix::fs::symlink("dotfiles/config.toml", &link).unwrap();
+    let why = Config::writable(&link).unwrap_err();
+    assert!(why.contains("whose directory is not there"), "{why}");
+    std::fs::create_dir(dir.join("dotfiles")).unwrap();
+    assert_eq!(Config::writable(&link), Ok(()));
+}
+
+/// A broker's host that is not taken is said to keep MQTT off only where MQTT is on.
+#[test]
+fn a_refused_broker_keeps_mqtt_off_only_where_it_is_on() {
+    let said = |enabled: bool| {
+        let text = format!("schema = 1\n[mqtt]\nenabled = {enabled}\nhost = \"mqtt://broker\"\n");
+        Config::parse(&text).unwrap().warnings().join("\n")
+    };
+    assert!(
+        said(true).contains("MQTT is off until then"),
+        "{}",
+        said(true)
+    );
+    assert!(said(false).contains("mqtt.host must be"), "{}", said(false));
+    assert!(
+        !said(false).contains("MQTT is off until then"),
+        "{}",
+        said(false)
+    );
+}

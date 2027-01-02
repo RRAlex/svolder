@@ -463,6 +463,11 @@ impl DeviceHandle {
             || info.unit.to_ascii_lowercase().starts_with(&lower)
     }
 
+    /// Whether `selector` is the whole of this device's unit id, case aside.
+    pub fn unit_is(&self, selector: &str) -> bool {
+        locked(&self.info).unit.eq_ignore_ascii_case(selector)
+    }
+
     /// The same actor under the name the configuration file now spells it with.
     ///
     /// Everything that reaches the actor is shared with the handle this was made from — the

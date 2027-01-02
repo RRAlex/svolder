@@ -353,3 +353,85 @@ fn a_password_write_tightens_a_readable_file_to_0600() {
     assert!(Config::update_mqtt_noting(&path, |m| m.password = Some("x".into())).unwrap());
     assert_eq!(mode(&path), 0o600);
 }
+
+/// The broker's host is a name or an address. With one written as a URL or with its port, under
+/// which no broker is ever found, the file still loads: MQTT is off, a warning says what to write,
+/// and a password in that value is in nothing that is read, printed or refused.
+#[test]
+fn an_mqtt_host_written_as_a_url_is_left_out_without_its_password() {
+    let text = |host: &str| format!("[mqtt]\nenabled = true\nhost = \"{host}\"\n");
+    for host in ["homeassistant.local", "192.168.1.10", "::1", "fd00::5"] {
+        let config = Config::parse(&text(host)).unwrap();
+        assert!(config.mqtt.enabled, "{host:?}");
+        assert_eq!(config.mqtt.host.as_deref(), Some(host));
+    }
+    for host in [
+        "mqtt://me:hunter2@broker.lan",
+        "mqtt://broker.lan",
+        "me:hunter2@broker.lan",
+        "broker.lan:1883",
+        "[fd00::5]:1883",
+    ] {
+        let config = Config::parse(&text(host)).unwrap();
+        assert!(!config.mqtt.enabled, "{host:?}");
+        assert_eq!(config.mqtt.host, None, "{host:?}");
+        let warned = config.warnings().join("\n");
+        assert!(warned.contains("mqtt.host must be"), "{host:?}: {warned}");
+        let shown = format!("{config:?}{}", serde_json::to_string(&config).unwrap());
+        assert!(
+            !warned.contains(host) && !shown.contains("hunter2"),
+            "{shown}"
+        );
+    }
+}
+
+/// `mqtt set host` refuses such a value, and `mqtt on` refuses to turn on over one; the file
+/// stays as it was and the words leave the value out. A good host writes over it.
+#[test]
+fn a_writer_refuses_an_mqtt_host_written_as_a_url() {
+    let dir = temp_dir("config-mqtt");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("config.toml");
+    let bad = "me:hunter2@broker.lan";
+    for (before, edit) in [
+        ("schema = 1\n".to_string(), Some(bad)),
+        (format!("[mqtt]\nhost = \"{bad}\"\n"), None),
+    ] {
+        std::fs::write(&path, &before).unwrap();
+        let refused = Config::update_mqtt(&path, |mqtt| match edit {
+            Some(host) => mqtt.host = Some(host.to_string()),
+            None => mqtt.enabled = true,
+        })
+        .unwrap_err()
+        .to_string();
+        assert!(refused.contains("mqtt.host must be"), "{refused}");
+        assert!(!refused.contains("hunter2"), "{refused}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+    }
+    Config::update_mqtt(&path, |mqtt| mqtt.host = Some("broker.lan".to_string())).unwrap();
+    let config = Config::load_from(&path).unwrap();
+    assert_eq!(config.mqtt.host.as_deref(), Some("broker.lan"));
+}
+
+/// While the file's host is refused MQTT reads as off, and the file's own `enabled = true` still
+/// stands. `mqtt off` takes it away, so that mending the host later turns nothing on; `mqtt on`
+/// is refused, and a change of another key leaves the switch alone.
+#[test]
+fn mqtt_off_over_a_refused_host_is_written() {
+    let dir = temp_dir("config-mqtt-off");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("config.toml");
+    let text = "[mqtt]\nenabled = true\nhost = \"mqtt://broker.lan\"\n";
+    std::fs::write(&path, text).unwrap();
+    let refused = Config::update_mqtt(&path, |mqtt| mqtt.enabled = true).unwrap_err();
+    assert!(refused.to_string().contains("mqtt.host must be"));
+    Config::update_mqtt(&path, |mqtt| mqtt.port = 1884).unwrap();
+    let held = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        held.contains("enabled = true") && held.contains("port = 1884"),
+        "{held}"
+    );
+    Config::update_mqtt(&path, |mqtt| mqtt.enabled = false).unwrap();
+    Config::update_mqtt(&path, |mqtt| mqtt.host = Some("broker.lan".to_string())).unwrap();
+    assert!(!Config::load_from(&path).unwrap().mqtt.enabled);
+}

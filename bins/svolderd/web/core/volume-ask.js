@@ -70,7 +70,8 @@ export function ackAsk(asked, now) {
 
 /**
  * The asker of a dial. `volume()` is `{ raw, lo, hi }` (nothing is asked while `raw` is `null`);
- * `write(step)` posts the step and resolves with the core's answer; `show()` draws the ask; `now()` is the
+ * `write(step, how)` posts the step and resolves with the core's answer, `how` being `{ from }`, the
+ * step it was counted from, for a move by so many steps and absent for a level; `show()` draws the ask; `now()` is the
  * clock of `view.asked.at`; `signal` ends the wait for an answer. The asker writes nothing into `view` but
  * `view.asked`. Returns `{ ask(raw), nudge(delta), base(delta) }`.
  *
@@ -99,9 +100,9 @@ export function createVolumeAsker({
     }, wait + 50);
   }
 
-  async function send(step) {
+  async function send(step, how) {
     const mine = view.asked;
-    let answer = await write(step);
+    let answer = await write(step, ...how);
     // queued behind a run: the answer is that run's
     if (answer.queued) answer = await answer.run;
     if (signal.aborted || !answer || view.asked !== mine) return;
@@ -123,8 +124,8 @@ export function createVolumeAsker({
     else arm(LATE_MS);
   }
 
-  /** Ask for step `raw`: rounded, held to the range, shown at once, and sent. */
-  function ask(raw) {
+  /** Ask for step `raw`: rounded, held to the range, shown at once, and sent; `how` is `write`'s. */
+  function ask(raw, ...how) {
     const v = volume();
     if (v.raw === null) return;
     const step = Math.min(v.hi, Math.max(v.lo, Math.round(raw)));
@@ -136,19 +137,26 @@ export function createVolumeAsker({
     const heard = last && (last.acked || last.read !== undefined);
     const fresh = last && last.raw === step && at - last.at < ASK_MS
       && (!(over(last, at) || last.seen) || v.raw === step) && !(heard && step < v.raw);
-    if (fresh || (!flying && step === v.raw)) return;
+    // A step down at the low end is asked however it looks here: the computer may be louder.
+    const floored = step === v.lo && how[0]?.from > step;
+    if (!floored && (fresh || (!flying && step === v.raw))) return;
     view.asked = { raw: step, at };
     arm();
     show();
-    send(step).catch(() => {});
+    send(step, how).catch(() => {});
   }
 
   /** The step a change by `delta` starts from (`baseOf`), on the asker's clock. */
   const base = (delta) => baseOf(volume().raw, { asked: view.asked, now: now() }, delta);
 
-  /** Ask for the step `delta` from the base. */
+  /** Ask for the step `delta` from the base, as a move by `delta`: a lowering names all of it, a
+   * raise the end of the range cut short only what is left of it. */
   function nudge(delta) {
-    if (volume().raw !== null) ask(base(delta) + delta);
+    const v = volume();
+    if (v.raw === null) return;
+    const at = base(delta);
+    const step = Math.min(v.hi, Math.max(v.lo, Math.round(at + delta)));
+    ask(step, { from: delta < 0 ? step - delta : at });
   }
 
   return { ask, nudge, base };

@@ -5,6 +5,7 @@
 //! what a frame does with them — the accent a device's family and level resolve to, the
 //! animations a frame just drawn earns, and how long the loop waits before the next one.
 
+use std::collections::VecDeque;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -12,6 +13,7 @@ use ratatui::layout::Rect;
 use ratatui::style::Color;
 
 use svolder_ipc::config::RefreshWeeks;
+use svolder_ipc::socket::daemon_version::is_config_missing_refusal;
 use svolder_ipc::{ColorDepth, Config, TuiConfig};
 use svolder_proto::FunctionId;
 
@@ -26,6 +28,8 @@ use crate::tui::terminal::{FrameSync, MouseCapture};
 use crate::tui::theme::{Role, Theme};
 use crate::tui::widgets;
 use crate::tui::widgets::spinner;
+
+use super::writes::through_door;
 
 /// How long the loop waits between ticks while the animation layer has something to move:
 /// about thirty frames a second.
@@ -75,8 +79,19 @@ pub(in crate::tui) struct Look {
     detected: ColorDepth,
     /// The configuration file a change is written to.
     path: std::path::PathBuf,
+    /// The socket whose daemon is asked about a missing file before each write.
+    pub(in crate::tui) socket: Option<std::path::PathBuf>,
     /// The writes of Settings changes, which run off the loop in the order they were asked.
     pub(in crate::tui) writes: super::writes::Writes,
+    /// What each write asked and not yet answered changes, oldest first.
+    asked: VecDeque<Saved>,
+    /// The settings as the file holds them, which a refused write puts the screen back to.
+    held: TuiConfig,
+    /// The AutoEq refresh as the file holds it, once this session has changed it.
+    held_weeks: Option<RefreshWeeks>,
+    /// Whether the settings went back to what the file holds while more writes were asked: what
+    /// those put in the file is then shown as they end.
+    gone_back: bool,
     /// Where the Connect category looks for the MCP token.
     pub(in crate::tui) token_site: super::TokenSite,
     /// Where a copy of the token, a link or a pairing code goes first: the terminal, as an OSC 52
@@ -94,6 +109,13 @@ pub(in crate::tui) struct Look {
     pub(in crate::tui) link_out: LinkOut,
     /// What brackets the loop's frames in synchronized output while the intro's exit plays.
     pub(in crate::tui) sync: FrameSync,
+}
+
+/// What one Settings write changes in the file.
+enum Saved {
+    Tui(TuiChange),
+    Split(f64),
+    Weeks(RefreshWeeks),
 }
 
 /// How long after the last Settings write a daemon that reads the file is told to reload.
@@ -159,20 +181,6 @@ pub(in crate::tui) async fn flush_owed(watching: &mut super::Watching) {
     }
 }
 
-/// Take in the outcome of a Settings write: a file that changed owes the daemon a reload, and
-/// one that could not be written is said in a toast (the change applies all the same).
-pub(in crate::tui) fn write_ended(
-    watching: &mut super::Watching,
-    path: &Path,
-    done: super::writes::Done,
-) {
-    match done {
-        Ok(true) => reload_soon(watching, path),
-        Ok(false) => {}
-        Err(e) => watching.app.warn(format!("settings not saved: {e}")),
-    }
-}
-
 /// The file's modification time, `None` when it cannot be read.
 fn modified(path: &Path) -> Option<std::time::SystemTime> {
     std::fs::metadata(path).and_then(|m| m.modified()).ok()
@@ -180,6 +188,7 @@ fn modified(path: &Path) -> Option<std::time::SystemTime> {
 
 impl Look {
     /// The configuration file a change is written to.
+    #[cfg(test)]
     pub(in crate::tui) fn path(&self) -> &Path {
         &self.path
     }
@@ -195,6 +204,7 @@ impl Look {
         let theme = Theme::from_config(&tui, no_color, detected);
         let mut effects = Effects::new(shows_effects(&theme), &tui.effects);
         effects.set_transition(tui.transition);
+        let held = tui.clone();
         Look {
             tui,
             theme,
@@ -202,7 +212,12 @@ impl Look {
             no_color,
             detected,
             path,
+            socket: None,
             writes: super::writes::Writes::default(),
+            asked: VecDeque::new(),
+            held,
+            held_weeks: None,
+            gone_back: false,
             token_site: super::TokenSite::process(),
             clipboard: Box::new(|sequence| {
                 crate::tui::decoration::title::emit(sequence);
@@ -267,8 +282,11 @@ impl Look {
         // screen change earns marks here too; the Settings box is drawn in the theme's own
         // colours and shows the change on the next frame, so a change made in it sweeps nothing.
         app.frame_flags.screen_changed |= change.sweeps() && app.overlays.settings.is_none();
+        let saved = Saved::Tui(change.clone());
         let change = change.clone();
-        self.write(move |path| Config::update_tui(path, |tui| change.apply(tui)));
+        self.write(saved, move |path| {
+            Config::update_tui(path, |tui| change.apply(tui))
+        });
     }
 
     /// Write the split of the device screen the app holds, which a drag or a burst of nudges moved,
@@ -293,37 +311,100 @@ impl Look {
     /// in the one key it changes.
     fn write_split(&mut self, fraction: f64) {
         self.tui.device_split = fraction;
-        self.write(move |path| Config::update_tui(path, |tui| tui.device_split = fraction));
+        self.write(Saved::Split(fraction), move |path| {
+            Config::update_tui(path, |tui| tui.device_split = fraction)
+        });
     }
 
     /// Take the AutoEq refresh `weeks` into the app and write it to `[autoeq]` of the file, the
     /// way [`Look::change`] writes `[tui]`: it applies whether or not the file could be written,
     /// and a file that could not be is said in a toast.
     pub(super) fn change_autoeq(&mut self, weeks: RefreshWeeks, app: &mut App) {
+        self.held_weeks.get_or_insert(app.presets.autoeq_weeks);
         app.presets.autoeq_weeks = weeks;
-        self.write(move |path| Config::update_autoeq(path, |autoeq| autoeq.refresh_weeks = weeks));
+        self.write(Saved::Weeks(weeks), move |path| {
+            Config::update_autoeq(path, |autoeq| autoeq.refresh_weeks = weeks)
+        });
     }
 
     /// Ask for `edit` to be made to the file on a thread of its own, after the writes asked
     /// before it. Its outcome is whether the file changed (an unchanged file is left as it was,
-    /// and owes the daemon nothing), which [`write_ended`] takes in.
+    /// and owes the daemon nothing), which [`Look::write_ended`] takes in.
     fn write(
         &mut self,
+        saved: Saved,
         edit: impl FnOnce(&Path) -> Result<(), svolder_ipc::ConfigError> + Send + 'static,
     ) {
         let path = self.path.clone();
+        let socket = self.socket.clone();
+        self.asked.push_back(saved);
         self.writes.push(Box::new(move || {
-            let before = modified(&path);
-            edit(&path)?;
-            Ok(modified(&path) != before)
+            through_door(socket.as_deref(), &path, || {
+                let before = modified(&path);
+                edit(&path)?;
+                Ok(modified(&path) != before)
+            })
         }));
+    }
+
+    /// Take in the outcome of a Settings write: a file that changed owes the daemon a reload, and
+    /// one that could not be written is said in a toast, the change applying all the same. A file
+    /// the daemon says is missing is the exception: the settings go back to what it held. Answers
+    /// what mouse capture is to be set to, where going back changes it.
+    pub(in crate::tui) fn write_ended(
+        &mut self,
+        watching: &mut super::Watching,
+        done: super::writes::Done,
+    ) -> Option<bool> {
+        let saved = self.asked.pop_front();
+        let gone_back = self.gone_back;
+        self.gone_back &= !self.asked.is_empty();
+        match done {
+            Ok(changed) => {
+                match saved {
+                    Some(Saved::Tui(change)) => change.apply(&mut self.held),
+                    Some(Saved::Split(fraction)) => self.held.device_split = fraction,
+                    Some(Saved::Weeks(weeks)) => self.held_weeks = Some(weeks),
+                    None => {}
+                }
+                if changed {
+                    reload_soon(watching, &self.path);
+                }
+                if gone_back {
+                    return self.put_back(&mut watching.app);
+                }
+            }
+            Err(e) => {
+                watching.app.warn(format!("settings not saved: {e}"));
+                if is_config_missing_refusal(&e) {
+                    self.gone_back = !self.asked.is_empty();
+                    return self.put_back(&mut watching.app);
+                }
+            }
+        }
+        None
+    }
+
+    /// Put the session's settings back to what the file held.
+    fn put_back(&mut self, app: &mut App) -> Option<bool> {
+        let mouse = (self.tui.mouse != self.held.mouse).then_some(self.held.mouse);
+        self.tui = self.held.clone();
+        app.tui.device_split = self.held.device_split;
+        if let Some(on) = mouse {
+            app.mouse = on;
+        }
+        if let Some(weeks) = self.held_weeks {
+            app.presets.autoeq_weeks = weeks;
+        }
+        self.redraw(app);
+        mouse
     }
 
     /// Wait for every write asked and take each outcome in as the loop does: a loop that is
     /// ending leaves none behind.
     pub(in crate::tui) async fn settle(&mut self, watching: &mut super::Watching) {
         for done in self.writes.drain().await {
-            write_ended(watching, &self.path, done);
+            self.write_ended(watching, done);
         }
     }
 

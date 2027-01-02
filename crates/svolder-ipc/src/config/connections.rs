@@ -131,7 +131,8 @@ impl Config {
     /// Change the `[mqtt]` table of the file at `path` with `edit`, and rewrite only the keys of
     /// `enabled`, `host`, `port`, `username`, `password` and `commands` that change alters, as
     /// [`Config::update_mcp`] does for `[mcp]`. A username or password an edit takes away is
-    /// cleared back to the template's commented line.
+    /// cleared back to the template's commented line. A `host` written as a URL, with a login or
+    /// with a port is refused, and so is turning the client on while the file has such a one.
     ///
     /// The file's own mode is kept, as every writer here keeps it, except that a password
     /// written into a group- or world-accessible file narrows it to 0600; a file created here
@@ -142,9 +143,24 @@ impl Config {
         edit: impl FnOnce(&mut MqttConfig),
     ) -> Result<bool, ConfigError> {
         edit_file_private(path, |doc| {
-            let before = Config::parse(&doc.to_string())?.mqtt;
+            let held = Config::parse(&doc.to_string())?;
+            let mut before = held.mqtt;
+            if held.mqtt_host_refused.is_some() {
+                // Off for its host alone: the switch an edit turns is the file's own.
+                before.enabled = doc
+                    .get("mqtt")
+                    .and_then(|mqtt| mqtt.get("enabled")?.as_bool())
+                    .unwrap_or(false);
+            }
             let mut after = before.clone();
             edit(&mut after);
+            if (!before.enabled || after == before)
+                && after.enabled
+                && after.host.is_none()
+                && let Some(why) = held.mqtt_host_refused
+            {
+                return Err(ConfigError::Parse(why));
+            }
             let mut secret = false;
             if before.enabled != after.enabled {
                 set(doc, "mqtt", "enabled", Value::from(after.enabled))?;
@@ -153,6 +169,9 @@ impl Config {
                 && let Some(host) = after.host.as_deref()
             {
                 set(doc, "mqtt", "host", Value::from(host))?;
+                if let Some(why) = Config::parse(&doc.to_string())?.mqtt_host_refused {
+                    return Err(ConfigError::Parse(why));
+                }
             }
             if before.port != after.port {
                 set(doc, "mqtt", "port", Value::from(i64::from(after.port)))?;

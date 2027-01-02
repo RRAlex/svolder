@@ -26,6 +26,7 @@ use svolder_ipc::{
 
 use super::arrival::show_found;
 use super::devices::touches;
+use super::writes::through_door;
 use super::{
     Backend, DAEMON_POLL_FIRST, DAEMON_POLL_MAX, DaemonInfo, Ending, Look, Open, Opener, QUIT,
     RECONNECTED, Shown, Switched, Watching, recv, switch_via,
@@ -257,18 +258,27 @@ pub(super) async fn changed<O: Open>(
     // The file's lock may be held by the daemon or another svolder for seconds: the write runs
     // on a thread of its own while the loop draws a wait.
     let (path, own) = (opener.path.clone(), change.clone());
+    let socket = super::devices::daemon_socket(opener, watching);
     let wrote = super::devices::off_loop(
         "saving…",
-        move || match (own.is_mcp(), own.is_web()) {
-            (true, _) => Config::update_mcp(&path, |mcp| own.apply_mcp(mcp)).map(|()| false),
-            (_, true) => match own {
-                // As the daemon writes it: an address chosen here is named in the file.
-                ConnChange::WebHttps(Some(listen)) => {
-                    Config::https_on(&path, Some(listen), false).map(|_| false)
+        move || {
+            through_door(Some(&socket), &path, || {
+                match (own.is_mcp(), own.is_web()) {
+                    (true, _) => {
+                        Config::update_mcp(&path, |mcp| own.apply_mcp(mcp)).map(|()| false)
+                    }
+                    (_, true) => match own {
+                        // As the daemon writes it: an address chosen here is named in the file.
+                        ConnChange::WebHttps(Some(listen)) => {
+                            Config::https_on(&path, Some(listen), false).map(|_| false)
+                        }
+                        _ => Config::update_web(&path, |web| own.apply_web(web)).map(|()| false),
+                    },
+                    (false, false) => {
+                        Config::update_mqtt_noting(&path, |mqtt| own.apply_mqtt(mqtt))
+                    }
                 }
-                _ => Config::update_web(&path, |web| own.apply_web(web)).map(|()| false),
-            },
-            (false, false) => Config::update_mqtt_noting(&path, |mqtt| own.apply_mqtt(mqtt)),
+            })
         },
         watching,
         look,

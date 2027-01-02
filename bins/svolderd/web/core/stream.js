@@ -72,13 +72,34 @@ export function watchSilence(silent) {
  * states, which only a viewer who may write is sent). */
 export const STREAM_NEEDS = ['meters', 'host', 'strip', 'walk'];
 
+/** Where a tab keeps its number. */
+const TAB = 'svolder-tab';
+
+/** The number this tab gives itself, the same through a reload, by which the daemon knows the
+ * device walk it started from any other tab's; none in a browser that keeps no store. */
+export function tabId() {
+  try {
+    const store = globalThis.sessionStorage;
+    let id = Number(store.getItem(TAB));
+    if (!id) {
+      id = 1 + Math.floor(Math.random() * 1e15);
+      store.setItem(TAB, String(id));
+    }
+    return id;
+  } catch {
+    return null;
+  }
+}
+
 /** The address of the stream: the device shown, what the page needs (`meters`, `host`, `strip`) and
- * the devices it follows. The names are the model's own URL segments, already encoded. */
-export function streamUrl({ device, needs = [], follow = [] } = {}) {
+ * the devices it follows. The names are the model's own URL segments, already encoded. A stream
+ * that follows the walk says which tab's it is (`tab`). */
+export function streamUrl({ device, needs = [], follow = [], tab = null } = {}) {
   const query = [];
   if (device) query.push(`device=${device}`);
   if (needs.length > 0) query.push(`needs=${needs.join(',')}`);
   if (follow.length > 0) query.push(`follow=${follow.join(',')}`);
+  if (tab && needs.includes('walk')) query.push(`tab=${tab}`);
   return `api/v1/events${query.length > 0 ? `?${query.join('&')}` : ''}`;
 }
 
@@ -263,7 +284,7 @@ export function createStream({
     }
     const shownNow = store.shown();
     const mine = new EventSource(streamUrl({
-      device: shownNow, needs: union('needs'), follow: union('follow'),
+      device: shownNow, needs: union('needs'), follow: union('follow'), tab: tabId(),
     }));
     source = mine;
     openedKey = wantsKey();
@@ -346,6 +367,8 @@ export function createStream({
     on('host', (data) => store.emit('host', data));
     on('scenes', (data) => store.emit('scenes', data));
     on('walk', (data) => store.emit('walk', data));
+    // the daemon's run alone, which the walk's page hears as it hears a walk
+    on('walk_run', (data) => store.emit('walk', data));
   }
 
   // The page rests once it has been hidden for the grace, and wakes when it is shown: the stream

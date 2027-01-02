@@ -260,7 +260,8 @@ export function steadyVolume(root, css, quieter, signal) {
   const win = doc.defaultView;
   const places = () => [...root.querySelectorAll(css)].flatMap((box) => standing(box, win));
   const onScreen = ({ edge, scrolled }) => edge - scrolled;
-  const boxOf = ({ target }) => (root.contains(target) ? target.closest?.(css) ?? null : null);
+  // (an event of the window itself has no element for a target)
+  const boxOf = ({ target }) => (target.closest && root.contains(target) ? target.closest(css) : null);
   const there = (event) => !signal.aborted && boxOf(event) !== null && !quieter(event.target);
   let last = places();
   let stood = last.map(onScreen);

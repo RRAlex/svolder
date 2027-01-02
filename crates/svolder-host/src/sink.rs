@@ -76,11 +76,30 @@ pub trait Sink: Send + Sync {
     /// Whether the sink took it; a volume that is not a number is not sent.
     async fn set_volume(&self, volume: f32) -> bool;
 
+    /// Turn the volume by `percent` from where it stands as it is written, within 0 and 100 %.
+    /// Whether the sink took it. It is one write with no reading before it, so the sink that is
+    /// the default by then is turned by that much, whatever another one read a moment ago.
+    async fn step_volume(&self, percent: i16) -> bool;
+
     /// Mute the sink when it plays and unmute it when it is muted. Whether the sink took it.
     async fn toggle_mute(&self) -> bool;
 
     /// Mute the sink (`true`) or unmute it (`false`), whatever it was. Whether the sink took it.
     async fn set_mute(&self, muted: bool) -> bool;
+}
+
+/// Turn `sink` by `percent` from where it stands; whether it took it. A step down goes out
+/// whatever the sink reads, and once more when it was not taken. A step up asks for a reading
+/// first: a sink that gives none is not turned up, and one boosted past 100 % is left as it is.
+pub async fn turn_volume(sink: &dyn Sink, percent: i16) -> bool {
+    if percent <= 0 {
+        return percent == 0 || sink.step_volume(percent).await || sink.step_volume(percent).await;
+    }
+    match sink.read().await {
+        Some(state) if (state.volume * 100.0).round() >= 100.0 => true,
+        Some(_) => sink.step_volume(percent).await,
+        None => false,
+    }
 }
 
 /// The default sink through `wpctl`.
@@ -439,6 +458,15 @@ impl Sink for Wpctl {
         }
         let volume = format!("{:.2}", volume.clamp(0.0, 1.0));
         self.run(&["set-volume", DEFAULT_SINK, &volume])
+            .await
+            .is_some()
+    }
+
+    /// `wpctl` finds the sink, reads it and writes it in one run.
+    async fn step_volume(&self, percent: i16) -> bool {
+        let sign = if percent < 0 { '-' } else { '+' };
+        let step = format!("{}%{sign}", percent.unsigned_abs().min(100));
+        self.run(&["set-volume", "-l", "1.0", DEFAULT_SINK, &step])
             .await
             .is_some()
     }

@@ -480,6 +480,42 @@ async fn the_daemons_view_is_the_list_and_the_editors_records() {
     backend.close().await;
 }
 
+/// Another front end removes a device while the device list is on show (the daemon's list is read
+/// every [`RELIST_PERIOD`]): the cursor stays on the device it was on, so `Enter` opens that one
+/// and never its neighbour.
+#[tokio::test]
+async fn the_device_lists_cursor_stays_on_its_device_when_one_above_it_goes() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use svolder_ipc::{ConfiguredDevice, PassphraseKind};
+
+    let (backend, _gate) = Backend::fake(SHORT_DEADLINE).await;
+    let mut app = app_for(&backend);
+    backend.close().await;
+    let view = |name: &str, unit: &str| ConfiguredDevice {
+        unit: unit.into(),
+        name: name.into(),
+        profile: None,
+        passphrase: PassphraseKind::Auto,
+        default: false,
+        connected: true,
+        not_connected_since_ms: None,
+    };
+    let [old, desk, hall] = [
+        view("old", "0A0B0C0D0E0F1011"),
+        view("desk", "0A0B0C0D0E0F1012"),
+        view("hall", "0A0B0C0D0E0F1013"),
+    ];
+    apply_view(&mut app, &[old, desk.clone(), hall.clone()]);
+    app.show(Screen::Devices);
+    app.set_selected(1);
+    assert_eq!(app.devices.rows[app.selected()].name, "desk");
+    apply_view(&mut app, &[desk, hall]);
+    assert_eq!(
+        app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+        [Intent::SwitchDevice("desk".into())]
+    );
+}
+
 /// The daemon's list is asked in a task and taken once it has answered: the call that starts the
 /// ask returns at once, the next one that finds it answered applies it, and a daemon that cannot
 /// list is not asked again.

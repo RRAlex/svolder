@@ -39,6 +39,8 @@ const UNANSWERED: &str = "the daemon did not answer";
 pub(in crate::tui) enum Answer {
     /// It was refused, in these words.
     Said(String),
+    /// The daemon took the step of the computer's volume that asked for this percent.
+    Stepped(u8),
     /// The computer EQ is off, as a move of its preset to the DAC asked: the DAC's load can go out.
     Moved(String),
     /// A connected device plays the preset too: the question to ask before flattening it.
@@ -488,22 +490,27 @@ pub(super) fn eq(watching: &mut Watching, op: HostEqOp) {
     }
 }
 
-/// Set the computer's volume to `pct`: a request to the daemon when joined to one, else the
-/// loop's own sink. The volume asked for stands until it is read back.
+/// Step the computer's volume to `pct`: a request to the daemon when joined to one, else the
+/// loop's own sink, and either counts the step from what the sink reads then. The volume asked for
+/// stands until it is read back.
 pub(super) fn volume(watching: &mut Watching, pct: u8) {
-    let joined = watching
-        .backend
-        .as_ref()
-        .and_then(|backend| backend.daemon_request(Request::HostVolume { pct }));
+    let Some((from, step)) = watching.app.host.step_to(pct) else {
+        return;
+    };
+    let joined = watching.backend.as_ref().and_then(|backend| {
+        backend.daemon_request(Request::HostVolume {
+            pct,
+            from: Some(from),
+        })
+    });
     match joined {
         Some(ask) => {
             watching.app.host.asked = Some(pct);
-            watching
-                .computer
-                .queue(Box::pin(async move { answer_of(ask.await) }), Tag::Other);
+            let work = async move { Some(answer_of(ask.await).unwrap_or(Answer::Stepped(pct))) };
+            watching.computer.queue(Box::pin(work), Tag::Other);
         }
         None => {
-            if watching.host.send(super::host::SinkOp::Volume(pct)) {
+            if watching.host.send(super::host::SinkOp::Step(step)) {
                 watching.app.host.asked = Some(pct);
             }
         }
@@ -525,7 +532,7 @@ pub(super) fn mute(watching: &mut Watching) {
             .computer
             .queue(Box::pin(async move { answer_of(ask.await) }), Tag::Other),
         None => {
-            watching.host.send(super::host::SinkOp::ToggleMute);
+            watching.host.send(super::host::SinkOp::Mute(!volume.muted));
         }
     }
 }

@@ -309,6 +309,34 @@ async fn an_imported_preset_goes_to_the_computer_through_the_loop() {
     watching.close().await;
 }
 
+/// A name pasted into the search box is asked of the daemon as a typed one is, with no other key
+/// after it.
+#[tokio::test]
+async fn a_name_pasted_into_the_search_box_is_searched() {
+    use futures::StreamExt as _;
+
+    use crate::tui::run::test_support::{any_frame, drawn, key, looped_over, on_a_daemon};
+
+    let (daemon, path, mut watching) = on_a_daemon().await;
+    daemon.autoeq().index(&[
+        "- [Sennheiser HD 650](./oratory1990/over-ear/Sennheiser%20HD%20650) by oratory1990",
+    ]);
+    let opener = opener_on(path, never_opens());
+    watching.app.show(Screen::Tone);
+    let typed = vec![key('p'), key('a'), Ok(Event::Paste("650".into()))];
+    let wait = futures::stream::once(tokio::time::sleep(Duration::from_millis(1500)));
+    let end = wait.filter_map(|()| std::future::ready(None));
+    let script = futures::stream::iter(typed).chain(end);
+
+    let (end, frames) = looped_over(&opener, watching, Box::pin(script)).await;
+
+    assert!(
+        any_frame(&drawn(&frames), "Sennheiser HD 650"),
+        "the pasted name was not searched for"
+    );
+    end.watching.close().await;
+}
+
 /// A search the daemon is slow to answer (it may be fetching AutoEq's index, 10 to 60 s) holds
 /// nothing of the loop: the intent returns at once, keys go on being taken meanwhile, and the
 /// answer arrives when the daemon gives it.

@@ -10,7 +10,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use toml_edit::{
-    Array, ArrayOfTables, Decor, DocumentMut, InlineTable, Item, Key, Table, TableLike, Value,
+    Array, ArrayOfTables, Decor, DocumentMut, InlineTable, Item, Key, KeyMut, RawString, Table,
+    TableLike, Value,
 };
 
 use super::flock::{self, Wait};
@@ -19,6 +20,9 @@ use super::{Config, ConfigError};
 
 /// How many temporary names a save tries before giving up on finding a free one.
 const TMP_TRIES: u32 = 16;
+
+/// How many symbolic links one file's name is followed through, as many as the kernel follows.
+const LINKS_MAX: u32 = 40;
 
 /// How long a writer waits for another svolder writing the same file before it gives up.
 const LOCK_WAIT: Duration = Duration::from_secs(2);
@@ -54,10 +58,11 @@ static TMP_COUNTER: AtomicU32 = AtomicU32::new(0);
 /// parent directory is made if it is not there. What `edit` produced is parsed again with
 /// [`Config::parse`] before it replaces the file, so a writer can never leave behind a
 /// configuration the next run refuses to load. An existing file whose edited text equals what
-/// was read is not written at all: its mtime stays and a symbolic link stays one.
+/// was read is not written at all: its mtime stays. A list of named blocks the file holds inline
+/// is written as blocks by an edit that changes it ([`into_blocks`]), and by no other.
 ///
-/// The read, the edit and the write hold an exclusive lock on `<path>.lock` beside the file
-/// ([`flock::lock_beside`]), waiting up to two seconds for another svolder's, so two writers take
+/// The read, the edit and the write hold an exclusive lock on `<file>.lock` beside the file
+/// ([`lock`]), waiting up to two seconds for another svolder's, so two writers take
 /// turns and neither loses the other's change; a wait that runs out fails naming the file. Where
 /// no lock file can be had (a directory the user cannot write, a read-only filesystem), the write
 /// goes on without one and fails, or not, as it would anyway. The wait is a plain sleep, so a
@@ -80,7 +85,7 @@ pub(super) fn edit_file_private(
     if !FILE_MUST_EXIST.with(std::cell::Cell::get) {
         make_parent(path)?;
     }
-    let _lock = lock(path)?;
+    let held = lock(path)?;
     let (text, existed) = match std::fs::read_to_string(path) {
         Ok(text) => (text, true),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -103,16 +108,196 @@ pub(super) fn edit_file_private(
             None => format!("TOML parse error: {message}"),
         })
     })?;
+    let unedited = doc.clone();
     let secret = edit(&mut doc)?;
     let written = doc.to_string();
     Config::parse(&written)?;
-    if existed && written == text {
+    if existed && (written == text || written == with_blocks_of(unedited, &doc)) {
         return Ok(false);
     }
     refuse_read_only(path)?;
+    if held.is_some() {
+        take_away_left_overs(path);
+    }
     let readable = secret && existed && readable_by_others(path);
     write_atomically_as(path, &written, readable)?;
     Ok(readable)
+}
+
+/// The keys whose blocks the writers find by name.
+const BLOCK_KINDS: [&str; 4] = ["device", "preset", "scene", "hop"];
+
+/// What `before` reads with every list written as blocks that `after` holds as blocks: the text
+/// of `after` where the edit between the two changed nothing else.
+fn with_blocks_of(mut before: DocumentMut, after: &DocumentMut) -> String {
+    for kind in BLOCK_KINDS {
+        if after.get(kind).is_some_and(Item::is_array_of_tables) {
+            into_blocks(&mut before, kind);
+        }
+    }
+    before.to_string()
+}
+
+/// Write the list `kind` of `doc`, where the file holds it inline (`device = [{ … }]`), as
+/// `[[device]]` blocks, which is what a writer adds to, changes and takes out. Every comment goes
+/// along: one above an entry leads its block, one beside a value stays beside it, and what stands
+/// above the whole list is the file's, set apart from the first block by a blank line.
+fn into_blocks(doc: &mut DocumentMut, kind: &str) {
+    let inline = doc.get(kind).and_then(Item::as_array);
+    if !inline.is_some_and(|list| list.iter().all(Value::is_inline_table)) {
+        return;
+    }
+    let Some((key, Item::Value(Value::Array(list)))) = doc.as_table_mut().remove_entry(kind) else {
+        return;
+    };
+    // What leads the next block.
+    let mut lead = set_apart(comments(text_of(key.leaf_decor().prefix())));
+    let mut blocks = ArrayOfTables::new();
+    for entry in &list {
+        let Some(inline) = entry.as_inline_table() else {
+            continue;
+        };
+        let above = beside_last(&mut blocks, text_of(entry.decor().prefix()));
+        lead.push_str(&comments(above));
+        let (mut table, after) = block_of(inline);
+        table.decor_mut().set_prefix(format!("\n{lead}"));
+        blocks.push(table);
+        let after = comments(&after) + &comments(text_of(entry.decor().suffix()));
+        lead = set_apart(after);
+    }
+    let after = beside_last(&mut blocks, text_of(Some(list.trailing())));
+    lead.push_str(&comments(after));
+    lead.push_str(&comments(text_of(list.decor().suffix())));
+    if !lead.is_empty() {
+        let trailing = doc.trailing().as_str().unwrap_or_default().to_string();
+        doc.set_trailing(format!("{lead}{trailing}"));
+    }
+    if !blocks.is_empty() {
+        doc.insert(kind, Item::ArrayOfTables(blocks));
+    }
+}
+
+/// An entry of an inline list as a block, with the comments among its keys where they stood; and
+/// what stands after its last value, which no key follows.
+fn block_of(entry: &InlineTable) -> (Table, String) {
+    // What stands before each value's key, and after the last value.
+    let mut runs = vec![String::new()];
+    for_each_value(&mut entry.clone(), &mut |key, value| {
+        if let Some(run) = runs.last_mut() {
+            run.push_str(text_of(key.leaf_decor().prefix()));
+        }
+        runs.push(text_of(value.decor().suffix()).to_string());
+    });
+    if let Some(run) = runs.last_mut() {
+        run.push_str(text_of(Some(entry.trailing())));
+    }
+    let above = |at: usize| match at {
+        0 => runs[0].as_str(),
+        _ => beside(&runs[at]).1,
+    };
+    let mut table = entry.clone().into_table();
+    let mut at = 0;
+    for_each_value(&mut table, &mut |mut key, value| {
+        key.leaf_decor_mut().clear();
+        key.leaf_decor_mut().set_prefix(comments(above(at)));
+        at += 1;
+        value.decor_mut().clear();
+        if let Some(line) = beside(&runs[at]).0 {
+            value.decor_mut().set_suffix(format!(" {line}"));
+        }
+    });
+    (table, above(at).to_string())
+}
+
+/// Run `each` on every key and value of `table` in order, those of its dotted keys
+/// (`inputs.1 = …`) in their place.
+fn for_each_value(table: &mut dyn TableLike, each: &mut dyn FnMut(KeyMut<'_>, &mut Value)) {
+    for (key, item) in table.iter_mut() {
+        let dotted = item.as_table_like().is_some_and(TableLike::is_dotted);
+        if dotted {
+            if let Some(inner) = item.as_table_like_mut() {
+                for_each_value(inner, each);
+            }
+        } else if let Some(value) = item.as_value_mut() {
+            each(key, value);
+        }
+    }
+}
+
+/// The comment on the first line of `run`, the text after a value, which is about that value; and
+/// the rest of the run.
+fn beside(run: &str) -> (Option<&str>, &str) {
+    let (line, rest) = run.split_once('\n').unwrap_or((run, ""));
+    match line.trim() {
+        line if line.starts_with('#') => (Some(line), rest),
+        _ => (None, run),
+    }
+}
+
+/// `run` is what follows an entry's comma: a comment on that line is about the entry before, so it
+/// goes beside the last value of the last of `blocks`, unless one is there. Answers the rest of
+/// the run.
+fn beside_last<'a>(blocks: &mut ArrayOfTables, run: &'a str) -> &'a str {
+    let (Some(line), rest) = beside(run) else {
+        return run;
+    };
+    let last = blocks.len().checked_sub(1);
+    let Some(table) = last.and_then(|at| blocks.get_mut(at)) else {
+        return run;
+    };
+    let mut values = 0;
+    let mut taken = false;
+    for_each_value(table, &mut |_, value| {
+        values += 1;
+        taken = value.decor().suffix().is_some();
+    });
+    if values == 0 || taken {
+        return run;
+    }
+    for_each_value(table, &mut |_, value| {
+        values -= 1;
+        if values == 0 {
+            value.decor_mut().set_suffix(format!(" {line}"));
+        }
+    });
+    rest
+}
+
+/// The text of a run of decoration, none for one that says nothing.
+fn text_of(run: Option<&RawString>) -> &str {
+    run.and_then(RawString::as_str).unwrap_or_default()
+}
+
+/// The comment lines of `run`, each on a line of its own, with a blank line wherever the run has
+/// one or more between two of them or after the last.
+fn comments(run: &str) -> String {
+    let mut kept = String::new();
+    let mut blank = false;
+    for line in run.split_inclusive('\n') {
+        let comment = line.trim();
+        if comment.starts_with('#') {
+            if blank && !kept.is_empty() {
+                kept.push('\n');
+            }
+            kept.push_str(comment);
+            kept.push('\n');
+            blank = false;
+        } else if line.ends_with('\n') {
+            blank = true;
+        }
+    }
+    match blank {
+        true => set_apart(kept),
+        false => kept,
+    }
+}
+
+/// `comments` with a blank line after them, so that they are not the next block's own.
+fn set_apart(mut comments: String) -> String {
+    if !comments.is_empty() && !comments.ends_with("\n\n") {
+        comments.push('\n');
+    }
+    comments
 }
 
 /// Whether group or others can read or write the file at `path`.
@@ -150,15 +335,60 @@ pub(super) fn make_parent(path: &Path) -> Result<(), ConfigError> {
 }
 
 /// The lock `path`'s writers take turns on, waiting up to [`LOCK_WAIT`]; `None` where no lock
-/// file can be had, and the write goes on without one.
+/// file can be had, and the write goes on without one. It lies beside the file the write changes,
+/// so a writer that comes through a link meets one that was given the file itself.
 pub(super) fn lock(path: &Path) -> Result<Option<flock::Held>, ConfigError> {
-    match flock::lock_beside(path, Wait::Until(LOCK_WAIT)) {
+    let file = written_to(path).unwrap_or_else(|_| path.to_path_buf());
+    match flock::lock_beside(&file, Wait::Until(LOCK_WAIT)) {
         Ok(held) => Ok(Some(held)),
         Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
             Err(ConfigError::Busy(path.to_path_buf()))
         }
         Err(_) => Ok(None),
     }
+}
+
+/// Take away the temporary files that writes cut off half way (a kill, a power cut) left beside
+/// the file a write to `path` changes: they hold the codes and the broker's password. Only for a
+/// caller that holds the file's lock, since no other write is then under way. Only a plain file
+/// named as [`create_tmp`] names one is taken; whatever stays in the way is left.
+fn take_away_left_overs(path: &Path) {
+    let Ok(file) = written_to(path) else {
+        return;
+    };
+    let Some(name) = file.file_name().and_then(|name| name.to_str()) else {
+        return;
+    };
+    let dir = file
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let left = entry
+            .file_name()
+            .to_str()
+            .is_some_and(|other| is_temporary_of(other, name));
+        // The type of the entry itself: a link is not followed.
+        if left && entry.file_type().is_ok_and(|kind| kind.is_file()) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// Whether `other` is `<name>.<digits>.<digits>.tmp`.
+fn is_temporary_of(other: &str, name: &str) -> bool {
+    let number = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    other
+        .strip_prefix(name)
+        .and_then(|rest| {
+            rest.strip_prefix('.')?
+                .strip_suffix(".tmp")?
+                .split_once('.')
+        })
+        .is_some_and(|(pid, n)| number(pid) && number(n))
 }
 
 /// Put `text` at `path`, through a temporary file beside it.
@@ -172,8 +402,8 @@ pub(super) fn lock(path: &Path) -> Result<Option<flock::Held>, ConfigError> {
 /// unique to the process and the call and is created exclusively, so a concurrent save never
 /// shares it and a file or symbolic link already at that name is never written through. A
 /// failure before the rename removes the temporary file and reports `path`, not the
-/// temporary one. A symbolic `path` is replaced by the regular file the rename leaves there,
-/// not written through.
+/// temporary one. A symbolic link at `path` stays one: all of the above happens to the file it
+/// names ([`written_to`]), which is created where its directory is there.
 pub(super) fn write_atomically(path: &Path, text: &str) -> Result<(), ConfigError> {
     write_atomically_as(path, text, false)
 }
@@ -184,10 +414,11 @@ fn write_atomically_as(path: &Path, text: &str, private: bool) -> Result<(), Con
     use std::os::unix::fs::PermissionsExt;
 
     make_parent(path)?;
+    let file = written_to(path).map_err(|e| ConfigError::Io(path.to_path_buf(), e))?;
     // A file already there can carry a mode of its own, and it is read before the temporary
     // file is made rather than set on it afterwards: between the two there would be a window
     // where a config the user locked down is readable by anyone.
-    let mode = match std::fs::metadata(path) {
+    let mode = match std::fs::metadata(&file) {
         Ok(meta) => Some(meta.permissions().mode()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(ConfigError::Io(path.to_path_buf(), e)),
@@ -197,24 +428,58 @@ fn write_atomically_as(path: &Path, text: &str, private: bool) -> Result<(), Con
         true => Some(mode.unwrap_or(0o600) & 0o700),
         false => mode,
     };
-    let (tmp, mut file) = create_tmp(path, mode).map_err(io_error)?;
-    let written = file
+    let parent = file
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let (tmp, mut open) = create_tmp(&file, mode).map_err(|e| {
+        // Only a link can name a file in a directory `make_parent` has not just made.
+        io_error(match e.kind() {
+            std::io::ErrorKind::NotFound => std::io::Error::new(
+                e.kind(),
+                format!(
+                    "it links to {}, whose directory is not there",
+                    file.display()
+                ),
+            ),
+            _ => e,
+        })
+    })?;
+    let written = open
         .write_all(text.as_bytes())
-        .and_then(|()| file.sync_all())
-        .and_then(|()| std::fs::rename(&tmp, path));
-    drop(file);
+        .and_then(|()| open.sync_all())
+        .and_then(|()| std::fs::rename(&tmp, &file));
+    drop(open);
     if let Err(e) = written {
         // The file is still the one that was there; the half-written one beside it is
         // not left behind to be read as a configuration of its own.
         let _ = std::fs::remove_file(&tmp);
         return Err(io_error(e));
     }
-    let parent = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
     let _ = std::fs::File::open(parent).and_then(|dir| dir.sync_all());
     Ok(())
+}
+
+/// The file a write to `path` changes: `path` itself, or what the symbolic links there name in
+/// the end, whether or not that file is there.
+pub(super) fn written_to(path: &Path) -> std::io::Result<PathBuf> {
+    let mut at = path.to_path_buf();
+    for _ in 0..LINKS_MAX {
+        match std::fs::symlink_metadata(&at) {
+            Ok(meta) if meta.is_symlink() => {
+                // A relative target is read from the link's own directory.
+                let target = std::fs::read_link(&at)?;
+                at = match at.parent() {
+                    Some(parent) => parent.join(target),
+                    None => target,
+                };
+            }
+            Ok(_) => return Ok(at),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(at),
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::Error::from_raw_os_error(libc::ELOOP))
 }
 
 /// Create the temporary file for a write to `path`, and give back its name and the open file.
@@ -267,31 +532,39 @@ pub(super) struct Blocks {
     /// The key the blocks sit under, which is also what a refusal calls the kind.
     pub(super) kind: &'static str,
     /// The name of a block, as the loaded configuration spells it.
-    pub(super) name_of: fn(&Table) -> Option<&str>,
+    pub(super) name_of: fn(&dyn TableLike) -> Option<&str>,
     /// Whether two names are the same block's.
     pub(super) same: fn(&str, &str) -> bool,
 }
 
 impl Blocks {
-    /// The blocks of `doc`, in file order.
-    fn all<'d>(&self, doc: &'d DocumentMut) -> impl Iterator<Item = &'d Table> + use<'d> {
-        doc.as_table()
-            .get(self.kind)
-            .and_then(Item::as_array_of_tables)
-            .into_iter()
-            .flatten()
+    /// The blocks of `doc`, in file order, whether the file holds them as blocks or inline.
+    pub(super) fn all<'d>(&self, doc: &'d DocumentMut) -> Vec<&'d dyn TableLike> {
+        match doc.as_table().get(self.kind) {
+            Some(Item::ArrayOfTables(blocks)) => {
+                blocks.iter().map(|block| block as &dyn TableLike).collect()
+            }
+            Some(Item::Value(Value::Array(list))) => list
+                .iter()
+                .filter_map(Value::as_inline_table)
+                .map(|block| block as &dyn TableLike)
+                .collect(),
+            _ => Vec::new(),
+        }
     }
 
     /// The names of the blocks of `doc`.
     pub(super) fn names(&self, doc: &DocumentMut) -> Vec<String> {
         self.all(doc)
+            .into_iter()
             .filter_map(|block| (self.name_of)(block).map(str::to_string))
             .collect()
     }
 
     /// The first block of `doc` that carries `name`: where it sits, and its own name.
     fn find(&self, doc: &DocumentMut, name: &str) -> Option<(usize, String)> {
-        self.all(doc).enumerate().find_map(|(at, block)| {
+        let mut all = self.all(doc).into_iter().enumerate();
+        all.find_map(|(at, block)| {
             let carried = (self.name_of)(block)?;
             (self.same)(carried, name).then(|| (at, carried.to_string()))
         })
@@ -336,11 +609,13 @@ impl Blocks {
             })
     }
 
-    /// The array of the blocks of `doc`, for a writer that has already found one in it.
+    /// The array of the blocks of `doc`, for a writer that has already found one in it to change:
+    /// a list the file holds inline becomes blocks here.
     pub(super) fn array_mut<'d>(
         &self,
         doc: &'d mut DocumentMut,
     ) -> Result<&'d mut ArrayOfTables, ConfigError> {
+        into_blocks(doc, self.kind);
         doc.as_table_mut()
             .get_mut(self.kind)
             .and_then(Item::as_array_of_tables_mut)
@@ -354,6 +629,7 @@ impl Blocks {
     /// is taken along as the block's own leading decoration, rather than being left to print
     /// after it and read as the new block's own.
     pub(super) fn push(&self, doc: &mut DocumentMut, mut table: Table) -> Result<(), ConfigError> {
+        into_blocks(doc, self.kind);
         let root = doc.as_table_mut();
         if !root.contains_key(self.kind) {
             root.insert(self.kind, Item::ArrayOfTables(ArrayOfTables::new()));

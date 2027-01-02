@@ -412,7 +412,7 @@ impl Files for FakeEffects {
         self.record.lock().expect("the record").reloads += 1;
     }
 
-    fn write_adapter(&self, adapter: &str) -> Result<(), String> {
+    async fn write_adapter(&self, adapter: &str) -> Result<(), String> {
         if !self.writes {
             return Err("config.toml is read-only".to_string());
         }
@@ -420,7 +420,7 @@ impl Files for FakeEffects {
         Ok(())
     }
 
-    fn set_computer_only(&self) -> Result<(), String> {
+    async fn set_computer_only(&self) -> Result<(), String> {
         if !self.writes {
             return Err("config.toml is read-only".to_string());
         }

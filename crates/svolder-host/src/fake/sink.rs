@@ -31,8 +31,12 @@ pub struct FakeSink {
 #[derive(Debug, Default)]
 struct SinkInner {
     state: Option<SinkState>,
+    /// What is the default sink once the next read has given `state`.
+    next: Option<SinkState>,
     reads: usize,
     writes: Vec<SinkWrite>,
+    /// How many steps of the volume are refused before one is taken.
+    refused_steps: usize,
 }
 
 impl FakeSink {
@@ -51,6 +55,17 @@ impl FakeSink {
     /// What a read would give now, without counting as one.
     pub fn state(&self) -> Option<SinkState> {
         self.lock().state.clone()
+    }
+
+    /// Have `next` be the default sink as soon as one more read has given what is there now:
+    /// headphones plugged in between a reading and a write.
+    pub fn swap_after_read(&self, next: SinkState) {
+        self.lock().next = Some(next);
+    }
+
+    /// Refuse the next `steps` steps of the volume.
+    pub fn refuse_steps(&self, steps: usize) {
+        self.lock().refused_steps = steps;
     }
 
     /// Hold every mute from now on before it is done, as a `wpctl` that has not run yet (`true`),
@@ -79,7 +94,11 @@ impl Sink for FakeSink {
     async fn read(&self) -> Option<SinkState> {
         let mut inner = self.lock();
         inner.reads += 1;
-        inner.state.clone()
+        let read = inner.state.clone();
+        if let Some(next) = inner.next.take() {
+            inner.state = Some(next);
+        }
+        read
     }
 
     /// Takes the volume capped to `0.0..=1.0` and rounded to the hundredth `wpctl` is sent.
@@ -93,6 +112,23 @@ impl Sink for FakeSink {
             }
             _ => false,
         }
+    }
+
+    /// Takes the step within 0 and 100 %, noted as a write of the volume it leaves.
+    async fn step_volume(&self, percent: i16) -> bool {
+        let mut inner = self.lock();
+        if inner.refused_steps > 0 {
+            inner.refused_steps -= 1;
+            return false;
+        }
+        let Some(state) = inner.state.as_mut() else {
+            return false;
+        };
+        let left = (state.volume * 100.0).round() + f32::from(percent);
+        state.volume = left.clamp(0.0, 100.0) / 100.0;
+        let write = SinkWrite::Volume(state.volume);
+        inner.writes.push(write);
+        true
     }
 
     async fn toggle_mute(&self) -> bool {

@@ -42,6 +42,8 @@ export function wire({ core, frame }) {
   let said = null;
   /** The name typed in the save field, kept through a draw of the whole page. */
   let typed = '';
+  /** The name whose save is on its way, so a second Enter on it waits for the answer. */
+  let saving = null;
   /** The scene being recalled, so a second tap waits for the answer. */
   let recalling = null;
   /** The ask that stands (one at a time), and whether it stands inside the list. */
@@ -190,9 +192,11 @@ export function wire({ core, frame }) {
   }
 
   /** Empty the save field as a form that was never touched: no red edge for an empty field. */
-  function clearField() {
+  /** Empty the save field of the name just saved; another name typed meanwhile stays. */
+  function clearField(name) {
+    if (typed === name) typed = '';
     const field = doc.getElementById(IDS.field);
-    if (!field) return;
+    if (field?.value !== name) return;
     field.defaultValue = '';
     field.form?.reset();
     field.value = '';
@@ -200,12 +204,14 @@ export function wire({ core, frame }) {
 
   /** Save under `name`; a name the daemon says is taken asks once before it saves over it. */
   async function save(name) {
+    if (saving === name) return;
+    saving = name;
     const mine = opening;
     const answer = await actions.save(name);
+    if (saving === name) saving = null;
     if (!open || mine !== opening) return;
     if (answer.ok) {
-      typed = '';
-      clearField();
+      clearField(name);
       setSaid(savedSaid(answer.name ?? name, answer.outcome));
     } else if (answer.reason === 'taken') {
       ask((close) => askQuestion({
@@ -215,8 +221,7 @@ export function wire({ core, frame }) {
           const over = await actions.save(name, { force: true });
           if (!open || mine !== opening) return over;
           if (over.ok) {
-            typed = '';
-            clearField();
+            clearField(name);
             setSaid(savedSaid(over.name ?? name, over.outcome));
           } else failed(over.error);
           return over;
@@ -260,6 +265,7 @@ export function wire({ core, frame }) {
         said = null;
         typed = '';
         recalling = null;
+        saving = null;
         asking = null;
         inList = false;
       }

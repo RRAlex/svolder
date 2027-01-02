@@ -39,7 +39,8 @@ Options:
 (`make demo-safe` builds and runs it from a checkout, with the optimised `demo` profile in
 `target/demo`; `make demo` is the variant below that uses your computer's real audio). It makes a
 private directory (mode 0700, `sd-` and six random hex digits, under the system's temporary
-directory), starts the `svolderd` that stands
+directory; where that directory's path is too long for a Unix socket, under `$XDG_RUNTIME_DIR`,
+else `/tmp`), starts the `svolderd` that stands
 beside `svolder` (there is no search of `PATH`; it says what to build when that one is missing) in
 it over the fake device, and opens the TUI on that daemon. The fake device honours
 `SVOLDER_FAKE_PROFILE`, `SVOLDER_FAKE_FAULTS` and `SVOLDER_FAKE_SIGNAL`:
@@ -198,6 +199,8 @@ These keys work on every screen:
 - Ctrl-C quit at once, from anywhere — over the help overlay, the device editor, the preset list, a
   band's edit line or the quit question included — without asking; it is the one Ctrl or Alt chord
   the TUI answers. A signal (`kill`, or a closed terminal window) ends the TUI the same way
+- a paste is typed into the text field that is open, without its line ends, and does nothing anywhere
+  else; a terminal that cannot mark a paste (bracketed paste) sends it as keys, which act as typed
 - `r` refresh — read every value again
 - `b` identify — ask the unit to show itself (function 200), on the Devices list the one under the
   cursor, and in the device editor the device being edited. The toast says `identify sent to NAME`,
@@ -1799,7 +1802,7 @@ may be for another query. `Ctrl-R` asks the daemon to fetch the index again what
 otherwise it reads its cache and fetches when the copy is older than `[autoeq] refresh_weeks`. A
 headphone's name is the preset's name, as `eq import --autoeq` names it; a name another preset
 already carries opens the name prompt, prefilled with `NAME (source)`. The preset is saved by the
-daemon, for the side the list shows (the computer takes up to 16 filters), then read back into the
+daemon, for the side the list shows (the computer plays up to 16 filters), then read back into the
 list, which focuses it and says it in a toast. The preset is saved, not loaded.
 
 ```
@@ -2407,7 +2410,7 @@ version, and three entries (four while the daemon keeps scenes, below):
 │                                  │
 │  █▀▀▀ █  █ █▀▀█ █ ▄▄▄█ ████ █▀▀  │
 │  ▄▄▄█  ██  █▄▄█ █ █▄▄█ █▄▄▄ █    │
-│                          v0.54.0 │
+│                          v0.54.1 │
 │                                  │
 │             Settings             │
 │               Help               │
@@ -2427,7 +2430,7 @@ nothing in the menu there.
 │                                  │
 │  █▀▀▀ █  █ █▀▀█ █ ▄▄▄█ ████ █▀▀  │
 │  ▄▄▄█  ██  █▄▄█ █ █▄▄█ █▄▄▄ █    │
-│                          v0.54.0 │
+│                          v0.54.1 │
 │                                  │
 │             Settings             │
 │             Scenes z             │
@@ -2672,8 +2675,8 @@ when the table has to open one of its own rather than a `[tui.accents]` header).
 The box is drawn in the theme's own colours, so it shows the change on the next frame and plays no
 screen sweep for it. The new text goes to a uniquely named `config.toml.<pid>.<n>.tmp` beside the
 file, is fsynced and is renamed over it, so an interrupted save leaves the old file whole rather
-than a truncated one, and a `config.toml` that is a symbolic link is replaced by the regular file
-the rename leaves there; a config made for the first time is created at mode 0600, and a file
+than a truncated one. A `config.toml` that is a symbolic link stays one: the file it names is
+written, through a temporary file beside that file; a config made for the first time is created at mode 0600, and a file
 already there keeps its own mode, unless others can read it and a passphrase or the broker's
 password is written into it: it is then narrowed to 0600.
 
@@ -2684,7 +2687,9 @@ s fails with `config io …: another svolder is writing this file`. A `config.to
 (`chmod 444`) is read-only on purpose: every writer refuses it with `config … is read-only` and
 leaves it as it is. A write that fails is reported in a Failure toast with its reason
 (`settings not saved: …`), drawn over the box at full strength, and the change still applies for the
-rest of the session.
+rest of the session. One case is different: while a daemon that reads this file says it is missing,
+no write of the TUI's own makes it again; the toast gives the daemon's words and the setting goes
+back to what it was.
 
 #### Bluetooth adapter
 
@@ -3286,6 +3291,11 @@ the tone-control screen, which has no clock. With capture on:
   (above 75 % of the Volume's range no faster than the glide, as the keys) — a band's gain one of
   the device's own steps, as `←→` do, and in Flat mode switching the tone control to EQ, as the keys
   do; on the computer's side the wheel over the Volume row steps the computer's volume 1 %, as `←→` there do
+- a turn of the wheel stays on the control its first notch hit, wherever the screen's layout moves
+  it, and does nothing once that control is gone; a rest of half a second, or the pointer in another
+  cell, begins a new turn. A control that a change of layout has just put under a resting pointer
+  takes no turn for half a second, and the Volume bar no press that would raise it; turning the
+  Volume down is heard at once
 - on the device screen's Path row, click anywhere on it, every line it wraps to included, to open
   the PipeWire config box, as `k` does
 - on the device screen's Transport row, click a button — its glyphs or the cell either side of them

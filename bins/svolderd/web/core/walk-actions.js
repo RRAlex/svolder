@@ -12,6 +12,7 @@
 // quote it are not handed on.
 
 import { refusal } from './api.js';
+import { tabId } from './stream.js';
 
 /** Every reason a walk call is refused with. The daemon's: `busy` (another walk runs), `stopping`
  * (the daemon is), `invalid` (a body it does not take), `not_waiting` (the walk works on the last
@@ -68,7 +69,10 @@ export function createWalkActions({ store, post, writes }) {
 
   return {
     /** Start a walk; resolves its job's id, or `busy` while another walk runs. */
-    start: () => send('api/v1/walk', {}),
+    start: () => {
+      const tab = tabId();
+      return send('api/v1/walk', tab ? { tab } : {});
+    },
     /** Answer the prompt of the job: `{ choice }` (the number of a choice, from 0) or `{ text }`
      * (a name, a passphrase). */
     answer: (answer, options) => {

@@ -10,7 +10,8 @@
 //! file and rename it over the old one, which a watch on the old file's inode never sees. A bare
 //! creation is not followed: the file is empty until its writer closes it, and that close is the
 //! event that reads it. A file that is a symlink (a stow package) is watched through the
-//! directory of what it points at too, as it pointed when the watch started.
+//! directory of what it points at too, as it pointed when the watch started, whether or not that
+//! file was there.
 
 use std::ffi::{CString, OsString};
 use std::io;
@@ -25,6 +26,9 @@ use tokio::io::unix::AsyncFd;
 /// one bounded pause per edit, not a poll.
 pub(crate) const SETTLE: Duration = Duration::from_millis(300);
 
+/// How many symbolic links the file is followed through, as many as the kernel follows.
+const LINKS_MAX: usize = 40;
+
 /// The size of the part of an inotify event before its name: descriptor, mask, cookie, length.
 const HEADER: usize = 16;
 
@@ -32,7 +36,7 @@ const HEADER: usize = 16;
 /// onto.
 pub(crate) struct ConfigWatch {
     fd: AsyncFd<OwnedFd>,
-    /// the names an event may carry: the file's, and its target's when it is a symlink
+    /// the names an event may carry: the file's, and those of what it links to
     names: Vec<OsString>,
 }
 
@@ -42,12 +46,23 @@ impl ConfigWatch {
     pub(crate) fn start(path: &Path) -> io::Result<ConfigWatch> {
         let (dir, name) = split(path)?;
         let mut watched = vec![(dir, name)];
-        // A symlinked file is written through its target, whose directory the link's never sees.
-        if let Ok(target) = std::fs::canonicalize(path)
-            && let Ok(also) = split(&target)
-            && !watched.contains(&also)
-        {
-            watched.push(also);
+        // A symlinked file is written through what it links to, whose directory the link's never
+        // sees, and a link on the way there can be made to point elsewhere: each is watched. A file
+        // not there yet is made by the first write, in a directory that is.
+        let mut at = path.to_path_buf();
+        for _ in 0..LINKS_MAX {
+            let Ok(target) = std::fs::read_link(&at) else {
+                break;
+            };
+            at = at.parent().unwrap_or(Path::new("")).join(target);
+            if !at.parent().is_some_and(Path::is_dir) {
+                break;
+            }
+            if let Ok(also) = split(&at)
+                && !watched.contains(&also)
+            {
+                watched.push(also);
+            }
         }
         // SAFETY: plain system calls; the descriptor is owned from the moment it is returned.
         let fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
@@ -151,6 +166,49 @@ mod tests {
         assert!(!names(&[], &file));
         // A cut-off event is read as far as it goes and never past the buffer.
         assert!(!names(&event("config.toml", 5)[..20], &file));
+    }
+
+    /// A link to a file that is not there yet is watched where that file will be.
+    #[tokio::test]
+    async fn a_link_to_a_file_not_there_yet_wakes_the_watch_when_it_is_written() {
+        let dir = std::env::temp_dir().join(format!("svolderd-watch-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("dotfiles")).unwrap();
+        let link = dir.join("config.toml");
+        std::os::unix::fs::symlink("dotfiles/svolder.toml", &link).unwrap();
+        let watch = ConfigWatch::start(&link).expect("inotify");
+        std::fs::write(dir.join("dotfiles/svolder.toml"), "schema = 1\n").unwrap();
+        tokio::time::timeout(Duration::from_secs(5), watch.edited())
+            .await
+            .expect("woken within the deadline")
+            .expect("a read");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A link to a link is watched all the way: an edit of the file at its end wakes the watch, and
+    /// so does the link on the way being pointed at another file.
+    #[tokio::test]
+    async fn a_file_behind_two_links_wakes_the_watch() {
+        let dir = std::env::temp_dir().join(format!("svolderd-watch-two-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for part in ["stow", "store"] {
+            std::fs::create_dir_all(dir.join(part)).unwrap();
+        }
+        let (link, middle) = (dir.join("config.toml"), dir.join("stow/config.toml"));
+        std::fs::write(dir.join("store/a.toml"), "schema = 1\n").unwrap();
+        std::os::unix::fs::symlink(&middle, &link).unwrap();
+        std::os::unix::fs::symlink(dir.join("store/a.toml"), &middle).unwrap();
+        let watch = ConfigWatch::start(&link).expect("inotify");
+        let woken = || tokio::time::timeout(Duration::from_secs(5), watch.edited());
+
+        std::fs::write(dir.join("store/a.toml"), "schema = 1\n\n").unwrap();
+        woken().await.expect("the file's edit").expect("a read");
+
+        let new = dir.join("stow/new");
+        std::os::unix::fs::symlink(dir.join("store/b.toml"), &new).unwrap();
+        std::fs::rename(&new, &middle).unwrap();
+        woken().await.expect("the link's change").expect("a read");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A write to the file wakes the watch; a write to its neighbour does not.

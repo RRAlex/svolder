@@ -160,6 +160,7 @@ pub(crate) struct StubDaemon {
     host_eq_ops: Mutex<Vec<svolder_ipc::HostEqOp>>,
     /// The volume of each `host_volume` request and the state of each `host_mute`, in order.
     host_volume_ops: Mutex<Vec<String>>,
+    host_volume_sent: Mutex<Vec<serde_json::Value>>,
     /// What a `host_eq` request is refused with, when a case sets it.
     host_eq_refusal: Mutex<Option<String>>,
     /// How long a `host_eq` request takes to be answered, when a case sets it.
@@ -263,6 +264,12 @@ impl Handler for StubDaemon {
             .lock()
             .expect("the record")
             .push(request.cmd());
+        if matches!(request, Request::HostVolume { .. }) {
+            self.host_volume_sent
+                .lock()
+                .expect("the record")
+                .push(serde_json::to_value(&request).expect("a request is JSON"));
+        }
         if matches!(request, Request::State { .. } | Request::Host)
             && self
                 .snapshots_mute
@@ -529,7 +536,7 @@ impl Handler for StubDaemon {
                     },
                 }
             }
-            Request::HostVolume { pct } => {
+            Request::HostVolume { pct, .. } => {
                 self.host_volume_ops
                     .lock()
                     .expect("the record")
@@ -1377,6 +1384,15 @@ impl StubServer {
             .clone()
     }
 
+    /// Every `host_volume` request, in order, with each field it came with.
+    pub(crate) fn host_volume_sent(&self) -> Vec<serde_json::Value> {
+        self.handler
+            .host_volume_sent
+            .lock()
+            .expect("the record")
+            .clone()
+    }
+
     /// The operation of every `host_eq` request, in order.
     pub(crate) fn host_eq_ops(&self) -> Vec<svolder_ipc::HostEqOp> {
         self.handler.host_eq_ops.lock().expect("the record").clone()
@@ -1692,6 +1708,7 @@ pub(crate) async fn stub_daemon_at(socket: PathBuf) -> StubServer {
         host_press_refusal: Mutex::new(None),
         host_eq_ops: Mutex::default(),
         host_volume_ops: Mutex::default(),
+        host_volume_sent: Mutex::default(),
         host_eq_refusal: Mutex::new(None),
         host_eq_delay: Mutex::new(None),
         state_delay: Mutex::new(None),

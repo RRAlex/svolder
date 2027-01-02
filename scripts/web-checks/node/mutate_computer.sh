@@ -46,7 +46,7 @@ the most points ignores the model's|computer.js|export const maxPoints = (eq) =>
 a full table is added to anyway|computer-points.js|if (count >= max) return|if (count > max) return
 an added point is placed by the model's frequencies, not the held ones|computer-points.js|(_, i) => currentOf(i + 1));|(_, i) => ({ ...(modelPoints()[i] ?? FLAT_POINT) }));
 a preset change does not read the list again|computer-actions.js|if (answer.ok) held.resync();|if (false) held.resync();
-a large nudge steps by one|computer-actions.js|return computerActions.setVolume(at + delta);|return computerActions.setVolume(at + 1);
+a large nudge steps by one|computer-actions.js|Math.max(0, at + delta)));|Math.max(0, at + 1)));
 a nudge before the first read writes|computer-actions.js|      if (at === null) return { ok: false|      if (false) return { ok: false
 mute writes what it is already|computer-actions.js|return muteLane(!muted);|return muteLane(muted);
 the point in hand does not follow a re-sort|computer.js|picked.n === extra.from) picked.n = extra.to;|picked.n === extra.from) picked.n = picked.n;

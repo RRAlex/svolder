@@ -82,6 +82,28 @@ await ok('a_tap_chooses_after_the_list_has_closed_and_the_focus_is_back_on_the_o
   assert.equal(r.document.activeElement, r.chip);
 });
 
+await ok('a_change_of_the_windows_width_closes_it_focus_on_the_opener_and_of_height_alone_does_not', async () => {
+  const r = rig();
+  let closed = 0;
+  const h = openList({
+    opener: r.chip, label: 'x', options: OPTIONS, classes: OWN, root: '.root', choose() {},
+    onClose: () => { closed++; },
+  });
+  const resize = (width, height) => {
+    r.window.innerWidth = width;
+    r.window.innerHeight = height;
+    r.window.dispatchEvent(new r.window.Event('resize'));
+  };
+  resize(r.window.innerWidth, 300);
+  assert.equal(h.list.isConnected, true, 'a phone\'s keyboard changes the height alone');
+  resize(500, 300);
+  assert.equal(h.list.isConnected, false);
+  assert.equal(r.chip.getAttribute('aria-expanded'), 'false');
+  assert.equal(r.document.activeElement, r.chip);
+  assert.equal(closed, 1);
+  assert.equal(openLists(), 0);
+});
+
 await ok('a_press_outside_closes_it_without_the_focus_and_one_on_the_opener_does_not', async () => {
   const r = rig();
   const h = openList({ opener: r.chip, label: 'x', options: OPTIONS, classes: OWN, root: '.root', choose() {} });

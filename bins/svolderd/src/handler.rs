@@ -37,6 +37,7 @@ use svolder_ipc::{
     VersionInfo,
 };
 use svolder_profiles::Registry;
+use svolder_profiles::tone::preset::same_name;
 use tokio::sync::oneshot;
 use tokio_stream::wrappers::WatchStream;
 
@@ -170,35 +171,32 @@ impl DeviceSet {
     /// The device a selector names.
     ///
     /// With no selector: the configured default, else the only configured device; a default
-    /// naming no configured device is refused, even with one device. With one:
-    /// a configured name, a product name, or a unit-id prefix, none case-sensitive; no match
-    /// or more than one is an error rather than a guess.
+    /// naming no configured device is refused, even with one device. With one: the one device
+    /// configured under that name (case and the blanks round it aside), else the one whose whole
+    /// unit id it is, else a configured name, a product name or a unit-id prefix; none is
+    /// case-sensitive, and no match or more than one is an error rather than a guess.
     fn resolve(&self, selector: Option<&str>) -> Result<Arc<DeviceHandle>, Refused> {
         let unresolved = |message: String| Refused {
             code: CODE_NOT_FOUND,
             message,
         };
         let Some(selector) = selector else {
-            if let Some(name) = self.default_device.as_deref()
-                && !self
-                    .devices
-                    .iter()
-                    .any(|d| d.name.eq_ignore_ascii_case(name))
-            {
-                return Err(Refused {
-                    code: CODE_USAGE,
-                    message: svolder_ipc::config::dangling_default_message(name),
-                });
-            }
+            let default = self
+                .default_device
+                .as_deref()
+                .map(|name| {
+                    svolder_ipc::config::named(&self.devices, |d| &d.name, name).ok_or_else(|| {
+                        Refused {
+                            code: CODE_USAGE,
+                            message: svolder_ipc::config::dangling_default_message(name),
+                        }
+                    })
+                })
+                .transpose()?;
             if let [only] = self.devices.as_slice() {
                 return Ok(Arc::clone(only));
             }
-            if let Some(name) = self.default_device.as_deref()
-                && let Some(device) = self
-                    .devices
-                    .iter()
-                    .find(|d| d.name.eq_ignore_ascii_case(name))
-            {
+            if let Some(device) = default {
                 return Ok(Arc::clone(device));
             }
             return Err(unresolved(if self.devices.is_empty() {
@@ -207,6 +205,14 @@ impl DeviceSet {
                 "several devices are configured; pick one with -d".to_string()
             }));
         };
+        // A device's own name or whole unit id names it, also where another device's product
+        // name says the same.
+        if let Some(one) = self
+            .the_one(|d| !selector.is_empty() && same_name(&d.name, selector))
+            .or_else(|| self.the_one(|d| d.unit_is(selector)))
+        {
+            return Ok(Arc::clone(one));
+        }
         let matches: Vec<&Arc<DeviceHandle>> = self
             .devices
             .iter()
@@ -221,6 +227,12 @@ impl DeviceSet {
                 "{selector:?} matches several configured devices"
             ))),
         }
+    }
+
+    /// The device `named` holds for, when it holds for exactly one.
+    fn the_one(&self, named: impl Fn(&DeviceHandle) -> bool) -> Option<&Arc<DeviceHandle>> {
+        let mut found = self.devices.iter().filter(|d| named(d));
+        found.next().filter(|_| found.next().is_none())
     }
 }
 
@@ -408,7 +420,8 @@ impl Daemon {
     /// Bring the running actors in line with `config`, and take the default device from it.
     ///
     /// Devices are matched by configured name, case-insensitively like every selector and
-    /// writer: a name the file gained gets an actor, a name it lost has its actor stopped, and
+    /// writer, and among blocks of one name by unit id, each running actor going to one block
+    /// at most: a name the file gained gets an actor, a name it lost has its actor stopped, and
     /// a name whose unit id now points elsewhere has its actor stopped and a new one started.
     /// Everything else in an entry — passphrase, profile, input labels — goes to the actor
     /// already running, so a device with only its settings changed keeps its link.
@@ -436,10 +449,23 @@ impl Daemon {
             started: Vec::new(),
         };
         for wanted in &config.devices {
-            match running
+            // An actor another block has taken is spent, and one whose own name and unit a block
+            // still names is that block's.
+            let free = |handle: &&Arc<DeviceHandle>| {
+                handle.name.eq_ignore_ascii_case(&wanted.name)
+                    && !kept.iter().chain(&stopped).any(|t| Arc::ptr_eq(t, handle))
+            };
+            let spoken_for = |handle: &Arc<DeviceHandle>| {
+                config.devices.iter().any(|other| {
+                    other.udid == handle.udid && other.name.eq_ignore_ascii_case(&handle.name)
+                })
+            };
+            let found = running
                 .iter()
-                .find(|handle| handle.name.eq_ignore_ascii_case(&wanted.name))
-            {
+                .filter(free)
+                .find(|handle| handle.udid == wanted.udid)
+                .or_else(|| running.iter().filter(free).find(|h| !spoken_for(h)));
+            match found {
                 Some(handle) if handle.udid == wanted.udid => {
                     let _ = self.ask(handle, Command::Configure(wanted.clone())).await;
                     kept.push(Arc::clone(handle));
@@ -936,12 +962,12 @@ impl Daemon {
             }
             Request::Host => Response::Host(self.host.view_now().await),
             Request::HostPress { button } => self.host_press(&button).await,
-            Request::HostVolume { pct } => self.host_volume(pct).await,
+            Request::HostVolume { pct, from } => self.host_volume(pct, from).await,
             Request::HostMute { muted } => self.host_mute(muted).await,
             Request::HostEq { op } => self.host_eq(origin, op).await,
             Request::Walk { op } => {
                 let me = self.me.get().and_then(std::sync::Weak::upgrade);
-                self.walk.handle(op, origin, me)
+                self.walk.handle(op, origin, me).await
             }
             Request::AutoEq { op } => self.autoeq_op(origin, op).await,
             Request::Speakers { op } => self.speakers_op(origin, op).await,

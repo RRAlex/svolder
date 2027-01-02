@@ -5,6 +5,7 @@
 //! picking an adapter writes and reopens.
 
 use super::devices::off_loop;
+use super::writes::through_door;
 use super::*;
 use crate::commands::adapters as survey;
 
@@ -105,9 +106,14 @@ pub(super) async fn pick<O: Open>(
 ) -> Switched {
     let path = opener.path.clone();
     let saved = address.clone();
+    let socket = super::devices::daemon_socket(opener, watching);
     let wrote = off_loop(
         "saving…",
-        move || Config::set_adapter(&path, Some(&saved)),
+        move || {
+            through_door(Some(&socket), &path, || {
+                Config::set_adapter(&path, Some(&saved))
+            })
+        },
         watching,
         look,
         screen,

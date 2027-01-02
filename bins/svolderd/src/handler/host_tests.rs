@@ -4,6 +4,8 @@
 //! The daemon's answers about the host: its view, the presses and the events on a subscription,
 //! over the fake host so no session bus or player is ever reached.
 
+use svolder_host::SinkState;
+use svolder_host::fake::{FakePlayers, FakeSink};
 use svolder_ipc::HostEqOp;
 use svolder_ipc::host::{CaptureKind, HostView};
 use svolder_profiles::tone::preset;
@@ -11,6 +13,7 @@ use svolder_profiles::tone::preset;
 use super::tests::{amp_entry, daemon, daemon_over};
 use super::*;
 use crate::fleet::{DaemonFleet, Fleet};
+use crate::host::{Computer, Parts, found};
 
 /// Let every task that can run, run, and give the blocking pool (where covers are read) real
 /// time to answer; the paused clock does not move meanwhile.
@@ -129,7 +132,10 @@ async fn host_off_answers_unavailable() {
     assert!(view.volume.is_none() && view.eq.is_none());
     let unavailable = "computer controls unavailable: host audio is off";
     for request in [
-        Request::HostVolume { pct: 10 },
+        Request::HostVolume {
+            pct: 10,
+            from: None,
+        },
         Request::HostMute { muted: true },
         eq_request(HostEqOp::Mode { on: true }),
     ] {
@@ -163,7 +169,12 @@ async fn the_computer_is_in_the_socket_view_and_takes_volume_and_mute() {
     assert_eq!(view.eq.expect("the EQ").points.len(), 1);
 
     assert_eq!(
-        daemon.handle(Request::HostVolume { pct: 65 }).await,
+        daemon
+            .handle(Request::HostVolume {
+                pct: 65,
+                from: None
+            })
+            .await,
         Response::Ack
     );
     assert_eq!(
@@ -173,8 +184,76 @@ async fn the_computer_is_in_the_socket_view_and_takes_volume_and_mute() {
     let volume = view_of(daemon.handle(Request::Host).await).volume.unwrap();
     assert_eq!((volume.pct, volume.muted), (65, true));
     assert_eq!(
-        error_of(daemon.handle(Request::HostVolume { pct: 101 }).await),
+        error_of(
+            daemon
+                .handle(Request::HostVolume {
+                    pct: 101,
+                    from: None
+                })
+                .await
+        ),
         "the computer's volume goes up to 100 %"
+    );
+}
+
+/// A sink at `volume`, 1.0 being 100 %.
+fn sink_at(volume: f32) -> SinkState {
+    SinkState {
+        volume,
+        muted: false,
+        name: "Desk".to_string(),
+        target: None,
+    }
+}
+
+/// A front end's step of the computer's volume: the level it asks for (`pct`) and the reading it
+/// counted that from (`from`). A request with no `from` asks for a level.
+fn stepped(from: u8, pct: u8) -> Request {
+    let asked = serde_json::json!({ "cmd": "host_volume", "pct": pct, "from": from });
+    serde_json::from_value(asked).expect("a request the daemon reads")
+}
+
+/// Where the sink ends when another hand (a media key, the desktop's slider) has turned it from
+/// 80 % to 20 %, and a front end that still shows 80 % asks for one step, to `pct`.
+async fn stepped_after_another_hand(pct: u8) -> f32 {
+    let sink = FakeSink::new(Some(sink_at(0.80)));
+    let daemon = daemon();
+    daemon.host.run_with(Parts {
+        connect: found(Arc::new(FakePlayers::new(None))),
+        routes: None,
+        covers: Arc::new(|_| None),
+        helpers: Vec::new(),
+        frames: Err("no capture in this test".to_string()),
+        computer: Some(Arc::new(Computer::new(
+            Ok(Arc::new(sink.clone())),
+            Err("no EQ in this test".to_string()),
+        ))),
+    });
+    settle().await;
+    let shown = view_of(daemon.handle(Request::Host).await).volume;
+    assert_eq!(shown.map(|volume| volume.pct), Some(80));
+    sink.set(Some(sink_at(0.20)));
+
+    // An acknowledgement or a refusal: where the sink ends is what counts.
+    let _ = daemon.handle(stepped(80, pct)).await;
+    sink.state().expect("a sink").volume
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_step_down_from_an_old_reading_never_turns_the_computer_up() {
+    let volume = stepped_after_another_hand(79).await;
+    assert!(
+        volume <= 0.20,
+        "one step down took the computer from 0.20 up to {volume:.2}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_step_up_from_an_old_reading_turns_the_computer_up_by_no_more_than_the_step() {
+    let volume = stepped_after_another_hand(81).await;
+    assert!(
+        volume <= 0.215,
+        "one step of 1 % took the computer from 0.20 up to {volume:.2}"
     );
 }
 

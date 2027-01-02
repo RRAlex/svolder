@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use async_trait::async_trait;
 use svolder_ipc::checks::live::LiveSnapshot;
 use svolder_ipc::checks::{self, Fix, Outcome, Probes};
-use svolder_ipc::{Config, DeviceConfig, ScanEntry, socket};
+use svolder_ipc::{Config, ConfigError, DeviceConfig, ScanEntry, socket};
 
 use svolder_profiles::Registry;
 
@@ -173,6 +173,20 @@ impl Radio for LiveEffects {
     }
 }
 
+/// Run `write` on the configuration file `path`. One that the daemon on `socket` reads and misses
+/// is refused in the daemon's words: started from the template, it would be read as the whole
+/// configuration, and every device would be gone.
+async fn written<T>(
+    socket: &Path,
+    path: &Path,
+    write: impl FnOnce() -> Result<T, ConfigError>,
+) -> Result<T, String> {
+    match crate::backend::refusal_if_missing(socket, path).await {
+        Some(words) => Err(words),
+        None => crate::reach::guarded(path, write).map_err(|e| e.to_string()),
+    }
+}
+
 #[async_trait(?Send)]
 impl Files for LiveEffects {
     /// Write the device into the configuration file, through the writer `svolder add` uses.
@@ -181,9 +195,8 @@ impl Files for LiveEffects {
     /// is in the file, so a daemon that holds the device does not hold it through the adapter
     /// grading. The file is the record either way, and the last step says what was written.
     async fn write_device(&self, device: &DeviceConfig) -> Result<(), String> {
-        Config::add_device(&self.path, device)
-            .map(drop)
-            .map_err(|e| e.to_string())
+        let add = || Config::add_device(&self.path, device).map(drop);
+        written(&self.socket, &self.path, add).await
     }
 
     /// Tell a daemon that is running to re-read the file, exactly as `svolder add` does; no
@@ -197,19 +210,21 @@ impl Files for LiveEffects {
 
     /// The adapter is written as its address, which stays with the dongle where the number the
     /// kernel gave it moves; one BlueZ gave no address is written by name.
-    fn write_adapter(&self, adapter: &str) -> Result<(), String> {
-        let written = self
+    async fn write_adapter(&self, adapter: &str) -> Result<(), String> {
+        let address = self
             .snapshot
             .bluez()
             .adapters
             .into_iter()
             .find(|a| a.name == adapter && !a.address.is_empty())
             .map_or_else(|| adapter.to_string(), |a| a.address);
-        Config::set_adapter(&self.path, Some(&written)).map_err(|e| e.to_string())
+        let set = || Config::set_adapter(&self.path, Some(&address)).map(drop);
+        written(&self.socket, &self.path, set).await
     }
 
-    fn set_computer_only(&self) -> Result<(), String> {
-        Config::set_computer_only(&self.path, true).map_err(|e| e.to_string())
+    async fn set_computer_only(&self) -> Result<(), String> {
+        let set = || Config::set_computer_only(&self.path, true).map(drop);
+        written(&self.socket, &self.path, set).await
     }
 
     /// Install the units and enable both of them, which is what `svolder daemon install` with
@@ -279,5 +294,31 @@ mod tests {
             failure.what.contains("TOML parse error at line 1"),
             "{failure}"
         );
+    }
+
+    /// What the wizard writes never starts a new file where a running daemon misses its own; with
+    /// no daemon, or one that reads another file, a first file is made.
+    #[tokio::test]
+    async fn a_file_the_daemon_misses_is_not_started_anew() {
+        let dir = crate::test_support::temp_dir("wizard-missing");
+        let path = dir.join("config.toml");
+        let daemon = crate::test_support::stub_daemon::stub_daemon().await;
+        daemon.says(None, Some(&path.display().to_string()));
+        daemon.config_missing(true);
+        let computer_only = || Config::set_computer_only(&path, true).map(drop);
+
+        let words = written(&daemon.socket, &path, computer_only)
+            .await
+            .expect_err("refused");
+        assert!(
+            svolder_ipc::socket::daemon_version::is_config_missing_refusal(&words),
+            "{words}"
+        );
+        assert!(!path.exists(), "nothing was written");
+
+        written(&dir.join("no-daemon.sock"), &path, computer_only)
+            .await
+            .expect("a first file is made");
+        assert!(path.exists());
     }
 }

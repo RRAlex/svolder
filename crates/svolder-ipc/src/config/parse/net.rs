@@ -248,20 +248,52 @@ fn refuse_open_auth(
     }))
 }
 
+/// Why the broker's host is not taken, in words, or `None` when it is: one written as a URL, with
+/// a login or with a port, under which no broker is ever found. The words never repeat the value,
+/// which may hold a password. The host judged is the file's, else the environment's.
+pub(super) fn mqtt_host_refusal(raw: &RawMqtt, env: &ListenDefaults) -> Option<String> {
+    let (host, key) = match raw.host.as_deref().filter(|value| is_named(value)) {
+        Some(host) => (host, "mqtt.host"),
+        None => (env.mqtt_host.as_deref()?, "SVOLDER_MQTT_HOST"),
+    };
+    let host = host.trim();
+    // A single colon sets off a port; an IPv6 address has two or more, and takes one only in
+    // brackets.
+    let more_than_a_host = host.contains("://")
+        || host.contains('@')
+        || host.matches(':').count() == 1
+        || host.contains("]:");
+    more_than_a_host.then(|| {
+        format!(
+            "{key} must be the broker's name or address alone, such as \"broker.lan\": write the \
+             port in mqtt.port and the login in mqtt.username and mqtt.password"
+        )
+    })
+}
+
+/// Whether MQTT is switched on, in the file, else in the environment.
+pub(super) fn mqtt_is_on(raw: &RawMqtt, env: &ListenDefaults) -> Result<bool, ConfigError> {
+    enabled_switch(
+        raw.enabled,
+        env.mqtt_enabled.as_deref(),
+        "SVOLDER_MQTT_ENABLED",
+    )
+}
+
 /// The `[mqtt]` table: the broker, the volume cap and the two topic prefixes.
 ///
 /// `enabled`, `host`, `port` and `username` take the environment's default where the file has no
 /// key of its own, as `[web]` does; the password's variable is read where the daemon connects.
+/// A host [`mqtt_host_refusal`] refuses is left out and MQTT is off, so the rest of the file still
+/// loads.
 pub(super) fn mqtt(raw: RawMqtt, env: &ListenDefaults) -> Result<MqttConfig, ConfigError> {
-    let enabled = enabled_switch(
-        raw.enabled,
-        env.mqtt_enabled.as_deref(),
-        "SVOLDER_MQTT_ENABLED",
-    )?;
+    let enabled = mqtt_is_on(&raw, env)?;
+    let refused = mqtt_host_refusal(&raw, env).is_some();
     let host = raw
         .host
         .filter(|value| is_named(value))
-        .or_else(|| env.mqtt_host.clone());
+        .or_else(|| env.mqtt_host.clone())
+        .filter(|_| !refused);
     let username = raw
         .username
         .filter(|value| is_named(value))
@@ -277,7 +309,7 @@ pub(super) fn mqtt(raw: RawMqtt, env: &ListenDefaults) -> Result<MqttConfig, Con
     };
     let password = raw.password.filter(|value| is_named(value));
     let client_id = raw.client_id.filter(|value| is_named(value));
-    if enabled && host.is_none() {
+    if enabled && host.is_none() && !refused {
         return Err(ConfigError::Parse(
             "mqtt.host must not be empty when enabled = true".to_string(),
         ));
@@ -306,7 +338,7 @@ pub(super) fn mqtt(raw: RawMqtt, env: &ListenDefaults) -> Result<MqttConfig, Con
     topic_prefix("mqtt.base_topic", &raw.base_topic)?;
     topic_prefix("mqtt.discovery_prefix", &raw.discovery_prefix)?;
     Ok(MqttConfig {
-        enabled,
+        enabled: enabled && !refused,
         host,
         // Validated above to be in range, so this narrowing never truncates.
         port: port as u16,

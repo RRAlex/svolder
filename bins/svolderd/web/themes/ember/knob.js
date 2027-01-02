@@ -59,7 +59,7 @@ class Knob extends HTMLElement {
       // read at each answer: the page's signal is the mount's, which a swapped-out knob outlives
       signal: { get aborted() { return ember.signal?.aborted ?? true; } },
       volume: () => ({ raw: this.raw, lo: this.lo, hi: this.hi }),
-      write: (step) => ember.core.actions.computer.setVolume(step),
+      write: (step, how) => ember.core.actions.computer.setVolume(step, how),
       show: () => this.show(),
       now: Date.now,
     }) : null;
@@ -121,14 +121,16 @@ class Knob extends HTMLElement {
       // the end of the computer's range; a device's is svolderd's to know
       if (this.computer && (from + dir < this.lo || from + dir > this.hi)) {
         this.travel = 0;
+        // Below the end a step is still asked: the computer may have been turned up since.
+        if (dir < 0) this.nudge(dir);
         return;
       }
       this.nudge(dir);
     }
   }
 
-  /** A touch on the dial: a climb that is shown ends before anything else is asked. A step asked of the
-   * computer is not gone on from: its writes name no step they were counted from. */
+  /** A touch on the dial: a climb that is shown ends before anything else is asked. The next move of
+   * the computer's volume is counted from what the computer reads, not from a step still asked. */
   touch() {
     this.view.asked = null;
     if (this.climbing()) {

@@ -134,7 +134,7 @@ def volume(b, d):
     tap(b, 'sv-knob[data-computer] .step[data-step="1"]')
     got = poll(lambda: [p for p in posts(b, 'api/v1/host/volume')])
     check('minus_plus_mute_set_the_computer_volume: + posts one step of 1 %',
-          [p[1] for p in got] == [{'pct': start + 1}], got)
+          [p[1] for p in got] == [{'pct': start + 1, 'from': start}], got)
     shown = poll(lambda: b.page("document.querySelector('sv-knob[data-computer] .big .num').textContent") == str(start + 1))
     check('minus_plus_mute_set_the_computer_volume: and the knob shows it', shown is True)
     tap(b, 'sv-knob[data-computer] .step[data-step="-1"]')

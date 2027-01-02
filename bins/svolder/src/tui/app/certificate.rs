@@ -105,6 +105,23 @@ impl App {
         self.warn("pasted text is not taken: name the file, never the key or certificate itself");
     }
 
+    /// Whether `pasted` is a key or a certificate itself, pasted into the line a path is typed
+    /// into: none of it is taken, and the box says to name the file.
+    pub(super) fn certificate_paste(&mut self, pasted: &str) -> bool {
+        let typed = self
+            .certificate_box()
+            .is_some_and(|shown| shown.editing.is_some() && shown.paste.is_none());
+        if !typed || !https::holds_a_key(pasted) {
+            return false;
+        }
+        self.let_a_paste_by();
+        // The paste has arrived whole: there is nothing left to let by.
+        if let Some(shown) = self.certificate_box() {
+            shown.paste = None;
+        }
+        true
+    }
+
     /// Put the question up, or say why no new certificate can be asked for.
     fn ask_for_a_new_certificate(&mut self) {
         if let Some(words) = self.overlays.conn.read_only() {

@@ -1384,24 +1384,31 @@ LONG_VERDICT_BOXES = """(() => {
     const q = e.getBoundingClientRect(); return q.width ? [q.left, q.top, q.right, q.bottom].map(Math.round) : null; };
   const lines = Math.round(right.getBoundingClientRect().height / parseFloat(getComputedStyle(right).lineHeight));
   return { w: innerWidth, h: innerHeight, switch: page.classList.contains('nd-has-switch'), lines,
-    verdict: box('.nd-right'), eq: box('.nd-eq'), keys: box('.nd-swkeys'), left: box('.nd-left'), button: box('.nd-menu-btn') }; })()""".replace('__LONGEST__', LONGEST)
+    verdict: box('.nd-right'), eq: box('.nd-eq'), keys: box('.nd-swkeys'), left: box('.nd-left'), button: box('.nd-menu-btn'),
+    figure: box('.nd-odb'), cut: right.scrollWidth > right.clientWidth, whole: right.title === right.textContent }; })()""".replace('__LONGEST__', LONGEST)
 
 
 def the_long_verdict(b, d):
     """The verdict with all three stages named (`host EQ on, crossfeed on, virtual speakers on, changes the sound`)
-    meets neither the EQ line nor the keys by the menu button, nor the device line, at 1280x800 and on a phone."""
+    meets neither the EQ line nor the keys by the menu button, nor the device line, nor the volume's figure, from
+    1024 to 1920 px and on a phone; where it is cut its title says it whole."""
     forget(b, d)
     load(b, d)
     time.sleep(0.8)
-    for w, h in ((1280, 800), (390, 844)):
+    for w, h in ((1024, 768), (1280, 800), (1440, 900), (1920, 1080), (390, 844)):
         b.resize(w, h)
         time.sleep(0.8)
+        # the page writes this line by a draw, which measures it; written here, it is the box's change of size that
+        # does, so the line starts empty
+        b.page("(document.querySelector('.nd-right').textContent = '', 1)")
+        time.sleep(0.2)
         got = b.page(LONG_VERDICT_BOXES)
         time.sleep(0.2)
         got = b.page(LONG_VERDICT_BOXES)
-        met = [n for n in ('eq', 'keys', 'left') if got[n] and got['verdict'] and rects_meet(got['verdict'], got[n])]
+        met = [n for n in ('eq', 'keys', 'left', 'figure') if got[n] and got['verdict'] and rects_meet(got['verdict'], got[n])]
         print(f'     {w}x{h}: {got}')
         check(f'the_long_verdict_clears_the_eq_line: {w}x{h}: the verdict ({got["lines"]} line(s)) meets nothing', met == [] and got['verdict'] is not None, [met, got])
+        check(f'  and {w}x{h}: a cut line says its whole text in its title', not got['cut'] or got['whole'], got)
     b.resize(1280, 900)
 
 

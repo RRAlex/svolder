@@ -222,7 +222,8 @@ by hand (the card picker lists them; each has a stub config):
 - `custom:svolder-scenes-card`: one row per scene (a lamp on the scene that is on, the parts every
   scene holds as chips in one column, a part only some scenes hold under its row), a "Save
   current as..." field, and the answer to what the card sent ("Movie recalled. Hall skipped: not
-  connected."). Without the daemon's scene attributes (an older svolderd) it lists the select's options alone.
+  connected."). The name you typed stays in the field until svolder answers that the scene is saved.
+  Without the daemon's scene attributes (an older svolderd) it lists the select's options alone.
 
 By hand, a card names its entities by role, for example:
 
@@ -237,6 +238,8 @@ entities:
   preset: select.desk_dac_eq_preset
   link: binary_sensor.desk_dac_link
 ```
+
+While an entity is unavailable, its keys, chips, lists, sliders and rows are disabled.
 
 How the cards write: only through Home Assistant's own services on the entities they were given
 (`number.set_value`, `select.select_option`, `switch.turn_on` and `turn_off`, `text.set_value`),

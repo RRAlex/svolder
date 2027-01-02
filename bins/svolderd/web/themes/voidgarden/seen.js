@@ -47,6 +47,7 @@ export function seenOf(ctx, vj) {
     ...(ctx.sky?.shows ?? []).map((name) => NAMES.sky[name]),
     ctx.city === true && 'city',
     NAMES.ring[ctx.arc?.ring],
+    ctx.wheel > LEAST && 'wheel of drops',
     ctx.liquid?.age >= 0 && 'liquid blobs',
     ctx.melt?.lifting && !ctx.coverLand?.up && 'melting land',
     ctx.fold?.on && 'folding land',

@@ -65,8 +65,10 @@ A `[[hop]]` block declares one stage the sound goes through after the DAC. It ca
 `device` (the name of a configured `[[device]]`, which gives the hop its name), and optionally a
 free `note` and `after`, the configured device whose output it follows. The blocks are listed in
 file order, and no two may share a name or a device, compared with case and the blanks round them
-aside. A `device` or an `after` that names no configured device loads with a warning, so removing a
-device never breaks the file. `svolder hops` (see [Device verbs](cli.md#hops)) lists, adds, links,
+aside. A `device` or an `after` that names no configured device loads with a warning, so a hand edit
+never breaks the file. Renaming a device through svolder renames it in the hops as well. Removing one
+leaves its linked hop as a named hop (`amp` for an amplifier, else `other`) and takes it out of every
+`after`. `svolder hops` (see [Device verbs](cli.md#hops)) lists, adds, links,
 edits, removes and moves them.
 
 ### Scenes

@@ -72,10 +72,10 @@ pub(super) const CAPTURE_RETRY: Duration = Duration::from_secs(5);
 pub(super) enum SinkOp {
     /// Read it.
     Read,
-    /// Set its volume to this percent.
-    Volume(u8),
-    /// Mute it when it plays and unmute it when it is muted.
-    ToggleMute,
+    /// Turn its volume so many percent up or down from what it reads then.
+    Step(i16),
+    /// Mute it, or unmute it.
+    Mute(bool),
 }
 
 /// What finds the players: called the first time host audio is on, and again every [`BUS_RETRY`]
@@ -665,11 +665,11 @@ async fn serve(
         let wrote = !matches!(op, SinkOp::Read);
         match op {
             SinkOp::Read => {}
-            SinkOp::Volume(percent) => {
-                sink.set_volume(f32::from(percent) / 100.0).await;
+            SinkOp::Step(percent) => {
+                svolder_host::turn_volume(&*sink, percent).await;
             }
-            SinkOp::ToggleMute => {
-                sink.toggle_mute().await;
+            SinkOp::Mute(muted) => {
+                sink.set_mute(muted).await;
             }
         }
         let read = sink.read().await;

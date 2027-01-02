@@ -53,6 +53,8 @@ mod computer;
 mod waterfall;
 // the daemon dying under the loop
 mod daemon_loss;
+// writes while the daemon says its file is missing
+mod missing_file;
 
 /// How long a case waits for the echo of a write before it gives up.
 const ECHO_DEADLINE: Duration = Duration::from_secs(10);

@@ -365,7 +365,7 @@ try:
               and x['title']['l'] > x['card']['l'] and x['title']['w'] > 90, x)
         check(f'  the fold arrow is a button in the card\'s bottom-right corner, small and quiet '
               f'{words}',
-              x['tag'] == 'BUTTON' and x['fold']['w'] <= 24 and x['fold']['h'] <= 18
+              x['tag'] == 'BUTTON' and x['fold']['w'] <= 24 and x['fold']['h'] <= 24  # a finger's 24 px, the arrow 14
               and x['card']['r'] - x['fold']['r'] <= 12 and x['card']['b'] - x['fold']['b'] <= 2
               and x['fold']['t'] > x['card']['b'] - 20 and x['fold']['t'] >= x['next']['b'] - 1,
               x)

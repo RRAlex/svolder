@@ -72,6 +72,17 @@ fn points_key(code: KeyCode) -> bool {
     )
 }
 
+/// The choice the arrows have highlighted on the Plays row, with what it pointed at then.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Highlight {
+    /// The choice.
+    to: Space,
+    /// What played.
+    playing: Space,
+    /// The speakers' set, for a highlighted Virtual speakers.
+    set: Option<String>,
+}
+
 impl App {
     /// Whether the tone screen is showing the stages: the computer side, with a controller that
     /// serves its view.
@@ -248,7 +259,30 @@ impl App {
 
     /// The choice of Plays the arrows have highlighted: what plays until `Enter` applies another.
     pub(crate) fn plays_highlight(&self) -> Space {
-        self.tone.plays.unwrap_or_else(|| self.space_now())
+        let highlighted = self.tone.plays.as_ref().map(|highlight| highlight.to);
+        highlighted.unwrap_or_else(|| self.space_now())
+    }
+
+    /// What a highlight on `to` points at as the view stands.
+    fn pointed_at(&self, to: Space) -> Highlight {
+        let speakers = self.speakers().filter(|_| to == Space::Speakers);
+        Highlight {
+            to,
+            playing: self.space_now(),
+            set: speakers.and_then(|view| view.set.clone()),
+        }
+    }
+
+    /// A view arrived: the highlight is dropped where what it points at has changed (what plays,
+    /// or the set of a highlighted Virtual speakers) or the choice is not offered any more.
+    pub(crate) fn fix_plays_highlight(&mut self) {
+        let gone = self.tone.plays.as_ref().is_some_and(|highlight| {
+            !self.plays_choices().contains(&highlight.to)
+                || *highlight != self.pointed_at(highlight.to)
+        });
+        if gone {
+            self.tone.plays = None;
+        }
     }
 
     /// `←→` on the Plays row: the highlight moves, nothing is sent.
@@ -259,7 +293,7 @@ impl App {
             .position(|space| *space == self.plays_highlight())
             .unwrap_or(0);
         let next = (at as i64 + dir.signum()).clamp(0, choices.len() as i64 - 1) as usize;
-        self.tone.plays = Some(choices[next]);
+        self.tone.plays = Some(self.pointed_at(choices[next]));
     }
 
     /// The choices Plays offers: Off and Crossfeed, and the virtual speakers where served.

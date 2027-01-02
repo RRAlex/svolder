@@ -191,8 +191,8 @@ MUTATIONS = {
          '  .p-playing:not([data-expanded]) .np-title.cut {\n    text-overflow: clip;'),
     ]),
     'the fold arrow stays on the right of the head': ('playing.py', [
-        (CSS, 'position: absolute; right: 8px; bottom: 0; width: 22px; height: 14px;',
-         'position: static; width: 22px; height: 14px;'),
+        (CSS, 'position: absolute; right: 7px; bottom: -10px; width: 24px; height: 24px; place-items: start center;',
+         'position: static; width: 24px; height: 24px; place-items: start center;'),
     ]),
     'the bar runs under the arrow': ('playing.py', [
         (CSS, 'position: absolute; left: 14px; right: 34px; bottom: 7px; display: block;',

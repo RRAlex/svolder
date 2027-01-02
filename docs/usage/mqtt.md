@@ -63,6 +63,11 @@ The TUI's password row says `from SVOLDER_MQTT_PASSWORD` when this session has t
 value the variable cannot take (`SVOLDER_MQTT_PORT=abc`, `SVOLDER_MQTT_ENABLED=maybe`) is refused by
 the variable's name.
 
+The host is the broker's name or address alone (`homeassistant.local`, `192.168.1.10`, `fd00::5`):
+the port goes in `port`, the login in `username` and `password`. One written as a URL, with an `@` or
+with a port is refused by `svolder mqtt set host`. In the file or the variable it leaves MQTT off,
+with a warning, and nothing shows the value.
+
 `svolder mqtt` and the TUI's MQTT rows change the key through the daemon when one runs (`mqtt_set`,
 the same write and reload `svolder web on` makes), so the MQTT client follows at once, and write the
 file themselves, then tell a daemon that reads it to reload, when none runs. The password goes in

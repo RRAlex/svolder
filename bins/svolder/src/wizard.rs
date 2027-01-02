@@ -545,7 +545,7 @@ impl<E: Effects> Wizard<E> {
     /// Write that svolder is used with this computer only, and go on to the daemon, which the
     /// web page and the visualizer need. A write that fails is said, and the step asked again.
     async fn chose_computer_only(&mut self) -> Result<(), Failure> {
-        if let Err(why) = self.effects().set_computer_only() {
+        if let Err(why) = self.effects().set_computer_only().await {
             return Err(Failure::of(Kind::ConfigUnreadable, why));
         }
         // A daemon that is running would otherwise report its file as changed.
@@ -952,7 +952,7 @@ impl<E: Effects> Wizard<E> {
                 .ok_or_else(|| usage(format!("there is no choice {}", choice + 1)))?
                 .adapter
                 .clone();
-            if let Err(why) = self.effects().write_adapter(&adapter) {
+            if let Err(why) = self.effects().write_adapter(&adapter).await {
                 return Err(self.stop(Failure::of(Kind::ConfigUnreadable, why)));
             }
             self.adapter = Some(adapter);

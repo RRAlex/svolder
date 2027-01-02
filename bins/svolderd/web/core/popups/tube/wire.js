@@ -188,18 +188,22 @@ export function wire({ core, frame }) {
     if (frameId === null) frameId = window.requestAnimationFrame(flush);
   }
 
+  /** The menus: the label, where the view has the choices, and the change a choice asks for. */
+  const menus = {
+    voicing: [WORDS.voicingLabel, 'voicings', (word) => ({ kind: 'voicing', word })],
+    preset: [WORDS.presetLabel, 'presets', (word) => ({ kind: 'preset', word })],
+    tube: [WORDS.tubesLabel, 'tubes', (word) => ({ kind: 'tube_type', word })],
+    'load-preset': [WORDS.loadPresetLabel, 'load_presets', (word) => ({ kind: 'preset', word })],
+  };
+
   function menu(opener, kind) {
-    const tb = tab.view();
-    if (!tb) return;
-    const lists = {
-      voicing: [WORDS.voicingLabel, tb.voicings, (word) => ({ kind: 'voicing', word })],
-      preset: [WORDS.presetLabel, tb.presets, (word) => ({ kind: 'preset', word })],
-      tube: [WORDS.tubesLabel, tb.tubes, (word) => ({ kind: 'tube_type', word })],
-      'load-preset': [WORDS.loadPresetLabel, tb.load_presets, (word) => ({ kind: 'preset', word })],
-    };
-    const [label, list, change] = lists[kind];
+    if (!tab.view()) return;
+    const [label, key, change] = menus[kind];
     tab.list({
-      opener, label, options: options(list), choose: (value) => send(change(value)),
+      opener,
+      label,
+      options: () => options(tab.view()?.[key] ?? []),
+      choose: (value) => send(change(value)),
     });
   }
 

@@ -104,6 +104,19 @@ passphrase), `done` with nothing when a quiet scan is given up on, `cancelled` b
 linked step's Cancel, the daemon's stop, or `WALK_IDLE_BOUND` (10 min) with no answer, and
 `failed` when an effect stops it. The reload the write sets off connects the device.
 
+### A front end that has gone
+
+A start that finds the slot held by an abandoned walk cancels it, as `cancel` does, waits for its
+end and starts. Abandoned is a walk that waits for an answer (never one that works or writes) and
+that its front end followed once and has not followed for 10 s (`ABANDONED_AFTER`). Nothing is
+cancelled without a start asking, so a phone whose screen went dark keeps its walk. A front end is
+the socket, whose clients are not told apart, or one web page's tab: the page puts a number of its
+own (`tab`, kept in the tab's session store) in its events stream's address and in its start, so
+another tab's open stream does not hold the walk, not even one that shows it read-only. A walk its
+front end never followed, or of an origin that follows none (MCP, MQTT), keeps the idle bound. A
+writer who loses the right to write closes the walk's stream and cannot cancel: this rule frees the
+slot.
+
 ### The warning
 
 While any configured device holds a link, the walk's first prompt (`Linked`) names those devices
@@ -207,7 +220,9 @@ signal through its own attempt. Every scan row, the daemon's and a front end's, 
 
 `POST api/v1/walk` and `api/v1/walk/{job}/answer|back|cancel` (`bins/svolderd/src/web/writes/
 walk.rs`) send the ops through `Fleet::request` as the web's; the states come on the page's events
-stream as `walk` events with `needs=walk`, one follow per page. Signed-in writer only. The routes
+stream as `walk` events with `needs=walk`, one follow per page. Each such stream opens with the daemon's run
+alone (a `walk_run` event), so a page left on a walk across a restart learns of it as soon as its stream is back, drops
+that walk's controls and says it has to begin again. Signed-in writer only. The routes
 are in [the web UI usage page](../usage/web-ui.md).
 
 ## Tests

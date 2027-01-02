@@ -54,7 +54,7 @@ FIELDS = {
     "POST api/v1/devices/DEVICE/remove": ("enum", f"{IPC}/device_config.rs", "DeviceConfigOp", "Remove", {"device"}),
     "POST api/v1/devices/DEVICE/default": ("enum", f"{IPC}/device_config.rs", "DeviceConfigOp", "SetDefault", {"device"}),
     "GET api/v1/devices/DEVICE/series": ("struct", f"{SRC}/api.rs", "SeriesAsked", set(), "?"),
-    "POST api/v1/walk": ("none",),
+    "POST api/v1/walk": ("struct", f"{SRC}/writes/walk.rs", "StartAsked", set(), ""),
     "POST api/v1/walk/JOB/answer": ("enum", f"{IPC}/walk.rs", "WalkOp", "Answer", {"job"}, {"run"}),
     "POST api/v1/walk/JOB/back": ("enum", f"{IPC}/walk.rs", "WalkOp", "Back", {"job"}, {"run"}),
     "POST api/v1/walk/JOB/cancel": ("enum", f"{IPC}/walk.rs", "WalkOp", "Cancel", {"job"}, {"run"}),

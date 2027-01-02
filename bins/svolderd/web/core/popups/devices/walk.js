@@ -94,7 +94,7 @@ export const WALK_WORDS = {
     forbidden: 'Changes are turned off on this page.',
     no_answer: 'svolder did not answer.',
     not_waiting: 'The walk was not waiting for that. Its next step shows what it does.',
-    no_such_job: 'The walk is no longer there.',
+    no_such_job: 'svolder restarted. The walk has to begin again.',
     stopping: 'svolder is stopping.',
     busy: 'Another device walk is running.',
     no_job: 'No walk is running.',

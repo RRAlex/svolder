@@ -39,6 +39,7 @@ impl<E: Effects> WalkEffects for Local<E> {
     async fn switch_adapter(&self, _address: &str, name: &str) -> Result<(), Failure> {
         self.0
             .write_adapter(name)
+            .await
             .map_err(|why| Failure::of(Kind::ConfigUnreadable, why))
     }
 

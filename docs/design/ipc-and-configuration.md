@@ -281,16 +281,16 @@ Every writer goes through `edit_file` (`config/edit.rs`):
    touches;
 4. parse the result with `Config::parse`;
 5. write it through a temporary file in the same directory, fsync, rename over the target, and fsync
-   the directory.
+   the directory. Under the lock, temporary files a killed write left there are removed first.
 
-A file whose edited text equals what was read is not written, so its mtime stays and a symbolic link
-stays one. A new file is created at 0600 whatever the umask, and one that exists keeps its mode (the
+A file whose edited text equals what was read is not written, so its mtime stays. A symbolic link
+stays one: the file it names is written (created if its folder is there), and the lock stays beside
+the link. A new file is created at 0600 whatever the umask, and one that exists keeps its mode (the
 temporary file is opened with it), so a locked-down configuration is never briefly world-readable.
 Writing a passphrase or the broker's password narrows a file others can read to 0600. A file its
-owner cannot write is refused (`ConfigError::ReadOnly`), since it was made read-only on purpose;
-`Config::writable` says so in words before a screen offers to save. A lock file that cannot be
-opened means no lock, and the write goes on. The connection writers (`config/connections.rs`) name
-the keys they write one by one and never write the broker password or the token file.
+owner cannot write is refused (`ConfigError::ReadOnly`); `Config::writable` says so before a screen
+offers to save. A lock file that cannot be opened means no lock. The connection writers
+(`config/connections.rs`) name their keys one by one, never the broker password or the token file.
 
 ## Starting a daemon: the launcher chain
 

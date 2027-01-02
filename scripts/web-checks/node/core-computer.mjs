@@ -558,7 +558,7 @@ await ok('the_volume_is_capped_stepped_and_inert_before_its_first_read', async (
   assert.deepEqual(live, { pct: 42, muted: false, text: '42', unit: '%', aria: 'Volume 42 %',
     inert: false, boosted: false });
   await read.actions.computer.step(1);
-  assert.deepEqual(read.posts.at(-1), ['api/v1/host/volume', { pct: 43 }]);
+  assert.deepEqual(read.posts.at(-1), ['api/v1/host/volume', { pct: 43, from: 42 }]);
   await read.actions.computer.setVolume(250);
   assert.deepEqual(read.posts.at(-1)[1], { pct: 100 });
   await read.actions.computer.setVolume(-7);
@@ -572,7 +572,7 @@ await ok('the_volume_is_capped_stepped_and_inert_before_its_first_read', async (
   assert.equal((await boosted.actions.computer.step(1)).noop, true);
   assert.deepEqual(boosted.posts, []);
   await boosted.actions.computer.step(-1);
-  assert.deepEqual(boosted.posts, [['api/v1/host/volume', { pct: 100 }]]);
+  assert.deepEqual(boosted.posts, [['api/v1/host/volume', { pct: 100, from: 101 }]]);
   // at the ends a step does nothing
   const top = rig({ computer: modelOf({ volume: { pct: 100, muted: false, sink: 's' } }) });
   assert.equal((await top.actions.computer.step(1)).noop, true);
@@ -1479,17 +1479,77 @@ await ok('a_preset_is_renamed_or_deleted_on_the_shown_device_and_the_computer_re
   assert.deepEqual([guest.posts, guest.gets], [[], []]);
 });
 
+// The volume on the page is up to 2 s old, and another hand (a media key, the desktop's slider) may
+// have turned the computer since. A step names the reading it was counted from, so the daemon can
+// tell it from a level and never play a step down louder.
+await ok('a_step_of_the_computers_volume_names_the_reading_it_was_counted_from', async () => {
+  const r = rig();
+  const c = r.actions.computer;
+  await c.step(-1);
+  assert.deepEqual(r.posts.at(-1), ['api/v1/host/volume', { pct: 41, from: 42 }]);
+  await flush();
+  await c.nudge(10);
+  assert.deepEqual(r.posts.at(-1), ['api/v1/host/volume', { pct: 52, from: 42 }]);
+  await flush();
+  await c.setVolume(30);
+  assert.deepEqual(r.posts.at(-1), ['api/v1/host/volume', { pct: 30 }], 'a level names none');
+});
+
+// One request is in flight at a time: what is pressed meanwhile goes as one, and loses no step.
+await ok('steps_that_wait_for_the_write_in_flight_add_up_and_a_level_replaces_them', async () => {
+  const gates = [];
+  const r = rig({ reply: () => new Promise((res) => gates.push(() => res({ status: 200 }))) });
+  const c = r.actions.computer;
+  const sent = () => r.posts.map(([, body]) => body);
+  const land = async () => { gates.shift()(); await flush(); await flush(); };
+  c.step(-1);
+  await flush();
+  for (let i = 0; i < 4; i += 1) c.step(-1);
+  await land();
+  assert.deepEqual(sent(), [{ pct: 41, from: 42 }, { pct: 37, from: 41 }]);
+  c.step(1);
+  c.setVolume(60);
+  await land();
+  assert.deepEqual(sent().at(-1), { pct: 60 }, 'a level replaces the steps before it');
+  c.setVolume(20);
+  c.step(1);
+  await land();
+  assert.deepEqual(sent().at(-1), { pct: 21 }, 'a step on a waiting level is part of it');
+  await land();
+});
+
+// Shown at 0, another hand may have turned the computer up since: a step down still goes out. And
+// steps that wait stop adding at a hundred, which ends at 0 from anywhere.
+await ok('a_step_down_at_a_shown_zero_goes_out_and_waiting_steps_stop_at_a_hundred', async () => {
+  const gates = [];
+  const r = rig({
+    computer: modelOf({ volume: { pct: 0, muted: false, sink: 's' } }),
+    reply: () => new Promise((res) => gates.push(() => res({ status: 200 }))),
+  });
+  const c = r.actions.computer;
+  c.step(-1);
+  await flush();
+  assert.deepEqual(r.posts.at(-1), ['api/v1/host/volume', { pct: 0, from: 1 }]);
+  for (let i = 0; i < 40; i += 1) c.nudge(-10);
+  gates.shift()();
+  await flush();
+  await flush();
+  assert.deepEqual(r.posts.at(-1), ['api/v1/host/volume', { pct: 0, from: 100 }]);
+  gates.shift()();
+  await flush();
+});
+
 await ok('nudge_steps_the_volume_by_one_or_by_a_larger_step_and_mute_toggles_what_is_drawn', async () => {
   const r = rig();
   const c = r.actions.computer;
   await c.nudge(1);
-  assert.deepEqual(r.posts.at(-1), ['api/v1/host/volume', { pct: 43 }]);
+  assert.deepEqual(r.posts.at(-1), ['api/v1/host/volume', { pct: 43, from: 42 }]);
   await flush();
   await c.nudge(-10);
-  assert.deepEqual(r.posts.at(-1), ['api/v1/host/volume', { pct: 32 }]);
+  assert.deepEqual(r.posts.at(-1), ['api/v1/host/volume', { pct: 32, from: 42 }]);
   await flush();
   await c.nudge(500);
-  assert.deepEqual(r.posts.at(-1), ['api/v1/host/volume', { pct: 100 }]);
+  assert.deepEqual(r.posts.at(-1), ['api/v1/host/volume', { pct: 100, from: 42 }]);
   await flush();
   await c.toggleMute();
   assert.deepEqual(r.posts.at(-1), ['api/v1/host/mute', { muted: true }]);

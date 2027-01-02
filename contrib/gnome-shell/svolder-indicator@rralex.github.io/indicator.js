@@ -17,7 +17,8 @@ import {Slider} from 'resource:///org/gnome/shell/ui/slider.js';
 
 import {BoxGlyph, SignalGlyph, SpeakerGlyph} from './glyphs.js';
 import {
-    barView, COLORS, dbFromFraction, dbText, lineCandidates, nobreak, parseLine, popupView, sliderFraction, stripLine,
+    barView, COLORS, dbFromFraction, dbText, holdSeen, lineCandidates, nobreak, parseLine, popupView, showsWrite, sliderFraction,
+    sliderHold, sliderWrite, stripLine,
 } from './model.js';
 import {
     clickFailure, ControlQueue, eqSwitchArgs, eqSwitchSettled, muteArgs, MuteWish, ScrollAccumulator, scrollArgs, volumeSetArgs,
@@ -103,6 +104,11 @@ class SvolderIndicator extends PanelMenu.Button {
         this._sliderTimer = 0;
         this._guard = false;
         this._dragging = false;
+        // What stood when the hand took the slider, the write it let go of that waits for its
+        // turn, and the last level let go that no line has shown yet (model.js judges them).
+        this._hold = null;
+        this._write = null;
+        this._own = null;
         this._muteWish = new MuteWish();
         this._runner = null;
 
@@ -127,6 +133,7 @@ class SvolderIndicator extends PanelMenu.Button {
         this._runner?.stop();
         this._runner = null;
         this._queue.clear();
+        this._write = null;
         if (this._sliderTimer) {
             GLib.Source.remove(this._sliderTimer);
             this._sliderTimer = 0;
@@ -176,6 +183,13 @@ class SvolderIndicator extends PanelMenu.Button {
         this._slider = new Slider(0);
         this._slider.accessible_name = 'Volume';
         this._slider.connect('drag-begin', () => {
+            // A drag that follows keys or notches not yet written goes on with their run.
+            if (this._sliderTimer) {
+                GLib.Source.remove(this._sliderTimer);
+                this._sliderTimer = 0;
+            } else {
+                this._hold = this._takeSlider();
+            }
             this._dragging = true;
         });
         this._slider.connect('drag-end', () => {
@@ -270,6 +284,11 @@ class SvolderIndicator extends PanelMenu.Button {
             return;
         }
         this._muteWish.seen(this._view?.device?.volume?.muted);
+        this._hold = holdSeen(this._hold, this._view);
+        if (this._write)
+            this._write.hold = holdSeen(this._write.hold, this._view);
+        if (this._own && showsWrite(this._own, this._view))
+            this._own = null;
         this._render();
     }
 
@@ -340,6 +359,9 @@ class SvolderIndicator extends PanelMenu.Button {
         if (volume.fraction !== null && !this._dragging && !this._sliderTimer) {
             this._guard = true;
             this._slider.value = volume.fraction;
+            // The shell's slider steps keys and notches from where the hand last left it, not
+            // from a value set here: forget that place, or a step down can jump far up.
+            this._slider._unsnappedValue = null;
             this._guard = false;
         }
     }
@@ -485,10 +507,11 @@ class SvolderIndicator extends PanelMenu.Button {
         if (!this._runner || skipped)
             return false;
         const line = clickFailure(code, stderrLines) ?? '';
-        if (line !== this._clickLine) {
-            this._clickLine = line;
+        const changed = line !== this._clickLine;
+        this._clickLine = line;
+        // A failed click leaves the switch or the slider where the hand put it, also when the words stay the same.
+        if (changed || line !== '')
             this._render();
-        }
         return line === '';
     }
 
@@ -526,6 +549,8 @@ class SvolderIndicator extends PanelMenu.Button {
         // A key or a scroll on the slider: write once after it stops.
         if (this._sliderTimer)
             GLib.Source.remove(this._sliderTimer);
+        else
+            this._hold = this._takeSlider();
         this._sliderTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, SLIDER_DEBOUNCE_MS, () => {
             this._sliderTimer = 0;
             this._commitSlider();
@@ -533,14 +558,51 @@ class SvolderIndicator extends PanelMenu.Button {
         });
     }
 
+    _takeSlider() {
+        return sliderHold(this._view, this._own, GLib.get_monotonic_time() / 1000);
+    }
+
+    // The slider is let go: its level is written, or the slider goes back to the device's.
     _commitSlider() {
+        const hold = this._hold;
+        this._hold = null;
         const volume = this._view?.device?.volume;
         if (!volume || sliderFraction(volume) === null)
             return;
         const db = dbFromFraction(this._slider.value, volume);
-        const actions = this._view.actions;
+        if (sliderWrite(hold, this._view, db) === null) {
+            this._render();
+            return;
+        }
+        const own = {name: this._view.device.name, db, at: GLib.get_monotonic_time() / 1000};
+        this._write = {hold, own};
+        if (!showsWrite(own, this._view))
+            this._own = own;
         this._scroll.take();
-        this._queue.submit('volume', () => this._call(volumeSetArgs(actions, db)), 'set');
+        this._queue.submit('volume', () => this._writeSlider(), 'set');
+    }
+
+    // The write's turn, which may come after another call: it is judged again by the line of now.
+    _writeSlider() {
+        const write = this._write;
+        this._write = null;
+        if (!write || !this._runner)
+            return null;
+        const {hold, own} = write;
+        const forget = () => {
+            if (this._own === own)
+                this._own = null;
+        };
+        if (sliderWrite(hold, this._view, own.db) === null) {
+            forget();
+            this._render();
+            return null;
+        }
+        own.at = GLib.get_monotonic_time() / 1000;
+        return this._call(volumeSetArgs(this._view.actions, own.db)).then(ok => {
+            if (!ok)
+                forget();
+        });
     }
 
     _onScroll(event) {

@@ -209,10 +209,9 @@ impl Daemon {
         force: bool,
         target: AutoEqTarget,
     ) -> Response {
-        let side = match self.autoeq_side(&target) {
-            Ok(side) => side,
-            Err(failure) => return failure.answer(),
-        };
+        if let Err(failure) = self.autoeq_side(&target) {
+            return failure.answer();
+        }
         let Some(daemon) = self.me.get().and_then(std::sync::Weak::upgrade) else {
             return Failure::new("the daemon was not made shared", Reason::Internal).answer();
         };
@@ -236,12 +235,6 @@ impl Daemon {
                         origin: Some(entry.origin()),
                         correction: parsed.correction.clone(),
                     };
-                    if matches!(side, Side::Computer)
-                        && let Some(why) =
-                            preset::computer_refusal(&Preset::imported(&named, imported.clone()))
-                    {
-                        return Err(Failure::new(why, Reason::Invalid));
-                    }
                     Ok((named, imported, parsed.notes.len()))
                 };
                 let (named, imported, skipped) = raced(&ctx, prepare).await?;

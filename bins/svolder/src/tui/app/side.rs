@@ -393,6 +393,7 @@ impl App {
     /// The computer's view changed: a preset the DAC was flattened for is on the computer now, so
     /// a later refusal is no refusal of that move.
     pub(crate) fn note_computer_view(&mut self) {
+        self.fix_plays_highlight();
         // Crossfeed that turned itself off says why, once, in a toast.
         let note = self.crossfeed().and_then(|view| view.note.clone());
         if note != self.tone.xf_note {

@@ -46,6 +46,27 @@ impl Config {
         })
     }
 
+    /// Write `scene` over the `[[scene]]` block of its name in the file at `path`, or add it where
+    /// there is none: which of the two is decided under the file's one lock, so a scene another
+    /// writer added or removed a moment before is no refusal. Names are refused as
+    /// [`Config::add_scene`] refuses them.
+    pub fn put_scene(path: &Path, scene: &Scene) -> Result<(), ConfigError> {
+        let scene = &named_as_written(scene)?;
+        edit_file(path, |doc| match SCENES.named(doc, &scene.name) {
+            Ok((at, own)) => {
+                checked_new(doc, &scene.name, Some(&own))?;
+                write_scene(SCENES.at_mut(doc, at, &own)?, scene);
+                Ok(())
+            }
+            Err(_) => {
+                checked_new(doc, &scene.name, None)?;
+                let mut table = Table::new();
+                write_scene(&mut table, scene);
+                SCENES.push(doc, table)
+            }
+        })
+    }
+
     /// Write `scene` over the `[[scene]]` block named `name` in the file at `path`.
     ///
     /// The `name` key is set where it sits, so the comments round the block survive; the

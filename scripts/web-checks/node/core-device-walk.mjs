@@ -535,7 +535,11 @@ function wired({ none = false } = {}) {
   const $ = (id) => p.document.getElementById(id);
   const calm = async () => { for (let i = 0; i < 8; i++) await p.settle(); };
   const source = () => FakeSource.all.at(-1);
-  const tell = async (event) => { source().send('walk', event); await calm(); };
+  // an event with no job is the run alone, which the stream sends under its own name
+  const tell = async (event) => {
+    source().send('job' in event ? 'walk' : 'walk_run', event);
+    await calm();
+  };
   const at = () => p.document.activeElement?.id ?? null;
   const controls = () => $('popup-devices-walk-controls');
   const text = (id) => $(id)?.textContent.replace(/\s+/g, ' ').trim() ?? '';
@@ -661,7 +665,7 @@ await ok('a_job_the_daemon_no_longer_knows_is_said_once_and_never_retried', asyn
   r.daemon.gone.push(1);
   await r.choice(0);
   assert.equal(r.posts('answer').length, 1);
-  assert.match(r.text('popup-devices-walk-refusal'), /no longer there/);
+  assert.match(r.text('popup-devices-walk-refusal'), /svolder restarted/);
   assert.ok(r.$('popup-devices-walk-again'), 'the way to start again');
   await r.calm();
   await r.calm();
@@ -795,6 +799,84 @@ await ok('a_daemon_restart_forgets_the_old_runs_walks_though_a_new_walk_has_the_
   await r.calm();
   assert.deepEqual(r.posts('cancel'), [], 'the new run\'s walk 1 is not stopped as the page\'s own');
   r.window.close();
+});
+
+/** A page that drives walk 1 of run 100 at its name step. */
+async function driving(r) {
+  r.daemon.start = { status: 200, body: { job: 1, run: 100 } };
+  await r.open();
+  await r.tell({ run: 100, ...progressOf(1, 'name', { origin: 'web' }) });
+}
+
+await ok('the_run_the_stream_opens_with_drops_the_controls_of_an_earlier_runs_walk', async () => {
+  const r = wired();
+  await driving(r);
+  await r.tell({ run: 100 });
+  assert.ok(r.$('popup-devices-walk-field'), 'the same run: the walk stands');
+  await r.tell({ run: 200 });
+  assert.equal(r.$('popup-devices-walk-field'), null);
+  assert.match(r.text('popup-devices-walk-refusal'), /svolder restarted\. The walk has to begin again\./);
+  assert.ok(r.$('popup-devices-walk-again'), 'the way to start again');
+  assert.equal(r.posts('answer').length + r.posts('cancel').length, 0);
+  assert.equal(r.posts('start').length, 1, 'nothing starts by itself');
+  r.window.close();
+});
+
+await ok('a_press_on_its_way_across_a_restart_ends_on_the_same_card', async () => {
+  for (const order of ['refusal first', 'run first']) {
+    const r = wired();
+    r.daemon.start = { status: 200, body: { job: 1, run: 100 } };
+    await started(r);
+    r.daemon.gone.push(1);
+    let release;
+    r.daemon.hold = new Promise((resolve) => { release = resolve; });
+    r.controls().querySelector('[data-walk-choice="0"]').click();
+    await r.calm();
+    if (order === 'run first') await r.tell({ run: 200 });
+    release();
+    r.daemon.hold = null;
+    await r.calm();
+    if (order === 'refusal first') await r.tell({ run: 200 });
+    assert.match(r.text('popup-devices-walk-refusal'), /svolder restarted/, order);
+    assert.ok(r.$('popup-devices-walk-again'), order);
+    r.window.close();
+  }
+});
+
+await ok('a_walk_that_had_ended_stays_as_it_is_shown_through_a_restart', async () => {
+  const r = wired();
+  await driving(r);
+  await r.tell({ run: 100, job: 1, state: { kind: 'cancelled' } });
+  await r.tell({ run: 200 });
+  assert.match(r.text('popup-devices-walk-status'), /cancelled/);
+  assert.equal(r.text('popup-devices-walk-refusal'), '');
+  // a walk 1 of the new run is not taken for the ended one
+  await r.tell({ run: 200, ...progressOf(1, 'scan', { origin: 'socket' }) });
+  assert.match(r.text('popup-devices-walk-status'), /cancelled/);
+  r.window.close();
+});
+
+await ok('a_tab_names_itself_to_the_start_and_to_the_stream_that_follows_the_walk', async () => {
+  const held = new Map();
+  Object.defineProperty(globalThis, 'sessionStorage', {
+    configurable: true,
+    value: { getItem: (k) => held.get(k) ?? null, setItem: (k, v) => held.set(k, String(v)),
+      removeItem: (k) => held.delete(k) },
+  });
+  try {
+    const r = wired();
+    await r.open();
+    const { tab } = r.posts('start')[0].body;
+    assert.ok(Number.isSafeInteger(tab) && tab > 0, String(tab));
+    assert.ok(r.source().url.includes(`needs=walk`) && r.source().url.includes(`&tab=${tab}`), r.source().url);
+    r.window.close();
+    const again = wired();
+    await again.open();
+    assert.equal(again.posts('start')[0].body.tab, tab, 'the same through a reload');
+    again.window.close();
+  } finally {
+    delete globalThis.sessionStorage;
+  }
 });
 
 await ok('a_job_remembered_through_a_reload_belongs_to_its_run', async () => {

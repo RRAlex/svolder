@@ -5,7 +5,7 @@
 // and a one-line link strip. The dial turns from its ring with a mouse, from its dot with a finger,
 // and writes ONE `number.set_value` when a gesture ends; a cancelled one writes nothing.
 import {
-  SvolderCard, esc, fmt, snap, numberOf, selectOf, switchOf, ageWord, firstId, register,
+  SvolderCard, esc, fmt, snap, numberOf, selectOf, switchOf, ageWord, firstId, register, noValue, wordOf,
 } from './shared.js';
 
 const A0 = 135; // the dial's sweep starts here (degrees, clockwise from east) and runs 270
@@ -112,6 +112,7 @@ export class SvolderFaceplateCard extends SvolderCard {
     const E = this._cfg.entities;
     const h = this._hass;
     const text = (id) => (id && h.states[id] ? h.states[id] : null);
+    const value = (st) => (st && !noValue(st.state) ? st : null);
     const vol = numberOf(h, E.volume, { min: -96.33, max: 0, step: 0.334 });
     const link = switchOf(h, E.link);
     const sig = text(E.signal);
@@ -121,7 +122,7 @@ export class SvolderFaceplateCard extends SvolderCard {
       && !String(st.state).includes(st.attributes.unit_of_measurement) ? ` ${st.attributes.unit_of_measurement}` : ''}` : '');
     return {
       name: this._cfg.name || (E.volume && h.states[E.volume] && (h.states[E.volume].attributes || {}).device_name) || 'Device',
-      fw: fw ? fw.state : '', rate: withUnit(rate),
+      fw: value(fw) ? fw.state : '', rate: withUnit(value(rate)), rateAway: !!rate && !value(rate),
       link: link && (link.known ? (link.on ? 'connected' : 'not connected') : 'unavailable'),
       linkOn: !!(link && link.on),
       vol: vol && { ...vol, value: Number.isFinite(vol.value) ? vol.value : null },
@@ -129,7 +130,7 @@ export class SvolderFaceplateCard extends SvolderCard {
       spdif: switchOf(h, E.spdif), usb: switchOf(h, E.usb), usb1: switchOf(h, E.usb1), usb2: switchOf(h, E.usb2),
       balance: numberOf(h, E.balance, { min: -127, max: 127, step: 1 }),
       input: selectOf(h, E.input), preset: selectOf(h, E.preset),
-      sig: sig ? { text: withUnit(sig), age: ageWord(sig) } : null,
+      sig: sig ? { text: value(sig) ? withUnit(sig) : '—', age: value(sig) ? ageWord(sig) : '' } : null,
     };
   }
 
@@ -143,14 +144,14 @@ export class SvolderFaceplateCard extends SvolderCard {
 
   paint(m) {
     const word = (sw, yes, no) => (sw ? (sw.known ? (sw.on ? yes : no) : '—') : null);
-    const rows = [['Sample rate', m.rate || null], ['S/PDIF', word(m.spdif, 'locked', 'unlocked')],
+    const rows = [['Sample rate', m.rate || (m.rateAway ? '—' : null)], ['S/PDIF', word(m.spdif, 'locked', 'unlocked')],
       ['USB', word(m.usb, 'connected', 'not connected')], ['USB 1', word(m.usb1, 'connected', 'not connected')], ['USB 2', word(m.usb2, 'connected', 'not connected')]]
       .filter(([, v]) => v);
     const key = (label, sw, field) => (sw ? `<button type="button" class="key" data-key="${field}" aria-pressed="${sw.on}"${
       sw.writable && sw.known ? '' : ' disabled'}>${esc(label)}</button>` : '');
     const chips = (label, sel, field) => (sel ? `<div><div class="leg">${esc(label)}</div><div class="chips" data-group="${field}">${
-      (sel.options.length ? sel.options : [sel.state]).map((o) => `<button type="button" class="chip" data-option="${esc(o)}" aria-pressed="${
-        o === sel.state}"${sel.writable ? '' : ' disabled'}>${esc(o)}</button>`).join('')}</div></div>` : '');
+      (sel.options.length ? sel.options : [wordOf(sel.state)]).map((o) => `<button type="button" class="chip" data-option="${esc(o)}" aria-pressed="${
+        o === sel.state}"${sel.writable && !sel.away ? '' : ' disabled'}>${esc(o)}</button>`).join('')}</div></div>` : '');
     const dial = m.vol ? this.dialSvg(m.vol) : '';
     const sub = [m.fw ? `fw ${m.fw}` : '', m.rate].filter(Boolean).join(' · ');
     const root = this.draw(`
@@ -197,7 +198,7 @@ export class SvolderFaceplateCard extends SvolderCard {
     for (const b of root.querySelectorAll('[data-option]')) {
       b.addEventListener('click', () => {
         const sel = m[b.parentElement.dataset.group];
-        if (sel.writable && b.dataset.option !== sel.state) this.call('select', 'select_option', { entity_id: sel.id, option: b.dataset.option });
+        if (sel.writable && !sel.away && b.dataset.option !== sel.state) this.call('select', 'select_option', { entity_id: sel.id, option: b.dataset.option });
       });
     }
     const bal = root.querySelector('[data-balance]');
@@ -220,10 +221,12 @@ export class SvolderFaceplateCard extends SvolderCard {
     });
     input.addEventListener('change', () => {
       const value = Number(input.value);
-      if (value !== bal.value) { this.stale(); this.call('number', 'set_value', { entity_id: bal.id, value }); }
+      if (value !== bal.value) { this.unsure(); this.call('number', 'set_value', { entity_id: bal.id, value }); }
       end();
     });
-    for (const type of ['pointerup', 'pointercancel', 'keyup', 'blur']) input.addEventListener(type, end);
+    for (const type of ['pointerup', 'keyup', 'blur']) input.addEventListener(type, end);
+    // a cancelled drag was not let go: the slider goes back to what is set
+    input.addEventListener('pointercancel', () => { if (held) { this.stale(); this._dirty = true; } end(); });
   }
 
   /** A new state at what was written ends the memory of it: what follows is another hand's. */

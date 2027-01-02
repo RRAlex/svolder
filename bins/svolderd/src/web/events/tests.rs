@@ -916,6 +916,7 @@ async fn a_change_between_the_snapshot_and_the_task_start_still_reaches_the_stre
         access: api::access(&web, Viewer::Signed),
         viewer: Viewer::Signed,
         needs: super::Needs::default(),
+        tab: None,
         shown: None,
         followed: Vec::new(),
         web: web.clone(),

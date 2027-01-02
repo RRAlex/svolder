@@ -58,7 +58,7 @@ gjs_tests() {
     return "$failed"
 }
 
-# headless NAME MODE EXTRA...: one load of the zip; MODE is ok or exit3. Needs $scratch.
+# headless NAME MODE EXTRA...: one load of the zip; MODE is ok, exit3, exit0 or clickfail. Needs $scratch.
 headless() {
     name=$1
     mode=$2
@@ -93,6 +93,7 @@ headless() {
         SVOLDER_FAKE_FIXTURE="$fixture" SVOLDER_FAKE_LOG="$run/log" SVOLDER_FAKE_PIDFILE="$run/pid" \
         SVOLDER_FAKE_EXIT="$([ "$mode" = exit3 ] && echo 3 || { [ "$mode" = exit0 ] && echo 0; } || true)" \
         SVOLDER_FAKE_STDERR="$([ "$mode" = exit3 ] && echo 'svolder: no daemon is running. Start one with `svolder daemon start`' || true)" \
+        SVOLDER_FAKE_CLICK_EXIT="$([ "$mode" = clickfail ] && echo 1 || echo 0)" \
         SVOLDER_HEADLESS_SHOTS="$shots" \
         timeout 120 dbus-run-session -- gnome-shell-test-tool --headless $wrap --extension "$zip" \
         "$src/tests/headless-load.js" > "$run/shell.log" 2>&1; then
@@ -170,6 +171,7 @@ check)
     done
     headless exit3 exit3 "$SVOLDER_FIXTURES_DIR/untouched.jsonl"
     headless exit0 exit0 "$SVOLDER_FIXTURES_DIR/no_device.jsonl"
+    headless clickfail clickfail "$SVOLDER_FIXTURES_DIR/computer_playing.jsonl"
     ;;
 only)
     # One fixture in one headless load: `only FIXTURE [TEXT_SCALE [SHOT_PREFIX]]`.

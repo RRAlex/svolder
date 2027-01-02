@@ -1117,3 +1117,28 @@ async fn the_adapter_question_takes_enter_to_switch_and_k_to_keep() {
     assert_eq!(keeping.written_adapter(), None, "k switched the adapter");
     assert!(keeping.written_device().is_some());
 }
+
+/// A paste into the name line is typed without its line ends, so it answers no step; a `q` in it
+/// is a letter, and on the first step, which takes no text, a paste does nothing.
+#[tokio::test(start_paused = true)]
+async fn a_paste_types_the_name_and_answers_no_step() {
+    let fx = host_hearing_one();
+    let mut wizard = Wizard::new(fx.clone());
+    let (end, _) = walked(&mut wizard, vec![Ok(Event::Paste("q\nq".into()))]).await;
+    assert!(!matches!(end, WizardEnd::Quit), "a pasted q quit");
+
+    let fx = host_hearing_one();
+    let mut wizard = Wizard::new(fx.clone());
+    walk_to(&mut wizard, Step::Name).await;
+    let script = vec![
+        Ok(Event::Paste("qu\r\nin\t\n".into())),
+        key(KeyCode::Enter),
+        key(KeyCode::Enter), // the daemon
+        key(KeyCode::Enter), // done
+    ];
+    let (end, _) = walked(&mut wizard, script).await;
+    assert_eq!(
+        added(&end).map(|device| device.name.clone()),
+        Some("quin".to_string())
+    );
+}

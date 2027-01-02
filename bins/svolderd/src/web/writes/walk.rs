@@ -7,7 +7,8 @@
 //! api/v1/walk/{job}/answer` (`{"choice": n}` or `{"text": "..."}`), `.../back` and `.../cancel`
 //! answer 204. Job ids restart with each daemon run, so the page names the run it was told of
 //! (`"run"` in the body of each of the three): a run that is not the current one is refused
-//! `no_such_job`, and a body with no `run` is let through. Where the walk stands comes on the
+//! `no_such_job`, and a body with no `run` is let through. A start may carry `{"tab": n}`, the
+//! number the page also puts in its events stream's address: a walk is its tab's. Where the walk stands comes on the
 //! page's events stream as `walk` events (`needs=walk`), each a whole state.
 //!
 //! Only a signed-in writer reaches any of them: a guest is refused 401, a page with `[web]
@@ -55,7 +56,12 @@ fn not_taken(why: &str) -> Response {
 /// acknowledgement, or the refusal with its reason.
 async fn run(web: &Web, headers: &HeaderMap, op: Result<WalkOp, Response>) -> Answered {
     writer(web, headers)?;
-    match web.fleet.request(Request::Walk { op: op? }).await {
+    answered(web.fleet.request(Request::Walk { op: op? }).await)
+}
+
+/// The route's reply to the daemon's `answer`.
+fn answered(answer: Answer) -> Answered {
+    match answer {
         Answer::Job { job } => {
             let run = crate::web::events::run_stamp();
             Ok(axum::Json(serde_json::json!({ "job": job, "run": run })).into_response())
@@ -118,9 +124,18 @@ fn answer_of(job: &str, body: &[u8]) -> Result<WalkOp, Response> {
     serde_json::from_value(serde_json::Value::Object(keys)).map_err(|e| not_taken(&e.to_string()))
 }
 
+/// What a start's body may name: the page's tab.
+#[derive(serde::Deserialize)]
+struct StartAsked {
+    tab: Option<u64>,
+}
+
 /// Start a walk.
-async fn start(State(web): State<Web>, headers: HeaderMap) -> Answered {
-    run(&web, &headers, Ok(WalkOp::Start)).await
+async fn start(State(web): State<Web>, headers: HeaderMap, body: axum::body::Bytes) -> Answered {
+    writer(&web, &headers)?;
+    let asked: StartAsked = serde_json::from_value(keys(&body)?.into())
+        .map_err(|_| not_taken("`tab` must be a whole number"))?;
+    answered(web.fleet.walk_start(asked.tab).await)
 }
 
 /// Answer the walk's prompt.

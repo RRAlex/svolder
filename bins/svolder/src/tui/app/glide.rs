@@ -494,6 +494,19 @@ pub(in crate::tui) fn press(app: &mut App, bar: Bar, area: Rect, col: u16) -> Ve
     to(app, area, col)
 }
 
+/// Whether a press at column `col` of the bar `bar`, drawn across `area`, asks the Volume for
+/// more than its level: what it reads, or where it is on its way to, whichever is lower.
+pub(in crate::tui) fn raises(app: &App, bar: Bar, area: Rect, col: u16) -> bool {
+    spec(app, bar)
+        .filter(|spec| spec.volume)
+        .is_some_and(|spec| {
+            let level = app.raw_of(spec.id).into_iter().chain(app.ends_raw(spec.id));
+            level
+                .min()
+                .is_some_and(|level| value_for(&spec, area, col) > level)
+        })
+}
+
 /// Drag the held bar to column `col` of the bar drawn across `area`, and answer the writes that
 /// takes now: the value under the pointer if the device has answered every write to the function,
 /// and otherwise nothing, the step held instead. Nothing without a bar held.

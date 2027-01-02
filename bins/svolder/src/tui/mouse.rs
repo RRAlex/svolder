@@ -15,10 +15,12 @@ use crossterm::event::{KeyCode, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::{Position, Rect};
 
 use super::app::curve_drag::{self, Gesture};
-use super::app::glide::Bar;
+use super::app::glide::{self, Bar};
 use super::app::{App, Intent, Ld, Pane, Screen, SettingsBox, Side, Stage, ToneRow, TubeRow, Xf};
 use super::boxes::connections::Modal;
 use super::boxes::device_presets;
+
+pub mod steady;
 
 /// The longest two left presses on the same cell can be apart and still make a double-click:
 /// crossterm reports every press alone, so [`note_press`] tells a double-click by the time
@@ -681,8 +683,8 @@ pub fn resolve(hits: &HitMap, event: MouseEvent, app: &App) -> Option<MouseActio
                 at,
                 curve: hits.area_of(Hit::Curve),
             }),
-        MouseEventKind::ScrollUp => resolve_wheel(hits, event.column, event.row, app, 1),
-        MouseEventKind::ScrollDown => resolve_wheel(hits, event.column, event.row, app, -1),
+        MouseEventKind::ScrollUp => steady::wheel(hits, event.column, event.row, app, 1),
+        MouseEventKind::ScrollDown => steady::wheel(hits, event.column, event.row, app, -1),
         _ => None,
     }
 }
@@ -740,7 +742,14 @@ fn resolve_click(hits: &HitMap, x: u16, y: u16, app: &App) -> Option<MouseAction
     match *hits.hit_at(x, y)? {
         Hit::Row(pane, i) => Some(MouseAction::Focus(pane, i)),
         Hit::Level(i) => Some(MouseAction::Focus(Pane::Controls, i)),
-        Hit::LevelBar(i) => bar_press(hits, Bar::Row(i), x),
+        // A Volume that has just come under the pointer is not raised by a press aimed at
+        // what stood there.
+        Hit::LevelBar(i) => bar_press(hits, Bar::Row(i), x).filter(|_| {
+            !app.pointer.steady.just_came()
+                || !hits
+                    .bar_area(Hit::LevelBar(i))
+                    .is_some_and(|area| glide::raises(app, Bar::Row(i), area, x))
+        }),
         Hit::LoudnessBar => bar_press(hits, Bar::Loudness, x),
         Hit::ListRow(i) => Some(MouseAction::Focus(app.pane, i)),
         Hit::ToggleOf(i) => intent(app.flip_row(i)),
@@ -820,13 +829,27 @@ fn bar_press(hits: &HitMap, bar: Bar, x: u16) -> Option<MouseAction> {
 }
 
 /// A `dir` step of the wheel (`1` for `ScrollUp`, `-1` for `ScrollDown`) against the hit under
-/// it: a level, a band's gain, the loudness bar, or on the tone curve the Q of the band under
-/// the pointer — the one a right press there grabs ([`curve_drag::grab`]), or the band the cursor
-/// is on where the curve is drawn from none — up narrowing the bell and down widening it. Anything
-/// else asks for nothing.
+/// it ([`wheel_on`]); on the tone curve that is the Q of the band under the pointer, the one a
+/// right press there grabs ([`curve_drag::grab`]), or the band the cursor is on where the curve is
+/// drawn from none.
 fn resolve_wheel(hits: &HitMap, x: u16, y: u16, app: &App, dir: i64) -> Option<MouseAction> {
+    let hit = *hits.hit_at(x, y)?;
+    let band = match hit {
+        Hit::Curve => hits
+            .area_of(Hit::Curve)
+            .and_then(|curve| curve_drag::grab(app, curve, (x, y), Gesture::Width))
+            .unwrap_or(app.tone.band),
+        _ => 0,
+    };
+    wheel_on(hit, app, band, dir)
+}
+
+/// A `dir` step of the wheel on the control `hit` is drawn for: a level, a band's gain, the
+/// loudness bar, or the Q of `band` on the tone curve, up narrowing the bell and down widening
+/// it. Anything else asks for nothing.
+fn wheel_on(hit: Hit, app: &App, band: usize, dir: i64) -> Option<MouseAction> {
     let edit = |writes: Vec<Intent>| (!writes.is_empty()).then_some(MouseAction::BandEdit(writes));
-    match *hits.hit_at(x, y)? {
+    match hit {
         Hit::Level(i) | Hit::LevelBar(i) => intent(app.nudge_row(i, dir)),
         Hit::Band(i) | Hit::BandField(i, _) | Hit::Point(i) | Hit::PointField(i, _) => {
             edit(app.nudge_band(i, dir))
@@ -851,12 +874,7 @@ fn resolve_wheel(hits: &HitMap, x: u16, y: u16, app: &App, dir: i64) -> Option<M
             step: dir.signum(),
         }),
         Hit::LdOn => None,
-        Hit::Curve => {
-            let curve = hits.area_of(Hit::Curve)?;
-            let band =
-                curve_drag::grab(app, curve, (x, y), Gesture::Width).unwrap_or(app.tone.band);
-            edit(app.nudge_q(band, dir))
-        }
+        Hit::Curve => edit(app.nudge_q(band, dir)),
         _ => None,
     }
 }

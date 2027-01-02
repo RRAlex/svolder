@@ -287,6 +287,32 @@ await ok('the_wire_places_as_measured_and_a_refresh_that_changes_nothing_keeps_o
   r.window.close();
 });
 
+await ok('a_knob_changed_elsewhere_keeps_an_open_menu_and_its_focus_and_other_choices_close_it', async () => {
+  const r = rig();
+  await r.open();
+  await r.click(draw.IDS.voicing);
+  const list = r.document.querySelector('.fi-list');
+  list.querySelectorAll('.fi-opt')[2].focus();
+  const focused = r.document.activeElement;
+  const was = r.$(draw.IDS.voicing);
+  r.daemon.view = { ...r.daemon.view, values: { ...r.daemon.view.values, warmth: 40 }, preset_name: null };
+  await r.stream();
+  assert.notEqual(r.$(draw.IDS.voicing), was, 'the tab was drawn again');
+  assert.equal(r.document.querySelector('.fi-list'), list, 'the menu stays open');
+  assert.equal(r.document.activeElement, focused, 'with the focus where it was');
+  assert.equal(r.$(draw.IDS.voicing).getAttribute('aria-expanded'), 'true');
+  pick(r, 'SET');
+  await r.calm();
+  assert.deepEqual(r.sent(), [{ kind: 'voicing', word: 'set' }]);
+  assert.equal(r.document.activeElement?.id, draw.IDS.voicing, 'the focus goes back to the menu');
+  await r.click(draw.IDS.voicing);
+  r.daemon.view = { ...r.daemon.view, voicings: r.daemon.view.voicings.slice(0, 2) };
+  await r.stream();
+  assert.equal(r.document.querySelector('.fi-list'), null, 'choices that are no longer those drawn');
+  assert.ok(r.$('popup-sound').contains(r.document.activeElement), 'the focus stays in the popup');
+  r.window.close();
+});
+
 await ok('opened_at_tube_it_draws_the_tab_the_switch_and_the_view_and_the_tab_is_last', async () => {
   const r = rig();
   await r.open();

@@ -33,6 +33,7 @@ use crate::recovery::Kind;
 use crate::wizard::signals::Signals;
 use crate::wizard::{COMPUTER_ONLY, Effects, Prompt, Step, Takes, Wizard};
 
+use super::app::PASTE_MAX;
 use super::app::Screen;
 use super::boxes::tooltip::{self, Tooltip};
 use super::boxes::typing;
@@ -690,6 +691,11 @@ where
                 self.view.tip = None;
                 press(&mut self.view, key)
             }
+            Event::Paste(text) => {
+                self.view.tip = None;
+                pasted(&mut self.view, &text);
+                Asked::Nothing
+            }
             Event::Mouse(click) => {
                 self.view.hover(self.canvas.hits(), &click, now());
                 clicked(&mut self.view, self.canvas.hits(), click)
@@ -809,6 +815,25 @@ enum Asked {
     Back,
     /// Answer this step.
     Answer,
+}
+
+/// A paste: its printable characters typed into the name or, the digits, into the passphrase's
+/// code; ignored on a step that takes no text, so no key ever runs from it.
+fn pasted(view: &mut ShownStep, text: &str) {
+    for letter in text.chars().filter(|c| !c.is_control()).take(PASTE_MAX) {
+        if let Some(row) = view.code.as_mut() {
+            if letter.is_ascii_digit() && row.key(KeyCode::Char(letter)) {
+                view.notice = None;
+            }
+        } else if view.typing {
+            typing::key(
+                &mut view.typed,
+                &mut view.caret,
+                KeyCode::Char(letter),
+                usize::MAX,
+            );
+        }
+    }
 }
 
 /// What one key press asks for, and whatever it does to the step on the way.

@@ -229,8 +229,20 @@ pub type FrameTerminal = ratatui::Terminal<FrameBackend<BufWriter<std::io::Stdou
 /// Enter raw mode and the alternate screen, and answer with the terminal frames are drawn on.
 fn open_terminal() -> std::io::Result<FrameTerminal> {
     crossterm::terminal::enable_raw_mode()?;
-    crossterm::execute!(std::io::stdout(), crossterm::terminal::EnterAlternateScreen)?;
-    ratatui::Terminal::new(FrameBackend::new(frame_writer(std::io::stdout())))
+    // Bracketed paste, so a paste arrives as one event and is never read as keys. A terminal
+    // that does not know the mode ignores the request.
+    let opened = crossterm::execute!(
+        std::io::stdout(),
+        crossterm::terminal::EnterAlternateScreen,
+        crossterm::event::EnableBracketedPaste
+    )
+    .and_then(|()| ratatui::Terminal::new(FrameBackend::new(frame_writer(std::io::stdout()))));
+    if opened.is_err() {
+        paste_marks_off();
+        let _ = crossterm::execute!(std::io::stdout(), crossterm::terminal::LeaveAlternateScreen);
+        let _ = crossterm::terminal::disable_raw_mode();
+    }
+    opened
 }
 
 /// The backend frames are drawn through: crossterm's, except that a scroll of a band of rows
@@ -388,6 +400,7 @@ impl Guard {
         std::panic::set_hook(routing_hook(
             &ROUTER,
             || {
+                paste_marks_off();
                 mouse_off_then_flush(&mut Mouse { on: true }, &mut StdinFlush);
                 restore_title();
                 let _ = ratatui::try_restore();
@@ -579,6 +592,11 @@ pub(super) fn print_left(lines: &[String], err: &mut impl std::io::Write) {
     }
 }
 
+/// Ask the terminal to stop marking pastes, best-effort, as every way out does.
+fn paste_marks_off() {
+    let _ = crossterm::execute!(std::io::stdout(), crossterm::event::DisableBracketedPaste);
+}
+
 /// Say svolder's own name in the title and then pop the terminal's own back off its stack.
 ///
 /// The plain title comes first because a terminal with no title stack ignores the pop and
@@ -595,6 +613,8 @@ impl Drop for Guard {
     /// Nothing here prints or panics on a terminal that has hung up: every answer is dropped.
     fn drop(&mut self) {
         ROUTER.release();
+        // Before the input is drained, so what a paste sends meanwhile is drained with it.
+        paste_marks_off();
         mouse_off_then_flush(&mut self.mouse, &mut StdinFlush);
         restore_title();
         leave_screen(&mut self.terminal, || {

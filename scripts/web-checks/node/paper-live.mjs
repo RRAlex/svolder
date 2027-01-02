@@ -567,6 +567,40 @@ await ok('the_focus_stays_on_the_transport_word_across_a_draw', async () => {
   }
 });
 
+await ok('on_a_phone_a_draw_of_the_notes_keeps_the_focus_on_the_moved_config_chip', async () => {
+  const jsdom = domPage('<div id="paper"><svg id="p-marks"></svg>'
+    + `${Object.keys(SECTIONS).map((name) => `<div id="p-${name}"></div>`).join('')}</div>`);
+  const before = { window: globalThis.window, document: globalThis.document };
+  Object.assign(globalThis, { window: jsdom.window, document: jsdom.document });
+  try {
+    const shown = pageOf('playing');
+    const path = (shown.device.playing ?? shown.host).path;
+    path.config = { chip: 'config \u2713', outcome: 'ok', summary: 'All is as it should be' };
+    const store = createStore(shown, { fetch: async () => ({ status: 200, json: async () => ({}) }) });
+    const core = {
+      model: store,
+      computer: { side: () => 'dac', view: () => null, on: () => () => {} },
+      frame: { realign() {}, anchor() {} },
+    };
+    const controller = new jsdom.window.AbortController();
+    const live = createLive({
+      core, root: jsdom.document.body, signal: controller.signal, view: view({ phone: true }),
+    });
+    live.drawAll();
+    const chip = () => jsdom.document.getElementById('p-config');
+    assert.ok(chip().classList.contains('moved'), 'a phone moves it after its section');
+    chip().focus();
+    const was = chip();
+    live.draw('notes');
+    assert.notEqual(chip(), was, 'drawn again');
+    assert.equal(jsdom.document.activeElement, chip());
+    assert.equal(jsdom.document.querySelectorAll('#p-config').length, 1);
+    controller.abort();
+  } finally {
+    Object.assign(globalThis, before);
+  }
+});
+
 await ok('a_scale_step_asked_after_a_switch_is_written_to_the_new_device_only', async () => {
   const jsdom = domPage('<div id="p-controls"><div class="p-scale" tabindex="0" data-key="balance"'
     + ' aria-valuenow="0"></div></div>');

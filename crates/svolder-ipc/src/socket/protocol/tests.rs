@@ -897,7 +897,10 @@ fn sample_requests() -> Vec<Request> {
         Request::HostPress {
             button: "pause".into(),
         },
-        Request::HostVolume { pct: 40 },
+        Request::HostVolume {
+            pct: 40,
+            from: None,
+        },
         Request::HostMute { muted: true },
         Request::HostEq {
             op: HostEqOp::Mode { on: true },
@@ -1718,7 +1721,10 @@ fn an_older_peer_reads_the_view_without_the_new_fields() {
     for (line, request) in [
         (
             r#"{"cmd":"host_volume","pct":40}"#,
-            Request::HostVolume { pct: 40 },
+            Request::HostVolume {
+                pct: 40,
+                from: None,
+            },
         ),
         (
             r#"{"cmd":"host_mute","muted":true}"#,

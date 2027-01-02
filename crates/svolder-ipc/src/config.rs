@@ -102,6 +102,15 @@ pub struct Config {
     /// [`Config::devices`], and each entry says which and why. They come out as warnings.
     #[serde(skip)]
     pub dropped_duplicates: Vec<String>,
+    /// Why the broker's host was not taken, when it was not: [`Config::mqtt`] then has none and is
+    /// off. It comes out as a warning.
+    #[serde(skip)]
+    pub mqtt_host_refused: Option<String>,
+    /// Whether MQTT is switched on and kept off by [`Config::mqtt_host_refused`] alone.
+    pub mqtt_held_off: bool,
+    /// What else of the file does not do what it reads as, one warning each.
+    #[serde(skip)]
+    pub ignored: Vec<String>,
     /// How a command reaches a daemon, from the TOML `[daemon]` table.
     pub daemon: DaemonConfig,
     /// How `svolder tui` looks and behaves, from the TOML `[tui]` table.
@@ -225,6 +234,9 @@ impl Default for Config {
             scenes: Vec::new(),
             hops: Vec::new(),
             dropped_duplicates: Vec::new(),
+            mqtt_host_refused: None,
+            mqtt_held_off: false,
+            ignored: Vec::new(),
             daemon: DaemonConfig::default(),
             tui: TuiConfig::default(),
             mqtt: MqttConfig::default(),
@@ -234,6 +246,15 @@ impl Default for Config {
             host: HostConfig::default(),
         }
     }
+}
+
+/// The one of `items` that `name` names: the one whose own name is spelled so, case aside, else
+/// the first whose name differs from it in the blanks round it alone ([`same_name`]).
+pub fn named<'i, T>(items: &'i [T], own: impl Fn(&T) -> &str, name: &str) -> Option<&'i T> {
+    items
+        .iter()
+        .find(|item| own(item).eq_ignore_ascii_case(name))
+        .or_else(|| items.iter().find(|item| same_name(own(item), name)))
 }
 
 /// The sentence for a `default_device` naming no configured device, as a warning when the
@@ -255,14 +276,11 @@ impl Config {
         self.computer_only && self.devices.is_empty()
     }
 
-    /// The `default_device` name when it names no configured device (case aside), else `None`.
+    /// The `default_device` name when it names no configured device (case and the blanks round
+    /// it aside), else `None`.
     pub(crate) fn dangling_default(&self) -> Option<&str> {
         let name = self.default_device.as_deref()?;
-        let known = self
-            .devices
-            .iter()
-            .any(|d| d.name.eq_ignore_ascii_case(name));
-        (!known).then_some(name)
+        (!self.configures(name)).then_some(name)
     }
 
     /// The failure of a verb that needs the default when `Config::dangling_default` names
@@ -292,18 +310,28 @@ impl Config {
     }
 
     /// Whether this process can write the configuration at `path` as the writers do, or why
-    /// not in words: the directory it sits in (the nearest that exists, for a file whose
-    /// directory is still to be made) must be writable, since the atomic rename and the lock
+    /// not in words: a symbolic link is judged by the file it names; the directory that file sits
+    /// in (the nearest that exists, for a file whose directory is still to be made) must be
+    /// writable, since the atomic rename and the lock
     /// file go there; and a file already there must be writable by this user and keep its
     /// owner's write bit, since a file made read-only (`chmod 444`) is read-only on purpose even
     /// to root, whom `access` alone lets through. A missing file is writable where its
     /// directory is.
     pub fn writable(path: &Path) -> Result<(), String> {
         use std::os::unix::fs::PermissionsExt;
-        let mut dir = path
+        let file = edit::written_to(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let mut dir = file
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
+        // A missing directory is made for the file itself, never for one a link names.
+        if file != path && !dir.exists() {
+            return Err(format!(
+                "{}: it links to {}, whose directory is not there",
+                path.display(),
+                file.display()
+            ));
+        }
         while !dir.exists() {
             match dir.parent().filter(|up| !up.as_os_str().is_empty()) {
                 Some(up) => dir = up,
@@ -329,7 +357,8 @@ impl Config {
     }
 
     /// What a reader of this config should be told once, one line each and without any prefix:
-    /// a `default_device` that names no configured device, a hop that links or follows a device
+    /// a `default_device` that names no configured device, a broker's host that was not taken, a
+    /// name two devices share, a hop that links or follows a device
     /// no `[[device]]` block configures, a web guest setting that cannot
     /// apply or that a wildcard listen leaves open to DNS rebinding, and a web UI (its https
     /// included) and an MCP server that would listen on one port.
@@ -340,6 +369,13 @@ impl Config {
             .into_iter()
             .collect();
         said.extend(self.dropped_duplicates.iter().cloned());
+        said.extend(self.ignored.iter().cloned());
+        if let Some(why) = &self.mqtt_host_refused {
+            said.push(match self.mqtt_held_off {
+                true => format!("{why}. MQTT is off until then"),
+                false => why.clone(),
+            });
+        }
         for hop in &self.hops {
             if let HopWhat::Linked { device } = &hop.what
                 && !self.configures(device)

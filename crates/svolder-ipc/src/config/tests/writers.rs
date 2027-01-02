@@ -454,3 +454,64 @@ fn a_writer_told_the_file_must_exist_refuses_an_absent_one() {
     Config::add_preset(&path, &hd650_warm()).expect("the next writer starts the file");
     assert!(path.exists());
 }
+
+/// A write that a power cut or a kill ended half way leaves its temporary file beside the
+/// configuration, with the codes and the broker's password in it. The next write, which holds the
+/// file's lock and so is the only one under way, takes it away.
+#[test]
+fn a_write_takes_away_what_one_cut_off_left_beside_the_file() {
+    let dir = temp_dir("config-writer");
+    let path = dir.join("config.toml");
+    let text = "schema = 1\n\n[mqtt]\nhost = \"broker.lan\"\npassword = \"hunter2\"\n";
+    std::fs::write(&path, text).unwrap();
+    std::fs::write(dir.join("config.toml.4194305.0.tmp"), text).unwrap();
+    std::fs::write(dir.join("config.toml.mine.tmp"), "a person's own file").unwrap();
+
+    Config::update_tui(&path, |tui| tui.effects.glow = !tui.effects.glow).unwrap();
+
+    let mut left: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.ends_with(".tmp"))
+        .collect();
+    left.sort();
+    assert_eq!(left, ["config.toml.mine.tmp"]);
+}
+
+/// Only a plain file named as a write names its temporary one is taken away, beside the file a
+/// link names too: a folder, a link, another name and the link's own folder are left alone.
+#[test]
+fn a_write_takes_away_only_temporary_files_of_its_own_file() {
+    let dir = temp_dir("config-writer");
+    let dotfiles = dir.join("dotfiles");
+    std::fs::create_dir_all(&dotfiles).unwrap();
+    std::fs::write(dotfiles.join("config.toml"), "schema = 1\n").unwrap();
+    std::os::unix::fs::symlink("dotfiles/config.toml", dir.join("config.toml")).unwrap();
+    for name in [
+        "config.toml.1.2.tmp",
+        "config.toml.1.tmp",
+        "config.toml.a.2.tmp",
+        "other.toml.1.2.tmp",
+        "kept",
+    ] {
+        std::fs::write(dotfiles.join(name), "x").unwrap();
+    }
+    std::fs::create_dir(dotfiles.join("config.toml.3.4.tmp")).unwrap();
+    std::os::unix::fs::symlink("kept", dotfiles.join("config.toml.5.6.tmp")).unwrap();
+    std::fs::write(dir.join("config.toml.7.8.tmp"), "x").unwrap();
+
+    Config::set_default_device(&dir.join("config.toml"), Some("amp")).unwrap();
+
+    assert!(!dotfiles.join("config.toml.1.2.tmp").exists());
+    for name in [
+        "config.toml.1.tmp",
+        "config.toml.a.2.tmp",
+        "other.toml.1.2.tmp",
+        "kept",
+        "config.toml.3.4.tmp",
+        "config.toml.5.6.tmp",
+    ] {
+        assert!(dotfiles.join(name).exists(), "{name}");
+    }
+    assert!(dir.join("config.toml.7.8.tmp").exists());
+}

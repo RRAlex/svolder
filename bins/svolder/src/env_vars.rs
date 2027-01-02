@@ -628,6 +628,13 @@ const ENV_VARS: &[EnvVar] = &[
                drift from the files fails the test.",
     },
     EnvVar {
+        name: "SVOLDER_FAKE_CLICK_EXIT",
+        read_by: "the extension tests' fake svolder",
+        dev_only: true,
+        what: "The exit code the extension tests' fake `svolder` gives a click's command. Unset, 0: the \
+               command did what it was asked.",
+    },
+    EnvVar {
         name: "SVOLDER_FAKE_EXIT",
         read_by: "the extension tests' fake svolder",
         dev_only: true,
@@ -673,7 +680,7 @@ const ENV_VARS: &[EnvVar] = &[
         read_by: "the extension's headless load",
         dev_only: true,
         what: "Which case the extension's headless load runs: `ok` (a stream that stays up, the default), \
-               `exit3` or `exit0` (a stream that ends).",
+               `exit3` or `exit0` (a stream that ends), `clickfail` (every click's command fails).",
     },
     EnvVar {
         name: "SVOLDER_HEADLESS_RESULT",

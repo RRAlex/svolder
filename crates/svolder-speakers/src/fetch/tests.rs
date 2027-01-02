@@ -498,3 +498,46 @@ fn tls_provider_prefers_the_post_quantum_hybrid_group() {
         .name();
     assert_eq!(first, rustls::NamedGroup::X25519MLKEM768);
 }
+
+/// A server of one connection that reads the request, writes `said` and then says nothing until
+/// the test ends.
+fn says_then_nothing(said: &'static [u8]) -> (Client, std::sync::mpsc::Sender<()>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let (end, ended) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut request = [0u8; 1024];
+        let _ = std::io::Read::read(&mut stream, &mut request);
+        stream.write_all(said).unwrap();
+        let _ = ended.recv();
+    });
+    let limits = Limits {
+        total: Duration::from_secs(20),
+        ..short()
+    };
+    (Client::new(Some(base), limits), end)
+}
+
+/// A cancel is heard while the response's headers, or more of its body, are waited for.
+#[test]
+fn cancelling_a_fetch_the_server_says_nothing_to_ends_it_at_once() {
+    const HALF: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 64\r\n\r\nhalf";
+    for said in [&b""[..], HALF] {
+        let (client, _end) = says_then_nothing(said);
+        let dir = Dir::new();
+        let e = entry("test-set", "/set.sofa", &[0; 64], Container::Sofa);
+        let cancel = Cancel::new();
+        let flag = cancel.clone();
+        let asked = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            flag.cancel();
+            std::time::Instant::now()
+        });
+        let error = run(&client, &dir, &e, &cancel).unwrap_err();
+        let waited = asked.join().unwrap().elapsed();
+        assert_eq!(error, FetchError::Cancelled);
+        assert!(waited < Duration::from_secs(1), "{waited:?}");
+        assert!(dir.left().is_empty(), "{:?}", dir.left());
+    }
+}

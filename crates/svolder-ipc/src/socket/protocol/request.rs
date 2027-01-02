@@ -264,10 +264,15 @@ pub enum Request {
         button: String,
     },
     /// Set the computer's volume, 0 to 100 percent; answered with an acknowledgement once the
-    /// sink took it, and the new level arrives with the host's view
+    /// sink took it, and the new level arrives with the host's view. With `from` it is a step of
+    /// `pct - from` percent, which the daemon counts from what the sink reads as it writes; a daemon
+    /// that does not know `from` takes `pct` as a level
     HostVolume {
         /// the volume in percent, never above 100
         pct: u8,
+        /// the reading a step was counted from; absent for a level
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<u8>,
     },
     /// Mute or unmute the computer's sink; answered with an acknowledgement once the sink took
     /// it

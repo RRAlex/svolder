@@ -83,12 +83,12 @@ fn a_default_device_naming_nothing_configured_loads_with_a_warning() {
     let text = "default_device = \"fake\"\n\
                     [[device]]\nname=\"fake\"\nudid=\"0102030405060708\"\n";
     assert!(Config::parse(text).unwrap().warnings().is_empty());
-    // The name matches case aside, as every other device selector does.
+    // The name matches case aside, and reads as its device is spelled.
     let text = "default_device = \"FAKE\"\n\
                     [[device]]\nname=\"fake\"\nudid=\"0102030405060708\"\n";
     assert_eq!(
         Config::parse(text).unwrap().default_device.as_deref(),
-        Some("FAKE")
+        Some("fake")
     );
 }
 
@@ -188,4 +188,40 @@ fn a_lenient_parse_keeps_the_first_block_for_a_unit_and_warns() {
             && warnings[0].contains("svolder remove amp"),
         "{warnings:?}"
     );
+}
+
+/// A setting of the whole file written below the last block is a key of that block in TOML, so it
+/// does nothing. The file still loads, and a warning says that the line is lost and names it.
+#[test]
+fn a_top_level_key_below_the_blocks_is_warned_about() {
+    let blocks = "[[device]]\nname = \"DAC\"\nudid = \"0102030405060708\"\n\n\
+                  [[device]]\nname = \"Amp\"\nudid = \"1112131415161718\"\n\n";
+    for (key, line) in [
+        ("default_device", "default_device = \"Amp\"\n"),
+        ("adapter", "adapter = \"hci1\"\n"),
+        ("computer_only", "computer_only = true\n"),
+    ] {
+        let config = Config::parse(&format!("schema = 1\n\n{blocks}{line}")).unwrap();
+        let warned = config.warnings();
+        assert!(
+            warned.iter().any(|words| words.contains(key)),
+            "nothing says that {key} below the blocks is not read: {warned:?}"
+        );
+    }
+}
+
+/// Two blocks of one name load both, and a warning names the name, once.
+#[test]
+fn a_name_used_twice_is_warned_about() {
+    let block = |name: &str, unit: u8| {
+        format!("[[device]]\nname = \"{name}\"\nudid = \"010203040506070{unit}\"\n")
+    };
+    let text = [block("DAC", 1), block("dac", 2), block("DAC ", 3)].concat();
+    let config = Config::parse(&text).unwrap();
+    assert_eq!(config.devices.len(), 3);
+    let warnings = config.warnings();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("named \"DAC\""), "{warnings:?}");
+    let one = [block("DAC", 1), block("Amp", 2)].concat();
+    assert!(Config::parse(&one).unwrap().warnings().is_empty());
 }

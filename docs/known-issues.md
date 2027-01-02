@@ -335,15 +335,9 @@ that branch rather than listed here.
 
 ### Daemon
 
-- [bug] **Renaming or removing a device leaves its hops, and a rename drops the link.** A `[[hop]]`
-  that links a device or sits `after` it is not renamed or removed with it, so the file then loads
-  with the warning that the hop names no configured device; `default_device` is carried along, hops
-  are not. Devices are matched by their configured name, so a rename through the daemon, the TUI's
-  editor or the web page stops the device's actor and starts one under the new name: the link drops
-  and is made again (`crates/svolder-ipc/src/config/devices.rs`, `bins/svolderd/src/handler.rs`).
-- [bug] **A walk whose front end died holds the walk slot for up to 10 minutes.** A front end that
-  dies without cancelling its walk leaves it running until the 10-minute idle bound, and another
-  front end cannot start a walk until then (`bins/svolderd/src/handler/walk.rs`).
+- [trade-off] **Renaming a device drops its link for a moment.** svolderd knows a device by its
+  configured name, so a rename through the daemon, the TUI's editor or the web page stops the
+  device's actor and starts one under the new name (`bins/svolderd/src/handler.rs`).
 - [limit] **An MCP client that cannot ask the user gets `confirm`.** A volume rise of more than
   6 dB, a higher gain or mode, an unmute, a power-on and any change of a control that asks on every
   change (the Lyr 5's pre-out, the Loki Max's mode), a Loki Max built-in setting that raises a band
@@ -368,10 +362,6 @@ that branch rather than listed here.
   reader inflates chunked data with no total cap, so a file under the 64 MiB limit can take a long
   time. The import runs as a job off the request path, but the job cannot be interrupted once the
   parser has it (`crates/svolder-speakers/src/sofa.rs`, `parse`).
-- [limit] **A cancelled virtual speakers' fetch can stay alive until the 120 s timeout.** Cancel is
-  seen between reads of the download, not while waiting for the response headers, so a stalled
-  server keeps a cancelled fetch, and the store's gate with it, until the client's timeout
-  (`crates/svolder-speakers/src/fetch.rs`).
 - [limit] **The bypass is not kept in the settings-only file.** The held set is saved in
   `host-eq.toml`, which a chain's apply writes; the settings-only file (`host-eq-settings.toml`)
   does not carry it. A bypass with no chain state cannot survive a restart, which is not reachable,
@@ -714,12 +704,6 @@ that branch rather than listed here.
 
 ### CLI
 
-- [bug] **`eq import --autoeq` refuses a correction of more than 16 filters.** The import names the
-  computer as its side, so the computer's 16-filter limit applies, where a library entry may hold up
-  to 63 filters. AutoEq's published files have ten filters, so only a mirror or a hand-made index
-  trips it (`bins/svolderd/src/handler/autoeq.rs`).
-- [bug] **Two `svolder scene save NAME --force` at once can refuse the second.** For a name no scene
-  has yet, it is told the name is already configured; save it again (`bins/svolderd/src/scenes/save.rs`).
 - [limit] **The process manager's pid file is written after the old chain stops.** `host eq apply`
   tries the runtime directory before anything of the chain that is on is touched, but the pid it
   keeps there is only known once the new chain starts; a runtime directory that fills up between
@@ -953,34 +937,21 @@ that branch rather than listed here.
 - [trade-off] **`svolder host crossfeed` with no daemon assumes 48 kHz.** `show` has no sink to ask,
   so it works the delay floor out at 48 kHz; a daemon uses the sink's rate, so the two can differ by a
   few hundredths of a millisecond (`bins/svolder/src/commands/host_crossfeed.rs`, `offline`).
+- [limit] **Two devices of one name cannot be told apart on the command line.** svolderd keeps both
+  and warns about the name, but the CLI asks it by name, also for a device that was named by its unit
+  id, and is refused. Give one of them another name (`bins/svolder/src/backend/remote.rs`).
+- [limit] **A newer TUI beside an older svolderd sets the computer's volume as a level.** That daemon
+  does not know that a step was asked, so a press can undo what another hand did in the two seconds
+  before. Restart svolderd after an update.
 
 ### TUI
 
-- [bug] **The TUI writes some settings itself while a daemon runs.** User preset writes, the MQTT
-  keys, the Web UI and MCP on/off keys and the guest view go through the daemon, but the Connect
+- [trade-off] **The TUI writes some settings itself while a daemon runs.** User preset writes, the
+  MQTT keys, the Web UI and MCP on/off keys and the guest view go through the daemon, but the Connect
   keys for the listen addresses and the other MCP and web settings, the `[tui]` and `[autoeq]`
   rows and a device's own edits write `config.toml` in the TUI's own process and then ask the
-  daemon to reload (`bins/svolder/src/tui/run/connect.rs:256`,
-  `bins/svolder/src/tui/run/look.rs:271`, `bins/svolder/src/tui/run/devices.rs:206`).
-- [bug] **On an amp in the tall tier the Controls rows can re-space when the level graphs
-  change.** The graphs sit above or below the Host group by whether the meters stream, so when the
-  meters stall and nothing is captured the pane can lay out differently, and a mouse wheel resting
-  on Volume then lands on Balance. On a DAC the host graph (capture starting or stopping) changes
-  the height by three rows and can do the same on a tight terminal height. Only the wheel is
-  affected, not the keys (`bins/svolder/src/tui/screens/device/controls.rs`, `graph_source`,
-  `meter_graphs`).
-- [bug] **A cover takes the blank line before the Path row at 100x45 and larger.** A track with
-  cover art takes the spare rows, so the Path row moves up one line, and a pointer resting on its
-  last line then sits on the Spectrum row after the next track, which has no cover
-  (`bins/svolder/src/tui/screens/device/art.rs`, `controls.rs` `Gap::Path`).
-- [bug] **The Path row's room is reserved only while the daemon has sent a host view.** After a
-  link drop or a daemon restart the pane is laid out without it, and when the first host view
-  arrives the pane can re-pack at 80x24, so a wheel on Volume moves to Balance for one notch
-  (`bins/svolder/src/tui/screens/device/controls.rs`, `lines_reserving`).
-- [bug] **The Plays highlight is not reset by a view change.** The highlight the arrows put on the
-  Plays row of the Space panel is a TUI-side state; moving rows, `Tab` and `Enter` reset it, a view
-  that arrives while the arrows are mid-highlight does not
-  (`bins/svolder/src/tui/screens/tone/stages.rs`, `plays_row`).
+  daemon to reload. It asks the daemon first whether the file is missing, and then writes nothing
+  (`bins/svolder/src/tui/run/writes.rs`).
 - [limit] **A panic inside a panic can leave the terminal raw.** A background task's panic does not
   end the TUI, and a toast says it. If a destructor panics while that task unwinds, the process
   aborts before it can restore the terminal, and Rust gives no stable way to detect that case:
@@ -1006,9 +977,6 @@ that branch rather than listed here.
   attached over SSH) makes the copy tools run against that session's clipboard, which is the
   computer's, not the one you sit at, and the note says `copied with xclip` without naming it
   (`bins/svolder/src/tui/clipboard.rs`).
-- [limit] **`svolder demo` fails to start under a long `TMPDIR`.** It makes its private directory,
-  and so its daemon socket, under the temp directory; a `TMPDIR` of over about 90 bytes makes the
-  socket path pass 108 bytes (`bins/svolder/src/commands/demo.rs`).
 - [limit] **A demo whose daemon died says so with a toast, not a word on the screen.** When the
   daemon that `svolder tui --demo` started ends, the TUI toasts it at once and again every 30 s; the
   Status pane carries no word for it, and the TUI's player watcher and sink poll still start for a
@@ -1115,10 +1083,6 @@ that branch rather than listed here.
   daemon's 181-point spans, so at a span's edge the shade and the web page's can differ by a column;
   the second-source overlay, the marks for where a preset lives and the comparison are the web
   page's alone (`bins/svolder/src/tui/screens/tone/fit.rs`).
-- [bug] **The TUI's own config writes do not ask a daemon whether its file is missing.** The CLI
-  refuses a write while the daemon says its file is missing, but the TUI's writers go straight to
-  the file, so a write made there recreates it from the template and the daemon's next reload takes
-  it as the whole configuration, dropping every device (`bins/svolder/src/tui/run/`).
 
 - [limit] **The path line counts the DAC's tone control as shaping whenever it is on.** A tone mode
   of EQ or loudness is named as the DAC shaping the sound even with every band at 0 dB, so the
@@ -1150,17 +1114,13 @@ that branch rather than listed here.
 
 - [bug] **Some controls are faint or small.** Hairline edges of buttons and fields, in the pages and
   the popups alike, fall under 3:1 in all four themes (329 pairs held in the contrast baseline,
-  Chromium), and 239 targets on the theme pages, none in a popup, are under 24 px or cut by an
-  ancestor at phone width: hairline edges of active controls in all four themes, the graph's gap
-  wash against its plot, Paper's dark red note, a guest's dimmed Signal table heads, Ember's 23 px
-  `button.viz-graph` and 14 px `button.np-fold`, Paper's 20 px band steppers, Signal's slide
+  Chromium), and 73 targets on the theme pages, none in a popup, are cut by an ancestor at phone
+  width or under 24 px: hairline edges of active controls in all four themes, the graph's gap
+  wash against its plot, Paper's dark red note, a guest's dimmed Signal table heads, Signal's slide
   carousel cut at its edge, Night drive's `nd-time`; Night drive's rotated pink `dB` label stands
   over its pink neon line at 1.0:1 where they cross. Text a canvas or a pattern paints, and Ember's
   text over its smoke, the sweep cannot measure (`scripts/web-checks/contrast-baseline.json`,
   `scripts/web-checks/phone-baseline.json`).
-- [bug] **Night drive's wide path line can run under the volume.** At 1280 px wide a long path line
-  (a crossfeed chain makes it long) runs under the big `100 %` of the volume; the top line's CSS and
-  words are as 0.36.x left them (`bins/svolderd/web/themes/nightdrive/style.css`).
 - [limit] **Plain HTTP sends the sign-in over the network.** The page is plain HTTP unless `[web]
   https` is on, and the plain page goes on beside https. On a listen address off loopback the
   cookie, the token typed on the sign-in page and the pairing code cross the network in the clear
@@ -1200,23 +1160,11 @@ that branch rather than listed here.
   page's graph, a finger put down away from every point is the page's, and once the browser has
   begun to scroll for it a second finger cannot take the touch back; put both fingers down
   together, or the first on a point, to pinch the Q (`bins/svolderd/web/themes/ember/tone-graph.js`).
-- [bug] **An open list does not move when the window narrows.** A phone turned with a list open
-  scrolls the popup's pane sideways, by up to 198 px, until the list closes
-  (`bins/svolderd/web/core/list.js`).
-- [bug] **A page left on a walk across a daemon restart keeps its old controls.** The page learns
-  of the new run only from a walk event of that run; until one comes its controls stay, and a press
-  names the old run, which the daemon refuses as `no_such_job`; the page then rests on its idle card
-  with no word that the daemon restarted. A writer switched to read-only on the add page leaves
-  their walk running until it ends or hits the 10-minute idle bound
-  (`bins/svolderd/web/core/popups/devices/walk-wire.js`).
 - [limit] **A fetch of a virtual speakers' set shows no progress on the web page.** The route
   answers once, when the download, check and conversion are done, and the daemon's job events do not
   reach the page, so a running fetch says "Fetching..." with Cancel and no count; the TUI and the
   CLI show one (`bins/svolderd/web/core/popups/speakers/wire.js`). A progress bar needs the
   speakers' job stream forwarded to the web events.
-- [observed] **At 900 px wide Signal's Player hop label can be clipped.** The label ("Fake
-  Player", its 48 kHz line) was seen cut at the left edge of the line at that width in the stills;
-  where the labels are placed is `bins/svolderd/web/themes/signal/draw/line.js`.
 - [trade-off] **The Devices popup words some readings as numbers.** A choice's raw value (the input)
   and a readout's (the sample rate) have no words in the page's model, so their range under a graph
   and in its text alternative is drawn as numbers, and the readings table shows the daemon's words
@@ -1259,12 +1207,6 @@ that branch rather than listed here.
   input chips beside the key, an amp's gauges beside it and a phone held sideways (landscape) with
   the key have been measured by the checks only, never looked at
   (`bins/svolderd/web/themes/nightdrive/draw/dash.js`).
-- [limit] **On a phone Paper's moved notes stand outside `#p-notes`, and a redraw while the config
-  chip has focus drops the focus.** The popup's Escape returns to the chip by its id, `p-config`
-  (`bins/svolderd/web/themes/paper`).
-- [limit] **A knob changed elsewhere rebuilds the web Tube tab and closes an open list.** A change
-  from the command line, the TUI, MCP or Home Assistant redraws the tab; the folds stay open, but a
-  menu list that was open closes (`bins/svolderd/web/core/popups/tube/draw.js`).
 - [trade-off] **A cancelled AutoEq download runs out its thread.** A preview or import that is
   cancelled stops waiting at once, but a download already under way runs on its blocking thread to
   its limit (20 seconds for a correction, 60 for the index), since the HTTP client has no cancel
@@ -1409,10 +1351,11 @@ that branch rather than listed here.
 
 ### GNOME indicator
 
-- [limit] **The popup's volume slider writes the level it is let go at.** It does not follow the
-  volume while it is held, so where the device was turned down meanwhile, or came back on quieter,
-  letting go raises the volume to that level at once
-  (`contrib/gnome-shell/svolder-indicator@rralex.github.io/indicator.js`, `_commitSlider`).
+- [trade-off] **Below about -58 dB a slider taken again at once may not turn up.** The device's
+  steps are wider than 1 dB there, so the level it answers with can lie more than 0.5 dB from the
+  one the slider asked for, and the indicator takes that for a change made elsewhere. A louder
+  level, begun before the device had answered the last one, is then not written and the slider
+  goes back (`ECHO_DB` in `contrib/gnome-shell/svolder-indicator@rralex.github.io/model.js`).
 - [observed] **With a UI font that has no minus sign, a hover can nudge the popup's rows.** Every
   line beside the Path strip carries a mark that gives it the height of the dB unit's line, so the
   row keeps one height as the line changes. A font without U+2212 draws the minus of `−24.1 dB`

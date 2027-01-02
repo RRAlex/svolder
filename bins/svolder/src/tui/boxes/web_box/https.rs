@@ -204,6 +204,14 @@ pub fn starts_a_paste(typed: &str) -> bool {
     is_pem_body(typed) || (typed.contains(PEM_BEGIN) && !typed.contains(PEM_END))
 }
 
+/// Whether `pasted`, a whole paste at once, is or holds a key or a certificate: any of its lines
+/// opens, closes or fills one.
+pub fn holds_a_key(pasted: &str) -> bool {
+    pasted
+        .split(['\r', '\n'])
+        .any(|line| starts_a_paste(line.trim()) || line.contains(PEM_END))
+}
+
 /// A pasted key or certificate being let by, up to its closing line.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct Paste {

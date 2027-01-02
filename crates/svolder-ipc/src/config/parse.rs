@@ -9,11 +9,13 @@
 
 use std::collections::BTreeMap;
 
+use svolder_profiles::tone::preset::same_name;
+
 use super::scenes::read_scenes;
 #[cfg(test)]
 pub(super) use super::tui_config::EFFECT_KEYS;
 use super::{
-    AutoEqConfig, Config, ConfigError, DaemonConfig, DeviceConfig, HostConfig, RefreshWeeks,
+    AutoEqConfig, Config, ConfigError, DaemonConfig, DeviceConfig, HostConfig, RefreshWeeks, named,
 };
 
 mod blocks;
@@ -23,7 +25,7 @@ mod tui_table;
 
 use blocks::{hops, presets};
 pub use net::{ListenDefaults, is_pem_body};
-use net::{RawMcp, RawMqtt, RawWeb, mcp, mqtt, web};
+use net::{RawMcp, RawMqtt, RawWeb, mcp, mqtt, mqtt_host_refusal, mqtt_is_on, web};
 pub(super) use tui_table::{DEFAULT_PALETTE, PALETTES};
 use tui_table::{RawTui, tui};
 
@@ -154,6 +156,8 @@ impl Config {
             return Err(ConfigError::Schema(raw.schema));
         }
         let (devices, dropped_duplicates) = devices(raw.devices, strict)?;
+        let mut ignored = names_twice(&devices);
+        ignored.extend(keys_below_the_blocks(text));
         let presets = presets(&raw.presets)?;
         let scenes = read_scenes(&raw.scenes)?;
         let hops = hops(&raw.hops)?;
@@ -161,9 +165,18 @@ impl Config {
         // absent" when it is left empty, which is the value the config template shows each of
         // them at.
         let adapter = raw.adapter.filter(|value| is_named(value));
-        let default_device = raw.default_device.filter(|value| is_named(value));
+        // Spelled as its device's own block is, which is what every reader compares it with.
+        let default_device = raw
+            .default_device
+            .filter(|value| is_named(value))
+            .map(|name| match named(&devices, |device| &device.name, &name) {
+                Some(device) => device.name.clone(),
+                None => name,
+            });
         let socket = raw.socket.filter(|value| is_named(value));
         let tui = tui(raw.tui)?;
+        let mqtt_host_refused = mqtt_host_refusal(&raw.mqtt, listen);
+        let mqtt_held_off = mqtt_host_refused.is_some() && mqtt_is_on(&raw.mqtt, listen)?;
         let mqtt = mqtt(raw.mqtt, listen)?;
         let mcp = mcp(raw.mcp, listen)?;
         let web = web(raw.web, listen)?;
@@ -182,6 +195,9 @@ impl Config {
             scenes,
             hops,
             dropped_duplicates,
+            mqtt_host_refused,
+            mqtt_held_off,
+            ignored,
             daemon: raw.daemon,
             tui,
             mqtt,
@@ -239,6 +255,61 @@ fn devices(
         });
     }
     Ok((devices, dropped))
+}
+
+/// The settings of the whole file that hold one value, as [`RawConfig`] reads them.
+const TOP_KEYS: [&str; 5] = [
+    "schema",
+    "adapter",
+    "default_device",
+    "socket",
+    "computer_only",
+];
+
+/// A warning for each of [`TOP_KEYS`] written inside a `[[device]]` block, which a line below the
+/// block's header is: TOML reads it as the block's key, and no block has one of that name.
+fn keys_below_the_blocks(text: &str) -> Vec<String> {
+    let Ok(file) = text.parse::<toml::Table>() else {
+        return Vec::new();
+    };
+    let blocks = file.get("device").and_then(toml::Value::as_array);
+    TOP_KEYS
+        .iter()
+        .filter(|key| {
+            blocks.into_iter().flatten().any(|block| {
+                block
+                    .as_table()
+                    .is_some_and(|block| block.contains_key(**key))
+            })
+        })
+        .map(|key| {
+            format!(
+                "{key} is written inside a [[device]] block, where it does nothing: move it \
+                 above the first [[device]]"
+            )
+        })
+        .collect()
+}
+
+/// A warning for each name two `[[device]]` blocks share, case and the blanks round it aside.
+fn names_twice(devices: &[DeviceConfig]) -> Vec<String> {
+    devices
+        .iter()
+        .enumerate()
+        .filter_map(|(at, device)| {
+            let mut before = devices[..at]
+                .iter()
+                .filter(|d| same_name(&d.name, &device.name));
+            let first = before.next()?;
+            before.next().is_none().then(|| {
+                format!(
+                    "two devices are named {:?}, so the name does not say which is meant: give \
+                     one of the [[device]] blocks another name",
+                    first.name
+                )
+            })
+        })
+        .collect()
 }
 
 /// What the daemon and the commands warn with when they load a file that has a unit twice.

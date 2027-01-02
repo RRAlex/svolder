@@ -26,6 +26,9 @@ pub(in crate::tui) struct WaitingStep {
 /// tooltip it asks for.
 #[derive(Default)]
 pub struct Pointer {
+    /// What the pointer rests on and where a turn of the wheel goes
+    /// ([`steady`](crate::tui::mouse::steady)).
+    pub(crate) steady: crate::tui::mouse::steady::Steady,
     /// The band's point a press on the tone-control screen's curve holds, until its button is
     /// let go: dropped by `Esc`, a screen change and a box opening over the screen as well, and
     /// never carried over to another device, whose app starts without one.

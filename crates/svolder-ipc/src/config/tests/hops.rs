@@ -465,3 +465,116 @@ fn a_hop_line_with_a_control_character_is_not_written() {
     assert_eq!(read.hops[0].note.as_deref(), Some("old\u{1b}[2J"));
     assert_eq!(read.hops[0].after.as_deref(), Some("dac"));
 }
+
+/// A device `Vali` with a hop that links it, and one declared hop that sits after it.
+const LINKED: &str = r##"schema = 1
+default_device = "Vali"
+
+[[device]]
+name = "Vali"
+udid = "0102030405060708"
+profile = "vidar2"
+
+[[device]]
+name = "dac"
+udid = "1112131415161718"
+
+# the amp in the chain
+[[hop]]
+# by the desk
+device = " vali " # linked
+note = "warm"
+after = "dac"
+
+[[hop]]
+name = "HD 650"
+kind = "headphones"
+# on the amp
+after = "VALI" # out
+"##;
+
+/// A rename carries every hop that names the device, and the comments and the order stay.
+#[test]
+fn renaming_a_device_carries_its_hops_along() {
+    let dir = temp_dir("config-writer");
+    let path = dir.join("config.toml");
+    std::fs::write(&path, LINKED).unwrap();
+    let renamed = DeviceConfig {
+        name: "Tube".into(),
+        ..Config::load_from(&path).unwrap().devices[0].clone()
+    };
+    Config::update_device(&path, "vali", &renamed).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    let want = LINKED
+        .replace("default_device = \"Vali\"", "default_device = \"Tube\"")
+        .replace("name = \"Vali\"", "name = \"Tube\"")
+        .replace("\" vali \"", "\"Tube\"")
+        .replace("\"VALI\"", "\"Tube\"")
+        // The editor writes every key a device is configured by.
+        .replace("\"vidar2\"\n", "\"vidar2\"\npassphrase = \"auto\"\n");
+    assert_eq!(text, want);
+    let config = Config::parse_strict(&text).unwrap();
+    assert!(config.warnings().is_empty(), "{:?}", config.warnings());
+}
+
+/// An edit that leaves the name alone leaves the hops' own spellings alone.
+#[test]
+fn an_edit_that_keeps_the_name_leaves_the_hops_as_written() {
+    let dir = temp_dir("config-writer");
+    let path = dir.join("config.toml");
+    std::fs::write(&path, LINKED).unwrap();
+    let edited = DeviceConfig {
+        passphrase: "auto".into(),
+        ..Config::load_from(&path).unwrap().devices[0].clone()
+    };
+    Config::update_device(&path, "Vali", &edited).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("device = \" vali \" # linked"), "{text}");
+    assert!(text.contains("after = \"VALI\" # out"), "{text}");
+}
+
+/// A rename that would give two hops one name is refused, and nothing is written.
+#[test]
+fn a_rename_onto_a_declared_hops_name_is_refused_while_a_hop_links_the_device() {
+    let dir = temp_dir("config-writer");
+    let path = dir.join("config.toml");
+    std::fs::write(&path, LINKED).unwrap();
+    let renamed = DeviceConfig {
+        name: "hd 650".into(),
+        ..Config::load_from(&path).unwrap().devices[0].clone()
+    };
+    let refused = Config::update_device(&path, "Vali", &renamed).unwrap_err();
+    assert!(
+        matches!(&refused, ConfigError::Taken { kind: "hop", name } if name == "HD 650"),
+        "{refused}"
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), LINKED);
+    // With no hop linked to the device there is nothing to clash.
+    Config::remove_hop(&path, "vali").unwrap();
+    Config::update_device(&path, "Vali", &renamed).unwrap();
+}
+
+/// A removed device leaves its hop as declared equipment and nothing sits after it.
+#[test]
+fn removing_a_device_keeps_its_hop_as_declared_equipment() {
+    let dir = temp_dir("config-writer");
+    let path = dir.join("config.toml");
+    for (profile, kind) in [("vidar2", "amp"), ("bifrost3", "other")] {
+        let original = LINKED.replace("vidar2", profile);
+        std::fs::write(&path, &original).unwrap();
+        Config::remove_selected_device(&path, "0102030405060708").unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            text.contains(&format!(
+                "# the amp in the chain\n[[hop]]\n# by the desk\nname = \"vali\" # linked\n\
+                 kind = \"{kind}\"\nnote = \"warm\"\nafter = \"dac\"\n\n[[hop]]\n\
+                 name = \"HD 650\"\nkind = \"headphones\"\n"
+            )),
+            "{text}"
+        );
+        assert!(!text.contains("VALI"), "{text}");
+        let config = Config::parse_strict(&text).unwrap();
+        assert!(config.warnings().is_empty(), "{:?}", config.warnings());
+        assert_eq!(config.hops[1].after, None);
+    }
+}

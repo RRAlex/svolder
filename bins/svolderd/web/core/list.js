@@ -5,8 +5,9 @@
 // stack its opener sits in, else the page (a list opened in a popup leaves the page's open and the
 // other way round; a modal that closes closes the list inside it). The arrows, Home and End move
 // through it, Enter or a tap chooses, Escape closes it and gives the focus back to the opener, and
-// a press outside closes it. Its place is set through the style object (the page's content policy
-// allows no `style` attribute).
+// a press outside closes it. A change of the window's width (a phone turned) closes it as Escape
+// does, since its place is set once; a change of height alone (a phone's keyboard) does not. Its
+// place is set through the style object (the page's content policy allows no `style` attribute).
 //
 // The look is the caller's: `classes` names the panel and its options (a theme passes its own; the
 // defaults, `FRAME_LIST_CLASSES`, are dressed by the `--frame-*` tokens in frame.css). `place` is
@@ -23,6 +24,9 @@
 // the opener, else over it, else against the bottom of what the place shows (`place` is not
 // read there). The place's sheet keeps the panel no taller than the place. The panel is
 // measured at its box's top left corner, not shown, and shown once it is placed.
+//
+// A redraw of the place the opener sits in goes through `redrawUnder`: with `options` given as a
+// function the list stays open on the opener as drawn anew while it offers the same choices.
 //
 // Keys: the part attaches no key listener of its own. `key(event)` on the returned handle takes
 // Escape, the arrows, Home and End and returns true when the key was the list's; whoever owns the
@@ -68,13 +72,14 @@ function placeIn(sheet, at, size) {
 }
 
 /**
- * Open a list next to `opener` (a button): `options` is `[{ value, text, on }]`, `choose(value)`
+ * Open a list next to `opener` (a button): `options` is `[{ value, text, on }]`, or a function that
+ * gives them and is asked again after a redraw (`redrawUnder`), `choose(value)`
  * hears the choice (the list closes first), `label` names the list for a screen reader, `signal`
  * closes it when the page goes and `onClose()` hears every way it ends. `classes`, `place`,
  * `within` and `root` are above. Returns `{ close(refocus), key(event), list, opener }`.
  */
 export function openList({
-  opener, label, options, choose, signal, onClose = () => {},
+  opener, label, options: given, choose, signal, onClose = () => {},
   classes = FRAME_LIST_CLASSES, place = 'below', within = null, root = null,
 }) {
   const scope = scopeOf(opener);
@@ -87,6 +92,8 @@ export function openList({
       + 'for lists (a panel in the body is inert)');
   }
   lists.get(scope)?.close();
+  const again = typeof given === 'function' ? given : null;
+  const options = again ? again() : given;
   const list = doc.createElement('div');
   list.className = classes.list;
   list.setAttribute('role', 'listbox');
@@ -102,28 +109,33 @@ export function openList({
     list.append(item);
     return item;
   });
+  /** Put the panel next to `by`, kept inside the box. */
+  function sit(by) {
+    // measured at the box's corner, where no width or scrollbar depends on the panel
+    list.style.left = '0px';
+    list.style.top = '0px';
+    const at = by.getBoundingClientRect();
+    if (sheet.matches(LIST_PLACE)) {
+      const to = placeIn(sheet, at, { w: list.offsetWidth, h: list.offsetHeight });
+      list.style.left = `${to.left.toFixed(1)}px`;
+      list.style.top = `${to.top.toFixed(1)}px`;
+    } else {
+      const box = sheet.getBoundingClientRect();
+      const left = Math.max(0, Math.min(at.left - box.left, box.width - list.offsetWidth));
+      list.style.left = `${left.toFixed(1)}px`;
+      const above = place === 'auto' && at.top + at.height / 2 > box.top + box.height / 2;
+      const top = above ? at.top - box.top - list.offsetHeight - GAP : at.bottom - box.top + GAP;
+      list.style.top = `${(place === 'auto' ? Math.max(0, top) : top).toFixed(1)}px`;
+    }
+  }
+
   // Measured at the box's corner and out of sight: left where the flow puts it (after the box's
   // last child, under its bottom) the panel would give a box that did not scroll a scrollbar
   // for this one layout, and the opener and the box's width would be read with it there.
-  list.style.left = '0px';
-  list.style.top = '0px';
   list.style.visibility = 'hidden';
   sheet.append(list);
 
-  // Next to the opener, kept inside the box.
-  const at = opener.getBoundingClientRect();
-  if (sheet.matches(LIST_PLACE)) {
-    const to = placeIn(sheet, at, { w: list.offsetWidth, h: list.offsetHeight });
-    list.style.left = `${to.left.toFixed(1)}px`;
-    list.style.top = `${to.top.toFixed(1)}px`;
-  } else {
-    const box = sheet.getBoundingClientRect();
-    const left = Math.max(0, Math.min(at.left - box.left, box.width - list.offsetWidth));
-    list.style.left = `${left.toFixed(1)}px`;
-    const above = place === 'auto' && at.top + at.height / 2 > box.top + box.height / 2;
-    const top = above ? at.top - box.top - list.offsetHeight - GAP : at.bottom - box.top + GAP;
-    list.style.top = `${(place === 'auto' ? Math.max(0, top) : top).toFixed(1)}px`;
-  }
+  sit(opener);
   list.style.visibility = '';
   opener.setAttribute('aria-expanded', 'true');
 
@@ -134,15 +146,33 @@ export function openList({
   const handle = {
     opener,
     list,
+    /** The opener was drawn anew as `next`: the list stays, beside it, when `options` is a function
+     * that still gives the choices drawn (their marks follow); says whether it did. */
+    follow(next) {
+      if (closed || !again || !list.isConnected) return false;
+      if (next.disabled || next.getAttribute('aria-disabled') === 'true') return false;
+      const now = again();
+      const same = now.length === options.length && now.every((one, i) => (
+        String(one.value) === String(options[i].value) && one.text === options[i].text));
+      if (!same) return false;
+      now.forEach((one, i) => {
+        buttons[i].classList.toggle('on', Boolean(one.on));
+        buttons[i].setAttribute('aria-selected', one.on ? 'true' : 'false');
+      });
+      handle.opener = next;
+      next.setAttribute('aria-expanded', 'true');
+      sit(next);
+      return true;
+    },
     close(refocus = true) {
       if (closed) return;
       closed = true;
       stop.abort();
       list.remove();
-      opener.setAttribute('aria-expanded', 'false');
+      handle.opener.setAttribute('aria-expanded', 'false');
       if (lists.get(scope) === handle) lists.delete(scope);
       if (scope !== PAGE) scope.removeEventListener(MODAL_LEFT, gone);
-      if (refocus && opener.isConnected) opener.focus({ preventScroll: true });
+      if (refocus && handle.opener.isConnected) handle.opener.focus({ preventScroll: true });
       onClose();
     },
     /** Escape closes the list; the arrows, Home and End move; true when the key was the list's. */
@@ -173,6 +203,11 @@ export function openList({
   };
   lists.set(scope, handle);
   if (scope !== PAGE) scope.addEventListener(MODAL_LEFT, gone);
+  const view = doc.defaultView;
+  const wide = view.innerWidth;
+  view.addEventListener('resize', () => {
+    if (view.innerWidth !== wide) handle.close();
+  }, { signal: stop.signal });
 
   list.addEventListener('click', (event) => {
     const item = event.target.closest?.(`.${classes.option.split(' ')[0]}`);
@@ -183,13 +218,13 @@ export function openList({
   }, { signal: stop.signal });
   // A press anywhere but on the list or its opener closes it; the opener itself toggles it.
   doc.addEventListener('pointerdown', (event) => {
-    if (list.contains(event.target) || opener.contains(event.target)) return;
+    if (list.contains(event.target) || handle.opener.contains(event.target)) return;
     handle.close(false);
   }, { capture: true, signal: stop.signal });
   // The focus leaving for another control closes it too.
   list.addEventListener('focusout', (event) => {
     const to = event.relatedTarget;
-    if (to && (list.contains(to) || opener.contains(to))) return;
+    if (to && (list.contains(to) || handle.opener.contains(to))) return;
     if (to) handle.close(false);
   }, { signal: stop.signal });
   signal?.addEventListener('abort', () => handle.close(false), { once: true, signal: stop.signal });
@@ -220,10 +255,18 @@ export function closeList(within = null) {
   lists.get(scopeOf(within))?.close(false);
 }
 
-/** Whether the list open in the scope of `place` has its opener in `place` (or is it). */
-export function openerIn(place) {
-  const opener = lists.get(scopeOf(place))?.opener;
-  return Boolean(opener) && place.contains(opener);
+/** Run `redraw()`, which draws `place` anew. A list whose opener is in `place` goes on beside the
+ * opener's twin (the same id) when it can (`follow`), and closes otherwise. */
+export function redrawUnder(place, redraw) {
+  const open = lists.get(scopeOf(place));
+  const opener = open?.opener;
+  if (!opener || !place.contains(opener)) {
+    redraw();
+    return;
+  }
+  redraw();
+  const next = opener.id ? place.ownerDocument.getElementById(opener.id) : null;
+  if (!next || !place.contains(next) || !open.follow(next)) open.close(false);
 }
 
 /** How many scopes have a list open: none on a page at rest. */
